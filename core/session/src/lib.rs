@@ -15,7 +15,9 @@ mod store;
 mod streams;
 mod updates;
 
-pub use settings::{AppSettings, AudioSettings, NetworkSettings, SettingsManager, UiSettings};
+pub use settings::{
+    AppSettings, AudioSettings, HotkeyBinding, NetworkSettings, SettingsManager, UiSettings,
+};
 pub use streams::{PublisherSignal, StreamEndReason, StreamView};
 
 mod channel_tools;

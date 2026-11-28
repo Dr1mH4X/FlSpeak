@@ -1,7 +1,10 @@
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, debugDefaultTargetPlatformOverride;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:flspeak/core/hotkeys.dart';
 import 'package:flspeak/core/platform/global_hotkey.dart';
 
 void main() {
@@ -11,6 +14,7 @@ void main() {
   const hotkey = GlobalHotkey();
 
   tearDown(() {
+    debugDefaultTargetPlatformOverride = null;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, null);
   });
@@ -36,7 +40,7 @@ void main() {
       }
     });
 
-    test('supports legacy bool responses and malformed fallbacks', () {
+    test('supports bool responses and malformed fallbacks', () {
       expect(
         GlobalHotkeyResult.fromChannel(true),
         const GlobalHotkeyResult(
@@ -67,178 +71,168 @@ void main() {
     });
   });
 
-  group('GlobalHotkey channel calls', () {
-    test('register maps every structured channel reason', () async {
-      final responses = <Map<String, Object?>>[
-        {'ok': true, 'reason': 'registered', 'code': null},
-        {'ok': false, 'reason': 'unsupportedPlatform', 'code': null},
-        {'ok': false, 'reason': 'unsupportedKey', 'code': null},
-        {'ok': false, 'reason': 'conflict', 'code': -9878},
-        {'ok': false, 'reason': 'permissionDenied', 'code': 5},
-        {'ok': false, 'reason': 'failed', 'code': 1400},
-      ];
-      var index = 0;
-      final calls = <Object?>[];
+  group('hotkeyRecordingProvider', () {
+    test('defaults to false and toggles recording state', () {
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
 
-      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(channel, (call) async {
-            if (call.method == 'register') {
-              calls.add(call.arguments);
-              return responses[index++];
-            }
-            return null;
-          });
-
-      for (var i = 0; i < responses.length; i++) {
-        final expected = GlobalHotkeyResult.fromChannel(responses[i]);
-        final actual = await hotkey.register(0x41 + i);
-        expect(actual, expected);
-      }
-      expect(calls, [0x41, 0x42, 0x43, 0x44, 0x45, 0x46]);
+      expect(container.read(hotkeyRecordingProvider), isFalse);
+      container.read(hotkeyRecordingProvider.notifier).setRecording(true);
+      expect(container.read(hotkeyRecordingProvider), isTrue);
+      container.read(hotkeyRecordingProvider.notifier).setRecording(false);
+      expect(container.read(hotkeyRecordingProvider), isFalse);
     });
+  });
+
+  group('GlobalHotkey multi-action channel', () {
+    const bindings = <HotkeySyncBinding>[
+      HotkeySyncBinding(
+        action: HotkeyAction.toggleMic,
+        code: 0x2E,
+        modifiers: HotkeyModifiers.ctrl,
+      ),
+      HotkeySyncBinding(
+        action: HotkeyAction.pushToTalk,
+        code: 0x31,
+        modifiers: HotkeyModifiers.none,
+      ),
+    ];
 
     test(
-      'register handles null, MissingPluginException, and PlatformException',
+      'syncBindings sends id, code, and mask then parses per-action status',
       () async {
-        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-            .setMockMethodCallHandler(channel, (_) async => null);
-        expect(
-          await hotkey.register(0x41),
-          const GlobalHotkeyResult(
-            ok: false,
-            reason: GlobalHotkeyReason.unsupportedPlatform,
-          ),
-        );
-
-        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-            .setMockMethodCallHandler(channel, null);
-        expect(
-          await hotkey.register(0x41),
-          const GlobalHotkeyResult(
-            ok: false,
-            reason: GlobalHotkeyReason.unsupportedPlatform,
-          ),
-        );
-
-        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-            .setMockMethodCallHandler(
-              channel,
-              (_) async => throw PlatformException(code: 'ERR'),
-            );
-        expect(
-          await hotkey.register(0x41),
-          const GlobalHotkeyResult(
-            ok: false,
-            reason: GlobalHotkeyReason.failed,
-          ),
-        );
-      },
-    );
-
-    test(
-      'registerByKeyId checks null keyId, platform support, and key support',
-      () async {
-        var unregisters = 0;
-        final registeredCodes = <Object?>[];
-
+        debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+        Object? captured;
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
             .setMockMethodCallHandler(channel, (call) async {
-              if (call.method == 'unregister') {
-                unregisters++;
-                return true;
+              if (call.method != 'syncBindings') {
+                return null;
               }
-              if (call.method == 'register') {
-                registeredCodes.add(call.arguments);
-                return <String, Object?>{
+              captured = call.arguments;
+              return <String, Object?>{
+                'toggleMic': <String, Object?>{
                   'ok': true,
                   'reason': 'registered',
                   'code': null,
-                };
-              }
-              return null;
+                },
+                'pushToTalk': <String, Object?>{
+                  'ok': false,
+                  'reason': 'conflict',
+                  'code': 1409,
+                },
+              };
             });
 
-        expect(
-          await hotkey.registerByKeyId(null, operatingSystem: 'macos'),
-          const GlobalHotkeyResult(
-            ok: false,
-            reason: GlobalHotkeyReason.unsupportedKey,
-          ),
-        );
-        expect(
-          await hotkey.registerByKeyId(
-            LogicalKeyboardKey.keyA.keyId,
-            operatingSystem: 'android',
-          ),
-          const GlobalHotkeyResult(
-            ok: false,
-            reason: GlobalHotkeyReason.unsupportedPlatform,
-          ),
-        );
-        expect(
-          await hotkey.registerByKeyId(
-            LogicalKeyboardKey.keyA.keyId,
-            operatingSystem: 'ios',
-          ),
-          const GlobalHotkeyResult(
-            ok: false,
-            reason: GlobalHotkeyReason.unsupportedPlatform,
-          ),
-        );
-        expect(
-          await hotkey.registerByKeyId(
-            LogicalKeyboardKey.insert.keyId,
-            operatingSystem: 'macos',
-          ),
-          const GlobalHotkeyResult(
-            ok: false,
-            reason: GlobalHotkeyReason.unsupportedKey,
-          ),
-        );
-        expect(
-          await hotkey.registerByKeyId(
-            LogicalKeyboardKey.shiftLeft.keyId,
-            operatingSystem: 'windows',
-          ),
-          const GlobalHotkeyResult(
-            ok: false,
-            reason: GlobalHotkeyReason.unsupportedKey,
-          ),
-        );
-        expect(unregisters, 5);
-        expect(registeredCodes, isEmpty);
-
-        expect(
-          await hotkey.registerByKeyId(
-            LogicalKeyboardKey.insert.keyId,
-            operatingSystem: 'windows',
-          ),
-          const GlobalHotkeyResult(
-            ok: true,
-            reason: GlobalHotkeyReason.registered,
-          ),
-        );
-        expect(
-          await hotkey.registerByKeyId(
-            LogicalKeyboardKey.keyA.keyId,
-            operatingSystem: 'linux',
-          ),
-          const GlobalHotkeyResult(
-            ok: true,
-            reason: GlobalHotkeyReason.registered,
-          ),
-        );
-        expect(registeredCodes, [
-          nativePttKeyCode(
-            LogicalKeyboardKey.insert,
-            operatingSystem: 'windows',
-          ),
-          nativePttKeyCode(LogicalKeyboardKey.keyA, operatingSystem: 'linux'),
+        final results = await hotkey.syncBindings(bindings);
+        expect(captured, <Map<String, Object?>>[
+          <String, Object?>{
+            'id': 'toggleMic',
+            'code': 0x2E,
+            'modifiers': HotkeyModifiers.ctrl,
+          },
+          <String, Object?>{'id': 'pushToTalk', 'code': 0x31, 'modifiers': 0},
         ]);
+        expect(
+          results[HotkeyAction.toggleMic],
+          const GlobalHotkeyResult(
+            ok: true,
+            reason: GlobalHotkeyReason.registered,
+          ),
+        );
+        expect(
+          results[HotkeyAction.pushToTalk],
+          const GlobalHotkeyResult(
+            ok: false,
+            reason: GlobalHotkeyReason.conflict,
+            code: 1409,
+          ),
+        );
       },
     );
 
-    test('requestPermission and openPermissionSettings forward channel booleans and degrade on errors', () async {
+    test('omitted or malformed native statuses fall back to in-app', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+      var response = <String, Object?>{
+        'toggleMic': <String, Object?>{'ok': true, 'reason': 'registered'},
+      };
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (_) async => response);
+
+      final omitted = await hotkey.syncBindings(bindings);
+      expect(
+        omitted[HotkeyAction.pushToTalk]?.reason,
+        GlobalHotkeyReason.failed,
+      );
+
+      response = <String, Object?>{'toggleMic': true, 'pushToTalk': 'bad'};
+      final malformed = await hotkey.syncBindings(bindings);
+      expect(malformed[HotkeyAction.toggleMic]?.ok, isTrue);
+      expect(malformed[HotkeyAction.pushToTalk]?.ok, isFalse);
+    });
+
+    test(
+      'empty bindings unregister all and missing plugin reports unsupported',
+      () async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+        final methods = <String>[];
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, (call) async {
+              methods.add(call.method);
+              return null;
+            });
+        expect(await hotkey.syncBindings(const []), isEmpty);
+        expect(methods, <String>['unregisterAll']);
+
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, null);
+        final unsupported = await hotkey.syncBindings(bindings);
+        for (final result in unsupported.values) {
+          expect(result.reason, GlobalHotkeyReason.unsupportedPlatform);
+        }
+      },
+    );
+
+    test('unregisterAll invokes the native method and tolerates failure on desktop', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+      var calls = 0;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            if (call.method == 'unregisterAll') {
+              calls++;
+            }
+            return null;
+          });
+      await hotkey.unregisterAll();
+      expect(calls, 1);
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+            channel,
+            (_) async => throw PlatformException(code: 'ERR'),
+          );
+      await hotkey.unregisterAll();
+    });
+
+    test(
+      'Android short-circuits channel calls without invoking native methods',
+      () async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.android;
+        final methods = <String>[];
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, (call) async {
+              methods.add(call.method);
+              return null;
+            });
+
+        expect(await hotkey.syncBindings(bindings), isEmpty);
+        await hotkey.unregisterAll();
+        expect(await hotkey.requestPermission(), isFalse);
+        expect(await hotkey.openPermissionSettings(), isFalse);
+        expect(methods, isEmpty);
+      },
+    );
+
+    test('requestPermission and openPermissionSettings only call native channel on macOS', () async {
       var requestResult = true;
       var openSettingsResult = true;
       final methods = <String>[];
@@ -253,6 +247,15 @@ void main() {
             };
           });
 
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      expect(await hotkey.requestPermission(), isFalse);
+      expect(await hotkey.openPermissionSettings(), isFalse);
+      debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+      expect(await hotkey.requestPermission(), isFalse);
+      expect(await hotkey.openPermissionSettings(), isFalse);
+      expect(methods, isEmpty);
+
+      debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
       expect(await hotkey.requestPermission(), isTrue);
       expect(await hotkey.openPermissionSettings(), isTrue);
       expect(methods, ['requestPermission', 'openPermissionSettings']);
@@ -275,102 +278,36 @@ void main() {
       expect(await hotkey.requestPermission(), isFalse);
       expect(await hotkey.openPermissionSettings(), isFalse);
     });
-  });
 
-  group('PttHotkeyStatus & controller', () {
-    test('retry and in-app-only flags match state semantics', () {
-      const inactive = PttHotkeyStatus.inactive(keyId: 1);
-      expect(inactive.isRegistered, isFalse);
-      expect(inactive.shouldRetry, isFalse);
-      expect(inactive.isInAppOnly, isFalse);
-
-      final registered = PttHotkeyStatus.fromResult(
-        const GlobalHotkeyResult(
-          ok: true,
-          reason: GlobalHotkeyReason.registered,
-        ),
-        keyId: 1,
-        nativeCode: 0,
-      );
-      expect(registered.isRegistered, isTrue);
-      expect(registered.shouldRetry, isFalse);
-      expect(registered.isInAppOnly, isFalse);
-
-      final permissionDenied = PttHotkeyStatus.fromResult(
-        const GlobalHotkeyResult(
-          ok: false,
-          reason: GlobalHotkeyReason.permissionDenied,
-          code: 5,
-        ),
-        keyId: 1,
-        nativeCode: 0,
-      );
-      expect(permissionDenied.isRegistered, isFalse);
-      expect(permissionDenied.shouldRetry, isTrue);
-      expect(permissionDenied.shouldAutoRetry(TargetPlatform.macOS), isTrue);
-      expect(permissionDenied.shouldAutoRetry(TargetPlatform.windows), isTrue);
-      expect(permissionDenied.shouldAutoRetry(TargetPlatform.linux), isFalse);
-      expect(permissionDenied.isInAppOnly, isFalse);
-
-      for (final reason in [
-        GlobalHotkeyReason.conflict,
-        GlobalHotkeyReason.failed,
-      ]) {
-        final status = PttHotkeyStatus.fromResult(
-          GlobalHotkeyResult(ok: false, reason: reason, code: 12),
+    testWidgets(
+      'setHandler dispatches known action ids and ignores unknown ones',
+      (tester) async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        final events = <String>[];
+        hotkey.setHandler(
+          onKeyDown: (action) => events.add('down:${action.wireId}'),
+          onKeyUp: (action) => events.add('up:${action.wireId}'),
         );
-        expect(status.shouldRetry, isTrue);
-        expect(status.shouldAutoRetry(TargetPlatform.linux), isTrue);
-        expect(status.isInAppOnly, isTrue);
-      }
+        addTearDown(hotkey.setHandler);
 
-      for (final reason in [
-        GlobalHotkeyReason.unsupportedPlatform,
-        GlobalHotkeyReason.unsupportedKey,
-      ]) {
-        final status = PttHotkeyStatus.fromResult(
-          GlobalHotkeyResult(ok: false, reason: reason),
-        );
-        expect(status.shouldRetry, isFalse);
-        expect(status.shouldAutoRetry(TargetPlatform.macOS), isFalse);
-        expect(status.isInAppOnly, isTrue);
-      }
-    });
+        Future<void> send(String method, Object? arguments) =>
+            tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+              channel.name,
+              const StandardMethodCodec().encodeMethodCall(
+                MethodCall(method, arguments),
+              ),
+              (_) {},
+            );
 
-    test('controller updates status and invokes attached retry handler', () {
-      final container = ProviderContainer();
-      addTearDown(container.dispose);
+        await send('onKeyDown', <String, Object?>{'id': 'toggleAway'});
+        await send('onKeyUp', <String, Object?>{'id': 'pushToTalk'});
+        await send('onKeyDown', <String, Object?>{'id': 'unknown'});
+        await send('onKeyDown', null);
+        await tester.pump();
 
-      expect(
-        container.read(pttHotkeyStatusProvider),
-        const PttHotkeyStatus.inactive(),
-      );
-
-      final calls = <bool>[];
-      void onRetry({bool manual = false}) => calls.add(manual);
-
-      final controller = container.read(pttHotkeyStatusProvider.notifier);
-      controller.attachRetryHandler(onRetry);
-      controller.requestRetry();
-      controller.requestRetry(manual: true);
-      expect(calls, [false, true]);
-
-      controller.setStatus(
-        const PttHotkeyStatus(
-          state: PttHotkeyState.conflict,
-          keyId: 0x61,
-          nativeCode: 0x00,
-          errorCode: -9878,
-        ),
-      );
-      expect(
-        container.read(pttHotkeyStatusProvider).state,
-        PttHotkeyState.conflict,
-      );
-
-      controller.detachRetryHandler(onRetry);
-      controller.requestRetry();
-      expect(calls, [false, true]);
-    });
+        expect(events, <String>['down:toggleAway', 'up:pushToTalk']);
+      },
+    );
   });
 }

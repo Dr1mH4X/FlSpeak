@@ -417,6 +417,42 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsPttHotkey => '按住说话快捷键';
 
   @override
+  String get settingsHotkeys => '快捷键';
+
+  @override
+  String get settingsHotkeysSection => '快捷键';
+
+  @override
+  String get settingsHotkeyToggleMic => '开关麦克风';
+
+  @override
+  String get settingsHotkeyToggleSpeaker => '开关扬声器';
+
+  @override
+  String get settingsHotkeyPushToTalk => '按住说话';
+
+  @override
+  String get settingsHotkeyToggleAway => '切换「离开」状态';
+
+  @override
+  String get settingsHotkeyToggleVoiceMode => '切换发言模式';
+
+  @override
+  String get settingsHotkeyRecordConflict => '该快捷键已被其他动作占用，请换一个。';
+
+  @override
+  String get settingsHotkeyRecordModifierOnly => '仅支持单键或组合键，请按一个非修饰键。';
+
+  @override
+  String get settingsHotkeyRecordModifierNotAllowed => '按住说话仅支持单键，请勿组合修饰键。';
+
+  @override
+  String get settingsHotkeyRecordUnsupported => '该按键不支持，请换一个。';
+
+  @override
+  String get settingsMicHotkey => '开关麦克风快捷键';
+
+  @override
   String get settingsPttHotkeyNone => '未设置';
 
   @override
@@ -424,9 +460,6 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get settingsPttHotkeyRecordHint => '按下任意键…（Esc 取消）';
-
-  @override
-  String get settingsPttHotkeyUnsupported => '该按键不支持，请换一个。';
 
   @override
   String get settingsPttHotkeyClear => '清除';
@@ -817,7 +850,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get noticeVoiceSyncFailed => '语音状态同步失败，将自动重试。';
 
   @override
-  String get noticePttHotkeyInAppOnly => '全局快捷键不可用，当前仅应用内生效';
+  String get noticeHotkeyInAppOnly => '全局快捷键不可用，当前仅应用内生效';
 
   @override
   String get noticePttHotkeyPermissionDenied => '全局快捷键需要输入监控权限，当前仅应用内生效';

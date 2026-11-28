@@ -6,6 +6,7 @@
 #include <gdk/gdkwayland.h>
 #endif
 #ifdef GDK_WINDOWING_X11
+#include <X11/XKBlib.h>
 #include <X11/Xlib.h>
 #include <X11/extensions/XInput2.h>
 #include <gdk/gdkx.h>
@@ -30,7 +31,11 @@ const gchar* const kPortalGlobalShortcutsIface =
     "org.freedesktop.portal.GlobalShortcuts";
 const gchar* const kPortalRequestIface = "org.freedesktop.portal.Request";
 const gchar* const kPortalSessionIface = "org.freedesktop.portal.Session";
-const gchar* const kPortalShortcutId = "ptt";
+
+constexpr guint kModifierCtrl = 1 << 0;
+constexpr guint kModifierShift = 1 << 1;
+constexpr guint kModifierAlt = 1 << 2;
+constexpr guint kModifierMeta = 1 << 3;
 
 }  // namespace
 
@@ -38,18 +43,23 @@ struct _MyApplication {
   GtkApplication parent_instance;
   char** dart_entrypoint_arguments;
 
-  // 全局按住说话热键：纯 X11 使用 XInput2（被动只观察）；Wayland / XWayland
+  // 全局多动作热键：纯 X11 使用 XInput2（被动只观察）；Wayland / XWayland
   // 使用 org.freedesktop.portal.GlobalShortcuts。
   FlMethodChannel* hotkey_channel;
   FlMethodCodec* hotkey_codec;
-  guint hotkey_keycode;  // 0 表示未注册。
-  gboolean hotkey_key_down;
+
+  // 多动作绑定：动作标识 -> {keycode, modifiers}；按下与待释放定时器分别记录。
+  GHashTable* hotkey_bindings;
+  GHashTable* hotkey_pressed;
+  GHashTable* hotkey_pressed_by_keycode;
+  GHashTable* hotkey_pending_release;  // GUINT_TO_POINTER(keycode) -> GUINT_TO_POINTER(timer_id)
+  FlMethodCall* portal_sync_pending_call;
+  GHashTable* portal_sync_failures;  // 动作标识 -> 失败原因字符串。
 
   // X11 XInput2 状态。
   gboolean hotkey_x11_filter_installed;
   gboolean hotkey_x11_events_selected;
   int hotkey_xi_opcode;
-  guint hotkey_x11_release_timer_id;
 
   // Wayland / XWayland Portal 状态。
   GDBusConnection* portal_bus;
@@ -58,7 +68,6 @@ struct _MyApplication {
   guint portal_deactivated_sub_id;
   guint portal_response_sub_id;
   GCancellable* portal_cancellable;
-  FlMethodCall* portal_pending_call;
   guint portal_generation;
   guint portal_token_counter;
 };
@@ -73,6 +82,99 @@ static FlValue* make_hotkey_result(gboolean ok, const gchar* reason,
   fl_value_set_string_take(
       map, "code", has_code ? fl_value_new_int(code) : fl_value_new_null());
   return map;
+}
+
+struct HotkeyBindingEntry {
+  gchar* id;
+  guint keycode;
+  guint modifiers;
+};
+
+static void hotkey_binding_entry_free(gpointer raw) {
+  auto* entry = static_cast<HotkeyBindingEntry*>(raw);
+  if (entry == nullptr) {
+    return;
+  }
+  g_free(entry->id);
+  g_free(entry);
+}
+
+static void ensure_hotkey_tables(MyApplication* self) {
+  if (self->hotkey_bindings != nullptr) {
+    return;
+  }
+  self->hotkey_bindings =
+      g_hash_table_new_full(g_str_hash, g_str_equal, g_free,
+                            hotkey_binding_entry_free);
+  self->hotkey_pressed =
+      g_hash_table_new_full(g_str_hash, g_str_equal, g_free, nullptr);
+  self->hotkey_pressed_by_keycode =
+      g_hash_table_new_full(g_direct_hash, g_direct_equal, nullptr, g_free);
+  self->hotkey_pending_release =
+      g_hash_table_new(g_direct_hash, g_direct_equal);
+}
+
+static void invoke_hotkey_callback(MyApplication* self, const gchar* method,
+                                   const gchar* id) {
+  if (self->hotkey_channel == nullptr || id == nullptr) {
+    return;
+  }
+  g_autoptr(FlValue) args = fl_value_new_map();
+  fl_value_set_string_take(args, "id", fl_value_new_string(id));
+  fl_method_channel_invoke_method(self->hotkey_channel, method, args, nullptr,
+                                  nullptr, nullptr);
+}
+
+static void cancel_all_x11_release_timers(MyApplication* self) {
+  if (self->hotkey_pending_release == nullptr) {
+    return;
+  }
+  GHashTableIter iter;
+  gpointer value = nullptr;
+  g_hash_table_iter_init(&iter, self->hotkey_pending_release);
+  while (g_hash_table_iter_next(&iter, nullptr, &value)) {
+    const guint timer_id = GPOINTER_TO_UINT(value);
+    if (timer_id != 0) {
+      g_source_remove(timer_id);
+    }
+  }
+  g_hash_table_remove_all(self->hotkey_pending_release);
+}
+
+static void release_pressed_hotkeys(MyApplication* self) {
+  cancel_all_x11_release_timers(self);
+  if (self->hotkey_pressed != nullptr) {
+    GHashTableIter iter;
+    gpointer key = nullptr;
+    g_hash_table_iter_init(&iter, self->hotkey_pressed);
+    while (g_hash_table_iter_next(&iter, &key, nullptr)) {
+      invoke_hotkey_callback(self, "onKeyUp", static_cast<const gchar*>(key));
+    }
+    g_hash_table_remove_all(self->hotkey_pressed);
+  }
+  if (self->hotkey_pressed_by_keycode != nullptr) {
+    g_hash_table_remove_all(self->hotkey_pressed_by_keycode);
+  }
+  if (self->hotkey_bindings != nullptr) {
+    g_hash_table_remove_all(self->hotkey_bindings);
+  }
+}
+
+static FlValue* make_sync_status_map(MyApplication* self, const gchar* reason,
+                                     gboolean ok, gboolean has_code, int code) {
+  g_autoptr(FlValue) statuses = fl_value_new_map();
+  if (self->hotkey_bindings == nullptr) {
+    return fl_value_ref(statuses);
+  }
+  GHashTableIter iter;
+  gpointer key = nullptr;
+  g_hash_table_iter_init(&iter, self->hotkey_bindings);
+  while (g_hash_table_iter_next(&iter, &key, nullptr)) {
+    fl_value_set_string_take(
+        statuses, static_cast<const gchar*>(key),
+        make_hotkey_result(ok, reason, has_code, code));
+  }
+  return fl_value_ref(statuses);
 }
 
 static gboolean is_wayland_session_env() {
@@ -124,8 +226,8 @@ void copy_existing_xi_master_mask(Display* xdisplay, Window root,
     return;
   }
   for (int i = 0; i < num_masks; ++i) {
-    if (existing[i].deviceid == XIAllMasterDevices && existing[i].mask != nullptr &&
-        existing[i].mask_len > 0) {
+    if (existing[i].deviceid == XIAllMasterDevices &&
+        existing[i].mask != nullptr && existing[i].mask_len > 0) {
       const size_t copy_len =
           static_cast<size_t>(existing[i].mask_len) < out_len
               ? static_cast<size_t>(existing[i].mask_len)
@@ -137,32 +239,91 @@ void copy_existing_xi_master_mask(Display* xdisplay, Window root,
   XFree(existing);
 }
 
-}  // namespace
-
-static void cancel_x11_release_timer(MyApplication* self) {
-  if (self->hotkey_x11_release_timer_id != 0) {
-    g_source_remove(self->hotkey_x11_release_timer_id);
-    self->hotkey_x11_release_timer_id = 0;
+guint query_x11_modifier_mask(Display* xdisplay) {
+  if (xdisplay == nullptr) {
+    return 0;
   }
+  XkbStateRec state;
+  memset(&state, 0, sizeof(state));
+  if (XkbGetState(xdisplay, XkbUseCoreKbd, &state) != Success) {
+    return 0;
+  }
+  guint mask = 0;
+  if ((state.mods & ControlMask) != 0) {
+    mask |= kModifierCtrl;
+  }
+  if ((state.mods & ShiftMask) != 0) {
+    mask |= kModifierShift;
+  }
+  if ((state.mods & Mod1Mask) != 0) {
+    mask |= kModifierAlt;
+  }
+  if ((state.mods & Mod4Mask) != 0) {
+    mask |= kModifierMeta;
+  }
+  return mask;
 }
 
-static void reset_hotkey_key_down(MyApplication* self) {
-  if (self->hotkey_key_down) {
-    self->hotkey_key_down = FALSE;
-    if (self->hotkey_channel != nullptr) {
-      fl_method_channel_invoke_method(self->hotkey_channel, "onKeyUp", nullptr,
-                                      nullptr, nullptr, nullptr);
+struct X11PendingReleaseData {
+  MyApplication* app;
+  guint keycode;
+};
+
+}  // namespace
+
+static HotkeyBindingEntry* find_hotkey_binding(MyApplication* self,
+                                               guint keycode,
+                                               guint modifiers) {
+  if (self->hotkey_bindings == nullptr) {
+    return nullptr;
+  }
+  GHashTableIter iter;
+  gpointer value = nullptr;
+  g_hash_table_iter_init(&iter, self->hotkey_bindings);
+  while (g_hash_table_iter_next(&iter, nullptr, &value)) {
+    auto* entry = static_cast<HotkeyBindingEntry*>(value);
+    if (entry->keycode == keycode && entry->modifiers == modifiers) {
+      return entry;
+    }
+  }
+  return nullptr;
+}
+
+static void cancel_x11_release_timer_for_keycode(MyApplication* self,
+                                                 guint keycode) {
+  if (self->hotkey_pending_release == nullptr) {
+    return;
+  }
+  gpointer key_ptr = GUINT_TO_POINTER(keycode);
+  gpointer val_ptr =
+      g_hash_table_lookup(self->hotkey_pending_release, key_ptr);
+  if (val_ptr != nullptr) {
+    const guint timer_id = GPOINTER_TO_UINT(val_ptr);
+    g_hash_table_remove(self->hotkey_pending_release, key_ptr);
+    if (timer_id != 0) {
+      g_source_remove(timer_id);
     }
   }
 }
 
-static gboolean hotkey_x11_commit_release_cb(gpointer data) {
-  auto* self = MY_APPLICATION(data);
-  self->hotkey_x11_release_timer_id = 0;
-  if (self->hotkey_key_down && self->hotkey_channel != nullptr) {
-    self->hotkey_key_down = FALSE;
-    fl_method_channel_invoke_method(self->hotkey_channel, "onKeyUp", nullptr,
-                                    nullptr, nullptr, nullptr);
+static gboolean hotkey_x11_release_timer_cb(gpointer user_data) {
+  auto* data = static_cast<X11PendingReleaseData*>(user_data);
+  MyApplication* self = data->app;
+  const guint keycode = data->keycode;
+  gpointer key_ptr = GUINT_TO_POINTER(keycode);
+  if (self->hotkey_pending_release != nullptr) {
+    g_hash_table_remove(self->hotkey_pending_release, key_ptr);
+  }
+  if (self->hotkey_pressed_by_keycode != nullptr) {
+    g_autofree gchar* id = g_strdup(static_cast<const gchar*>(
+        g_hash_table_lookup(self->hotkey_pressed_by_keycode, key_ptr)));
+    if (id != nullptr) {
+      g_hash_table_remove(self->hotkey_pressed_by_keycode, key_ptr);
+      if (self->hotkey_pressed != nullptr) {
+        g_hash_table_remove(self->hotkey_pressed, id);
+      }
+      invoke_hotkey_callback(self, "onKeyUp", id);
+    }
   }
   return G_SOURCE_REMOVE;
 }
@@ -170,8 +331,9 @@ static gboolean hotkey_x11_commit_release_cb(gpointer data) {
 static GdkFilterReturn hotkey_x11_filter(GdkXEvent* xevent, GdkEvent*,
                                          gpointer data) {
   auto* self = MY_APPLICATION(data);
-  if (self->hotkey_keycode == 0 || self->hotkey_channel == nullptr ||
-      self->hotkey_xi_opcode < 0) {
+  if (self->hotkey_bindings == nullptr ||
+      g_hash_table_size(self->hotkey_bindings) == 0 ||
+      self->hotkey_channel == nullptr || self->hotkey_xi_opcode < 0) {
     return GDK_FILTER_CONTINUE;
   }
   auto* xev = static_cast<XEvent*>(xevent);
@@ -201,29 +363,43 @@ static GdkFilterReturn hotkey_x11_filter(GdkXEvent* xevent, GdkEvent*,
   }
 
   const auto* raw = static_cast<const XIRawEvent*>(cookie->data);
-  if (raw != nullptr &&
-      static_cast<guint>(raw->detail) == self->hotkey_keycode) {
+  if (raw != nullptr) {
+    const guint keycode = static_cast<guint>(raw->detail);
     if (cookie->evtype == XI_RawKeyPress) {
-      if (self->hotkey_x11_release_timer_id != 0) {
-        // X11 按键连发会紧挨着发送 Release + Press：取消待确认释放以吞掉伪松开。
-        cancel_x11_release_timer(self);
+      const gchar* pressed = static_cast<const gchar*>(
+          g_hash_table_lookup(self->hotkey_pressed_by_keycode,
+                              GUINT_TO_POINTER(keycode)));
+      if (pressed != nullptr) {
+        // X11 连发在 Press 前可能紧跟伪 Release；取消待确认释放以吞掉伪松开。
+        cancel_x11_release_timer_for_keycode(self, keycode);
       } else {
-#ifdef XIKeyRepeat
-        const gboolean is_repeat = (raw->flags & XIKeyRepeat) != 0;
-#else
-        const gboolean is_repeat = (raw->flags & (1 << 16)) != 0;
-#endif
-        if (!is_repeat && !self->hotkey_key_down) {
-          self->hotkey_key_down = TRUE;
-          fl_method_channel_invoke_method(self->hotkey_channel, "onKeyDown",
-                                          nullptr, nullptr, nullptr, nullptr);
+        const guint modifiers = query_x11_modifier_mask(xdisplay);
+        HotkeyBindingEntry* binding =
+            find_hotkey_binding(self, keycode, modifiers);
+        if (binding != nullptr &&
+            !g_hash_table_contains(self->hotkey_pressed, binding->id)) {
+          g_hash_table_insert(self->hotkey_pressed, g_strdup(binding->id),
+                              GINT_TO_POINTER(1));
+          g_hash_table_insert(self->hotkey_pressed_by_keycode,
+                              GUINT_TO_POINTER(keycode), g_strdup(binding->id));
+          invoke_hotkey_callback(self, "onKeyDown", binding->id);
         }
       }
     } else if (cookie->evtype == XI_RawKeyRelease) {
-      if (self->hotkey_key_down) {
-        cancel_x11_release_timer(self);
-        self->hotkey_x11_release_timer_id =
-            g_timeout_add(20, hotkey_x11_commit_release_cb, self);
+      const gchar* pressed = static_cast<const gchar*>(
+          g_hash_table_lookup(self->hotkey_pressed_by_keycode,
+                              GUINT_TO_POINTER(keycode)));
+      if (pressed != nullptr) {
+        cancel_x11_release_timer_for_keycode(self, keycode);
+        auto* pending = g_new0(X11PendingReleaseData, 1);
+        pending->app = self;
+        pending->keycode = keycode;
+        const guint timer_id = g_timeout_add_full(
+            G_PRIORITY_DEFAULT, 20, hotkey_x11_release_timer_cb, pending,
+            g_free);
+        g_hash_table_replace(self->hotkey_pending_release,
+                             GUINT_TO_POINTER(keycode),
+                             GUINT_TO_POINTER(timer_id));
       }
     }
   }
@@ -235,9 +411,7 @@ static GdkFilterReturn hotkey_x11_filter(GdkXEvent* xevent, GdkEvent*,
 }
 
 static void unregister_x11_hotkey(MyApplication* self) {
-  cancel_x11_release_timer(self);
-  reset_hotkey_key_down(self);
-  self->hotkey_keycode = 0;
+  cancel_all_x11_release_timers(self);
   if (self->hotkey_x11_filter_installed) {
     gdk_window_remove_filter(nullptr, hotkey_x11_filter, self);
     self->hotkey_x11_filter_installed = FALSE;
@@ -268,10 +442,10 @@ static void unregister_x11_hotkey(MyApplication* self) {
   }
 }
 
-static FlValue* register_x11_hotkey(MyApplication* self, guint keycode) {
+static FlValue* sync_x11_hotkeys(MyApplication* self) {
   GdkDisplay* display = gdk_display_get_default();
   if (display == nullptr || !GDK_IS_X11_DISPLAY(display)) {
-    return make_hotkey_result(FALSE, "unsupportedPlatform", FALSE, 0);
+    return make_sync_status_map(self, "unsupportedPlatform", FALSE, FALSE, 0);
   }
   Display* xdisplay = gdk_x11_display_get_xdisplay(display);
 
@@ -280,12 +454,12 @@ static FlValue* register_x11_hotkey(MyApplication* self, guint keycode) {
   int xi_error = 0;
   if (!XQueryExtension(xdisplay, "XInputExtension", &xi_opcode, &xi_event,
                        &xi_error)) {
-    return make_hotkey_result(FALSE, "unsupportedPlatform", FALSE, 0);
+    return make_sync_status_map(self, "unsupportedPlatform", FALSE, FALSE, 0);
   }
   int major = 2;
   int minor = 0;
   if (XIQueryVersion(xdisplay, &major, &minor) != Success || major < 2) {
-    return make_hotkey_result(FALSE, "unsupportedPlatform", FALSE, 0);
+    return make_sync_status_map(self, "unsupportedPlatform", FALSE, FALSE, 0);
   }
 
   Window root = XDefaultRootWindow(xdisplay);
@@ -305,22 +479,21 @@ static FlValue* register_x11_hotkey(MyApplication* self, guint keycode) {
   XSync(xdisplay, False);
   XSetErrorHandler(previous_handler);
   if (g_hotkey_x11_error_code != 0) {
-    return make_hotkey_result(FALSE, "failed", TRUE, g_hotkey_x11_error_code);
+    return make_sync_status_map(self, "failed", FALSE, TRUE,
+                                g_hotkey_x11_error_code);
   }
 
   self->hotkey_xi_opcode = xi_opcode;
   self->hotkey_x11_events_selected = TRUE;
-  self->hotkey_keycode = keycode;
-  self->hotkey_key_down = FALSE;
   if (!self->hotkey_x11_filter_installed) {
     gdk_window_add_filter(nullptr, hotkey_x11_filter, self);
     self->hotkey_x11_filter_installed = TRUE;
   }
-  return make_hotkey_result(TRUE, "registered", FALSE, 0);
+  return make_sync_status_map(self, "registered", TRUE, FALSE, 0);
 }
 #endif
 
-// 将 lib/core/platform/global_hotkey.dart 中的 X11 keycode (evdev + 8) 映射为
+// 将 lib/core/hotkeys.dart 中的 X11 keycode (evdev + 8) 映射为
 // XDG GlobalShortcuts preferred_trigger 键名。
 static const gchar* keycode_to_portal_trigger(guint keycode) {
   switch (keycode) {
@@ -395,19 +568,38 @@ static const gchar* keycode_to_portal_trigger(guint keycode) {
   }
 }
 
+static gchar* portal_trigger_with_modifiers(guint keycode, guint modifiers) {
+  const gchar* trigger = keycode_to_portal_trigger(keycode);
+  if (trigger == nullptr) {
+    return nullptr;
+  }
+  GString* text = g_string_new(nullptr);
+  if ((modifiers & kModifierCtrl) != 0) {
+    g_string_append(text, "CTRL+");
+  }
+  if ((modifiers & kModifierAlt) != 0) {
+    g_string_append(text, "ALT+");
+  }
+  if ((modifiers & kModifierShift) != 0) {
+    g_string_append(text, "SHIFT+");
+  }
+  if ((modifiers & kModifierMeta) != 0) {
+    g_string_append(text, "LOGO+");
+  }
+  g_string_append(text, trigger);
+  return g_string_free(text, FALSE);
+}
+
 struct PortalOpData {
   GWeakRef app_ref;
   guint generation;
-  guint keycode;
   gchar* expected_request_path;
 };
 
-static PortalOpData* portal_op_data_new(MyApplication* self, guint generation,
-                                        guint keycode) {
+static PortalOpData* portal_op_data_new(MyApplication* self, guint generation) {
   auto* data = g_new0(PortalOpData, 1);
   g_weak_ref_init(&data->app_ref, self);
   data->generation = generation;
-  data->keycode = keycode;
   return data;
 }
 
@@ -462,10 +654,12 @@ static void unregister_portal_hotkey(MyApplication* self,
     g_clear_object(&self->portal_cancellable);
   }
   unsubscribe_portal_signals(self);
-  if (cancel_pending && self->portal_pending_call != nullptr) {
-    FlMethodCall* pending = self->portal_pending_call;
-    self->portal_pending_call = nullptr;
-    respond_hotkey_call(pending, make_hotkey_result(FALSE, "failed", FALSE, 0));
+  if (cancel_pending && self->portal_sync_pending_call != nullptr) {
+    FlMethodCall* pending = self->portal_sync_pending_call;
+    self->portal_sync_pending_call = nullptr;
+    g_autoptr(FlValue) statuses =
+        make_sync_status_map(self, "failed", FALSE, FALSE, 0);
+    respond_hotkey_call(pending, fl_value_ref(statuses));
     g_object_unref(pending);
   }
   if (self->portal_session_handle != nullptr) {
@@ -483,15 +677,39 @@ static void unregister_portal_hotkey(MyApplication* self,
 static void finish_portal_registration(MyApplication* self, gboolean ok,
                                        const gchar* reason, gboolean has_code,
                                        int code) {
-  FlMethodCall* pending = self->portal_pending_call;
-  self->portal_pending_call = nullptr;
+  FlMethodCall* sync_pending = self->portal_sync_pending_call;
+  self->portal_sync_pending_call = nullptr;
   if (!ok) {
     unregister_portal_hotkey(self, FALSE);
   }
-  if (pending != nullptr) {
-    respond_hotkey_call(pending,
-                        make_hotkey_result(ok, reason, has_code, code));
-    g_object_unref(pending);
+  if (sync_pending != nullptr) {
+    g_autoptr(FlValue) statuses = fl_value_new_map();
+    if (self->hotkey_bindings != nullptr) {
+      GHashTableIter iter;
+      gpointer key = nullptr;
+      g_hash_table_iter_init(&iter, self->hotkey_bindings);
+      while (g_hash_table_iter_next(&iter, &key, nullptr)) {
+        const gchar* id = static_cast<const gchar*>(key);
+        const gchar* failure =
+            self->portal_sync_failures != nullptr
+                ? static_cast<const gchar*>(
+                      g_hash_table_lookup(self->portal_sync_failures, id))
+                : nullptr;
+        if (failure != nullptr) {
+          fl_value_set_string_take(
+              statuses, id, make_hotkey_result(FALSE, failure, FALSE, 0));
+        } else if (ok) {
+          fl_value_set_string_take(
+              statuses, id, make_hotkey_result(TRUE, "registered", FALSE, 0));
+        } else {
+          fl_value_set_string_take(
+              statuses, id,
+              make_hotkey_result(FALSE, reason, has_code, code));
+        }
+      }
+    }
+    respond_hotkey_call(sync_pending, fl_value_ref(statuses));
+    g_object_unref(sync_pending);
   }
 }
 
@@ -500,8 +718,7 @@ static void unregister_hotkey(MyApplication* self) {
   unregister_x11_hotkey(self);
 #endif
   unregister_portal_hotkey(self, TRUE);
-  reset_hotkey_key_down(self);
-  self->hotkey_keycode = 0;
+  release_pressed_hotkeys(self);
 }
 
 static gchar* make_portal_request_path(GDBusConnection* bus,
@@ -529,7 +746,8 @@ static MyApplication* acquire_app_weak(GWeakRef* ref) {
 static void portal_shortcut_signal_cb(GDBusConnection*, const gchar*,
                                       const gchar*, const gchar*,
                                       const gchar* signal_name,
-                                      GVariant* parameters, gpointer user_data) {
+                                      GVariant* parameters,
+                                      gpointer user_data) {
   auto* self = MY_APPLICATION(user_data);
   if (self->portal_session_handle == nullptr ||
       self->hotkey_channel == nullptr || parameters == nullptr ||
@@ -540,22 +758,28 @@ static void portal_shortcut_signal_cb(GDBusConnection*, const gchar*,
   const gchar* shortcut_id = nullptr;
   g_variant_get(parameters, "(&o&st@a{sv})", &session_handle, &shortcut_id,
                 nullptr, nullptr);
-  if (g_strcmp0(session_handle, self->portal_session_handle) != 0 ||
-      g_strcmp0(shortcut_id, kPortalShortcutId) != 0) {
+  if (g_strcmp0(session_handle, self->portal_session_handle) != 0) {
+    return;
+  }
+  if (self->hotkey_bindings == nullptr ||
+      !g_hash_table_contains(self->hotkey_bindings, shortcut_id)) {
     return;
   }
   if (g_strcmp0(signal_name, "Activated") == 0) {
-    if (!self->hotkey_key_down) {
-      self->hotkey_key_down = TRUE;
-      fl_method_channel_invoke_method(self->hotkey_channel, "onKeyDown",
-                                      nullptr, nullptr, nullptr, nullptr);
+    if (self->hotkey_pressed != nullptr) {
+      if (g_hash_table_contains(self->hotkey_pressed, shortcut_id)) {
+        return;
+      }
+      g_hash_table_insert(self->hotkey_pressed, g_strdup(shortcut_id),
+                          GINT_TO_POINTER(1));
     }
+    invoke_hotkey_callback(self, "onKeyDown", shortcut_id);
   } else if (g_strcmp0(signal_name, "Deactivated") == 0) {
-    if (self->hotkey_key_down) {
-      self->hotkey_key_down = FALSE;
-      fl_method_channel_invoke_method(self->hotkey_channel, "onKeyUp",
-                                      nullptr, nullptr, nullptr, nullptr);
+    if (self->hotkey_pressed == nullptr ||
+        !g_hash_table_remove(self->hotkey_pressed, shortcut_id)) {
+      return;
     }
+    invoke_hotkey_callback(self, "onKeyUp", shortcut_id);
   }
 }
 
@@ -582,8 +806,6 @@ static void portal_bind_shortcuts_response_cb(GDBusConnection*, const gchar*,
   guint32 response_code = 2;
   g_variant_get(parameters, "(u@a{sv})", &response_code, nullptr);
   if (response_code == 0) {
-    self->hotkey_keycode = op->keycode;
-    self->hotkey_key_down = FALSE;
     finish_portal_registration(self, TRUE, "registered", FALSE, 0);
   } else if (response_code == 1) {
     finish_portal_registration(self, FALSE, "permissionDenied", TRUE, 1);
@@ -611,7 +833,7 @@ static void portal_bind_shortcuts_reply_cb(GObject* source_object,
     finish_portal_registration(self, FALSE, "failed", TRUE, code);
     return;
   }
-  if (reply != nullptr && self->portal_pending_call != nullptr) {
+  if (reply != nullptr && self->portal_sync_pending_call != nullptr) {
     const gchar* actual_path = nullptr;
     g_variant_get(reply, "(&o)", &actual_path);
     if (actual_path != nullptr &&
@@ -621,61 +843,80 @@ static void portal_bind_shortcuts_reply_cb(GObject* source_object,
         g_dbus_connection_signal_unsubscribe(self->portal_bus,
                                              self->portal_response_sub_id);
       }
-      auto* sig_op =
-          portal_op_data_new(self, op->generation, op->keycode);
+      auto* sig_op = portal_op_data_new(self, op->generation);
       self->portal_response_sub_id = g_dbus_connection_signal_subscribe(
           self->portal_bus, kPortalBusName, kPortalRequestIface, "Response",
           actual_path, nullptr, G_DBUS_SIGNAL_FLAGS_NO_MATCH_RULE,
-          portal_bind_shortcuts_response_cb, sig_op,
-          portal_op_data_free);
+          portal_bind_shortcuts_response_cb, sig_op, portal_op_data_free);
     }
   }
   portal_op_data_free(op);
 }
 
-static void portal_send_bind_shortcuts(MyApplication* self, guint generation,
-                                       guint keycode) {
-  const gchar* trigger = keycode_to_portal_trigger(keycode);
-  if (trigger == nullptr || self->portal_session_handle == nullptr ||
-      self->portal_bus == nullptr) {
+static void portal_send_bind_shortcuts(MyApplication* self, guint generation) {
+  if (self->portal_session_handle == nullptr || self->portal_bus == nullptr) {
+    finish_portal_registration(self, FALSE, "failed", FALSE, 0);
+    return;
+  }
+
+  GVariantBuilder shortcuts;
+  g_variant_builder_init(&shortcuts, G_VARIANT_TYPE("a(sa{sv})"));
+  guint valid_count = 0;
+  if (self->hotkey_bindings != nullptr) {
+    GHashTableIter iter;
+    gpointer key = nullptr;
+    gpointer value = nullptr;
+    g_hash_table_iter_init(&iter, self->hotkey_bindings);
+    while (g_hash_table_iter_next(&iter, &key, &value)) {
+      auto* entry = static_cast<HotkeyBindingEntry*>(value);
+      g_autofree gchar* action_trigger =
+          portal_trigger_with_modifiers(entry->keycode, entry->modifiers);
+      if (action_trigger == nullptr) {
+        if (self->portal_sync_failures != nullptr) {
+          g_hash_table_insert(self->portal_sync_failures, g_strdup(entry->id),
+                              g_strdup("unsupportedKey"));
+        }
+        continue;
+      }
+      GVariantBuilder shortcut_opts;
+      g_variant_builder_init(&shortcut_opts, G_VARIANT_TYPE_VARDICT);
+      g_variant_builder_add(&shortcut_opts, "{sv}", "description",
+                            g_variant_new_string(entry->id));
+      g_variant_builder_add(&shortcut_opts, "{sv}", "preferred_trigger",
+                            g_variant_new_string(action_trigger));
+      g_variant_builder_add(&shortcuts, "(sa{sv})", entry->id, &shortcut_opts);
+      valid_count++;
+    }
+  }
+  if (valid_count == 0) {
+    g_variant_builder_clear(&shortcuts);
     finish_portal_registration(self, FALSE, "unsupportedKey", FALSE, 0);
     return;
   }
+
   g_autofree gchar* req_token =
       g_strdup_printf("flspeak_req_%u", ++self->portal_token_counter);
   g_autofree gchar* expected_path =
       make_portal_request_path(self->portal_bus, req_token);
   if (expected_path == nullptr) {
+    g_variant_builder_clear(&shortcuts);
     finish_portal_registration(self, FALSE, "failed", FALSE, 0);
     return;
   }
 
-  auto* sig_op = portal_op_data_new(self, generation, keycode);
+  auto* sig_op = portal_op_data_new(self, generation);
   sig_op->expected_request_path = g_strdup(expected_path);
   self->portal_response_sub_id = g_dbus_connection_signal_subscribe(
       self->portal_bus, kPortalBusName, kPortalRequestIface, "Response",
       expected_path, nullptr, G_DBUS_SIGNAL_FLAGS_NO_MATCH_RULE,
-      portal_bind_shortcuts_response_cb, sig_op,
-      portal_op_data_free);
-
-  GVariantBuilder shortcut_opts;
-  g_variant_builder_init(&shortcut_opts, G_VARIANT_TYPE_VARDICT);
-  g_variant_builder_add(&shortcut_opts, "{sv}", "description",
-                        g_variant_new_string("Push to talk"));
-  g_variant_builder_add(&shortcut_opts, "{sv}", "preferred_trigger",
-                        g_variant_new_string(trigger));
-
-  GVariantBuilder shortcuts;
-  g_variant_builder_init(&shortcuts, G_VARIANT_TYPE("a(sa{sv})"));
-  g_variant_builder_add(&shortcuts, "(sa{sv})", kPortalShortcutId,
-                        &shortcut_opts);
+      portal_bind_shortcuts_response_cb, sig_op, portal_op_data_free);
 
   GVariantBuilder options;
   g_variant_builder_init(&options, G_VARIANT_TYPE_VARDICT);
   g_variant_builder_add(&options, "{sv}", "handle_token",
                         g_variant_new_string(req_token));
 
-  auto* call_op = portal_op_data_new(self, generation, keycode);
+  auto* call_op = portal_op_data_new(self, generation);
   call_op->expected_request_path = g_strdup(expected_path);
   g_dbus_connection_call(
       self->portal_bus, kPortalBusName, kPortalObjectPath,
@@ -720,8 +961,9 @@ static void portal_create_session_response_cb(GDBusConnection*, const gchar*,
   }
 
   g_autoptr(GVariant) session_val =
-      results != nullptr ? g_variant_lookup_value(results, "session_handle", nullptr)
-                         : nullptr;
+      results != nullptr
+          ? g_variant_lookup_value(results, "session_handle", nullptr)
+          : nullptr;
   const gchar* session_handle = nullptr;
   if (session_val != nullptr &&
       (g_variant_is_of_type(session_val, G_VARIANT_TYPE_STRING) ||
@@ -734,7 +976,7 @@ static void portal_create_session_response_cb(GDBusConnection*, const gchar*,
   }
   g_free(self->portal_session_handle);
   self->portal_session_handle = g_strdup(session_handle);
-  portal_send_bind_shortcuts(self, op->generation, op->keycode);
+  portal_send_bind_shortcuts(self, op->generation);
 }
 
 static void portal_create_session_reply_cb(GObject* source_object,
@@ -756,7 +998,7 @@ static void portal_create_session_reply_cb(GObject* source_object,
     return;
   }
   if (reply != nullptr && self->portal_session_handle == nullptr &&
-      self->portal_pending_call != nullptr) {
+      self->portal_sync_pending_call != nullptr) {
     const gchar* actual_path = nullptr;
     g_variant_get(reply, "(&o)", &actual_path);
     if (actual_path != nullptr &&
@@ -766,13 +1008,11 @@ static void portal_create_session_reply_cb(GObject* source_object,
         g_dbus_connection_signal_unsubscribe(self->portal_bus,
                                              self->portal_response_sub_id);
       }
-      auto* sig_op =
-          portal_op_data_new(self, op->generation, op->keycode);
+      auto* sig_op = portal_op_data_new(self, op->generation);
       self->portal_response_sub_id = g_dbus_connection_signal_subscribe(
           self->portal_bus, kPortalBusName, kPortalRequestIface, "Response",
           actual_path, nullptr, G_DBUS_SIGNAL_FLAGS_NO_MATCH_RULE,
-          portal_create_session_response_cb, sig_op,
-          portal_op_data_free);
+          portal_create_session_response_cb, sig_op, portal_op_data_free);
     }
   }
   portal_op_data_free(op);
@@ -793,7 +1033,8 @@ static void portal_probe_done_cb(GObject* source_object, GAsyncResult* res,
   if (reply != nullptr) {
     g_autoptr(GVariant) inner = nullptr;
     g_variant_get(reply, "(v)", &inner);
-    if (inner != nullptr && g_variant_is_of_type(inner, G_VARIANT_TYPE_UINT32)) {
+    if (inner != nullptr &&
+        g_variant_is_of_type(inner, G_VARIANT_TYPE_UINT32)) {
       version = g_variant_get_uint32(inner);
     }
   }
@@ -824,13 +1065,12 @@ static void portal_probe_done_cb(GObject* source_object, GAsyncResult* res,
     return;
   }
 
-  auto* sig_op = portal_op_data_new(self, op->generation, op->keycode);
+  auto* sig_op = portal_op_data_new(self, op->generation);
   sig_op->expected_request_path = g_strdup(expected_path);
   self->portal_response_sub_id = g_dbus_connection_signal_subscribe(
       self->portal_bus, kPortalBusName, kPortalRequestIface, "Response",
       expected_path, nullptr, G_DBUS_SIGNAL_FLAGS_NO_MATCH_RULE,
-      portal_create_session_response_cb, sig_op,
-      portal_op_data_free);
+      portal_create_session_response_cb, sig_op, portal_op_data_free);
 
   GVariantBuilder options;
   g_variant_builder_init(&options, G_VARIANT_TYPE_VARDICT);
@@ -839,7 +1079,7 @@ static void portal_probe_done_cb(GObject* source_object, GAsyncResult* res,
   g_variant_builder_add(&options, "{sv}", "session_handle_token",
                         g_variant_new_string(sess_token));
 
-  auto* call_op = portal_op_data_new(self, op->generation, op->keycode);
+  auto* call_op = portal_op_data_new(self, op->generation);
   call_op->expected_request_path = g_strdup(expected_path);
   portal_op_data_free(op);
 
@@ -876,16 +1116,17 @@ static void portal_bus_ready_cb(GObject*, GAsyncResult* res,
       self->portal_cancellable, portal_probe_done_cb, op);
 }
 
-static void start_portal_hotkey_registration(MyApplication* self, guint keycode,
-                                             FlMethodCall* call) {
-  if (keycode_to_portal_trigger(keycode) == nullptr) {
-    respond_hotkey_call(
-        call, make_hotkey_result(FALSE, "unsupportedKey", FALSE, 0));
-    return;
-  }
+static void start_portal_sync_registration(MyApplication* self,
+                                           FlMethodCall* call) {
   self->portal_cancellable = g_cancellable_new();
-  self->portal_pending_call = FL_METHOD_CALL(g_object_ref(call));
-  auto* op = portal_op_data_new(self, self->portal_generation, keycode);
+  self->portal_sync_pending_call = FL_METHOD_CALL(g_object_ref(call));
+  if (self->portal_sync_failures == nullptr) {
+    self->portal_sync_failures =
+        g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+  } else {
+    g_hash_table_remove_all(self->portal_sync_failures);
+  }
+  auto* op = portal_op_data_new(self, self->portal_generation);
   g_bus_get(G_BUS_TYPE_SESSION, self->portal_cancellable, portal_bus_ready_cb,
             op);
 }
@@ -895,41 +1136,67 @@ static void hotkey_method_call_cb(FlMethodChannel*, FlMethodCall* call,
   auto* self = MY_APPLICATION(data);
   const gchar* name = fl_method_call_get_name(call);
   FlValue* args = fl_method_call_get_args(call);
-  if (strcmp(name, "register") == 0) {
+  if (strcmp(name, "syncBindings") == 0) {
     unregister_hotkey(self);
-    if (fl_value_get_type(args) != FL_VALUE_TYPE_INT) {
-      respond_hotkey_call(
-          call, make_hotkey_result(FALSE, "unsupportedKey", FALSE, 0));
+    ensure_hotkey_tables(self);
+    if (args != nullptr && fl_value_get_type(args) == FL_VALUE_TYPE_LIST) {
+      const size_t count = fl_value_get_length(args);
+      for (size_t i = 0; i < count; ++i) {
+        FlValue* item = fl_value_get_list_value(args, i);
+        if (item == nullptr || fl_value_get_type(item) != FL_VALUE_TYPE_MAP) {
+          continue;
+        }
+        FlValue* id_value = fl_value_lookup_string(item, "id");
+        FlValue* code_value = fl_value_lookup_string(item, "code");
+        FlValue* modifier_value = fl_value_lookup_string(item, "modifiers");
+        if (id_value == nullptr || code_value == nullptr ||
+            fl_value_get_type(id_value) != FL_VALUE_TYPE_STRING ||
+            fl_value_get_type(code_value) != FL_VALUE_TYPE_INT) {
+          continue;
+        }
+        const int64_t raw_code = fl_value_get_int(code_value);
+        if (raw_code <= 0 || raw_code > G_MAXUINT) {
+          continue;
+        }
+        const gchar* id = fl_value_get_string(id_value);
+        auto* entry = g_new0(HotkeyBindingEntry, 1);
+        entry->id = g_strdup(id);
+        entry->keycode = static_cast<guint>(raw_code);
+        entry->modifiers =
+            modifier_value != nullptr &&
+                    fl_value_get_type(modifier_value) == FL_VALUE_TYPE_INT
+                ? static_cast<guint>(fl_value_get_int(modifier_value)) & 0xFU
+                : 0;
+        g_hash_table_replace(self->hotkey_bindings, g_strdup(id), entry);
+      }
+    }
+    if (g_hash_table_size(self->hotkey_bindings) == 0) {
+      respond_hotkey_call(call, fl_value_new_map());
       return;
     }
-    const int64_t raw_code = fl_value_get_int(args);
-    if (raw_code <= 0 || raw_code > G_MAXUINT) {
-      respond_hotkey_call(
-          call, make_hotkey_result(FALSE, "unsupportedKey", FALSE, 0));
-      return;
-    }
-    const guint keycode = static_cast<guint>(raw_code);
     switch (detect_session_backend()) {
       case LinuxSessionBackend::kPureX11:
 #ifdef GDK_WINDOWING_X11
-        respond_hotkey_call(call, register_x11_hotkey(self, keycode));
+        respond_hotkey_call(call, sync_x11_hotkeys(self));
 #else
         respond_hotkey_call(
-            call, make_hotkey_result(FALSE, "unsupportedPlatform", FALSE, 0));
+            call, make_sync_status_map(self, "unsupportedPlatform", FALSE,
+                                       FALSE, 0));
 #endif
         break;
       case LinuxSessionBackend::kWayland:
       case LinuxSessionBackend::kXWayland:
-        start_portal_hotkey_registration(self, keycode, call);
+        start_portal_sync_registration(self, call);
         break;
       case LinuxSessionBackend::kUnknown:
         respond_hotkey_call(
-            call, make_hotkey_result(FALSE, "unsupportedPlatform", FALSE, 0));
+            call, make_sync_status_map(self, "unsupportedPlatform", FALSE,
+                                       FALSE, 0));
         break;
     }
     return;
   }
-  if (strcmp(name, "unregister") == 0) {
+  if (strcmp(name, "unregisterAll") == 0) {
     unregister_hotkey(self);
     respond_hotkey_call(call, fl_value_new_bool(TRUE));
     return;
@@ -1002,7 +1269,7 @@ static void my_application_activate(GApplication* application) {
 
   fl_register_plugins(FL_PLUGIN_REGISTRY(view));
 
-  // 全局按住说话热键通道：纯 X11 走 XInput2 被动观察；Wayland/XWayland 走
+  // 全局多动作热键通道：纯 X11 走 XInput2 被动观察；Wayland/XWayland 走
   // GlobalShortcuts Portal，不可用时退回应用内按键。
   FlEngine* engine = fl_view_get_engine(view);
   self->hotkey_codec = FL_METHOD_CODEC(fl_standard_method_codec_new());
@@ -1052,6 +1319,11 @@ static void my_application_dispose(GObject* object) {
   MyApplication* self = MY_APPLICATION(object);
   g_clear_object(&self->hotkey_channel);
   unregister_hotkey(self);
+  g_clear_pointer(&self->hotkey_bindings, g_hash_table_unref);
+  g_clear_pointer(&self->hotkey_pressed, g_hash_table_unref);
+  g_clear_pointer(&self->hotkey_pressed_by_keycode, g_hash_table_unref);
+  g_clear_pointer(&self->hotkey_pending_release, g_hash_table_unref);
+  g_clear_pointer(&self->portal_sync_failures, g_hash_table_unref);
   g_clear_object(&self->hotkey_codec);
   g_clear_pointer(&self->dart_entrypoint_arguments, g_strfreev);
   G_OBJECT_CLASS(my_application_parent_class)->dispose(object);

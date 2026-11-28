@@ -2,4 +2,4 @@ pub mod manager;
 pub mod schema;
 
 pub use manager::SettingsManager;
-pub use schema::{AppSettings, AudioSettings, NetworkSettings, UiSettings};
+pub use schema::{AppSettings, AudioSettings, HotkeyBinding, NetworkSettings, UiSettings};

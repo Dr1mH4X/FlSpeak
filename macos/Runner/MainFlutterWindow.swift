@@ -4,12 +4,19 @@ import Cocoa
 import FlutterMacOS
 
 class MainFlutterWindow: NSWindow {
-  /// 全局按住说话热键：通过 Listen-Only CGEventTap 观察物理按键事件，
+  /// 多动作全局快捷键：通过 Listen-Only CGEventTap 观察物理按键事件，
   /// 只观察不吞键，依赖系统「输入监控」（Input Monitoring）运行时权限。
+  /// 每个动作以标识 + 原生键码 + 修饰键掩码登记，回调原样带回标识。
+  private struct HotkeyBindingEntry {
+    let id: String
+    let keyCode: CGKeyCode
+    let modifiers: Int
+  }
+
   private var eventTap: CFMachPort?
   private var eventTapRunLoopSource: CFRunLoopSource?
-  private var targetKeyCode: CGKeyCode?
-  private var isTargetKeyDown = false
+  private var hotkeyBindings: [String: HotkeyBindingEntry] = [:]
+  private var pressedByKeyCode: [CGKeyCode: String] = [:]
   private var hotkeyChannel: FlutterMethodChannel?
 
   /// Flutter 主题的 surface 色。窗口底色与标题栏跟随主题，
@@ -108,20 +115,14 @@ class MainFlutterWindow: NSWindow {
 
     hotkeyChannel?.setMethodCallHandler { [weak self] call, result in
       switch call.method {
-      case "register":
-        guard let self = self,
-          let rawCode = call.arguments as? Int,
-          let keyCode = CGKeyCode(exactly: rawCode)
-        else {
-          result([
-            "ok": false,
-            "reason": "unsupportedKey",
-            "code": nil,
-          ] as [String: Any?])
+      case "syncBindings":
+        guard let self = self else {
+          result([String: Any]())
           return
         }
-        result(self.registerHotkey(keyCode))
-      case "unregister":
+        let rawBindings = call.arguments as? [[String: Any]] ?? []
+        result(self.syncBindings(rawBindings))
+      case "unregisterAll":
         self?.unregisterHotkey()
         result(true)
       case "requestPermission":
@@ -143,8 +144,27 @@ class MainFlutterWindow: NSWindow {
     }
   }
 
-  private func registerHotkey(_ keyCode: CGKeyCode) -> [String: Any?] {
+  /// 原子替换全部全局绑定；返回逐动作注册结果。
+  private func syncBindings(_ rawBindings: [[String: Any]]) -> [String: [String: Any?]] {
     unregisterHotkey()
+    guard !rawBindings.isEmpty else {
+      return [:]
+    }
+    var entries: [String: HotkeyBindingEntry] = [:]
+    for raw in rawBindings {
+      guard let id = raw["id"] as? String,
+        let rawCode = raw["code"] as? Int,
+        let keyCode = CGKeyCode(exactly: rawCode)
+      else {
+        continue
+      }
+      let modifiers = raw["modifiers"] as? Int ?? 0
+      entries[id] = HotkeyBindingEntry(
+        id: id, keyCode: keyCode, modifiers: modifiers & 0xF)
+    }
+    guard !entries.isEmpty else {
+      return [:]
+    }
     let eventMask: CGEventMask =
       (1 << CGEventType.keyDown.rawValue)
       | (1 << CGEventType.keyUp.rawValue)
@@ -167,24 +187,33 @@ class MainFlutterWindow: NSWindow {
         callback: callback,
         userInfo: UnsafeMutableRawPointer(Unmanaged.passUnretained(self).toOpaque()))
     else {
-      let granted = CGPreflightListenEventAccess()
-      return [
-        "ok": false,
-        "reason": granted ? "failed" : "permissionDenied",
-        "code": nil,
-      ]
+      let reason = CGPreflightListenEventAccess() ? "failed" : "permissionDenied"
+      return entries.mapValues { _ in
+        ["ok": false, "reason": reason, "code": nil] as [String: Any?]
+      }
     }
     guard let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0) else {
       CFMachPortInvalidate(tap)
-      return ["ok": false, "reason": "failed", "code": nil]
+      return entries.mapValues { _ in
+        ["ok": false, "reason": "failed", "code": nil] as [String: Any?]
+      }
     }
-    targetKeyCode = keyCode
+    hotkeyBindings = entries
+    pressedByKeyCode = [:]
     eventTap = tap
     eventTapRunLoopSource = source
-    isTargetKeyDown = false
     CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
     CGEvent.tapEnable(tap: tap, enable: true)
-    return ["ok": true, "reason": "registered", "code": nil]
+    return entries.mapValues { _ in
+      ["ok": true, "reason": "registered", "code": nil] as [String: Any?]
+    }
+  }
+
+  private func releaseAllHotkeys() {
+    for id in pressedByKeyCode.values {
+      hotkeyChannel?.invokeMethod("onKeyUp", arguments: ["id": id])
+    }
+    pressedByKeyCode.removeAll()
   }
 
   private func handleEventTap(
@@ -195,42 +224,55 @@ class MainFlutterWindow: NSWindow {
       if let tap = eventTap {
         CGEvent.tapEnable(tap: tap, enable: true)
       }
-      if isTargetKeyDown {
-        isTargetKeyDown = false
-        hotkeyChannel?.invokeMethod("onKeyUp", arguments: nil)
-      }
+      releaseAllHotkeys()
       return Unmanaged.passUnretained(event)
     }
-    guard let target = targetKeyCode else {
+    guard type == .keyDown || type == .keyUp || type == .flagsChanged else {
       return Unmanaged.passUnretained(event)
     }
     let keyCode = CGKeyCode(event.getIntegerValueField(.keyboardEventKeycode))
-    guard keyCode == target else {
+    if type == .flagsChanged {
+      // 修饰键与 Caps Lock 通过 flagsChanged 报告按下/松开；
+      // 已记录在 pressedByKeyCode 中的键一旦对应修饰位熄灭即无条件释放。
+      guard let flag = Self.flagForFlagsChangedKey(keyCode) else {
+        return Unmanaged.passUnretained(event)
+      }
+      let isDown = event.flags.contains(flag)
+      if let pressedId = pressedByKeyCode[keyCode] {
+        if !isDown {
+          pressedByKeyCode.removeValue(forKey: keyCode)
+          hotkeyChannel?.invokeMethod("onKeyUp", arguments: ["id": pressedId])
+        }
+        return Unmanaged.passUnretained(event)
+      }
+      if isDown {
+        let otherModifiers = Self.modifierMask(for: event.flags.subtracting(flag))
+        if let binding = hotkeyBindings.values.first(where: {
+          $0.keyCode == keyCode && $0.modifiers == otherModifiers
+        }) {
+          pressedByKeyCode[keyCode] = binding.id
+          hotkeyChannel?.invokeMethod("onKeyDown", arguments: ["id": binding.id])
+        }
+      }
       return Unmanaged.passUnretained(event)
     }
     switch type {
     case .keyDown:
-      if event.getIntegerValueField(.keyboardEventAutorepeat) != 0 {
+      if event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+        || pressedByKeyCode[keyCode] != nil
+      {
         break
       }
-      if !isTargetKeyDown {
-        isTargetKeyDown = true
-        hotkeyChannel?.invokeMethod("onKeyDown", arguments: nil)
+      let modifiers = Self.modifierMask(for: event.flags)
+      if let binding = hotkeyBindings.values.first(where: {
+        $0.keyCode == keyCode && $0.modifiers == modifiers
+      }) {
+        pressedByKeyCode[keyCode] = binding.id
+        hotkeyChannel?.invokeMethod("onKeyDown", arguments: ["id": binding.id])
       }
     case .keyUp:
-      if isTargetKeyDown {
-        isTargetKeyDown = false
-        hotkeyChannel?.invokeMethod("onKeyUp", arguments: nil)
-      }
-    case .flagsChanged:
-      guard let mask = Self.modifierFlag(for: target) else { break }
-      let down = event.flags.contains(mask)
-      if down && !isTargetKeyDown {
-        isTargetKeyDown = true
-        hotkeyChannel?.invokeMethod("onKeyDown", arguments: nil)
-      } else if !down && isTargetKeyDown {
-        isTargetKeyDown = false
-        hotkeyChannel?.invokeMethod("onKeyUp", arguments: nil)
+      if let pressedId = pressedByKeyCode.removeValue(forKey: keyCode) {
+        hotkeyChannel?.invokeMethod("onKeyUp", arguments: ["id": pressedId])
       }
     default:
       break
@@ -238,16 +280,32 @@ class MainFlutterWindow: NSWindow {
     return Unmanaged.passUnretained(event)
   }
 
-  private static func modifierFlag(for keyCode: CGKeyCode) -> CGEventFlags? {
+  /// 将 flagsChanged 上报的左右修饰键与 Caps Lock 键码映射到对应的标志位。
+  private static func flagForFlagsChangedKey(_ keyCode: CGKeyCode) -> CGEventFlags? {
     switch keyCode {
-    case 0x39: return .maskAlphaShift
-    case 0x38, 0x3C: return .maskShift
-    case 0x3B, 0x3E: return .maskControl
-    case 0x3A, 0x3D: return .maskAlternate
-    case 0x37, 0x36: return .maskCommand
-    case 0x3F: return .maskSecondaryFn
-    default: return nil
+    case 0x39:  // Caps Lock
+      return .maskAlphaShift
+    case 0x38, 0x3C:  // Left / Right Shift
+      return .maskShift
+    case 0x3B, 0x3E:  // Left / Right Control
+      return .maskControl
+    case 0x3A, 0x3D:  // Left / Right Option (Alt)
+      return .maskAlternate
+    case 0x37, 0x36:  // Left / Right Command (Meta)
+      return .maskCommand
+    default:
+      return nil
     }
+  }
+
+  /// 只比较四个动作修饰键，忽略 Caps Lock 与 Fn 等不参与绑定的标志。
+  private static func modifierMask(for flags: CGEventFlags) -> Int {
+    var mask = 0
+    if flags.contains(.maskControl) { mask |= 1 }
+    if flags.contains(.maskShift) { mask |= 2 }
+    if flags.contains(.maskAlternate) { mask |= 4 }
+    if flags.contains(.maskCommand) { mask |= 8 }
+    return mask
   }
 
   private func unregisterHotkey() {
@@ -262,8 +320,8 @@ class MainFlutterWindow: NSWindow {
       CFMachPortInvalidate(tap)
       eventTap = nil
     }
-    targetKeyCode = nil
-    isTargetKeyDown = false
+    releaseAllHotkeys()
+    hotkeyBindings.removeAll()
   }
 }
 

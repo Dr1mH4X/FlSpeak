@@ -9,6 +9,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flspeak_ffi/flspeak_ffi.dart' show UpdateStateView;
 
+import 'core/hotkey_runtime.dart';
+import 'core/hotkeys.dart';
 import 'core/identity/identity.dart';
 import 'core/logging/logger.dart';
 import 'core/notices.dart';
@@ -39,55 +41,68 @@ class _TsClientAppState extends ConsumerState<TsClientApp>
   /// 按住水位：原生全局事件与应用内兜底会对同一次按键各报一次，靠它去重。
   bool _pttDown = false;
 
-  /// 原生全局热键已注册。生效期间切走窗口也要继续说话，所以生命周期收尾
-  /// 只在「只有应用内兜底」的模式下执行——那种模式失焦后收不到 keyup，
-  /// 不收尾会一直卡在发送状态。
-  bool _nativeRegistered = false;
+  /// 应用内按键激活按住说话时记录的键码：松开该键或失焦时无条件释放，
+  /// 不受松开瞬间修饰键状态或异步全局注册完成的影响，也不误响应其他组合键松开。
+  int? _inAppPttKeyId;
+
+  /// 原生热键批量同步是否仍在途：在途期间原生层已注销旧监听，应用内兜底继续生效。
+  bool _syncInFlight = false;
+
+  /// 热键子系统开关：仅 Windows / macOS / Linux 桌面三端启用；Android 完全关闭。
+  bool _hotkeysEnabled = false;
+
+  /// 全局「按住说话」监听已生效。生效期间切走窗口也要继续说话，所以生命周期
+  /// 收尾只在应用内兜底时执行——那种模式失焦后收不到 keyup，不收尾会一直
+  /// 卡在发送状态。
+  bool _nativePttRegistered = false;
   int _registrationRevision = 0;
-  bool _startupRegistrationDone = false;
-  bool _lastPttMode = false;
-  bool _pendingPermissionPrompt = false;
+  Map<HotkeyAction, HotkeyBinding>? _lastBindings;
   SessionController? _pttOwner;
-  PttHotkeyStatusController? _hotkeyStatusController;
-  (int, GlobalHotkeyReason)? _lastNotifiedHotkeyFailure;
+  HotkeyStatusesController? _hotkeyStatusesController;
+  String? _lastNotifiedHotkeyFailure;
   String? _notifiedUpdateVersion;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    HardwareKeyboard.instance.addHandler(_handleInAppKey);
-    _hotkeyStatusController = ref.read(pttHotkeyStatusProvider.notifier);
-    _hotkeyStatusController!.attachRetryHandler(_retryRegistrationIfNeeded);
-    _hotkey.setHandler(
-      onKeyDown: () => _setPtt(true),
-      onKeyUp: () => _setPtt(false),
-    );
-    ref.listenManual(
-      activePttHotkeyProvider,
-      (previous, keyId) => unawaited(_syncRegistration(keyId)),
-      fireImmediately: true,
-    );
-    ref.listenManual<bool>(pttHotkeyRecordingProvider, (previous, recording) {
-      if (recording) {
-        _setPtt(false);
-      }
-    });
-    ref.listenManual<(bool, bool)>(
-      sessionViewProvider.select((v) => (v.connected, v.pttMode)),
-      (previous, next) {
-        if (!next.$1 || !next.$2) {
+    _hotkeysEnabled = isDesktopHotkeyPlatform();
+    if (_hotkeysEnabled) {
+      HardwareKeyboard.instance.addHandler(_handleInAppKey);
+      _hotkeyStatusesController = ref.read(hotkeyStatusesProvider.notifier);
+      _hotkeyStatusesController!.attachRetryHandler(_retryRegistrationIfNeeded);
+      _hotkey.setHandler(
+        onKeyDown: _handleNativeKeyDown,
+        onKeyUp: _handleNativeKeyUp,
+      );
+      ref.listenManual<SessionPreferences>(preferencesProvider, (
+        previous,
+        next,
+      ) {
+        final bindings = next.hotkeys;
+        if (_lastBindings != null && mapEquals(_lastBindings, bindings)) {
+          return;
+        }
+        _lastBindings = bindings;
+        unawaited(_syncBindings(bindings));
+      }, fireImmediately: true);
+      ref.listenManual<bool>(hotkeyRecordingProvider, (previous, recording) {
+        if (recording) {
           _setPtt(false);
         }
-        if (!next.$2) {
-          _lastPttMode = false;
-          _pendingPermissionPrompt = false;
-          _lastNotifiedHotkeyFailure = null;
-        } else if (previous != null && !previous.$2) {
-          _pendingPermissionPrompt = true;
-        }
-      },
-    );
+      });
+      ref.listenManual<(bool, bool)>(
+        sessionViewProvider.select((v) => (v.connected, v.pttMode)),
+        (previous, next) {
+          if (!next.$1 || !next.$2) {
+            _setPtt(false);
+          }
+          if (previous != null && !previous.$2 && next.$2) {
+            _requestPermissionAfterModeSwitch();
+          }
+        },
+      );
+    }
     if (ref.read(startupUpdateCheckEnabledProvider) &&
         ref.read(preferencesProvider).autoCheckUpdate) {
       unawaited(_checkUpdatesOnStartup());
@@ -142,13 +157,16 @@ class _TsClientAppState extends ConsumerState<TsClientApp>
   @override
   void dispose() {
     _registrationRevision++;
-    _hotkeyStatusController?.detachRetryHandler(_retryRegistrationIfNeeded);
-    _hotkeyStatusController = null;
-    _setPtt(false);
-    unawaited(_hotkey.unregister());
-    HardwareKeyboard.instance.removeHandler(_handleInAppKey);
+    _syncInFlight = false;
+    if (_hotkeysEnabled) {
+      _hotkeyStatusesController?.detachRetryHandler(_retryRegistrationIfNeeded);
+      _hotkeyStatusesController = null;
+      _setPtt(false);
+      unawaited(_hotkey.unregisterAll());
+      HardwareKeyboard.instance.removeHandler(_handleInAppKey);
+      _hotkey.setHandler();
+    }
     WidgetsBinding.instance.removeObserver(this);
-    _hotkey.setHandler();
     super.dispose();
   }
 
@@ -161,15 +179,20 @@ class _TsClientAppState extends ConsumerState<TsClientApp>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.detached) {
-      _setPtt(false);
+      if (_hotkeysEnabled) {
+        _setPtt(false);
+      }
       unawaited(shutdownLoggingPipeline());
+      return;
+    }
+    if (!_hotkeysEnabled) {
       return;
     }
     if (state == AppLifecycleState.resumed) {
       _retryRegistrationIfNeeded();
       return;
     }
-    if (_nativeRegistered) {
+    if (_nativePttRegistered && _inAppPttKeyId == null) {
       return;
     }
     if (state == AppLifecycleState.inactive ||
@@ -179,26 +202,107 @@ class _TsClientAppState extends ConsumerState<TsClientApp>
     }
   }
 
-  /// 应用内兜底：原生全局热键不可用（Android / Wayland / 注册失败）时，
-  /// 应用在前台仍能用快捷键说话。
+  /// 应用内兜底（仅桌面端）：原生全局监听不可用（Wayland 无 Portal / 注册失败）时，
+  /// 应用在前台仍能用快捷键触发对应动作。
   bool _handleInAppKey(KeyEvent event) {
-    final keyId = ref.read(activePttHotkeyProvider);
-    if (keyId == null || event.logicalKey.keyId != keyId) {
+    if (!_hotkeysEnabled || event is KeyRepeatEvent) {
       return false;
     }
-    switch (event) {
-      case KeyDownEvent() when event is! KeyRepeatEvent:
-        _setPtt(true);
-      case KeyUpEvent():
+    if (ref.read(hotkeyRecordingProvider)) {
+      return false;
+    }
+    final keyId = event.logicalKey.keyId;
+    if (event is KeyUpEvent) {
+      if (_inAppPttKeyId != null && _inAppPttKeyId == keyId) {
+        _inAppPttKeyId = null;
         _setPtt(false);
+      }
+      return false;
+    }
+
+    if (event is! KeyDownEvent) {
+      return false;
+    }
+    final bindings = ref.read(preferencesProvider).hotkeys;
+    if (bindings.isEmpty) {
+      return false;
+    }
+    final statuses = ref.read(hotkeyStatusesProvider);
+    final modifiers = HotkeyModifiers.fromHardwareKeyboard();
+    for (final entry in bindings.entries) {
+      if (!entry.value.matches(keyId, modifiers)) {
+        continue;
+      }
+      final status = statuses[entry.key];
+      if (!_syncInFlight &&
+          status != null &&
+          status.isRegistered &&
+          status.binding == entry.value) {
+        // 原生全局监听已负责该动作，避免同一次按键触发两次。
+        continue;
+      }
+      if (entry.key == HotkeyAction.pushToTalk) {
+        _setPtt(true, inAppKeyId: keyId);
+      } else {
+        _dispatchAction(entry.key, pressed: true);
+      }
+      break;
     }
     // 不拦截：快捷键同时也该能正常输入，与 Windows 端钩子的只观察语义一致。
     return false;
   }
 
-  void _setPtt(bool active) {
+  void _handleNativeKeyDown(HotkeyAction action) {
+    if (!_hotkeysEnabled || ref.read(hotkeyRecordingProvider)) {
+      return;
+    }
+    _dispatchAction(action, pressed: true);
+  }
+
+  void _handleNativeKeyUp(HotkeyAction action) {
+    if (!_hotkeysEnabled || ref.read(hotkeyRecordingProvider)) {
+      return;
+    }
+    if (action == HotkeyAction.pushToTalk) {
+      _setPtt(false);
+    }
+  }
+
+  void _dispatchAction(HotkeyAction action, {required bool pressed}) {
+    if (action == HotkeyAction.pushToTalk) {
+      if (pressed) {
+        _setPtt(true);
+      } else {
+        _setPtt(false);
+      }
+      return;
+    }
+    if (!pressed) {
+      return;
+    }
+    final view = ref.read(sessionViewProvider);
+    if (!view.connected) {
+      return;
+    }
+    final controller = ref.read(sessionViewProvider.notifier);
+    switch (action) {
+      case HotkeyAction.toggleMic:
+        unawaited(controller.setMuted(!view.muted));
+      case HotkeyAction.toggleSpeaker:
+        unawaited(controller.setDeafened(!view.deafened));
+      case HotkeyAction.toggleAway:
+        unawaited(controller.setAway(!view.away));
+      case HotkeyAction.toggleVoiceMode:
+        unawaited(controller.setPttMode(!view.pttMode));
+      case HotkeyAction.pushToTalk:
+        break;
+    }
+  }
+
+  void _setPtt(bool active, {int? inAppKeyId}) {
     if (!active) {
       _pttDown = false;
+      _inAppPttKeyId = null;
       final owner = _pttOwner;
       _pttOwner = null;
       if (owner != null) unawaited(owner.setPttActive(false));
@@ -207,144 +311,189 @@ class _TsClientAppState extends ConsumerState<TsClientApp>
     if (_pttDown) {
       return;
     }
-    if (ref.read(pttHotkeyRecordingProvider)) return;
+    if (ref.read(hotkeyRecordingProvider)) return;
     final view = ref.read(sessionViewProvider);
     // 未连接或没开按住说话时不发命令，避免弹出无关的错误提示条。
     if (!view.connected || !view.pttMode) {
       return;
     }
     _pttDown = true;
+    if (inAppKeyId != null) {
+      _inAppPttKeyId = inAppKeyId;
+    }
     final owner = ref.read(sessionViewProvider.notifier);
     _pttOwner = owner;
     unawaited(owner.setPttActive(true));
   }
 
   void _retryRegistrationIfNeeded({bool manual = false}) {
-    if (!mounted) return;
-    final keyId = ref.read(activePttHotkeyProvider);
-    if (keyId == null) return;
-    final status = ref.read(pttHotkeyStatusProvider);
-    final allow = manual
-        ? status.shouldRetry
-        : status.shouldAutoRetry(defaultTargetPlatform);
+    if (!mounted || !_hotkeysEnabled) return;
+    final statuses = ref.read(hotkeyStatusesProvider);
+    if (statuses.isEmpty) return;
+    final allow = statuses.values.any(
+      (status) => manual
+          ? status.shouldManualRetry
+          : status.shouldAutoRetry(defaultTargetPlatform),
+    );
     if (!allow) return;
     if (manual) {
       _lastNotifiedHotkeyFailure = null;
     }
-    unawaited(_syncRegistration(keyId));
+    unawaited(_syncBindings(ref.read(preferencesProvider).hotkeys));
   }
 
-  Future<void> _syncRegistration(int? keyId) async {
-    _setPtt(false);
-    _nativeRegistered = false;
-    final isStartup = !_startupRegistrationDone;
-    _startupRegistrationDone = true;
-    final currentPttMode = ref.read(sessionViewProvider).pttMode;
-    if (!isStartup && currentPttMode && !_lastPttMode) {
-      _pendingPermissionPrompt = true;
-    }
-    _lastPttMode = currentPttMode;
-    final revision = ++_registrationRevision;
-    if (keyId == null) {
-      await _hotkey.unregister();
-      if (!mounted || revision != _registrationRevision) return;
-      final configuredKeyId = ref.read(preferencesProvider).pttHotkey;
-      ref
-          .read(pttHotkeyStatusProvider.notifier)
-          .setStatus(PttHotkeyStatus.inactive(keyId: configuredKeyId));
+  Future<void> _requestPermissionAfterModeSwitch() async {
+    if (!_hotkeysEnabled || defaultTargetPlatform != TargetPlatform.macOS) {
       return;
     }
-    final shouldPromptPermission = _pendingPermissionPrompt;
-    _pendingPermissionPrompt = false;
-    final key = LogicalKeyboardKey.findKeyByKeyId(keyId);
-    final nativeCode = key == null ? null : nativePttKeyCode(key);
-    final result = await _hotkey.registerByKeyId(keyId);
-    if (!mounted || revision != _registrationRevision) return;
-    _nativeRegistered = result.ok;
-    ref
-        .read(pttHotkeyStatusProvider.notifier)
-        .setStatus(
-          PttHotkeyStatus.fromResult(
-            result,
-            keyId: keyId,
-            nativeCode: nativeCode,
-          ),
+    final status = ref.read(hotkeyStatusesProvider)[HotkeyAction.pushToTalk];
+    if (status?.needsPermission != true) return;
+    if (await _hotkey.requestPermission()) {
+      if (mounted) {
+        _retryRegistrationIfNeeded(manual: true);
+      }
+    }
+  }
+
+  Future<void> _syncBindings(Map<HotkeyAction, HotkeyBinding> bindings) async {
+    if (!_hotkeysEnabled) {
+      return;
+    }
+    _setPtt(false);
+    _nativePttRegistered = false;
+    final revision = ++_registrationRevision;
+    _syncInFlight = true;
+    try {
+      if (bindings.isEmpty) {
+        await _hotkey.unregisterAll();
+        if (!mounted || revision != _registrationRevision) return;
+        _hotkeyStatusesController?.setStatuses(
+          const <HotkeyAction, HotkeyActionStatus>{},
         );
-    if (result.ok) {
+        _lastNotifiedHotkeyFailure = null;
+        return;
+      }
+
+      final supportedPlatform = isGlobalHotkeyPlatformSupported();
+      final next = <HotkeyAction, HotkeyActionStatus>{};
+      for (final entry in bindings.entries) {
+        if (!supportedPlatform) {
+          next[entry.key] = HotkeyActionStatus(
+            state: HotkeyRegistrationState.unsupportedPlatform,
+            binding: entry.value,
+          );
+          continue;
+        }
+        final key = LogicalKeyboardKey.findKeyByKeyId(entry.value.keyId);
+        final code = key == null ? null : nativeHotkeyCode(key);
+        if (code == null) {
+          next[entry.key] = HotkeyActionStatus(
+            state: HotkeyRegistrationState.unsupportedKey,
+            binding: entry.value,
+          );
+        }
+      }
+
+      final nativeBindings = buildNativeHotkeyBindings(bindings);
+      final results = await _hotkey.syncBindings(nativeBindings);
+      if (!mounted || revision != _registrationRevision) return;
+
+      for (final binding in nativeBindings) {
+        final result =
+            results[binding.action] ??
+            const GlobalHotkeyResult(
+              ok: false,
+              reason: GlobalHotkeyReason.failed,
+            );
+        next[binding.action] = HotkeyActionStatus.fromResult(
+          result,
+          binding: bindings[binding.action],
+          nativeCode: binding.code,
+        );
+      }
+
+      _nativePttRegistered =
+          next[HotkeyAction.pushToTalk]?.isRegistered ?? false;
+      _hotkeyStatusesController?.setStatuses(next);
+      _logRegistrationFailures(next);
+      _notifyRegistrationFailures(next);
+    } finally {
+      if (revision == _registrationRevision) {
+        _syncInFlight = false;
+      }
+    }
+  }
+
+  void _logRegistrationFailures(
+    Map<HotkeyAction, HotkeyActionStatus> statuses,
+  ) {
+    for (final entry in statuses.entries) {
+      final status = entry.value;
+      final fields = <String, dynamic>{
+        'action': entry.key.wireId,
+        'binding': status.binding?.toString(),
+        'nativeCode': status.nativeCode,
+        'platform': defaultTargetPlatform.name,
+        'reason': status.state.name,
+        'code': status.errorCode,
+      };
+      if (status.shouldManualRetry) {
+        logWarn(
+          'global hotkey registration failed; the action falls back to the in-app key',
+          target: 'hotkey',
+          fields: fields,
+        );
+      } else if (status.state == HotkeyRegistrationState.unsupportedPlatform ||
+          status.state == HotkeyRegistrationState.unsupportedKey) {
+        logInfo(
+          'global hotkey unsupported on current platform or key; using the in-app key',
+          target: 'hotkey',
+          fields: fields,
+        );
+      }
+    }
+  }
+
+  void _notifyRegistrationFailures(
+    Map<HotkeyAction, HotkeyActionStatus> statuses,
+  ) {
+    final failing = <HotkeyAction, HotkeyActionStatus>{
+      for (final entry in statuses.entries)
+        if (entry.value.shouldManualRetry) entry.key: entry.value,
+    };
+    if (failing.isEmpty) {
       _lastNotifiedHotkeyFailure = null;
       return;
     }
-    if (result.reason == GlobalHotkeyReason.permissionDenied &&
-        shouldPromptPermission) {
-      unawaited(_hotkey.requestPermission());
-    }
-    _logRegistrationFailure(
-      keyId: keyId,
-      nativeCode: nativeCode,
-      result: result,
-    );
-    _notifyRegistrationFailure(keyId: keyId, result: result);
-  }
-
-  void _logRegistrationFailure({
-    required int keyId,
-    required int? nativeCode,
-    required GlobalHotkeyResult result,
-  }) {
-    final fields = <String, dynamic>{
-      'keyId': keyId,
-      'nativeCode': nativeCode,
-      'platform': defaultTargetPlatform.name,
-      'reason': result.reason.name,
-      'code': result.code,
-    };
-    switch (result.reason) {
-      case GlobalHotkeyReason.conflict:
-      case GlobalHotkeyReason.permissionDenied:
-      case GlobalHotkeyReason.failed:
-        logWarn(
-          'global hotkey registration failed; push-to-talk falls back to the in-app key',
-          target: 'hotkey',
-          fields: fields,
-        );
-      case GlobalHotkeyReason.unsupportedPlatform:
-      case GlobalHotkeyReason.unsupportedKey:
-        logInfo(
-          'global hotkey unsupported on current platform or key; using in-app push-to-talk',
-          target: 'hotkey',
-          fields: fields,
-        );
-      case GlobalHotkeyReason.registered:
-        break;
-    }
-  }
-
-  void _notifyRegistrationFailure({
-    required int keyId,
-    required GlobalHotkeyResult result,
-  }) {
-    final failure = (keyId, result.reason);
-    if (_lastNotifiedHotkeyFailure == failure) {
+    final signature =
+        (failing.entries.toList()
+              ..sort((a, b) => a.key.index.compareTo(b.key.index)))
+            .map(
+              (e) =>
+                  '${e.key.wireId}:${e.value.state.name}:${e.value.errorCode}',
+            )
+            .join(',');
+    if (_lastNotifiedHotkeyFailure == signature) {
       return;
     }
-    _lastNotifiedHotkeyFailure = failure;
+    _lastNotifiedHotkeyFailure = signature;
     final l10n = ref.read(appLocalizationsProvider);
-    final message = switch (result.reason) {
-      GlobalHotkeyReason.permissionDenied =>
-        defaultTargetPlatform == TargetPlatform.macOS
-            ? l10n.noticePttHotkeyPermissionDenied
-            : l10n.noticePttHotkeyPortalPermissionDenied,
-      GlobalHotkeyReason.conflict ||
-      GlobalHotkeyReason.failed ||
-      GlobalHotkeyReason.unsupportedPlatform ||
-      GlobalHotkeyReason.unsupportedKey => l10n.noticePttHotkeyInAppOnly,
-      GlobalHotkeyReason.registered => null,
-    };
-    if (message != null) {
-      ref
-          .read(noticeCenterProvider.notifier)
-          .show(message, tone: NoticeTone.info);
-    }
+    final hasPermissionFailure = failing.values.any(
+      (status) => status.needsPermission,
+    );
+    final message = hasPermissionFailure
+        ? switch (defaultTargetPlatform) {
+            TargetPlatform.macOS => l10n.noticePttHotkeyPermissionDenied,
+            TargetPlatform.linux => l10n.noticePttHotkeyPortalPermissionDenied,
+            TargetPlatform.windows ||
+            TargetPlatform.android ||
+            TargetPlatform.iOS ||
+            TargetPlatform.fuchsia => l10n.noticeHotkeyInAppOnly,
+          }
+        : l10n.noticeHotkeyInAppOnly;
+    ref
+        .read(noticeCenterProvider.notifier)
+        .show(message, tone: NoticeTone.info);
   }
 
   @override

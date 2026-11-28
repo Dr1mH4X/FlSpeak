@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, debugDefaultTargetPlatformOverride;
 import 'package:flspeak_ffi/flspeak_ffi.dart';
 import 'package:material_ui/material_ui.dart'
     hide
@@ -13,6 +15,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:flspeak/core/audio_selection.dart';
+import 'package:flspeak/core/hotkey_runtime.dart';
+import 'package:flspeak/core/hotkeys.dart';
 import 'package:flspeak/core/models.dart';
 import 'package:flspeak/core/preferences.dart';
 import 'package:flspeak/core/providers.dart';
@@ -39,6 +43,19 @@ class _Core extends Fake implements CoreSession {
 class _Session extends SessionController {
   @override
   SessionView build() => const SessionView();
+}
+
+class _ModeSession extends SessionController {
+  @override
+  SessionView build() => const SessionView(
+    state: CoreSessionState.connected(clientId: 1, channelId: 5),
+    pttMode: true,
+  );
+
+  @override
+  Future<void> setPttMode(bool enabled) async {
+    state = state.copyWith(pttMode: enabled);
+  }
 }
 
 class _Update extends UpdateController {
@@ -944,8 +961,11 @@ void main() {
   );
 
   testWidgets(
-    'voice settings shows noise suppression switch under ptt hotkey and toggles preference',
+    'voice settings shows noise suppression switch under push-to-talk hotkey and toggles preference',
     (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+
       final container = ProviderContainer(
         overrides: [
           coreSessionProvider.overrideWithValue(_Core()),
@@ -989,7 +1009,7 @@ void main() {
       await tester.tap(find.widgetWithText(SettingsTile, '语音'));
       await tester.pumpAndSettle();
 
-      final pttHotkeyTile = find.widgetWithText(SettingsTile, '按住说话快捷键');
+      final pttHotkeyTile = find.widgetWithText(SettingsTile, '开关麦克风快捷键');
       final noiseTile = find.widgetWithText(SettingsTile, '降噪');
       await tester.ensureVisible(noiseTile);
       expect(noiseTile, findsOneWidget);
@@ -1092,6 +1112,330 @@ void main() {
       expect(find.text('Studio Mic'), findsNothing);
       expect(find.text('Monitor Speakers'), findsOneWidget);
       expect(find.text('系统默认'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'voice settings links the active mode action hotkey and follows mode changes',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(_Core()),
+          sessionViewProvider.overrideWith(_ModeSession.new),
+          updateProvider.overrideWith(_Update.new),
+          appVersionProvider.overrideWithValue('0.1.0'),
+          storePathProvider.overrideWithValue(
+            '/tmp/flspeak-test/preferences.json',
+          ),
+          preferencesStoreProvider.overrideWithValue(
+            PreferencesStore.inMemory(
+              preferences: SessionPreferences(
+                nickname: 'Test',
+                locale: 'zh',
+                hotkeys: <HotkeyAction, HotkeyBinding>{
+                  HotkeyAction.pushToTalk: HotkeyBinding(
+                    keyId: LogicalKeyboardKey.keyV.keyId,
+                  ),
+                  HotkeyAction.toggleMic: HotkeyBinding(
+                    keyId: LogicalKeyboardKey.keyM.keyId,
+                    modifiers: HotkeyModifiers.ctrl,
+                  ),
+                },
+              ),
+            ),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: buildAppTheme(Brightness.light),
+            locale: const Locale('zh'),
+            localizationsDelegates: appLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            builder: (context, child) =>
+                PrismRootScope(brightness: Brightness.light, child: child!),
+            home: const SettingsPage(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.widgetWithText(SettingsTile, '通用'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(SettingsTile, '语音'));
+      await tester.pumpAndSettle();
+
+      final pttTile = find.widgetWithText(SettingsTile, '按住说话快捷键');
+      expect(pttTile, findsOneWidget);
+      expect(tester.widget<SettingsTile>(pttTile).subtitle, contains('V'));
+
+      await tester.tap(find.widgetWithText(SettingsTile, '按住说话'));
+      await tester.pumpAndSettle();
+
+      final micTile = find.widgetWithText(SettingsTile, '开关麦克风快捷键');
+      expect(micTile, findsOneWidget);
+      expect(
+        tester.widget<SettingsTile>(micTile).subtitle,
+        contains('Ctrl + M'),
+      );
+      expect(find.widgetWithText(SettingsTile, '按住说话快捷键'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'Android hides Hotkeys entry in General and hides Voice hotkey row in both modes',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(_Core()),
+          sessionViewProvider.overrideWith(_ModeSession.new),
+          updateProvider.overrideWith(_Update.new),
+          appVersionProvider.overrideWithValue('0.1.0'),
+          storePathProvider.overrideWithValue(
+            '/tmp/flspeak-test/preferences.json',
+          ),
+          preferencesStoreProvider.overrideWithValue(
+            PreferencesStore.inMemory(
+              preferences: SessionPreferences(
+                nickname: 'Test',
+                locale: 'zh',
+                hotkeys: <HotkeyAction, HotkeyBinding>{
+                  HotkeyAction.pushToTalk: HotkeyBinding(
+                    keyId: LogicalKeyboardKey.keyV.keyId,
+                  ),
+                  HotkeyAction.toggleMic: HotkeyBinding(
+                    keyId: LogicalKeyboardKey.keyM.keyId,
+                    modifiers: HotkeyModifiers.ctrl,
+                  ),
+                },
+              ),
+            ),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: buildAppTheme(Brightness.light),
+            locale: const Locale('zh'),
+            localizationsDelegates: appLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            builder: (context, child) =>
+                PrismRootScope(brightness: Brightness.light, child: child!),
+            home: const SettingsPage(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.widgetWithText(SettingsTile, '通用'));
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(SettingsTile, '快捷键'), findsNothing);
+      expect(find.widgetWithText(SettingsTile, '语音'), findsOneWidget);
+
+      await tester.tap(find.widgetWithText(SettingsTile, '语音'));
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(SettingsTile, '按住说话'), findsOneWidget);
+      expect(find.widgetWithText(SettingsTile, '按住说话快捷键'), findsNothing);
+      expect(find.widgetWithText(SettingsTile, '开关麦克风快捷键'), findsNothing);
+
+      await tester.tap(find.widgetWithText(SettingsTile, '按住说话'));
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(SettingsTile, '按住说话快捷键'), findsNothing);
+      expect(find.widgetWithText(SettingsTile, '开关麦克风快捷键'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'Windows permissionDenied hides Authorize button and avoids Portal copy; clearing binding hides Authorize on macOS',
+    (tester) async {
+      Future<ProviderContainer> mountHotkeysFor(
+        TargetPlatform platform, {
+        Map<HotkeyAction, HotkeyBinding> hotkeys =
+            const <HotkeyAction, HotkeyBinding>{},
+      }) async {
+        debugDefaultTargetPlatformOverride = platform;
+        final container = ProviderContainer(
+          overrides: [
+            coreSessionProvider.overrideWithValue(_Core()),
+            sessionViewProvider.overrideWith(_Session.new),
+            updateProvider.overrideWith(_Update.new),
+            appVersionProvider.overrideWithValue('0.1.0'),
+            storePathProvider.overrideWithValue(
+              '/tmp/flspeak-test/preferences.json',
+            ),
+            preferencesStoreProvider.overrideWithValue(
+              PreferencesStore.inMemory(
+                preferences: SessionPreferences(
+                  nickname: 'Test',
+                  locale: 'zh',
+                  hotkeys: hotkeys,
+                ),
+              ),
+            ),
+          ],
+        );
+        addTearDown(container.dispose);
+        container.read(hotkeyStatusesProvider.notifier).setStatuses(
+          <HotkeyAction, HotkeyActionStatus>{
+            HotkeyAction.toggleMic: HotkeyActionStatus(
+              state: HotkeyRegistrationState.permissionDenied,
+              binding: hotkeys[HotkeyAction.toggleMic],
+              errorCode: 5,
+            ),
+          },
+        );
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: MaterialApp(
+              theme: buildAppTheme(Brightness.light),
+              locale: const Locale('zh'),
+              localizationsDelegates: appLocalizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              builder: (context, child) =>
+                  PrismRootScope(brightness: Brightness.light, child: child!),
+              home: const SettingsPage(
+                initialCategory: SettingsCategory.general,
+                initialGeneralSubcategory: GeneralSubcategory.hotkeys,
+                asDetail: true,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        return container;
+      }
+
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final boundMic = <HotkeyAction, HotkeyBinding>{
+        HotkeyAction.toggleMic: HotkeyBinding(
+          keyId: LogicalKeyboardKey.keyM.keyId,
+        ),
+      };
+
+      await mountHotkeysFor(TargetPlatform.windows, hotkeys: boundMic);
+      expect(find.text('M · 仅应用内'), findsOneWidget);
+      expect(find.text('M · 全局快捷键未授权'), findsNothing);
+      expect(find.text('去授权'), findsNothing);
+
+      final macContainer = await mountHotkeysFor(
+        TargetPlatform.macOS,
+        hotkeys: boundMic,
+      );
+      expect(find.text('M · 需要输入监控权限'), findsOneWidget);
+      expect(find.text('去授权'), findsOneWidget);
+
+      // Clearing binding must immediately hide Authorize even while stale status remains.
+      macContainer
+          .read(preferencesProvider.notifier)
+          .setHotkey(HotkeyAction.toggleMic, null);
+      await tester.pumpAndSettle();
+      expect(find.text('去授权'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'hotkey recorder does not flash modifier-only error while holding a modifier for a chord and reports it on bare modifier release',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(_Core()),
+          sessionViewProvider.overrideWith(_Session.new),
+          updateProvider.overrideWith(_Update.new),
+          appVersionProvider.overrideWithValue('0.1.0'),
+          storePathProvider.overrideWithValue(
+            '/tmp/flspeak-test/preferences.json',
+          ),
+          preferencesStoreProvider.overrideWithValue(
+            PreferencesStore.inMemory(
+              preferences: const SessionPreferences(
+                nickname: 'Test',
+                locale: 'zh',
+              ),
+            ),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: buildAppTheme(Brightness.light),
+            locale: const Locale('zh'),
+            localizationsDelegates: appLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            builder: (context, child) =>
+                PrismRootScope(brightness: Brightness.light, child: child!),
+            home: const SettingsPage(
+              initialCategory: SettingsCategory.general,
+              initialGeneralSubcategory: GeneralSubcategory.hotkeys,
+              asDetail: true,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.widgetWithText(SettingsTile, '开关麦克风'));
+      await tester.pumpAndSettle();
+
+      // Holding Ctrl down must not flash the modifier-only error.
+      await tester.sendKeyDownEvent(
+        LogicalKeyboardKey.controlLeft,
+        platform: 'macos',
+      );
+      await tester.pump();
+      expect(find.text('仅支持单键或组合键，请按一个非修饰键。'), findsNothing);
+
+      // Releasing Ctrl without pressing any primary key displays modifier-only error.
+      await tester.sendKeyUpEvent(
+        LogicalKeyboardKey.controlLeft,
+        platform: 'macos',
+      );
+      await tester.pump();
+      expect(find.text('仅支持单键或组合键，请按一个非修饰键。'), findsOneWidget);
+
+      // Recording Ctrl + M saves cleanly without errors.
+      await tester.sendKeyDownEvent(
+        LogicalKeyboardKey.controlLeft,
+        platform: 'macos',
+      );
+      await tester.pump();
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.keyM, platform: 'macos');
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.keyM, platform: 'macos');
+      await tester.sendKeyUpEvent(
+        LogicalKeyboardKey.controlLeft,
+        platform: 'macos',
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('录制快捷键'), findsNothing);
+      expect(
+        container.read(preferencesProvider).hotkeyFor(HotkeyAction.toggleMic),
+        HotkeyBinding(
+          keyId: LogicalKeyboardKey.keyM.keyId,
+          modifiers: HotkeyModifiers.ctrl,
+        ),
+      );
     },
   );
 }

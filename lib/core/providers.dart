@@ -18,7 +18,6 @@ import 'platform/android_app_lifecycle.dart';
 import 'platform/android_audio_permission.dart';
 import 'platform/android_session_service.dart';
 import 'platform/file_export.dart';
-import 'platform/global_hotkey.dart';
 import 'preferences.dart';
 import 'stream_publisher.dart';
 import 'stream_viewer.dart';
@@ -137,13 +136,6 @@ final sessionViewProvider = NotifierProvider<SessionController, SessionView>(
 /// 电平独立成流：50Hz 的更新只让电平条重建，并在无活跃订阅时自动释放底层监听。
 final voiceLevelsProvider = StreamProvider.autoDispose<VoiceLevels>((ref) {
   return ref.watch(sessionViewProvider.notifier).levels;
-});
-
-final activePttHotkeyProvider = Provider<int?>((ref) {
-  if (ref.watch(pttHotkeyRecordingProvider)) return null;
-  final pttMode = ref.watch(sessionViewProvider.select((v) => v.pttMode));
-  if (!pttMode) return null;
-  return ref.watch(preferencesProvider.select((value) => value.pttHotkey));
 });
 
 final sessionAccessProvider = FutureProvider.autoDispose<AccessView>((

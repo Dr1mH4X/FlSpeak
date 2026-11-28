@@ -13,9 +13,9 @@ import 'package:flspeak_ffi/flspeak_ffi.dart';
 import 'package:flspeak/app.dart';
 import 'package:flspeak/core/logging/json_lines_file_observer.dart';
 import 'package:flspeak/core/logging/logger.dart';
-import 'package:flspeak/core/platform/global_hotkey.dart';
+import 'package:flspeak/core/hotkey_runtime.dart';
+import 'package:flspeak/core/hotkeys.dart';
 import 'package:flspeak/features/settings/settings_page.dart';
-import 'package:talker/talker.dart';
 import 'package:flspeak/theme/app_theme.dart';
 import 'package:flspeak/core/models.dart';
 import 'package:flspeak/core/notices.dart';
@@ -34,6 +34,7 @@ import 'package:flspeak/widgets/prism.dart'
         Surface,
         TextField;
 import 'package:flspeak/widgets/update_dot.dart';
+import 'package:talker/talker.dart';
 
 class _PttSession extends SessionController {
   _PttSession({this.initialPttMode = true, this.initialConnected = true});
@@ -64,6 +65,11 @@ class _PttSession extends SessionController {
   }
 
   @override
+  Future<void> setMuted(bool muted) async {
+    state = state.copyWith(muted: muted);
+  }
+
+  @override
   Future<void> setPttActive(bool active) async {
     presses.add(active);
   }
@@ -78,8 +84,8 @@ class _PttCore extends Fake implements CoreSession {
 Future<ProviderContainer> _mountPtt(
   WidgetTester tester,
   _PttSession controller, {
-  int? pttHotkey,
-  bool overrideHotkey = true,
+  Map<HotkeyAction, HotkeyBinding> hotkeys =
+      const <HotkeyAction, HotkeyBinding>{},
 }) async {
   final container = ProviderContainer(
     overrides: [
@@ -91,9 +97,7 @@ Future<ProviderContainer> _mountPtt(
           preferences: SessionPreferences(
             nickname: 'Test',
             locale: 'zh',
-            pttHotkey: overrideHotkey
-                ? pttHotkey
-                : LogicalKeyboardKey.keyA.keyId,
+            hotkeys: hotkeys,
           ),
         ),
       ),
@@ -109,190 +113,43 @@ Future<ProviderContainer> _mountPtt(
 
 void main() {
   const hotkey = MethodChannel('flspeak/global_hotkey');
-  for (final recordedKey in [
-    LogicalKeyboardKey.keyA,
-    LogicalKeyboardKey.keyB,
-  ]) {
-    testWidgets(
-      'recording ${recordedKey.keyLabel} releases PTT and suppresses it until the recorder closes',
-      (tester) async {
-        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-          hotkey,
-          (call) async => call.method == 'register'
-              ? <String, Object?>{
-                  'ok': true,
-                  'reason': 'registered',
-                  'code': null,
-                }
-              : null,
-        );
-        addTearDown(
-          () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-            hotkey,
-            null,
-          ),
-        );
-        final controller = _PttSession();
-        final container = await _mountPtt(
-          tester,
-          controller,
-          overrideHotkey: false,
-        );
-        container.read(routerProvider).go(AppRoutes.settings);
-        await tester.pumpAndSettle();
-        final generalCategory = find.text('通用');
-        await tester.ensureVisible(generalCategory);
-        await tester.tap(generalCategory);
-        await tester.pumpAndSettle();
-        final voiceTile = find.text('语音');
-        await tester.ensureVisible(voiceTile);
-        await tester.tap(voiceTile);
-        await tester.pumpAndSettle();
-        final shortcut = find.text('按住说话快捷键');
-        await tester.ensureVisible(shortcut);
-        await tester.pumpAndSettle();
-        await tester.sendKeyDownEvent(LogicalKeyboardKey.keyA);
-        await tester.tap(shortcut);
-        await tester.pumpAndSettle();
-        expect(controller.presses, [true, false]);
-        await tester.sendKeyUpEvent(LogicalKeyboardKey.keyA);
-        await tester.sendKeyDownEvent(recordedKey);
-        await tester.pumpAndSettle();
-        expect(controller.presses, [true, false]);
-        expect(find.text('录制快捷键'), findsNothing);
-        expect(
-          container.read(preferencesProvider).pttHotkey,
-          recordedKey.keyId,
-        );
-        await tester.sendKeyUpEvent(recordedKey);
-        await tester.sendKeyDownEvent(recordedKey);
-        expect(controller.presses, [true, false, true]);
-        await tester.sendKeyUpEvent(recordedKey);
-        await tester.pumpWidget(const SizedBox.shrink());
-      },
-    );
-  }
 
-  testWidgets(
-    'changing the PTT key and disposing the app release the held microphone',
-    (tester) async {
-      var unregisters = 0;
-      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(hotkey, (
-        call,
-      ) async {
-        if (call.method == 'unregister') {
-          unregisters++;
-          return null;
-        }
-        return <String, Object?>{
-          'ok': true,
-          'reason': 'registered',
-          'code': null,
-        };
-      });
-      addTearDown(
-        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-          hotkey,
-          null,
-        ),
-      );
-      final controller = _PttSession();
-      final container = await _mountPtt(
-        tester,
-        controller,
-        overrideHotkey: false,
-      );
-      await tester.sendKeyDownEvent(LogicalKeyboardKey.keyA);
-      container
-          .read(preferencesProvider.notifier)
-          .setPttHotkey(LogicalKeyboardKey.keyB.keyId);
-      await tester.pump();
-      expect(controller.presses, [true, false]);
-      await tester.sendKeyUpEvent(LogicalKeyboardKey.keyA);
-      await tester.sendKeyDownEvent(LogicalKeyboardKey.keyB);
-      await tester.pumpWidget(const SizedBox.shrink());
-      await tester.pump();
-      expect(controller.presses, [true, false, true, false]);
-      expect(unregisters, 1);
-      await tester.sendKeyUpEvent(LogicalKeyboardKey.keyB);
-    },
-  );
-
-  testWidgets(
-    'late hotkey registration cannot disable the focus-loss PTT fallback',
-    (tester) async {
-      final old = Completer<Map<String, Object?>>();
-      final current = Completer<Map<String, Object?>>();
-      var registrations = 0;
-      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(hotkey, (
-        call,
-      ) async {
-        if (call.method != 'register') return null;
-        return ++registrations == 1 ? old.future : current.future;
-      });
-      addTearDown(
-        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-          hotkey,
-          null,
-        ),
-      );
-      final controller = _PttSession();
-      final container = await _mountPtt(
-        tester,
-        controller,
-        overrideHotkey: false,
-      );
-      container
-          .read(preferencesProvider.notifier)
-          .setPttHotkey(LogicalKeyboardKey.keyB.keyId);
-      await tester.pump();
-      current.complete(<String, Object?>{
-        'ok': false,
-        'reason': 'failed',
-        'code': 5,
-      });
-      await tester.pump();
-      old.complete(<String, Object?>{
-        'ok': true,
-        'reason': 'registered',
-        'code': null,
-      });
-      await tester.pump();
-      expect(
-        container.read(pttHotkeyStatusProvider).state,
-        PttHotkeyState.failed,
-      );
-      await tester.sendKeyDownEvent(LogicalKeyboardKey.keyB);
-      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
-      await tester.pump();
-      expect(controller.presses, [true, false]);
-      await tester.sendKeyUpEvent(LogicalKeyboardKey.keyB);
-      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-      await tester.pumpWidget(const SizedBox.shrink());
-    },
-  );
-
-  testWidgets(
-    'registers global hotkey only when pttMode is enabled and unregisters on disable',
-    (tester) async {
-      var registerCalls = 0;
-      var unregisterCalls = 0;
-      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(hotkey, (
-        call,
-      ) async {
-        if (call.method == 'register') {
-          registerCalls++;
-          return <String, Object?>{
+  Map<String, Object?> syncRegistered(List<dynamic> bindings) =>
+      <String, Object?>{
+        for (final item in bindings.cast<Map<dynamic, dynamic>>())
+          item['id'] as String: <String, Object?>{
             'ok': true,
             'reason': 'registered',
             'code': null,
-          };
+          },
+      };
+
+  Future<void> sendNative(
+    WidgetTester tester,
+    String method,
+    Object? arguments,
+  ) => tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+    hotkey.name,
+    const StandardMethodCodec().encodeMethodCall(MethodCall(method, arguments)),
+    (_) {},
+  );
+
+  testWidgets(
+    'startup syncs bound actions to native and dispatches callbacks by action id',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+
+      final syncCalls = <List<Object?>>[];
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(hotkey, (
+        call,
+      ) async {
+        if (call.method == 'syncBindings') {
+          final bindings = call.arguments! as List<Object?>;
+          syncCalls.add(bindings);
+          return syncRegistered(bindings);
         }
-        if (call.method == 'unregister') {
-          unregisterCalls++;
-          return true;
-        }
-        return null;
+        return true;
       });
       addTearDown(
         () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
@@ -301,145 +158,72 @@ void main() {
         ),
       );
 
-      final controller = _PttSession(initialPttMode: false);
+      final controller = _PttSession();
       final container = await _mountPtt(
         tester,
         controller,
-        pttHotkey: LogicalKeyboardKey.keyA.keyId,
-      );
-      expect(registerCalls, 0);
-      expect(unregisterCalls, 1);
-      expect(
-        container.read(pttHotkeyStatusProvider),
-        PttHotkeyStatus.inactive(keyId: LogicalKeyboardKey.keyA.keyId),
-      );
-
-      await container.read(sessionViewProvider.notifier).setPttMode(true);
-      await tester.pumpAndSettle();
-      expect(registerCalls, 1);
-      expect(
-        container.read(pttHotkeyStatusProvider).state,
-        PttHotkeyState.registered,
+        hotkeys: <HotkeyAction, HotkeyBinding>{
+          HotkeyAction.toggleMic: HotkeyBinding(
+            keyId: LogicalKeyboardKey.keyM.keyId,
+            modifiers: HotkeyModifiers.ctrl,
+          ),
+          HotkeyAction.pushToTalk: HotkeyBinding(
+            keyId: LogicalKeyboardKey.keyV.keyId,
+          ),
+        },
       );
 
-      await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
-        hotkey.name,
-        const StandardMethodCodec().encodeMethodCall(
-          const MethodCall('onKeyDown'),
-        ),
-        (_) {},
+      expect(syncCalls, hasLength(1));
+      final synced = <String, Map<Object?, Object?>>{
+        for (final item in syncCalls.single.cast<Map<Object?, Object?>>())
+          item['id']! as String: item,
+      };
+      expect(synced.keys, containsAll(<String>['toggleMic', 'pushToTalk']));
+      expect(synced['toggleMic']!['modifiers'], HotkeyModifiers.ctrl);
+      expect(
+        synced['toggleMic']!['code'],
+        nativeHotkeyCode(LogicalKeyboardKey.keyM),
       );
+
+      await sendNative(tester, 'onKeyDown', <String, Object?>{
+        'id': 'toggleMic',
+      });
       await tester.pump();
-      expect(controller.presses, [true]);
+      expect(container.read(sessionViewProvider).muted, isTrue);
 
-      await container.read(sessionViewProvider.notifier).setPttMode(false);
-      await tester.pumpAndSettle();
-      expect(unregisterCalls, 2);
-      expect(controller.presses, [true, false]);
-      expect(
-        container.read(pttHotkeyStatusProvider),
-        PttHotkeyStatus.inactive(keyId: LogicalKeyboardKey.keyA.keyId),
-      );
+      await sendNative(tester, 'onKeyDown', <String, Object?>{
+        'id': 'pushToTalk',
+      });
+      await tester.pump();
+      expect(controller.presses, <bool>[true]);
+      await sendNative(tester, 'onKeyUp', <String, Object?>{
+        'id': 'pushToTalk',
+      });
+      await tester.pump();
+      expect(controller.presses, <bool>[true, false]);
 
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );
 
-  for (final reason in [
-    GlobalHotkeyReason.permissionDenied,
-    GlobalHotkeyReason.conflict,
-    GlobalHotkeyReason.failed,
-  ]) {
-    testWidgets(
-      'retries hotkey registration on resume and settings open for ${reason.name}',
-      (tester) async {
-        if (reason == GlobalHotkeyReason.permissionDenied) {
-          debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
-          addTearDown(() => debugDefaultTargetPlatformOverride = null);
-        }
-        var registerCalls = 0;
-        var currentResponse = <String, Object?>{
-          'ok': false,
-          'reason': reason.name,
-          'code': 5,
-        };
-        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(hotkey, (
-          call,
-        ) async {
-          if (call.method == 'register') {
-            registerCalls++;
-            return currentResponse;
-          }
-          return true;
-        });
-        addTearDown(
-          () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-            hotkey,
-            null,
-          ),
-        );
+  testWidgets(
+    'in-app fallback releases held push-to-talk when recording opens and suppresses triggers until close',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
 
-        final controller = _PttSession();
-        final container = await _mountPtt(
-          tester,
-          controller,
-          pttHotkey: LogicalKeyboardKey.keyA.keyId,
-        );
-        expect(registerCalls, 1);
-
-        tester.binding.handleAppLifecycleStateChanged(
-          AppLifecycleState.resumed,
-        );
-        await tester.pumpAndSettle();
-        expect(registerCalls, 2);
-
-        container.read(routerProvider).go(AppRoutes.settings);
-        await tester.pumpAndSettle();
-        expect(registerCalls, 3);
-
-        currentResponse = <String, Object?>{
-          'ok': true,
-          'reason': 'registered',
-          'code': null,
-        };
-        tester.binding.handleAppLifecycleStateChanged(
-          AppLifecycleState.resumed,
-        );
-        await tester.pumpAndSettle();
-        expect(registerCalls, 4);
-        expect(
-          container.read(pttHotkeyStatusProvider).state,
-          PttHotkeyState.registered,
-        );
-
-        tester.binding.handleAppLifecycleStateChanged(
-          AppLifecycleState.resumed,
-        );
-        await tester.pumpAndSettle();
-        expect(registerCalls, 4);
-
-        await tester.pumpWidget(const SizedBox.shrink());
-      },
-    );
-  }
-
-  for (final reason in [
-    GlobalHotkeyReason.unsupportedPlatform,
-    GlobalHotkeyReason.unsupportedKey,
-  ]) {
-    testWidgets('does not retry hotkey registration for ${reason.name}', (
-      tester,
-    ) async {
-      var registerCalls = 0;
       tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(hotkey, (
         call,
       ) async {
-        if (call.method == 'register') {
-          registerCalls++;
+        if (call.method == 'syncBindings') {
+          final bindings = call.arguments! as List<Object?>;
           return <String, Object?>{
-            'ok': false,
-            'reason': reason.name,
-            'code': null,
+            for (final item in bindings.cast<Map<Object?, Object?>>())
+              item['id']! as String: <String, Object?>{
+                'ok': false,
+                'reason': 'unsupportedPlatform',
+                'code': null,
+              },
           };
         }
         return true;
@@ -455,72 +239,77 @@ void main() {
       final container = await _mountPtt(
         tester,
         controller,
-        pttHotkey: LogicalKeyboardKey.keyA.keyId,
+        hotkeys: <HotkeyAction, HotkeyBinding>{
+          HotkeyAction.pushToTalk: HotkeyBinding(
+            keyId: LogicalKeyboardKey.keyA.keyId,
+          ),
+        },
       );
-      expect(registerCalls, 1);
 
-      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-      await tester.pumpAndSettle();
-      expect(registerCalls, 1);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.keyA, platform: 'macos');
+      await tester.pump();
+      expect(controller.presses, <bool>[true]);
 
       container.read(routerProvider).go(AppRoutes.settings);
       await tester.pumpAndSettle();
-      expect(registerCalls, 1);
+      await tester.tap(find.text('通用'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('语音'));
+      await tester.pumpAndSettle();
+
+      final shortcut = find.text('按住说话快捷键');
+      await tester.ensureVisible(shortcut);
+      await tester.tap(shortcut);
+      await tester.pumpAndSettle();
+      expect(controller.presses, <bool>[true, false]);
+
+      // Recording suppresses the old in-app binding and captures B instead.
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.keyA, platform: 'macos');
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.keyB, platform: 'macos');
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.keyB, platform: 'macos');
+      await tester.pumpAndSettle();
+      expect(find.text('录制快捷键'), findsNothing);
+      expect(
+        container
+            .read(preferencesProvider)
+            .hotkeyFor(HotkeyAction.pushToTalk)
+            ?.keyId,
+        LogicalKeyboardKey.keyB.keyId,
+      );
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.keyB, platform: 'macos');
+      await tester.pump();
+      expect(controller.presses, <bool>[true, false, true]);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.keyB, platform: 'macos');
+      await tester.pump();
+      expect(controller.presses, <bool>[true, false, true, false]);
 
       await tester.pumpWidget(const SizedBox.shrink());
-    });
-  }
+    },
+  );
 
-  testWidgets('does not retry registration when PTT mode is inactive', (
+  testWidgets('binding changes re-sync native and clearing all unregisters', (
     tester,
   ) async {
-    var registerCalls = 0;
+    debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+
+    final syncCalls = <List<Object?>>[];
+    var unregisterAllCalls = 0;
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(hotkey, (
       call,
     ) async {
-      if (call.method == 'register') {
-        registerCalls++;
+      switch (call.method) {
+        case 'syncBindings':
+          final bindings = call.arguments! as List<Object?>;
+          syncCalls.add(bindings);
+          return syncRegistered(bindings);
+        case 'unregisterAll':
+          unregisterAllCalls++;
+          return true;
+        default:
+          return true;
       }
-      return true;
-    });
-    addTearDown(
-      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-        hotkey,
-        null,
-      ),
-    );
-
-    final controller = _PttSession(initialPttMode: false);
-    final container = await _mountPtt(
-      tester,
-      controller,
-      pttHotkey: LogicalKeyboardKey.keyA.keyId,
-    );
-    expect(registerCalls, 0);
-
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-    await tester.pumpAndSettle();
-    container.read(routerProvider).go(AppRoutes.settings);
-    await tester.pumpAndSettle();
-    expect(registerCalls, 0);
-
-    await tester.pumpWidget(const SizedBox.shrink());
-  });
-
-  testWidgets('releases held PTT on disconnect and detached lifecycle', (
-    tester,
-  ) async {
-    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(hotkey, (
-      call,
-    ) async {
-      if (call.method == 'register') {
-        return <String, Object?>{
-          'ok': true,
-          'reason': 'registered',
-          'code': null,
-        };
-      }
-      return true;
     });
     addTearDown(
       () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
@@ -530,41 +319,126 @@ void main() {
     );
 
     final controller = _PttSession();
-    await _mountPtt(
+    final container = await _mountPtt(
       tester,
       controller,
-      pttHotkey: LogicalKeyboardKey.keyA.keyId,
+      hotkeys: <HotkeyAction, HotkeyBinding>{
+        HotkeyAction.toggleMic: HotkeyBinding(
+          keyId: LogicalKeyboardKey.keyM.keyId,
+        ),
+      },
+    );
+    expect(syncCalls, hasLength(1));
+
+    container
+        .read(preferencesProvider.notifier)
+        .setHotkey(
+          HotkeyAction.toggleAway,
+          HotkeyBinding(keyId: LogicalKeyboardKey.keyL.keyId),
+        );
+    await tester.pump();
+    expect(syncCalls.length, 2);
+    expect(
+      syncCalls.last.cast<Map<Object?, Object?>>().map((item) => item['id']),
+      containsAll(<String>['toggleMic', 'toggleAway']),
     );
 
-    await tester.sendKeyDownEvent(LogicalKeyboardKey.keyA);
-    expect(controller.presses, [true]);
-
-    // While native hotkey is registered, inactive keeps PTT active.
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    container
+        .read(preferencesProvider.notifier)
+        .setHotkey(HotkeyAction.toggleMic, null);
     await tester.pump();
-    expect(controller.presses, [true]);
-
-    // Disconnecting immediately resets PTT.
-    controller.setConnected(false);
+    container
+        .read(preferencesProvider.notifier)
+        .setHotkey(HotkeyAction.toggleAway, null);
     await tester.pump();
-    expect(controller.presses, [true, false]);
-    await tester.sendKeyUpEvent(LogicalKeyboardKey.keyA);
-
-    // Reconnect, press again, and verify detached resets PTT even when native registered.
-    controller.setConnected(true);
-    await tester.pump();
-    await tester.sendKeyDownEvent(LogicalKeyboardKey.keyA);
-    expect(controller.presses, [true, false, true]);
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.detached);
-    await tester.pump();
-    expect(controller.presses, [true, false, true, false]);
-    await tester.sendKeyUpEvent(LogicalKeyboardKey.keyA);
+    final afterClear = unregisterAllCalls;
 
     await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+    expect(unregisterAllCalls, greaterThan(afterClear));
   });
 
   testWidgets(
-    'logs leveled hotkey errors, deduplicates NoticeCenter notices, and displays voice settings status',
+    'Linux permissionDenied waits for manual authorize before retrying registration',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+
+      var syncCalls = 0;
+      var response = <String, Object?>{
+        'ok': false,
+        'reason': 'permissionDenied',
+        'code': 1,
+      };
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(hotkey, (
+        call,
+      ) async {
+        if (call.method == 'syncBindings') {
+          syncCalls++;
+          final bindings = call.arguments! as List<Object?>;
+          return <String, Object?>{
+            for (final item in bindings.cast<Map<Object?, Object?>>())
+              item['id']! as String: response,
+          };
+        }
+        return true;
+      });
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          hotkey,
+          null,
+        ),
+      );
+
+      final controller = _PttSession();
+      final container = await _mountPtt(
+        tester,
+        controller,
+        hotkeys: <HotkeyAction, HotkeyBinding>{
+          HotkeyAction.pushToTalk: HotkeyBinding(
+            keyId: LogicalKeyboardKey.keyA.keyId,
+          ),
+        },
+      );
+      expect(syncCalls, 1);
+      expect(
+        container.read(hotkeyStatusesProvider)[HotkeyAction.pushToTalk]?.state,
+        HotkeyRegistrationState.permissionDenied,
+      );
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(syncCalls, 1);
+
+      container.read(routerProvider).go(AppRoutes.settings);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('通用'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('语音'));
+      await tester.pumpAndSettle();
+      expect(syncCalls, 1);
+      expect(find.text('A · 全局快捷键未授权'), findsOneWidget);
+
+      response = <String, Object?>{
+        'ok': true,
+        'reason': 'registered',
+        'code': null,
+      };
+      await tester.tap(find.text('去授权'));
+      await tester.pumpAndSettle();
+      expect(syncCalls, 2);
+      expect(find.text('去授权'), findsNothing);
+      expect(
+        container.read(hotkeyStatusesProvider)[HotkeyAction.pushToTalk]?.state,
+        HotkeyRegistrationState.registered,
+      );
+
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'logs registration failures once per sync and deduplicates notices',
     (tester) async {
       debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
       addTearDown(() => debugDefaultTargetPlatformOverride = null);
@@ -576,16 +450,19 @@ void main() {
       talker = testTalker;
       addTearDown(() => talker = previousTalker);
 
-      var channelResponse = <String, Object?>{
-        'ok': false,
-        'reason': 'conflict',
-        'code': -9878,
-      };
       tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(hotkey, (
         call,
       ) async {
-        if (call.method == 'register') {
-          return channelResponse;
+        if (call.method == 'syncBindings') {
+          final bindings = call.arguments! as List<Object?>;
+          return <String, Object?>{
+            for (final item in bindings.cast<Map<Object?, Object?>>())
+              item['id']! as String: <String, Object?>{
+                'ok': false,
+                'reason': 'conflict',
+                'code': -9878,
+              },
+          };
         }
         return true;
       });
@@ -600,122 +477,49 @@ void main() {
       final container = await _mountPtt(
         tester,
         controller,
-        pttHotkey: LogicalKeyboardKey.keyA.keyId,
+        hotkeys: <HotkeyAction, HotkeyBinding>{
+          HotkeyAction.toggleMic: HotkeyBinding(
+            keyId: LogicalKeyboardKey.keyM.keyId,
+          ),
+        },
       );
 
-      final conflictLogs = testTalker.history
+      final logs = testTalker.history
           .whereType<StructuredTalkerLog>()
           .where((log) => log.title == 'hotkey')
           .toList();
-      expect(conflictLogs, hasLength(1));
-      expect(conflictLogs.single.logLevel, LogLevel.warning);
+      expect(logs, hasLength(1));
+      expect(logs.single.logLevel, LogLevel.warning);
+      expect(logs.single.fields?['action'], 'toggleMic');
       expect(
-        conflictLogs.single.fields?['keyId'],
-        LogicalKeyboardKey.keyA.keyId,
+        logs.single.fields?['nativeCode'],
+        nativeHotkeyCode(LogicalKeyboardKey.keyM),
       );
-      expect(
-        conflictLogs.single.fields?['nativeCode'],
-        nativePttKeyCode(LogicalKeyboardKey.keyA),
-      );
-      expect(conflictLogs.single.fields?['platform'], isA<String>());
-      expect(conflictLogs.single.fields?['code'], -9878);
-
+      expect(logs.single.fields?['code'], -9878);
       expect(find.text('全局快捷键不可用，当前仅应用内生效'), findsOneWidget);
 
-      // Retrying with the same failure reason does not duplicate NoticeCenter notices.
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await tester.pumpAndSettle();
       expect(container.read(noticeCenterProvider), hasLength(1));
-
-      container.read(routerProvider).go(AppRoutes.settings);
-      await tester.pumpAndSettle();
-      final generalCategory = find.text('通用');
-      await tester.ensureVisible(generalCategory);
-      await tester.tap(generalCategory);
-      await tester.pumpAndSettle();
-      final voiceTile = find.text('语音');
-      await tester.ensureVisible(voiceTile);
-      await tester.tap(voiceTile);
-      await tester.pumpAndSettle();
-      expect(find.text('A · 仅应用内'), findsOneWidget);
-
-      // Switch to permissionDenied via key change and verify UI & NoticeCenter update.
-      channelResponse = <String, Object?>{
-        'ok': false,
-        'reason': 'permissionDenied',
-        'code': 5,
-      };
-      container
-          .read(preferencesProvider.notifier)
-          .setPttHotkey(LogicalKeyboardKey.keyB.keyId);
-      await tester.pumpAndSettle();
-      expect(find.text('B · 需要输入监控权限'), findsOneWidget);
-      expect(find.text('全局快捷键需要输入监控权限，当前仅应用内生效'), findsOneWidget);
-      expect(find.text('去授权'), findsOneWidget);
-
-      // Switch to unsupportedPlatform and verify INFO log level (no new warning).
-      final warningsBeforeUnsupported = testTalker.history
-          .whereType<StructuredTalkerLog>()
-          .where(
-            (log) => log.title == 'hotkey' && log.logLevel == LogLevel.warning,
-          )
-          .length;
-      channelResponse = <String, Object?>{
-        'ok': false,
-        'reason': 'unsupportedPlatform',
-        'code': null,
-      };
-      container
-          .read(preferencesProvider.notifier)
-          .setPttHotkey(LogicalKeyboardKey.keyC.keyId);
-      await tester.pumpAndSettle();
-
-      final warningsAfterUnsupported = testTalker.history
-          .whereType<StructuredTalkerLog>()
-          .where(
-            (log) => log.title == 'hotkey' && log.logLevel == LogLevel.warning,
-          )
-          .length;
-      expect(warningsAfterUnsupported, warningsBeforeUnsupported);
-      final infoLogs = testTalker.history
-          .whereType<StructuredTalkerLog>()
-          .where(
-            (log) => log.title == 'hotkey' && log.logLevel == LogLevel.info,
-          )
-          .toList();
-      expect(infoLogs, hasLength(1));
-      expect(find.text('C · 仅应用内'), findsOneWidget);
 
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );
 
   testWidgets(
-    'does not prompt Input Monitoring on startup and requests permission when user activates PTT or taps authorize',
+    'globally registered push-to-talk survives inactive and releases on disconnect and detached',
     (tester) async {
       debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
       addTearDown(() => debugDefaultTargetPlatformOverride = null);
-      var requestPermissionCalls = 0;
-      var openSettingsCalls = 0;
+
       tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(hotkey, (
         call,
       ) async {
-        switch (call.method) {
-          case 'register':
-            return <String, Object?>{
-              'ok': false,
-              'reason': 'permissionDenied',
-              'code': null,
-            };
-          case 'requestPermission':
-            requestPermissionCalls++;
-            return false;
-          case 'openPermissionSettings':
-            openSettingsCalls++;
-            return true;
-          default:
-            return true;
+        if (call.method == 'syncBindings') {
+          final bindings = call.arguments! as List<Object?>;
+          return syncRegistered(bindings);
         }
+        return true;
       });
       addTearDown(
         () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
@@ -724,85 +528,59 @@ void main() {
         ),
       );
 
-      // App launch with PTT already enabled must never trigger a system permission dialog.
-      final startupController = _PttSession(initialPttMode: true);
+      final controller = _PttSession();
       await _mountPtt(
         tester,
-        startupController,
-        pttHotkey: LogicalKeyboardKey.keyA.keyId,
-      );
-      expect(requestPermissionCalls, 0);
-      expect(openSettingsCalls, 0);
-      await tester.pumpWidget(const SizedBox.shrink());
-      await tester.pump();
-
-      // Starting with PTT off, then actively enabling PTT triggers one permission request.
-      final controller = _PttSession(initialPttMode: false);
-      final container = await _mountPtt(
-        tester,
         controller,
-        pttHotkey: LogicalKeyboardKey.keyA.keyId,
+        hotkeys: <HotkeyAction, HotkeyBinding>{
+          HotkeyAction.pushToTalk: HotkeyBinding(
+            keyId: LogicalKeyboardKey.keyA.keyId,
+          ),
+        },
       );
-      expect(requestPermissionCalls, 0);
 
-      await container.read(sessionViewProvider.notifier).setPttMode(true);
-      await tester.pumpAndSettle();
-      expect(requestPermissionCalls, 1);
-      expect(openSettingsCalls, 0);
+      await sendNative(tester, 'onKeyDown', <String, Object?>{
+        'id': 'pushToTalk',
+      });
+      await tester.pump();
+      expect(controller.presses, <bool>[true]);
 
-      // Resuming app does not repeat requestPermission; it tries registration directly.
-      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-      await tester.pumpAndSettle();
-      expect(requestPermissionCalls, 1);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pump();
+      expect(controller.presses, <bool>[true]);
 
-      container.read(routerProvider).go(AppRoutes.settings);
-      await tester.pumpAndSettle();
-      final generalCategory = find.text('通用');
-      await tester.ensureVisible(generalCategory);
-      await tester.tap(generalCategory);
-      await tester.pumpAndSettle();
-      final voiceTile = find.text('语音');
-      await tester.ensureVisible(voiceTile);
-      await tester.tap(voiceTile);
-      await tester.pumpAndSettle();
+      controller.setConnected(false);
+      await tester.pump();
+      expect(controller.presses, <bool>[true, false]);
 
-      final authorizeButton = find.text('去授权');
-      expect(authorizeButton, findsOneWidget);
-      await tester.tap(authorizeButton);
-      await tester.pumpAndSettle();
-      expect(requestPermissionCalls, 2);
-      expect(openSettingsCalls, 1);
+      controller.setConnected(true);
+      await tester.pump();
+      await sendNative(tester, 'onKeyDown', <String, Object?>{
+        'id': 'pushToTalk',
+      });
+      await tester.pump();
+      expect(controller.presses, <bool>[true, false, true]);
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.detached);
+      await tester.pump();
+      expect(controller.presses, <bool>[true, false, true, false]);
 
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );
 
   testWidgets(
-    'Linux permissionDenied does not auto-retry on resume or settings open, shows portal label, and manually retries on button tap',
+    'Android disables hotkey channel sync, in-app key triggers, and notices',
     (tester) async {
-      debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
       addTearDown(() => debugDefaultTargetPlatformOverride = null);
 
-      var registerCalls = 0;
-      var openSettingsCalls = 0;
-      var currentResponse = <String, Object?>{
-        'ok': false,
-        'reason': 'permissionDenied',
-        'code': 1,
-      };
+      final channelMethods = <String>[];
       tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(hotkey, (
         call,
       ) async {
-        switch (call.method) {
-          case 'register':
-            registerCalls++;
-            return currentResponse;
-          case 'openPermissionSettings':
-            openSettingsCalls++;
-            return true;
-          default:
-            return true;
-        }
+        channelMethods.add(call.method);
+        return null;
       });
       addTearDown(
         () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
@@ -815,59 +593,352 @@ void main() {
       final container = await _mountPtt(
         tester,
         controller,
-        pttHotkey: LogicalKeyboardKey.keyA.keyId,
+        hotkeys: <HotkeyAction, HotkeyBinding>{
+          HotkeyAction.pushToTalk: HotkeyBinding(
+            keyId: LogicalKeyboardKey.keyV.keyId,
+          ),
+          HotkeyAction.toggleMic: HotkeyBinding(
+            keyId: LogicalKeyboardKey.keyM.keyId,
+          ),
+        },
       );
-      expect(registerCalls, 1);
-      const portalNotice = '全局快捷键未授权，在系统设置中重置';
-      expect(find.text(portalNotice), findsOneWidget);
-      final initialNoticeId = container.read(noticeCenterProvider).single.id;
 
-      // Resuming after cancelling a Portal prompt must not auto-retry.
-      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-      await tester.pumpAndSettle();
-      expect(registerCalls, 1);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.keyV);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.keyV);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.keyM);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.keyM);
+      await tester.pump();
 
-      // Opening Settings must not auto-retry either.
-      container.read(routerProvider).go(AppRoutes.settings);
-      await tester.pumpAndSettle();
-      expect(registerCalls, 1);
+      container
+          .read(preferencesProvider.notifier)
+          .setHotkey(
+            HotkeyAction.toggleAway,
+            HotkeyBinding(keyId: LogicalKeyboardKey.keyL.keyId),
+          );
+      await tester.pump();
 
-      final generalCategory = find.text('通用');
-      await tester.ensureVisible(generalCategory);
-      await tester.tap(generalCategory);
-      await tester.pumpAndSettle();
-      final voiceTile = find.text('语音');
-      await tester.ensureVisible(voiceTile);
-      await tester.tap(voiceTile);
-      await tester.pumpAndSettle();
+      expect(channelMethods, isEmpty);
+      expect(controller.presses, isEmpty);
+      expect(container.read(sessionViewProvider).muted, isFalse);
+      expect(container.read(noticeCenterProvider), isEmpty);
 
-      expect(find.text('A · 全局快捷键未授权'), findsOneWidget);
-      final authorizeButton = find.text('去授权');
-      expect(authorizeButton, findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      expect(channelMethods, isEmpty);
+    },
+  );
 
-      // Manual tap when PermissionStore silently returns permissionDenied re-notifies the reset guide.
-      await tester.tap(authorizeButton);
-      await tester.pumpAndSettle();
-      expect(registerCalls, 2);
-      expect(openSettingsCalls, 0);
+  testWidgets(
+    'Windows permissionDenied shows generic fallback notice without Portal wording',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(hotkey, (
+        call,
+      ) async {
+        if (call.method == 'syncBindings') {
+          final bindings = call.arguments! as List<Object?>;
+          return <String, Object?>{
+            for (final item in bindings.cast<Map<Object?, Object?>>())
+              item['id']! as String: <String, Object?>{
+                'ok': false,
+                'reason': 'permissionDenied',
+                'code': 5,
+              },
+          };
+        }
+        return true;
+      });
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          hotkey,
+          null,
+        ),
+      );
+
+      final controller = _PttSession();
+      final container = await _mountPtt(
+        tester,
+        controller,
+        hotkeys: <HotkeyAction, HotkeyBinding>{
+          HotkeyAction.toggleMic: HotkeyBinding(
+            keyId: LogicalKeyboardKey.keyM.keyId,
+          ),
+        },
+      );
+
+      expect(find.text('全局快捷键不可用，当前仅应用内生效'), findsOneWidget);
+      expect(find.text('全局快捷键未授权，在系统设置中重置'), findsNothing);
       expect(
-        container.read(noticeCenterProvider).single.id,
-        greaterThan(initialNoticeId),
+        container
+            .read(hotkeyStatusesProvider)[HotkeyAction.toggleMic]
+            ?.needsPermission,
+        isFalse,
       );
-      expect(find.text(portalNotice), findsOneWidget);
 
-      // Once user resets permission in System Settings, tapping authorize registers cleanly.
-      currentResponse = <String, Object?>{
-        'ok': true,
-        'reason': 'registered',
-        'code': null,
-      };
-      await tester.tap(authorizeButton);
-      await tester.pumpAndSettle();
-      expect(registerCalls, 3);
-      expect(openSettingsCalls, 0);
-      expect(find.text('A'), findsOneWidget);
-      expect(find.text('去授权'), findsNothing);
+      await tester.sendKeyDownEvent(
+        LogicalKeyboardKey.keyM,
+        platform: 'windows',
+      );
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.keyM, platform: 'windows');
+      await tester.pump();
+      expect(container.read(sessionViewProvider).muted, isTrue);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'desktop in-app push-to-talk releases while holding a modifier and ignores Ctrl+Key release when push-to-talk is inactive',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(hotkey, (
+        call,
+      ) async {
+        if (call.method == 'syncBindings') {
+          final bindings = call.arguments! as List<Object?>;
+          return <String, Object?>{
+            for (final item in bindings.cast<Map<Object?, Object?>>())
+              item['id']! as String: <String, Object?>{
+                'ok': false,
+                'reason': 'unsupportedPlatform',
+                'code': null,
+              },
+          };
+        }
+        return true;
+      });
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          hotkey,
+          null,
+        ),
+      );
+
+      final controller = _PttSession();
+      final container = await _mountPtt(
+        tester,
+        controller,
+        hotkeys: <HotkeyAction, HotkeyBinding>{
+          HotkeyAction.pushToTalk: HotkeyBinding(
+            keyId: LogicalKeyboardKey.keyV.keyId,
+          ),
+          HotkeyAction.toggleMic: HotkeyBinding(
+            keyId: LogicalKeyboardKey.keyV.keyId,
+            modifiers: HotkeyModifiers.ctrl,
+          ),
+        },
+      );
+
+      // Hold V to activate in-app push-to-talk, press Shift, then release V while Shift is still down.
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.keyV, platform: 'macos');
+      await tester.pump();
+      expect(controller.presses, <bool>[true]);
+
+      await tester.sendKeyDownEvent(
+        LogicalKeyboardKey.shiftLeft,
+        platform: 'macos',
+      );
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.keyV, platform: 'macos');
+      await tester.pump();
+      expect(controller.presses, <bool>[true, false]);
+      await tester.sendKeyUpEvent(
+        LogicalKeyboardKey.shiftLeft,
+        platform: 'macos',
+      );
+
+      // Trigger Ctrl+V while push-to-talk is inactive: must toggle mic without emitting spurious push-to-talk release.
+      await tester.sendKeyDownEvent(
+        LogicalKeyboardKey.controlLeft,
+        platform: 'macos',
+      );
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.keyV, platform: 'macos');
+      await tester.sendKeyRepeatEvent(
+        LogicalKeyboardKey.keyV,
+        platform: 'macos',
+      );
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.keyV, platform: 'macos');
+      await tester.sendKeyUpEvent(
+        LogicalKeyboardKey.controlLeft,
+        platform: 'macos',
+      );
+      await tester.pump();
+
+      expect(container.read(sessionViewProvider).muted, isTrue);
+      expect(controller.presses, <bool>[true, false]);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'in-app push-to-talk activated during pending syncBindings still releases on key up and focus loss after sync registers',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+
+      final pendingSyncs = <Completer<Map<String, Object?>>>[];
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(hotkey, (
+        call,
+      ) async {
+        if (call.method == 'syncBindings') {
+          final completer = Completer<Map<String, Object?>>();
+          pendingSyncs.add(completer);
+          return completer.future;
+        }
+        return true;
+      });
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          hotkey,
+          null,
+        ),
+      );
+
+      final controller = _PttSession();
+      final container = await _mountPtt(
+        tester,
+        controller,
+        hotkeys: <HotkeyAction, HotkeyBinding>{
+          HotkeyAction.pushToTalk: HotkeyBinding(
+            keyId: LogicalKeyboardKey.keyV.keyId,
+          ),
+        },
+      );
+      expect(pendingSyncs, hasLength(1));
+
+      // Press V in-app while initial syncBindings is still pending.
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.keyV, platform: 'macos');
+      await tester.pump();
+      expect(controller.presses, <bool>[true]);
+
+      // Sync finishes as globally registered while V is still held from in-app.
+      pendingSyncs.single.complete(<String, Object?>{
+        'pushToTalk': <String, Object?>{
+          'ok': true,
+          'reason': 'registered',
+          'code': null,
+        },
+      });
+      await tester.pump();
+      expect(
+        container
+            .read(hotkeyStatusesProvider)[HotkeyAction.pushToTalk]
+            ?.isRegistered,
+        isTrue,
+      );
+
+      // Releasing V must still unconditionally release in-app push-to-talk.
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.keyV, platform: 'macos');
+      await tester.pump();
+      expect(controller.presses, <bool>[true, false]);
+
+      // Start a second pending sync by rebinding to keyB, press keyB in-app,
+      // finish sync as registered, then lose window focus: must still release.
+      container
+          .read(preferencesProvider.notifier)
+          .setHotkey(
+            HotkeyAction.pushToTalk,
+            HotkeyBinding(keyId: LogicalKeyboardKey.keyB.keyId),
+          );
+      await tester.pump();
+      expect(pendingSyncs, hasLength(2));
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.keyB, platform: 'macos');
+      await tester.pump();
+      expect(controller.presses, <bool>[true, false, true]);
+
+      pendingSyncs.last.complete(<String, Object?>{
+        'pushToTalk': <String, Object?>{
+          'ok': true,
+          'reason': 'registered',
+          'code': null,
+        },
+      });
+      await tester.pump();
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pump();
+      expect(controller.presses, <bool>[true, false, true, false]);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.keyB, platform: 'macos');
+
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'in-app fallback remains active for a rebound hotkey while async syncBindings is in flight',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+
+      Completer<Map<String, Object?>>? pendingRebind;
+      var syncCount = 0;
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(hotkey, (
+        call,
+      ) async {
+        if (call.method == 'syncBindings') {
+          syncCount++;
+          final bindings = call.arguments! as List<Object?>;
+          if (syncCount == 1) {
+            return syncRegistered(bindings);
+          }
+          pendingRebind = Completer<Map<String, Object?>>();
+          return pendingRebind!.future;
+        }
+        return true;
+      });
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          hotkey,
+          null,
+        ),
+      );
+
+      final controller = _PttSession();
+      final container = await _mountPtt(
+        tester,
+        controller,
+        hotkeys: <HotkeyAction, HotkeyBinding>{
+          HotkeyAction.toggleMic: HotkeyBinding(
+            keyId: LogicalKeyboardKey.keyM.keyId,
+          ),
+        },
+      );
+      expect(
+        container
+            .read(hotkeyStatusesProvider)[HotkeyAction.toggleMic]
+            ?.isRegistered,
+        isTrue,
+      );
+
+      // Rebind toggleMic to keyK while Portal sync stays pending.
+      container
+          .read(preferencesProvider.notifier)
+          .setHotkey(
+            HotkeyAction.toggleMic,
+            HotkeyBinding(keyId: LogicalKeyboardKey.keyK.keyId),
+          );
+      await tester.pump();
+      expect(pendingRebind, isNotNull);
+
+      // Stale registered status must not block in-app fallback for keyK.
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.keyK, platform: 'linux');
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.keyK, platform: 'linux');
+      await tester.pump();
+      expect(container.read(sessionViewProvider).muted, isTrue);
+
+      pendingRebind!.complete(<String, Object?>{
+        'toggleMic': <String, Object?>{
+          'ok': true,
+          'reason': 'registered',
+          'code': null,
+        },
+      });
+      await tester.pump();
 
       await tester.pumpWidget(const SizedBox.shrink());
     },

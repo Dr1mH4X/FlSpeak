@@ -9,6 +9,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:talker/talker.dart' show LogLevel;
 
+import 'hotkeys.dart';
 import 'logging/logger.dart';
 import 'server_icon.dart';
 
@@ -260,7 +261,9 @@ class SessionPreferences {
     this.fontFamily,
     this.textScaleEnabled = false,
     this.textScale = 1.0,
-    this.pttHotkey,
+    Map<HotkeyAction, HotkeyBinding> hotkeys =
+        const <HotkeyAction, HotkeyBinding>{},
+    int? pttHotkey,
     this.channelPanelWidth,
     this.streamViewerHeight,
     this.voiceMeterSource = VoiceMeterSource.microphone,
@@ -273,7 +276,8 @@ class SessionPreferences {
     this.noiseSuppression = true,
     this.autoCheckUpdate = true,
     this.logLevel = AppLogLevel.defaultForBuild,
-  });
+  }) : _rawHotkeys = hotkeys,
+       _rawPttHotkey = pttHotkey;
 
   /// 没有设置过昵称时的默认值。
   static const fallbackNickname = 'FlSpeakUser';
@@ -308,9 +312,59 @@ class SessionPreferences {
   final bool textScaleEnabled;
   final double textScale;
 
+  final Map<HotkeyAction, HotkeyBinding> _rawHotkeys;
+  final int? _rawPttHotkey;
+
+  /// 各动作快捷键绑定（键码与修饰键位掩码）；已按动作规则规范化且不可变。
+  Map<HotkeyAction, HotkeyBinding> get hotkeys =>
+      Map<HotkeyAction, HotkeyBinding>.unmodifiable(
+        _normalizeHotkeyMap(_rawHotkeys, _rawPttHotkey),
+      );
+
+  /// 读取指定动作当前生效的快捷键绑定。
+  HotkeyBinding? hotkeyFor(HotkeyAction action) {
+    final direct = _rawHotkeys[action];
+    if (direct != null && direct.keyId > 0) {
+      return direct.normalized(allowsModifiers: action.allowsModifiers);
+    }
+    if (action == HotkeyAction.pushToTalk &&
+        _rawPttHotkey != null &&
+        _rawPttHotkey > 0) {
+      return HotkeyBinding(keyId: _rawPttHotkey);
+    }
+    return null;
+  }
+
   /// 按住说话快捷键：Flutter `LogicalKeyboardKey.keyId`，`null` 表示未设置。
   /// keyId 跨平台稳定，注册到系统时再按平台换算成原生键码。
-  final int? pttHotkey;
+  int? get pttHotkey {
+    final binding = hotkeyFor(HotkeyAction.pushToTalk);
+    if (binding == null || binding.hasModifiers || binding.keyId <= 0) {
+      return null;
+    }
+    return binding.keyId;
+  }
+
+  /// 返回更新或清除指定动作快捷键后的新偏好快照。
+  SessionPreferences withHotkey(HotkeyAction action, HotkeyBinding? binding) {
+    final next = Map<HotkeyAction, HotkeyBinding>.from(hotkeys);
+    if (binding == null || binding.keyId <= 0) {
+      next.remove(action);
+    } else {
+      next[action] = binding.normalized(
+        allowsModifiers: action.allowsModifiers,
+      );
+    }
+    final pttBinding = next[HotkeyAction.pushToTalk];
+    final syncedPtt =
+        pttBinding != null && !pttBinding.hasModifiers && pttBinding.keyId > 0
+        ? pttBinding.keyId
+        : null;
+    return copyWith(
+      hotkeys: Map<HotkeyAction, HotkeyBinding>.unmodifiable(next),
+      pttHotkey: syncedPtt,
+    );
+  }
 
   /// 频道栏宽度（逻辑像素）；`null` 表示用默认宽度。
   final double? channelPanelWidth;
@@ -342,6 +396,7 @@ class SessionPreferences {
     Object? fontFamily = _unset,
     bool? textScaleEnabled,
     double? textScale,
+    Object? hotkeys = _unset,
     Object? pttHotkey = _unset,
     Object? channelPanelWidth = _unset,
     Object? streamViewerHeight = _unset,
@@ -354,42 +409,118 @@ class SessionPreferences {
     bool? noiseSuppression,
     bool? autoCheckUpdate,
     AppLogLevel? logLevel,
-  }) => SessionPreferences(
-    nickname: nickname ?? this.nickname,
-    lastConnected: lastConnected ?? this.lastConnected,
-    locale: identical(locale, _unset) ? this.locale : locale as String?,
-    theme: theme ?? this.theme,
-    pureBlack: pureBlack ?? this.pureBlack,
-    primaryColor: primaryColor ?? this.primaryColor,
-    primaryColors: primaryColors ?? this.primaryColors,
-    colorStyle: colorStyle ?? this.colorStyle,
-    floatingNavigationBar: floatingNavigationBar ?? this.floatingNavigationBar,
-    liquidGlass: liquidGlass ?? this.liquidGlass,
-    fontFamily: identical(fontFamily, _unset)
-        ? this.fontFamily
-        : fontFamily as String?,
-    textScaleEnabled: textScaleEnabled ?? this.textScaleEnabled,
-    textScale: textScale ?? this.textScale,
-    pttHotkey: identical(pttHotkey, _unset)
-        ? this.pttHotkey
-        : pttHotkey as int?,
-    channelPanelWidth: identical(channelPanelWidth, _unset)
-        ? this.channelPanelWidth
-        : channelPanelWidth as double?,
-    streamViewerHeight: identical(streamViewerHeight, _unset)
-        ? this.streamViewerHeight
-        : streamViewerHeight as double?,
-    voiceMeterSource: voiceMeterSource ?? this.voiceMeterSource,
-    serverIcons: serverIcons ?? this.serverIcons,
-    screenShareResolution: screenShareResolution ?? this.screenShareResolution,
-    screenShareFrameRate: screenShareFrameRate ?? this.screenShareFrameRate,
-    screenShareCodec: screenShareCodec ?? this.screenShareCodec,
-    screenShareDegradation:
-        screenShareDegradation ?? this.screenShareDegradation,
-    noiseSuppression: noiseSuppression ?? this.noiseSuppression,
-    autoCheckUpdate: autoCheckUpdate ?? this.autoCheckUpdate,
-    logLevel: logLevel ?? this.logLevel,
-  );
+  }) {
+    final (resolvedHotkeys, resolvedPttHotkey) = _resolveHotkeys(
+      _rawHotkeys,
+      _rawPttHotkey,
+      hotkeys,
+      pttHotkey,
+    );
+    return SessionPreferences(
+      nickname: nickname ?? this.nickname,
+      lastConnected: lastConnected ?? this.lastConnected,
+      locale: identical(locale, _unset) ? this.locale : locale as String?,
+      theme: theme ?? this.theme,
+      pureBlack: pureBlack ?? this.pureBlack,
+      primaryColor: primaryColor ?? this.primaryColor,
+      primaryColors: primaryColors ?? this.primaryColors,
+      colorStyle: colorStyle ?? this.colorStyle,
+      floatingNavigationBar:
+          floatingNavigationBar ?? this.floatingNavigationBar,
+      liquidGlass: liquidGlass ?? this.liquidGlass,
+      fontFamily: identical(fontFamily, _unset)
+          ? this.fontFamily
+          : fontFamily as String?,
+      textScaleEnabled: textScaleEnabled ?? this.textScaleEnabled,
+      textScale: textScale ?? this.textScale,
+      hotkeys: resolvedHotkeys,
+      pttHotkey: resolvedPttHotkey,
+      channelPanelWidth: identical(channelPanelWidth, _unset)
+          ? this.channelPanelWidth
+          : channelPanelWidth as double?,
+      streamViewerHeight: identical(streamViewerHeight, _unset)
+          ? this.streamViewerHeight
+          : streamViewerHeight as double?,
+      voiceMeterSource: voiceMeterSource ?? this.voiceMeterSource,
+      serverIcons: serverIcons ?? this.serverIcons,
+      screenShareResolution:
+          screenShareResolution ?? this.screenShareResolution,
+      screenShareFrameRate: screenShareFrameRate ?? this.screenShareFrameRate,
+      screenShareCodec: screenShareCodec ?? this.screenShareCodec,
+      screenShareDegradation:
+          screenShareDegradation ?? this.screenShareDegradation,
+      noiseSuppression: noiseSuppression ?? this.noiseSuppression,
+      autoCheckUpdate: autoCheckUpdate ?? this.autoCheckUpdate,
+      logLevel: logLevel ?? this.logLevel,
+    );
+  }
+
+  static Map<HotkeyAction, HotkeyBinding> _normalizeHotkeyMap(
+    Map<HotkeyAction, HotkeyBinding> raw,
+    int? legacyPttHotkey,
+  ) {
+    final normalized = <HotkeyAction, HotkeyBinding>{
+      for (final entry in raw.entries)
+        if (entry.value.keyId > 0)
+          entry.key: entry.value.normalized(
+            allowsModifiers: entry.key.allowsModifiers,
+          ),
+    };
+    if (!normalized.containsKey(HotkeyAction.pushToTalk) &&
+        legacyPttHotkey != null &&
+        legacyPttHotkey > 0) {
+      normalized[HotkeyAction.pushToTalk] = HotkeyBinding(
+        keyId: legacyPttHotkey,
+      );
+    }
+    return normalized;
+  }
+
+  static (Map<HotkeyAction, HotkeyBinding>, int?) _resolveHotkeys(
+    Map<HotkeyAction, HotkeyBinding> currentHotkeys,
+    int? currentPttHotkey,
+    Object? hotkeysArg,
+    Object? pttHotkeyArg,
+  ) {
+    if (!identical(hotkeysArg, _unset)) {
+      final rawMap = hotkeysArg as Map<HotkeyAction, HotkeyBinding>;
+      final normalized = <HotkeyAction, HotkeyBinding>{
+        for (final entry in rawMap.entries)
+          if (entry.value.keyId > 0)
+            entry.key: entry.value.normalized(
+              allowsModifiers: entry.key.allowsModifiers,
+            ),
+      };
+      if (!identical(pttHotkeyArg, _unset) &&
+          !normalized.containsKey(HotkeyAction.pushToTalk) &&
+          pttHotkeyArg is int &&
+          pttHotkeyArg > 0) {
+        normalized[HotkeyAction.pushToTalk] = HotkeyBinding(
+          keyId: pttHotkeyArg,
+        );
+      }
+      final pttBinding = normalized[HotkeyAction.pushToTalk];
+      final syncedPtt =
+          pttBinding != null && !pttBinding.hasModifiers && pttBinding.keyId > 0
+          ? pttBinding.keyId
+          : null;
+      return (
+        Map<HotkeyAction, HotkeyBinding>.unmodifiable(normalized),
+        syncedPtt,
+      );
+    }
+    if (!identical(pttHotkeyArg, _unset)) {
+      final next = _normalizeHotkeyMap(currentHotkeys, currentPttHotkey);
+      final nextPtt = pttHotkeyArg as int?;
+      if (nextPtt == null || nextPtt <= 0) {
+        next.remove(HotkeyAction.pushToTalk);
+        return (Map<HotkeyAction, HotkeyBinding>.unmodifiable(next), null);
+      }
+      next[HotkeyAction.pushToTalk] = HotkeyBinding(keyId: nextPtt);
+      return (Map<HotkeyAction, HotkeyBinding>.unmodifiable(next), nextPtt);
+    }
+    return (currentHotkeys, currentPttHotkey);
+  }
 
   Map<String, Object?> toJson() => {
     'schemaVersion': 5,
@@ -409,6 +540,10 @@ class SessionPreferences {
     'fontFamily': fontFamily,
     'textScaleEnabled': textScaleEnabled,
     'textScale': textScale,
+    'hotkeys': <String, Object?>{
+      for (final entry in hotkeys.entries)
+        entry.key.wireId: entry.value.toJson(),
+    },
     'pttHotkey': pttHotkey,
     'channelPanelWidth': channelPanelWidth,
     'streamViewerHeight': streamViewerHeight,
@@ -480,6 +615,33 @@ class SessionPreferences {
         : '';
     final rawTextScale = ui['textScale'];
     final rawPttHotkey = ui['pttHotkey'];
+    final int? legacyPttHotkey = rawPttHotkey is int && rawPttHotkey > 0
+        ? rawPttHotkey
+        : null;
+    final parsedHotkeys = <HotkeyAction, HotkeyBinding>{};
+    final rawHotkeys = ui['hotkeys'];
+    if (rawHotkeys is Map) {
+      for (final entry in rawHotkeys.entries) {
+        final action = HotkeyAction.fromWireId(entry.key);
+        if (action == null) {
+          continue;
+        }
+        final binding = HotkeyBinding.tryFromJson(entry.value);
+        if (binding == null) {
+          continue;
+        }
+        parsedHotkeys[action] = binding.normalized(
+          allowsModifiers: action.allowsModifiers,
+        );
+      }
+    }
+    if (!parsedHotkeys.containsKey(HotkeyAction.pushToTalk) &&
+        legacyPttHotkey != null) {
+      parsedHotkeys[HotkeyAction.pushToTalk] = HotkeyBinding(
+        keyId: legacyPttHotkey,
+      );
+    }
+    final pttBinding = parsedHotkeys[HotkeyAction.pushToTalk];
     final rawPanelWidth = ui['channelPanelWidth'];
     final rawStreamViewerHeight = ui['streamViewerHeight'];
     final audio = json['audio'] is Map
@@ -515,7 +677,10 @@ class SessionPreferences {
       textScale: rawTextScale is num && rawTextScale.isFinite
           ? rawTextScale.toDouble().clamp(minTextScale, maxTextScale).toDouble()
           : 1.0,
-      pttHotkey: rawPttHotkey is int ? rawPttHotkey : null,
+      hotkeys: Map<HotkeyAction, HotkeyBinding>.unmodifiable(parsedHotkeys),
+      pttHotkey: pttBinding != null && !pttBinding.hasModifiers
+          ? pttBinding.keyId
+          : null,
       // 文件可能被手改或跨版本：不是有限数就当未设置，尺寸交给渲染时的夹取。
       channelPanelWidth: rawPanelWidth is num && rawPanelWidth.isFinite
           ? rawPanelWidth.toDouble()
@@ -679,8 +844,21 @@ class PreferencesStore {
         nickname: normalizedNickname,
       );
 
+      final serialized = normalizedPreferences.toJson();
       final payload = Map<String, Object?>.from(existing);
-      payload.addAll(normalizedPreferences.toJson());
+      if (payload['ui'] is Map) {
+        final uiFields = Map<String, Object?>.from(serialized)
+          ..remove('schemaVersion');
+        final uiPayload = Map<String, Object?>.from(
+          (payload['ui'] as Map).cast<String, Object?>(),
+        )..addAll(uiFields);
+        payload['ui'] = uiPayload;
+        if (serialized.containsKey('schemaVersion')) {
+          payload['schemaVersion'] = serialized['schemaVersion'];
+        }
+      } else {
+        payload.addAll(serialized);
+      }
       final audioPayload = payload['audio'] is Map
           ? Map<String, Object?>.from(
               (payload['audio'] as Map).cast<String, Object?>(),
@@ -823,12 +1001,23 @@ class PreferencesController extends Notifier<SessionPreferences> {
     );
   }
 
-  /// `null` 表示清除按住说话快捷键。
-  void setPttHotkey(int? keyId) {
-    if (keyId == state.pttHotkey) {
+  /// `null` 或非正键码表示清除指定动作快捷键。
+  void setHotkey(HotkeyAction action, HotkeyBinding? binding) {
+    final normalized = binding != null && binding.keyId > 0
+        ? binding.normalized(allowsModifiers: action.allowsModifiers)
+        : null;
+    if (normalized == state.hotkeyFor(action)) {
       return;
     }
-    _update(state.copyWith(pttHotkey: keyId));
+    _update(state.withHotkey(action, normalized));
+  }
+
+  /// `null` 或非正键码表示清除按住说话快捷键。
+  void setPttHotkey(int? keyId) {
+    setHotkey(
+      HotkeyAction.pushToTalk,
+      keyId == null || keyId <= 0 ? null : HotkeyBinding(keyId: keyId),
+    );
   }
 
   /// `null` 表示回到默认宽度。
