@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart' hide TextButton;
@@ -10,9 +11,9 @@ import '../../../theme/app_theme.dart';
 import '../../../widgets/common.dart';
 import '../../../widgets/prism.dart';
 
-/// 快捷键录制面板：按下受支持的主键即保存并关闭，Esc 取消。
+/// 快捷键录制面板：按下受支持的键盘主键或鼠标侧键即保存并关闭，Esc 取消。
 ///
-/// 校验规则全部由 [validateHotkeyRecording] 决定，面板只负责取键与展示反馈。
+/// 校验规则全部由 [validateHotkeyKeyIdRecording] 决定，面板只负责取键与展示反馈。
 class HotkeyRecorder extends ConsumerStatefulWidget {
   const HotkeyRecorder({
     required this.action,
@@ -29,14 +30,42 @@ class HotkeyRecorder extends ConsumerStatefulWidget {
 
 class _HotkeyRecorderState extends ConsumerState<HotkeyRecorder> {
   final _focus = FocusNode();
+  final Map<int, int> _pointerButtons = <int, int>{};
+  ModalRoute<Object?>? _route;
   HotkeyRecordingError? _error;
   bool _modifierHeld = false;
   bool _primaryTriggeredWhileModifierHeld = false;
+  bool _dismissed = false;
+
+  bool get _isInactive => _dismissed || !mounted || _route?.isCurrent == false;
+
+  @override
+  void initState() {
+    super.initState();
+    // 挂在窗口级指针路由上，确保光标停留在原设置行、标题栏或遮罩上按下鼠标侧键也能捕获。
+    GestureBinding.instance.pointerRouter.addGlobalRoute(_handlePointer);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _route = ModalRoute.of(context);
+  }
 
   @override
   void dispose() {
+    GestureBinding.instance.pointerRouter.removeGlobalRoute(_handlePointer);
+    _pointerButtons.clear();
     _focus.dispose();
     super.dispose();
+  }
+
+  void _dismiss() {
+    if (_isInactive) {
+      return;
+    }
+    _dismissed = true;
+    Navigator.of(context).pop();
   }
 
   String _errorMessage(
@@ -50,8 +79,59 @@ class _HotkeyRecorderState extends ConsumerState<HotkeyRecorder> {
     HotkeyRecordingError.conflict => l10n.settingsHotkeyRecordConflict,
   };
 
+  void _commitKeyId(int keyId, int modifiers) {
+    if (_isInactive) {
+      return;
+    }
+    final result = validateHotkeyKeyIdRecording(
+      action: widget.action,
+      keyId: keyId,
+      modifiers: modifiers,
+      bindings: ref.read(preferencesProvider).hotkeys,
+    );
+    final binding = result.binding;
+    if (binding == null) {
+      setState(() => _error = result.error);
+      return;
+    }
+    ref.read(preferencesProvider.notifier).setHotkey(widget.action, binding);
+    _dismiss();
+  }
+
+  void _handleSideButtonMask(int newlyPressed) {
+    final keyId = HotkeyMouseButtons.keyIdForButtonMask(newlyPressed);
+    if (keyId == null) {
+      return;
+    }
+    final modifiers = HotkeyModifiers.fromHardwareKeyboard();
+    if (_modifierHeld || modifiers != HotkeyModifiers.none) {
+      _primaryTriggeredWhileModifierHeld = true;
+    }
+    _commitKeyId(keyId, modifiers);
+  }
+
+  void _handlePointer(PointerEvent event) {
+    if (_isInactive) {
+      return;
+    }
+    if (event is PointerUpEvent || event is PointerCancelEvent) {
+      _pointerButtons.remove(event.pointer);
+      return;
+    }
+    if (event is! PointerDownEvent && event is! PointerMoveEvent) {
+      return;
+    }
+    final prev = _pointerButtons[event.pointer] ?? 0;
+    final current = event.buttons;
+    if (event is PointerMoveEvent && prev == current) {
+      return;
+    }
+    _pointerButtons[event.pointer] = current;
+    _handleSideButtonMask(current & ~prev);
+  }
+
   KeyEventResult _handleKey(FocusNode node, KeyEvent event) {
-    if (event is KeyRepeatEvent) {
+    if (_isInactive || event is KeyRepeatEvent) {
       return KeyEventResult.ignored;
     }
     if (event is KeyUpEvent) {
@@ -73,7 +153,7 @@ class _HotkeyRecorderState extends ConsumerState<HotkeyRecorder> {
       return KeyEventResult.ignored;
     }
     if (event.logicalKey == LogicalKeyboardKey.escape) {
-      Navigator.of(context).pop();
+      _dismiss();
       return KeyEventResult.handled;
     }
     if (HotkeyModifiers.isModifierKey(event.logicalKey)) {
@@ -87,25 +167,16 @@ class _HotkeyRecorderState extends ConsumerState<HotkeyRecorder> {
     if (_modifierHeld || modifiers != HotkeyModifiers.none) {
       _primaryTriggeredWhileModifierHeld = true;
     }
-    final result = validateHotkeyRecording(
-      action: widget.action,
-      key: event.logicalKey,
-      modifiers: modifiers,
-      bindings: ref.read(preferencesProvider).hotkeys,
-    );
-    final binding = result.binding;
-    if (binding == null) {
-      setState(() => _error = result.error);
-      return KeyEventResult.handled;
-    }
-    ref.read(preferencesProvider.notifier).setHotkey(widget.action, binding);
-    Navigator.of(context).pop();
+    _commitKeyId(event.logicalKey.keyId, modifiers);
     return KeyEventResult.handled;
   }
 
   void _clear() {
+    if (_isInactive) {
+      return;
+    }
     ref.read(preferencesProvider.notifier).setHotkey(widget.action, null);
-    Navigator.of(context).pop();
+    _dismiss();
   }
 
   @override

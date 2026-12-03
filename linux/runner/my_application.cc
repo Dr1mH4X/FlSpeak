@@ -36,6 +36,7 @@ constexpr guint kModifierCtrl = 1 << 0;
 constexpr guint kModifierShift = 1 << 1;
 constexpr guint kModifierAlt = 1 << 2;
 constexpr guint kModifierMeta = 1 << 3;
+constexpr guint kMouseCodeNamespace = 0x10000u;
 
 }  // namespace
 
@@ -207,6 +208,9 @@ static LinuxSessionBackend detect_session_backend() {
 #ifdef GDK_WINDOWING_X11
 namespace {
 
+constexpr guint kX11MouseButton4 = 8u;
+constexpr guint kX11MouseButton5 = 9u;
+
 int g_hotkey_x11_error_code = 0;
 
 int hotkey_x11_error_handler(Display*, XErrorEvent* event) {
@@ -343,7 +347,9 @@ static GdkFilterReturn hotkey_x11_filter(GdkXEvent* xevent, GdkEvent*,
   XGenericEventCookie* cookie = &xev->xcookie;
   if (cookie->extension != self->hotkey_xi_opcode ||
       (cookie->evtype != XI_RawKeyPress &&
-       cookie->evtype != XI_RawKeyRelease)) {
+       cookie->evtype != XI_RawKeyRelease &&
+       cookie->evtype != XI_RawButtonPress &&
+       cookie->evtype != XI_RawButtonRelease)) {
     return GDK_FILTER_CONTINUE;
   }
 
@@ -364,42 +370,79 @@ static GdkFilterReturn hotkey_x11_filter(GdkXEvent* xevent, GdkEvent*,
 
   const auto* raw = static_cast<const XIRawEvent*>(cookie->data);
   if (raw != nullptr) {
-    const guint keycode = static_cast<guint>(raw->detail);
-    if (cookie->evtype == XI_RawKeyPress) {
-      const gchar* pressed = static_cast<const gchar*>(
-          g_hash_table_lookup(self->hotkey_pressed_by_keycode,
-                              GUINT_TO_POINTER(keycode)));
-      if (pressed != nullptr) {
-        // X11 连发在 Press 前可能紧跟伪 Release；取消待确认释放以吞掉伪松开。
-        cancel_x11_release_timer_for_keycode(self, keycode);
-      } else {
-        const guint modifiers = query_x11_modifier_mask(xdisplay);
-        HotkeyBindingEntry* binding =
-            find_hotkey_binding(self, keycode, modifiers);
-        if (binding != nullptr &&
-            !g_hash_table_contains(self->hotkey_pressed, binding->id)) {
-          g_hash_table_insert(self->hotkey_pressed, g_strdup(binding->id),
-                              GINT_TO_POINTER(1));
-          g_hash_table_insert(self->hotkey_pressed_by_keycode,
-                              GUINT_TO_POINTER(keycode), g_strdup(binding->id));
-          invoke_hotkey_callback(self, "onKeyDown", binding->id);
+    if (cookie->evtype == XI_RawButtonPress ||
+        cookie->evtype == XI_RawButtonRelease) {
+      const guint button = static_cast<guint>(raw->detail);
+      if (button == kX11MouseButton4 || button == kX11MouseButton5) {
+        const guint code = kMouseCodeNamespace | button;
+        gpointer code_ptr = GUINT_TO_POINTER(code);
+        if (cookie->evtype == XI_RawButtonPress) {
+          if (g_hash_table_lookup(self->hotkey_pressed_by_keycode, code_ptr) ==
+              nullptr) {
+            const guint modifiers = query_x11_modifier_mask(xdisplay);
+            HotkeyBindingEntry* binding =
+                find_hotkey_binding(self, code, modifiers);
+            if (binding != nullptr &&
+                !g_hash_table_contains(self->hotkey_pressed, binding->id)) {
+              g_hash_table_insert(self->hotkey_pressed, g_strdup(binding->id),
+                                  GINT_TO_POINTER(1));
+              g_hash_table_insert(self->hotkey_pressed_by_keycode, code_ptr,
+                                  g_strdup(binding->id));
+              invoke_hotkey_callback(self, "onKeyDown", binding->id);
+            }
+          }
+        } else {
+          // 鼠标按钮无键盘自动连发伪松开，直接清理状态并派发 onKeyUp。
+          g_autofree gchar* id = g_strdup(static_cast<const gchar*>(
+              g_hash_table_lookup(self->hotkey_pressed_by_keycode, code_ptr)));
+          if (id != nullptr) {
+            g_hash_table_remove(self->hotkey_pressed_by_keycode, code_ptr);
+            if (self->hotkey_pressed != nullptr) {
+              g_hash_table_remove(self->hotkey_pressed, id);
+            }
+            invoke_hotkey_callback(self, "onKeyUp", id);
+          }
         }
       }
-    } else if (cookie->evtype == XI_RawKeyRelease) {
-      const gchar* pressed = static_cast<const gchar*>(
-          g_hash_table_lookup(self->hotkey_pressed_by_keycode,
-                              GUINT_TO_POINTER(keycode)));
-      if (pressed != nullptr) {
-        cancel_x11_release_timer_for_keycode(self, keycode);
-        auto* pending = g_new0(X11PendingReleaseData, 1);
-        pending->app = self;
-        pending->keycode = keycode;
-        const guint timer_id = g_timeout_add_full(
-            G_PRIORITY_DEFAULT, 20, hotkey_x11_release_timer_cb, pending,
-            g_free);
-        g_hash_table_replace(self->hotkey_pending_release,
-                             GUINT_TO_POINTER(keycode),
-                             GUINT_TO_POINTER(timer_id));
+    } else {
+      const guint keycode = static_cast<guint>(raw->detail);
+      if (cookie->evtype == XI_RawKeyPress) {
+        const gchar* pressed = static_cast<const gchar*>(
+            g_hash_table_lookup(self->hotkey_pressed_by_keycode,
+                                GUINT_TO_POINTER(keycode)));
+        if (pressed != nullptr) {
+          // X11 连发在 Press 前可能紧跟伪 Release；取消待确认释放以吞掉伪松开。
+          cancel_x11_release_timer_for_keycode(self, keycode);
+        } else {
+          const guint modifiers = query_x11_modifier_mask(xdisplay);
+          HotkeyBindingEntry* binding =
+              find_hotkey_binding(self, keycode, modifiers);
+          if (binding != nullptr &&
+              !g_hash_table_contains(self->hotkey_pressed, binding->id)) {
+            g_hash_table_insert(self->hotkey_pressed, g_strdup(binding->id),
+                                GINT_TO_POINTER(1));
+            g_hash_table_insert(self->hotkey_pressed_by_keycode,
+                                GUINT_TO_POINTER(keycode),
+                                g_strdup(binding->id));
+            invoke_hotkey_callback(self, "onKeyDown", binding->id);
+          }
+        }
+      } else if (cookie->evtype == XI_RawKeyRelease) {
+        const gchar* pressed = static_cast<const gchar*>(
+            g_hash_table_lookup(self->hotkey_pressed_by_keycode,
+                                GUINT_TO_POINTER(keycode)));
+        if (pressed != nullptr) {
+          cancel_x11_release_timer_for_keycode(self, keycode);
+          auto* pending = g_new0(X11PendingReleaseData, 1);
+          pending->app = self;
+          pending->keycode = keycode;
+          const guint timer_id = g_timeout_add_full(
+              G_PRIORITY_DEFAULT, 20, hotkey_x11_release_timer_cb, pending,
+              g_free);
+          g_hash_table_replace(self->hotkey_pending_release,
+                               GUINT_TO_POINTER(keycode),
+                               GUINT_TO_POINTER(timer_id));
+        }
       }
     }
   }
@@ -426,6 +469,8 @@ static void unregister_x11_hotkey(MyApplication* self) {
                                    sizeof(mask_bytes));
       XIClearMask(mask_bytes, XI_RawKeyPress);
       XIClearMask(mask_bytes, XI_RawKeyRelease);
+      XIClearMask(mask_bytes, XI_RawButtonPress);
+      XIClearMask(mask_bytes, XI_RawButtonRelease);
 
       XIEventMask evmask;
       evmask.deviceid = XIAllMasterDevices;
@@ -462,11 +507,37 @@ static FlValue* sync_x11_hotkeys(MyApplication* self) {
     return make_sync_status_map(self, "unsupportedPlatform", FALSE, FALSE, 0);
   }
 
+  gboolean has_keyboard = FALSE;
+  gboolean has_mouse = FALSE;
+  if (self->hotkey_bindings != nullptr) {
+    GHashTableIter iter;
+    gpointer value = nullptr;
+    g_hash_table_iter_init(&iter, self->hotkey_bindings);
+    while (g_hash_table_iter_next(&iter, nullptr, &value)) {
+      const auto* entry = static_cast<const HotkeyBindingEntry*>(value);
+      if (entry->keycode >= kMouseCodeNamespace) {
+        has_mouse = TRUE;
+      } else {
+        has_keyboard = TRUE;
+      }
+    }
+  }
+
   Window root = XDefaultRootWindow(xdisplay);
   unsigned char mask_bytes[XIMaskLen(XI_LASTEVENT)];
   copy_existing_xi_master_mask(xdisplay, root, mask_bytes, sizeof(mask_bytes));
-  XISetMask(mask_bytes, XI_RawKeyPress);
-  XISetMask(mask_bytes, XI_RawKeyRelease);
+  XIClearMask(mask_bytes, XI_RawKeyPress);
+  XIClearMask(mask_bytes, XI_RawKeyRelease);
+  XIClearMask(mask_bytes, XI_RawButtonPress);
+  XIClearMask(mask_bytes, XI_RawButtonRelease);
+  if (has_keyboard) {
+    XISetMask(mask_bytes, XI_RawKeyPress);
+    XISetMask(mask_bytes, XI_RawKeyRelease);
+  }
+  if (has_mouse) {
+    XISetMask(mask_bytes, XI_RawButtonPress);
+    XISetMask(mask_bytes, XI_RawButtonRelease);
+  }
 
   XIEventMask evmask;
   evmask.deviceid = XIAllMasterDevices;
@@ -869,12 +940,19 @@ static void portal_send_bind_shortcuts(MyApplication* self, guint generation) {
     g_hash_table_iter_init(&iter, self->hotkey_bindings);
     while (g_hash_table_iter_next(&iter, &key, &value)) {
       auto* entry = static_cast<HotkeyBindingEntry*>(value);
+      if (entry->keycode >= kMouseCodeNamespace) {
+        if (self->portal_sync_failures != nullptr) {
+          g_hash_table_replace(self->portal_sync_failures, g_strdup(entry->id),
+                               g_strdup("unsupportedPlatform"));
+        }
+        continue;
+      }
       g_autofree gchar* action_trigger =
           portal_trigger_with_modifiers(entry->keycode, entry->modifiers);
       if (action_trigger == nullptr) {
         if (self->portal_sync_failures != nullptr) {
-          g_hash_table_insert(self->portal_sync_failures, g_strdup(entry->id),
-                              g_strdup("unsupportedKey"));
+          g_hash_table_replace(self->portal_sync_failures, g_strdup(entry->id),
+                               g_strdup("unsupportedKey"));
         }
         continue;
       }
@@ -890,7 +968,8 @@ static void portal_send_bind_shortcuts(MyApplication* self, guint generation) {
   }
   if (valid_count == 0) {
     g_variant_builder_clear(&shortcuts);
-    finish_portal_registration(self, FALSE, "unsupportedKey", FALSE, 0);
+    // finish_portal_registration(!ok) 会关闭既有 portal_session_handle 并按逐动作失败原因返回。
+    finish_portal_registration(self, FALSE, "unsupportedPlatform", FALSE, 0);
     return;
   }
 
@@ -1126,6 +1205,29 @@ static void start_portal_sync_registration(MyApplication* self,
   } else {
     g_hash_table_remove_all(self->portal_sync_failures);
   }
+  guint portal_bindable_count = 0;
+  if (self->hotkey_bindings != nullptr) {
+    GHashTableIter iter;
+    gpointer value = nullptr;
+    g_hash_table_iter_init(&iter, self->hotkey_bindings);
+    while (g_hash_table_iter_next(&iter, nullptr, &value)) {
+      const auto* entry = static_cast<const HotkeyBindingEntry*>(value);
+      if (entry->keycode >= kMouseCodeNamespace) {
+        g_hash_table_replace(self->portal_sync_failures, g_strdup(entry->id),
+                             g_strdup("unsupportedPlatform"));
+      } else if (keycode_to_portal_trigger(entry->keycode) == nullptr) {
+        g_hash_table_replace(self->portal_sync_failures, g_strdup(entry->id),
+                             g_strdup("unsupportedKey"));
+      } else {
+        portal_bindable_count++;
+      }
+    }
+  }
+  if (portal_bindable_count == 0) {
+    // 全部绑定均无法走 Portal（如仅绑定鼠标侧键）：关闭任何残留会话并直接返回逐动作失败映射。
+    finish_portal_registration(self, FALSE, "unsupportedPlatform", FALSE, 0);
+    return;
+  }
   auto* op = portal_op_data_new(self, self->portal_generation);
   g_bus_get(G_BUS_TYPE_SESSION, self->portal_cancellable, portal_bus_ready_cb,
             op);
@@ -1159,6 +1261,9 @@ static void hotkey_method_call_cb(FlMethodChannel*, FlMethodCall* call,
           continue;
         }
         const gchar* id = fl_value_get_string(id_value);
+        if (id == nullptr || id[0] == '\0') {
+          continue;
+        }
         auto* entry = g_new0(HotkeyBindingEntry, 1);
         entry->id = g_strdup(id);
         entry->keycode = static_cast<guint>(raw_code);

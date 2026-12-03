@@ -48,7 +48,7 @@ bool FlutterWindow::OnCreate() {
   // 默认开启沉浸式隐藏标题栏
   window_style_.SetTitleBarStyle(window::TitleBarStyle::kHidden, false, hwnd);
 
-  // 全局多动作热键。低级键盘钩子只观察不吞键，其他程序不受影响。
+  // 全局多动作热键。低级键盘与鼠标侧键钩子按需安装，只观察不吞输入。
   hotkey_channel_ =
       std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
           flutter_controller_->engine()->messenger(), "flspeak/global_hotkey",

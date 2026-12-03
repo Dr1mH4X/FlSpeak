@@ -6,10 +6,13 @@ import '../hotkeys.dart';
 
 export '../hotkeys.dart'
     show
+        HotkeyMouseButtons,
         isDesktopHotkeyPlatform,
         isGlobalHotkeyPlatformSupported,
         nativeHotkeyCode,
+        nativeHotkeyCodeForKeyId,
         isSupportedHotkey,
+        isSupportedHotkeyKeyId,
         hotkeyKeyDisplayName;
 
 /// 快捷键录制面板打开状态；为 `true` 时全局与应用内热键触发均暂停。
@@ -105,8 +108,9 @@ class GlobalHotkeyResult {
 /// `flspeak/global_hotkey` 通道的 Dart 侧封装（仅桌面三端启用）。
 ///
 /// 原生实现只存在于桌面 runner（macOS Listen-Only `CGEventTap`、Windows 低级
-/// 键盘钩子、Linux X11 XInput2 / Wayland Portal）；Android 等非桌面端直接短路
-/// 不发起通道调用。按键事件由原生推到 [setHandler] 注册的回调。
+/// 键盘/鼠标侧键钩子 `WH_KEYBOARD_LL` / `WH_MOUSE_LL`、Linux X11 XInput2 /
+/// Wayland Portal）；Android 等非桌面端直接短路不发起通道调用。按键事件由原生推到
+/// [setHandler] 注册的回调。
 class GlobalHotkey {
   const GlobalHotkey();
 

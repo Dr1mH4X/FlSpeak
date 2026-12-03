@@ -335,8 +335,8 @@ class SessionPreferences {
     return null;
   }
 
-  /// 按住说话快捷键：Flutter `LogicalKeyboardKey.keyId`，`null` 表示未设置。
-  /// keyId 跨平台稳定，注册到系统时再按平台换算成原生键码。
+  /// 按住说话快捷键：键盘 `LogicalKeyboardKey.keyId` 或鼠标侧键合成 `keyId`，
+  /// `null` 表示未设置。`keyId` 跨平台稳定，注册到系统时再按平台换算成原生码。
   int? get pttHotkey {
     final binding = hotkeyFor(HotkeyAction.pushToTalk);
     if (binding == null || binding.hasModifiers || binding.keyId <= 0) {

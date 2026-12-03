@@ -19,11 +19,13 @@ struct HookBinding {
   uint32_t modifiers = 0;
 };
 
-// 全局多动作键盘钩子。
+// 全局多动作键鼠钩子。
 //
-// 低级钩子（WH_KEYBOARD_LL）只观察不吞键：快捷键在其他程序里照常工作。
-// 钩子必须安装在运行消息循环的线程上（Flutter 平台线程），回调也在该线程
-// 触发，所以回调里可以直接调用 Flutter 通道。回调携带动作标识与按下/松开。
+// 按绑定内容按需安装低级钩子：存在键盘绑定时安装 WH_KEYBOARD_LL，存在鼠标侧键
+// （VK_XBUTTON1 / VK_XBUTTON2）绑定时安装 WH_MOUSE_LL；未绑侧键时不安装鼠标钩子。
+// 两种钩子均只观察不吞事件：快捷键在其他程序里照常工作。钩子必须安装在运行消息
+// 循环的线程上（Flutter 平台线程），回调也在该线程触发，所以回调里可以直接调用
+// Flutter 通道。回调携带动作标识与按下/松开。
 class KeyboardHook {
  public:
   using KeyEventCallback = std::function<void(const std::string& id, bool down)>;

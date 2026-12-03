@@ -4,6 +4,7 @@ import 'dart:async';
 import 'dart:ui' show AppExitResponse;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart' hide AlertDialog;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -48,6 +49,9 @@ class _TsClientAppState extends ConsumerState<TsClientApp>
   /// 原生热键批量同步是否仍在途：在途期间原生层已注销旧监听，应用内兜底继续生效。
   bool _syncInFlight = false;
 
+  /// 按指针 ID 记录桌面应用内上一次鼠标按钮掩码，以位差识别多键并按时的侧键按下与松开。
+  final Map<int, int> _pointerButtons = <int, int>{};
+
   /// 热键子系统开关：仅 Windows / macOS / Linux 桌面三端启用；Android 完全关闭。
   bool _hotkeysEnabled = false;
 
@@ -69,6 +73,7 @@ class _TsClientAppState extends ConsumerState<TsClientApp>
     _hotkeysEnabled = isDesktopHotkeyPlatform();
     if (_hotkeysEnabled) {
       HardwareKeyboard.instance.addHandler(_handleInAppKey);
+      GestureBinding.instance.pointerRouter.addGlobalRoute(_handleInAppPointer);
       _hotkeyStatusesController = ref.read(hotkeyStatusesProvider.notifier);
       _hotkeyStatusesController!.attachRetryHandler(_retryRegistrationIfNeeded);
       _hotkey.setHandler(
@@ -164,6 +169,10 @@ class _TsClientAppState extends ConsumerState<TsClientApp>
       _setPtt(false);
       unawaited(_hotkey.unregisterAll());
       HardwareKeyboard.instance.removeHandler(_handleInAppKey);
+      GestureBinding.instance.pointerRouter.removeGlobalRoute(
+        _handleInAppPointer,
+      );
+      _pointerButtons.clear();
       _hotkey.setHandler();
     }
     WidgetsBinding.instance.removeObserver(this);
@@ -180,6 +189,7 @@ class _TsClientAppState extends ConsumerState<TsClientApp>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.detached) {
       if (_hotkeysEnabled) {
+        _pointerButtons.clear();
         _setPtt(false);
       }
       unawaited(shutdownLoggingPipeline());
@@ -192,40 +202,22 @@ class _TsClientAppState extends ConsumerState<TsClientApp>
       _retryRegistrationIfNeeded();
       return;
     }
-    if (_nativePttRegistered && _inAppPttKeyId == null) {
-      return;
-    }
     if (state == AppLifecycleState.inactive ||
         state == AppLifecycleState.hidden ||
         state == AppLifecycleState.paused) {
+      _pointerButtons.clear();
+      if (_nativePttRegistered && _inAppPttKeyId == null) {
+        return;
+      }
       _setPtt(false);
     }
   }
 
-  /// 应用内兜底（仅桌面端）：原生全局监听不可用（Wayland 无 Portal / 注册失败）时，
-  /// 应用在前台仍能用快捷键触发对应动作。
-  bool _handleInAppKey(KeyEvent event) {
-    if (!_hotkeysEnabled || event is KeyRepeatEvent) {
-      return false;
-    }
-    if (ref.read(hotkeyRecordingProvider)) {
-      return false;
-    }
-    final keyId = event.logicalKey.keyId;
-    if (event is KeyUpEvent) {
-      if (_inAppPttKeyId != null && _inAppPttKeyId == keyId) {
-        _inAppPttKeyId = null;
-        _setPtt(false);
-      }
-      return false;
-    }
-
-    if (event is! KeyDownEvent) {
-      return false;
-    }
+  /// 应用内键鼠共用触发入口：按当前修饰键匹配绑定，对已全局生效的绑定去重。
+  void _triggerInAppBinding(int keyId) {
     final bindings = ref.read(preferencesProvider).hotkeys;
     if (bindings.isEmpty) {
-      return false;
+      return;
     }
     final statuses = ref.read(hotkeyStatusesProvider);
     final modifiers = HotkeyModifiers.fromHardwareKeyboard();
@@ -248,8 +240,80 @@ class _TsClientAppState extends ConsumerState<TsClientApp>
       }
       break;
     }
+  }
+
+  /// 应用内键盘兜底（仅桌面端）：原生全局监听不可用（Wayland 无 Portal / 注册失败）时，
+  /// 应用在前台仍能用快捷键触发对应动作。
+  bool _handleInAppKey(KeyEvent event) {
+    if (!_hotkeysEnabled || event is KeyRepeatEvent) {
+      return false;
+    }
+    if (ref.read(hotkeyRecordingProvider)) {
+      return false;
+    }
+    final keyId = event.logicalKey.keyId;
+    if (event is KeyUpEvent) {
+      if (_inAppPttKeyId != null && _inAppPttKeyId == keyId) {
+        _inAppPttKeyId = null;
+        _setPtt(false);
+      }
+      return false;
+    }
+
+    if (event is! KeyDownEvent) {
+      return false;
+    }
+    _triggerInAppBinding(keyId);
     // 不拦截：快捷键同时也该能正常输入，与 Windows 端钩子的只观察语义一致。
     return false;
+  }
+
+  /// 应用内鼠标侧键兜底（仅桌面端）：按指针 ID 记录按钮掩码并通过位差识别
+  /// 多鼠标键并按时的 Mouse 4 / Mouse 5 按下与松开；Android 端不挂载此路由。
+  void _handleInAppPointer(PointerEvent event) {
+    if (!_hotkeysEnabled) {
+      return;
+    }
+    if (event is PointerCancelEvent) {
+      final prev = _pointerButtons.remove(event.pointer) ?? 0;
+      final activeKeyId = _inAppPttKeyId;
+      if (activeKeyId != null &&
+          HotkeyMouseButtons.isSupportedKeyId(activeKeyId) &&
+          (HotkeyMouseButtons.keyIdsForButtonMask(prev).contains(activeKeyId) ||
+              (prev == 0 && _pointerButtons.isEmpty))) {
+        _inAppPttKeyId = null;
+        _setPtt(false);
+      }
+      return;
+    }
+    if (event is! PointerDownEvent &&
+        event is! PointerMoveEvent &&
+        event is! PointerUpEvent) {
+      return;
+    }
+    final prev = _pointerButtons[event.pointer] ?? 0;
+    final current = event is PointerUpEvent ? 0 : event.buttons;
+    if (event is PointerUpEvent) {
+      _pointerButtons.remove(event.pointer);
+    } else {
+      _pointerButtons[event.pointer] = current;
+    }
+    final released = prev & ~current;
+    if (released != 0) {
+      for (final keyId in HotkeyMouseButtons.keyIdsForButtonMask(released)) {
+        if (_inAppPttKeyId != null && _inAppPttKeyId == keyId) {
+          _inAppPttKeyId = null;
+          _setPtt(false);
+        }
+      }
+    }
+    final pressed = current & ~prev;
+    if (pressed == 0 || ref.read(hotkeyRecordingProvider)) {
+      return;
+    }
+    for (final keyId in HotkeyMouseButtons.keyIdsForButtonMask(pressed)) {
+      _triggerInAppBinding(keyId);
+    }
   }
 
   void _handleNativeKeyDown(HotkeyAction action) {
@@ -384,8 +448,7 @@ class _TsClientAppState extends ConsumerState<TsClientApp>
           );
           continue;
         }
-        final key = LogicalKeyboardKey.findKeyByKeyId(entry.value.keyId);
-        final code = key == null ? null : nativeHotkeyCode(key);
+        final code = nativeHotkeyCodeForKeyId(entry.value.keyId);
         if (code == null) {
           next[entry.key] = HotkeyActionStatus(
             state: HotkeyRegistrationState.unsupportedKey,

@@ -2,6 +2,12 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart'
     show debugDefaultTargetPlatformOverride;
+import 'package:flutter/gestures.dart'
+    show
+        PointerDeviceKind,
+        kBackMouseButton,
+        kForwardMouseButton,
+        kPrimaryMouseButton;
 import 'package:material_ui/material_ui.dart'
     hide InputDecorationTheme, TextField;
 import 'package:flutter_test/flutter_test.dart';
@@ -1555,6 +1561,338 @@ void main() {
       tester.view.physicalSize = const Size(600, 800);
       await tester.pumpAndSettle();
       expect(find.text('连接失败：连接超时'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'desktop in-app mouse side-button fallback tracks multi-button PointerMove masks and unconditionally releases on release, PointerCancel, and focus loss',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+
+      final syncedPayloads = <List<Map<Object?, Object?>>>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+            const MethodChannel('flspeak/global_hotkey'),
+            (call) async {
+              if (call.method == 'syncBindings') {
+                final items = (call.arguments as List<dynamic>)
+                    .cast<Map<Object?, Object?>>();
+                syncedPayloads.add(items);
+                // Simulate Wayland Portal returning unsupportedPlatform for side buttons.
+                return <String, Object?>{
+                  for (final item in items)
+                    item['id'] as String: const <String, Object?>{
+                      'ok': false,
+                      'reason': 'unsupportedPlatform',
+                      'code': null,
+                    },
+                };
+              }
+              return null;
+            },
+          );
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(
+              const MethodChannel('flspeak/global_hotkey'),
+              null,
+            );
+      });
+
+      final controller = _PttSession(initialPttMode: true);
+      final container = await _mountPtt(
+        tester,
+        controller,
+        hotkeys: const <HotkeyAction, HotkeyBinding>{
+          HotkeyAction.pushToTalk: HotkeyBinding(
+            keyId: HotkeyMouseButtons.mouse4KeyId,
+          ),
+          HotkeyAction.toggleMic: HotkeyBinding(
+            keyId: HotkeyMouseButtons.mouse5KeyId,
+            modifiers: HotkeyModifiers.ctrl,
+          ),
+        },
+      );
+
+      // Native sync must include Linux mouse side-button codes 0x10008 and 0x10009.
+      expect(syncedPayloads, isNotEmpty);
+      final syncedById = <String, Map<Object?, Object?>>{
+        for (final item in syncedPayloads.last) item['id'] as String: item,
+      };
+      expect(syncedById['pushToTalk']?['code'], 0x10008);
+      expect(syncedById['toggleMic']?['code'], 0x10009);
+      expect(
+        container.read(hotkeyStatusesProvider)[HotkeyAction.pushToTalk]?.state,
+        HotkeyRegistrationState.unsupportedPlatform,
+      );
+
+      // Multi-button chord: press primary button, then press Mouse 4 while holding primary,
+      // then release Mouse 4 while holding primary, then release primary.
+      const pos = Offset(100, 100);
+      await tester.sendEventToBinding(
+        const PointerDownEvent(
+          pointer: 1,
+          kind: PointerDeviceKind.mouse,
+          position: pos,
+          buttons: kPrimaryMouseButton,
+        ),
+      );
+      await tester.pump();
+      expect(controller.presses, isEmpty);
+
+      await tester.sendEventToBinding(
+        const PointerMoveEvent(
+          pointer: 1,
+          kind: PointerDeviceKind.mouse,
+          position: pos,
+          buttons: kPrimaryMouseButton | kBackMouseButton,
+        ),
+      );
+      await tester.pump();
+      expect(controller.presses, <bool>[true]);
+
+      // Hold Ctrl before releasing Mouse 4; push-to-talk must still release unconditionally.
+      await tester.sendKeyDownEvent(
+        LogicalKeyboardKey.controlLeft,
+        platform: 'linux',
+      );
+      await tester.sendEventToBinding(
+        const PointerMoveEvent(
+          pointer: 1,
+          kind: PointerDeviceKind.mouse,
+          position: pos,
+          buttons: kPrimaryMouseButton,
+        ),
+      );
+      await tester.pump();
+      expect(controller.presses, <bool>[true, false]);
+
+      // While Ctrl is held, clicking Mouse 5 triggers toggleMic.
+      await tester.sendEventToBinding(
+        const PointerMoveEvent(
+          pointer: 1,
+          kind: PointerDeviceKind.mouse,
+          position: pos,
+          buttons: kPrimaryMouseButton | kForwardMouseButton,
+        ),
+      );
+      await tester.pump();
+      expect(container.read(sessionViewProvider).muted, isTrue);
+
+      await tester.sendEventToBinding(
+        const PointerUpEvent(
+          pointer: 1,
+          kind: PointerDeviceKind.mouse,
+          position: pos,
+        ),
+      );
+      await tester.sendKeyUpEvent(
+        LogicalKeyboardKey.controlLeft,
+        platform: 'linux',
+      );
+      await tester.pump();
+
+      // PointerCancel must unconditionally release an active Mouse 4 push-to-talk.
+      await tester.sendEventToBinding(
+        const PointerDownEvent(
+          pointer: 2,
+          kind: PointerDeviceKind.mouse,
+          position: pos,
+          buttons: kBackMouseButton,
+        ),
+      );
+      await tester.pump();
+      expect(controller.presses, <bool>[true, false, true]);
+
+      await tester.sendEventToBinding(
+        const PointerCancelEvent(
+          pointer: 2,
+          kind: PointerDeviceKind.mouse,
+          position: pos,
+        ),
+      );
+      await tester.pump();
+      expect(controller.presses, <bool>[true, false, true, false]);
+
+      // Focus loss must unconditionally release an active Mouse 4 push-to-talk and clear pointer mask.
+      await tester.sendEventToBinding(
+        const PointerDownEvent(
+          pointer: 3,
+          kind: PointerDeviceKind.mouse,
+          position: pos,
+          buttons: kBackMouseButton,
+        ),
+      );
+      await tester.pump();
+      expect(controller.presses, <bool>[true, false, true, false, true]);
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pump();
+      expect(controller.presses, <bool>[true, false, true, false, true, false]);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump();
+    },
+  );
+
+  testWidgets(
+    'desktop in-app pointer fallback deduplicates globally registered Mouse 4 bindings',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+            const MethodChannel('flspeak/global_hotkey'),
+            (call) async {
+              if (call.method == 'syncBindings') {
+                final items = (call.arguments as List<dynamic>)
+                    .cast<Map<Object?, Object?>>();
+                return <String, Object?>{
+                  for (final item in items)
+                    item['id'] as String: const <String, Object?>{
+                      'ok': true,
+                      'reason': 'registered',
+                      'code': null,
+                    },
+                };
+              }
+              return null;
+            },
+          );
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(
+              const MethodChannel('flspeak/global_hotkey'),
+              null,
+            );
+      });
+
+      final controller = _PttSession(initialPttMode: true);
+      final container = await _mountPtt(
+        tester,
+        controller,
+        hotkeys: const <HotkeyAction, HotkeyBinding>{
+          HotkeyAction.pushToTalk: HotkeyBinding(
+            keyId: HotkeyMouseButtons.mouse4KeyId,
+          ),
+          HotkeyAction.toggleMic: HotkeyBinding(
+            keyId: HotkeyMouseButtons.mouse5KeyId,
+          ),
+        },
+      );
+
+      // In-app pointer events must not trigger actions already globally registered.
+      const pos = Offset(100, 100);
+      await tester.sendEventToBinding(
+        const PointerDownEvent(
+          pointer: 1,
+          kind: PointerDeviceKind.mouse,
+          position: pos,
+          buttons: kBackMouseButton,
+        ),
+      );
+      await tester.sendEventToBinding(
+        const PointerUpEvent(
+          pointer: 1,
+          kind: PointerDeviceKind.mouse,
+          position: pos,
+        ),
+      );
+      await tester.sendEventToBinding(
+        const PointerDownEvent(
+          pointer: 2,
+          kind: PointerDeviceKind.mouse,
+          position: pos,
+          buttons: kForwardMouseButton,
+        ),
+      );
+      await tester.sendEventToBinding(
+        const PointerUpEvent(
+          pointer: 2,
+          kind: PointerDeviceKind.mouse,
+          position: pos,
+        ),
+      );
+      await tester.pump();
+      expect(controller.presses, isEmpty);
+      expect(container.read(sessionViewProvider).muted, isFalse);
+    },
+  );
+
+  testWidgets(
+    'Android does not mount global pointer route or trigger mouse side-button hotkeys',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+
+      var channelCalls = 0;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+            const MethodChannel('flspeak/global_hotkey'),
+            (call) async {
+              channelCalls++;
+              return null;
+            },
+          );
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(
+              const MethodChannel('flspeak/global_hotkey'),
+              null,
+            );
+      });
+
+      final controller = _PttSession(initialPttMode: true);
+      final container = await _mountPtt(
+        tester,
+        controller,
+        hotkeys: const <HotkeyAction, HotkeyBinding>{
+          HotkeyAction.pushToTalk: HotkeyBinding(
+            keyId: HotkeyMouseButtons.mouse4KeyId,
+          ),
+          HotkeyAction.toggleMic: HotkeyBinding(
+            keyId: HotkeyMouseButtons.mouse5KeyId,
+          ),
+        },
+      );
+
+      const pos = Offset(100, 100);
+      await tester.sendEventToBinding(
+        const PointerDownEvent(
+          pointer: 1,
+          kind: PointerDeviceKind.mouse,
+          position: pos,
+          buttons: kBackMouseButton,
+        ),
+      );
+      await tester.sendEventToBinding(
+        const PointerUpEvent(
+          pointer: 1,
+          kind: PointerDeviceKind.mouse,
+          position: pos,
+        ),
+      );
+      await tester.sendEventToBinding(
+        const PointerDownEvent(
+          pointer: 2,
+          kind: PointerDeviceKind.mouse,
+          position: pos,
+          buttons: kForwardMouseButton,
+        ),
+      );
+      await tester.sendEventToBinding(
+        const PointerUpEvent(
+          pointer: 2,
+          kind: PointerDeviceKind.mouse,
+          position: pos,
+        ),
+      );
+      await tester.pump();
+
+      expect(channelCalls, 0);
+      expect(controller.presses, isEmpty);
+      expect(container.read(sessionViewProvider).muted, isFalse);
     },
   );
 }

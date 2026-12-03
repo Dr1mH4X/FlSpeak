@@ -1,3 +1,10 @@
+import 'package:flutter/gestures.dart'
+    show
+        kBackMouseButton,
+        kForwardMouseButton,
+        kMiddleMouseButton,
+        kPrimaryMouseButton,
+        kSecondaryMouseButton;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -502,5 +509,307 @@ void main() {
         });
       },
     );
+  });
+
+  group('Mouse side buttons (Mouse 4 / Mouse 5)', () {
+    test('synthetic keyIds are positive 32-bit, disjoint from LogicalKeyboardKey, and round-trip JSON', () {
+      expect(HotkeyMouseButtons.mouse4KeyId, 0x7F000004);
+      expect(HotkeyMouseButtons.mouse5KeyId, 0x7F000005);
+      expect(
+        LogicalKeyboardKey.findKeyByKeyId(HotkeyMouseButtons.mouse4KeyId),
+        isNull,
+      );
+      expect(
+        LogicalKeyboardKey.findKeyByKeyId(HotkeyMouseButtons.mouse5KeyId),
+        isNull,
+      );
+      expect(
+        HotkeyMouseButtons.isSupportedKeyId(HotkeyMouseButtons.mouse4KeyId),
+        isTrue,
+      );
+      expect(
+        HotkeyMouseButtons.isSupportedKeyId(HotkeyMouseButtons.mouse5KeyId),
+        isTrue,
+      );
+      expect(
+        HotkeyMouseButtons.isSupportedKeyId(LogicalKeyboardKey.keyA.keyId),
+        isFalse,
+      );
+
+      expect(
+        HotkeyMouseButtons.keyIdForButtonMask(kBackMouseButton),
+        HotkeyMouseButtons.mouse4KeyId,
+      );
+      expect(
+        HotkeyMouseButtons.keyIdForButtonMask(kForwardMouseButton),
+        HotkeyMouseButtons.mouse5KeyId,
+      );
+      expect(
+        HotkeyMouseButtons.keyIdForButtonMask(kPrimaryMouseButton),
+        isNull,
+      );
+      expect(
+        HotkeyMouseButtons.keyIdForButtonMask(kSecondaryMouseButton),
+        isNull,
+      );
+      expect(HotkeyMouseButtons.keyIdForButtonMask(kMiddleMouseButton), isNull);
+      expect(
+        HotkeyMouseButtons.keyIdsForButtonMask(
+          kPrimaryMouseButton | kBackMouseButton | kForwardMouseButton,
+        ),
+        const <int>[
+          HotkeyMouseButtons.mouse4KeyId,
+          HotkeyMouseButtons.mouse5KeyId,
+        ],
+      );
+
+      const mouse4 = HotkeyBinding(keyId: HotkeyMouseButtons.mouse4KeyId);
+      const ctrlMouse5 = HotkeyBinding(
+        keyId: HotkeyMouseButtons.mouse5KeyId,
+        modifiers: HotkeyModifiers.ctrl,
+      );
+      expect(HotkeyBinding.fromJson(mouse4.toJson()), mouse4);
+      expect(HotkeyBinding.tryFromJson(ctrlMouse5.toJson()), ctrlMouse5);
+    });
+
+    test('formatLabel renders Mouse 4 and Mouse 5 with optional modifiers', () {
+      expect(
+        const HotkeyBinding(keyId: HotkeyMouseButtons.mouse4KeyId)
+            .formatLabel(platform: TargetPlatform.windows),
+        'Mouse 4',
+      );
+      expect(
+        const HotkeyBinding(keyId: HotkeyMouseButtons.mouse5KeyId)
+            .formatLabel(platform: TargetPlatform.linux),
+        'Mouse 5',
+      );
+      expect(
+        const HotkeyBinding(
+          keyId: HotkeyMouseButtons.mouse4KeyId,
+          modifiers: HotkeyModifiers.ctrl,
+        ).formatLabel(platform: TargetPlatform.windows),
+        'Ctrl + Mouse 4',
+      );
+      expect(
+        const HotkeyBinding(
+          keyId: HotkeyMouseButtons.mouse5KeyId,
+          modifiers: HotkeyModifiers.meta | HotkeyModifiers.shift,
+        ).formatLabel(platform: TargetPlatform.macOS),
+        'Shift + Cmd + Mouse 5',
+      );
+    });
+
+    test('nativeHotkeyCodeForKeyId isolates codes across Windows, macOS, Linux, and disables Android', () {
+      expect(
+        nativeHotkeyCodeForKeyId(
+          HotkeyMouseButtons.mouse4KeyId,
+          operatingSystem: 'windows',
+        ),
+        0x05,
+      );
+      expect(
+        nativeHotkeyCodeForKeyId(
+          HotkeyMouseButtons.mouse5KeyId,
+          operatingSystem: 'windows',
+        ),
+        0x06,
+      );
+      expect(
+        nativeHotkeyCodeForKeyId(
+          HotkeyMouseButtons.mouse4KeyId,
+          operatingSystem: 'macos',
+        ),
+        0x10003,
+      );
+      expect(
+        nativeHotkeyCodeForKeyId(
+          HotkeyMouseButtons.mouse5KeyId,
+          operatingSystem: 'macos',
+        ),
+        0x10004,
+      );
+      expect(
+        nativeHotkeyCodeForKeyId(
+          HotkeyMouseButtons.mouse4KeyId,
+          operatingSystem: 'linux',
+        ),
+        0x10008,
+      );
+      expect(
+        nativeHotkeyCodeForKeyId(
+          HotkeyMouseButtons.mouse5KeyId,
+          operatingSystem: 'linux',
+        ),
+        0x10009,
+      );
+      for (final nonDesktop in const <String>['android', 'ios', 'fuchsia']) {
+        expect(
+          nativeHotkeyCodeForKeyId(
+            HotkeyMouseButtons.mouse4KeyId,
+            operatingSystem: nonDesktop,
+          ),
+          isNull,
+        );
+        expect(
+          nativeHotkeyCodeForKeyId(
+            HotkeyMouseButtons.mouse5KeyId,
+            operatingSystem: nonDesktop,
+          ),
+          isNull,
+        );
+      }
+      expect(isDesktopHotkeyPlatform(TargetPlatform.android), isFalse);
+    });
+
+    test('validateHotkeyKeyIdRecording enforces modifier, conflict, and platform rules for side buttons', () {
+      final pushToTalkMouse4 = validateHotkeyKeyIdRecording(
+        action: HotkeyAction.pushToTalk,
+        keyId: HotkeyMouseButtons.mouse4KeyId,
+        modifiers: HotkeyModifiers.none,
+        bindings: const <HotkeyAction, HotkeyBinding>{},
+        operatingSystem: 'macos',
+      );
+      expect(pushToTalkMouse4.isSuccess, isTrue);
+      expect(
+        pushToTalkMouse4.binding,
+        const HotkeyBinding(keyId: HotkeyMouseButtons.mouse4KeyId),
+      );
+
+      final pushToTalkWithMod = validateHotkeyKeyIdRecording(
+        action: HotkeyAction.pushToTalk,
+        keyId: HotkeyMouseButtons.mouse4KeyId,
+        modifiers: HotkeyModifiers.ctrl,
+        bindings: const <HotkeyAction, HotkeyBinding>{},
+        operatingSystem: 'windows',
+      );
+      expect(pushToTalkWithMod.error, HotkeyRecordingError.modifiersNotAllowed);
+
+      final ctrlMouse4 = validateHotkeyKeyIdRecording(
+        action: HotkeyAction.toggleMic,
+        keyId: HotkeyMouseButtons.mouse4KeyId,
+        modifiers: HotkeyModifiers.ctrl,
+        bindings: const <HotkeyAction, HotkeyBinding>{
+          HotkeyAction.pushToTalk: HotkeyBinding(
+            keyId: HotkeyMouseButtons.mouse4KeyId,
+          ),
+        },
+        operatingSystem: 'linux',
+      );
+      expect(ctrlMouse4.isSuccess, isTrue);
+      expect(
+        ctrlMouse4.binding,
+        const HotkeyBinding(
+          keyId: HotkeyMouseButtons.mouse4KeyId,
+          modifiers: HotkeyModifiers.ctrl,
+        ),
+      );
+
+      final conflict = validateHotkeyKeyIdRecording(
+        action: HotkeyAction.toggleSpeaker,
+        keyId: HotkeyMouseButtons.mouse4KeyId,
+        modifiers: HotkeyModifiers.ctrl,
+        bindings: const <HotkeyAction, HotkeyBinding>{
+          HotkeyAction.toggleMic: HotkeyBinding(
+            keyId: HotkeyMouseButtons.mouse4KeyId,
+            modifiers: HotkeyModifiers.ctrl,
+          ),
+        },
+        operatingSystem: 'windows',
+      );
+      expect(conflict.error, HotkeyRecordingError.conflict);
+
+      final androidRejected = validateHotkeyKeyIdRecording(
+        action: HotkeyAction.toggleMic,
+        keyId: HotkeyMouseButtons.mouse4KeyId,
+        modifiers: HotkeyModifiers.none,
+        bindings: const <HotkeyAction, HotkeyBinding>{},
+        operatingSystem: 'android',
+      );
+      expect(androidRejected.error, HotkeyRecordingError.unsupportedKey);
+    });
+
+    test('buildNativeHotkeyBindings retains synthetic Mouse 4/5 bindings alongside keyboard keys', () {
+      final bindings = <HotkeyAction, HotkeyBinding>{
+        HotkeyAction.pushToTalk: const HotkeyBinding(
+          keyId: HotkeyMouseButtons.mouse4KeyId,
+        ),
+        HotkeyAction.toggleMic: const HotkeyBinding(
+          keyId: HotkeyMouseButtons.mouse5KeyId,
+          modifiers: HotkeyModifiers.ctrl,
+        ),
+        HotkeyAction.toggleAway: HotkeyBinding(
+          keyId: LogicalKeyboardKey.keyL.keyId,
+          modifiers: HotkeyModifiers.alt,
+        ),
+      };
+
+      expect(
+        buildNativeHotkeyBindings(bindings, operatingSystem: 'windows'),
+        const <HotkeySyncBinding>[
+          HotkeySyncBinding(
+            action: HotkeyAction.pushToTalk,
+            code: 0x05,
+            modifiers: HotkeyModifiers.none,
+          ),
+          HotkeySyncBinding(
+            action: HotkeyAction.toggleMic,
+            code: 0x06,
+            modifiers: HotkeyModifiers.ctrl,
+          ),
+          HotkeySyncBinding(
+            action: HotkeyAction.toggleAway,
+            code: 0x4C,
+            modifiers: HotkeyModifiers.alt,
+          ),
+        ],
+      );
+
+      expect(
+        buildNativeHotkeyBindings(bindings, operatingSystem: 'macos'),
+        const <HotkeySyncBinding>[
+          HotkeySyncBinding(
+            action: HotkeyAction.pushToTalk,
+            code: 0x10003,
+            modifiers: HotkeyModifiers.none,
+          ),
+          HotkeySyncBinding(
+            action: HotkeyAction.toggleMic,
+            code: 0x10004,
+            modifiers: HotkeyModifiers.ctrl,
+          ),
+          HotkeySyncBinding(
+            action: HotkeyAction.toggleAway,
+            code: 0x25,
+            modifiers: HotkeyModifiers.alt,
+          ),
+        ],
+      );
+
+      expect(
+        buildNativeHotkeyBindings(bindings, operatingSystem: 'linux'),
+        const <HotkeySyncBinding>[
+          HotkeySyncBinding(
+            action: HotkeyAction.pushToTalk,
+            code: 0x10008,
+            modifiers: HotkeyModifiers.none,
+          ),
+          HotkeySyncBinding(
+            action: HotkeyAction.toggleMic,
+            code: 0x10009,
+            modifiers: HotkeyModifiers.ctrl,
+          ),
+          HotkeySyncBinding(
+            action: HotkeyAction.toggleAway,
+            code: 46,
+            modifiers: HotkeyModifiers.alt,
+          ),
+        ],
+      );
+
+      expect(
+        buildNativeHotkeyBindings(bindings, operatingSystem: 'android'),
+        isEmpty,
+      );
+    });
   });
 }

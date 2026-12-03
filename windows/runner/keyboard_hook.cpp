@@ -10,7 +10,8 @@ namespace {
 
 // 低级钩子回调是 C 函数指针，钩子句柄与绑定表放进程级状态里；
 // 本应用只会存在一个 KeyboardHook 实例。
-HHOOK g_hook = nullptr;
+HHOOK g_keyboard_hook = nullptr;
+HHOOK g_mouse_hook = nullptr;
 std::vector<HookBinding> g_bindings;
 std::unordered_map<uint32_t, std::string> g_pressed_by_vk;
 KeyboardHook::KeyEventCallback g_callback;
@@ -19,6 +20,10 @@ constexpr uint32_t kModifierCtrl = 1 << 0;
 constexpr uint32_t kModifierShift = 1 << 1;
 constexpr uint32_t kModifierAlt = 1 << 2;
 constexpr uint32_t kModifierMeta = 1 << 3;
+
+bool IsMouseSideButtonVk(uint32_t vk) {
+  return vk == VK_XBUTTON1 || vk == VK_XBUTTON2;
+}
 
 bool IsNavigationClusterVk(uint32_t vk) {
   switch (vk) {
@@ -135,7 +140,7 @@ LRESULT CALLBACK LowLevelKeyboardProc(int code, WPARAM wparam, LPARAM lparam) {
       switch (wparam) {
         case WM_KEYDOWN:
         case WM_SYSKEYDOWN:
-          if (!IsModifierVk(vk)) {
+          if (!IsModifierVk(vk) && !IsMouseSideButtonVk(vk)) {
             const uint32_t modifiers = QueryCurrentModifiers();
             const auto* binding = FindBinding(vk, modifiers);
             if (binding != nullptr && IsMatchingTargetKey(info, vk) &&
@@ -147,11 +152,13 @@ LRESULT CALLBACK LowLevelKeyboardProc(int code, WPARAM wparam, LPARAM lparam) {
           break;
         case WM_KEYUP:
         case WM_SYSKEYUP: {
-          const auto pressed = g_pressed_by_vk.find(vk);
-          if (pressed != g_pressed_by_vk.end()) {
-            const std::string id = pressed->second;
-            g_pressed_by_vk.erase(pressed);
-            g_callback(id, false);
+          if (!IsMouseSideButtonVk(vk)) {
+            const auto pressed = g_pressed_by_vk.find(vk);
+            if (pressed != g_pressed_by_vk.end()) {
+              const std::string id = pressed->second;
+              g_pressed_by_vk.erase(pressed);
+              g_callback(id, false);
+            }
           }
           break;
         }
@@ -160,7 +167,46 @@ LRESULT CALLBACK LowLevelKeyboardProc(int code, WPARAM wparam, LPARAM lparam) {
       }
     }
   }
-  return CallNextHookEx(g_hook, code, wparam, lparam);
+  return CallNextHookEx(g_keyboard_hook, code, wparam, lparam);
+}
+
+LRESULT CALLBACK LowLevelMouseProc(int code, WPARAM wparam, LPARAM lparam) {
+  // 首行快速放行：绝不处理 WM_MOUSEMOVE 等高频鼠标事件，仅观察侧键按下与松开。
+  if (code < 0 || (wparam != WM_XBUTTONDOWN && wparam != WM_XBUTTONUP)) {
+    return CallNextHookEx(g_mouse_hook, code, wparam, lparam);
+  }
+  if (code == HC_ACTION && g_callback) {
+    const auto* info = reinterpret_cast<const MSLLHOOKSTRUCT*>(lparam);
+    if (info != nullptr) {
+      const WORD button = HIWORD(info->mouseData);
+      uint32_t vk = 0;
+      if (button == XBUTTON1) {
+        vk = VK_XBUTTON1;
+      } else if (button == XBUTTON2) {
+        vk = VK_XBUTTON2;
+      }
+      if (vk != 0) {
+        if (wparam == WM_XBUTTONDOWN) {
+          if (g_pressed_by_vk.find(vk) == g_pressed_by_vk.end()) {
+            const uint32_t modifiers = QueryCurrentModifiers();
+            const auto* binding = FindBinding(vk, modifiers);
+            if (binding != nullptr) {
+              g_pressed_by_vk[vk] = binding->id;
+              g_callback(binding->id, true);
+            }
+          }
+        } else if (wparam == WM_XBUTTONUP) {
+          const auto pressed = g_pressed_by_vk.find(vk);
+          if (pressed != g_pressed_by_vk.end()) {
+            const std::string id = pressed->second;
+            g_pressed_by_vk.erase(pressed);
+            g_callback(id, false);
+          }
+        }
+      }
+    }
+  }
+  return CallNextHookEx(g_mouse_hook, code, wparam, lparam);
 }
 
 }  // namespace
@@ -173,23 +219,46 @@ HookStartResult KeyboardHook::Start(std::vector<HookBinding> bindings,
   if (bindings.empty()) {
     return {true, 0};
   }
+  bool need_keyboard = false;
+  bool need_mouse = false;
+  for (const auto& binding : bindings) {
+    if (IsMouseSideButtonVk(binding.virtual_key)) {
+      need_mouse = true;
+    } else {
+      need_keyboard = true;
+    }
+  }
   g_bindings = std::move(bindings);
   g_callback = std::move(callback);
-  g_hook = SetWindowsHookEx(WH_KEYBOARD_LL, LowLevelKeyboardProc,
-                            GetModuleHandle(nullptr), 0);
-  if (g_hook == nullptr) {
-    const uint32_t error_code = static_cast<uint32_t>(GetLastError());
-    g_callback = nullptr;
-    g_bindings.clear();
-    return {false, error_code};
+  const HMODULE module = GetModuleHandle(nullptr);
+  if (need_keyboard) {
+    g_keyboard_hook =
+        SetWindowsHookEx(WH_KEYBOARD_LL, LowLevelKeyboardProc, module, 0);
+    if (g_keyboard_hook == nullptr) {
+      const uint32_t error_code = static_cast<uint32_t>(GetLastError());
+      Stop();
+      return {false, error_code};
+    }
+  }
+  if (need_mouse) {
+    g_mouse_hook = SetWindowsHookEx(WH_MOUSE_LL, LowLevelMouseProc, module, 0);
+    if (g_mouse_hook == nullptr) {
+      const uint32_t error_code = static_cast<uint32_t>(GetLastError());
+      Stop();
+      return {false, error_code};
+    }
   }
   return {true, 0};
 }
 
 void KeyboardHook::Stop() {
-  if (g_hook != nullptr) {
-    UnhookWindowsHookEx(g_hook);
-    g_hook = nullptr;
+  if (g_keyboard_hook != nullptr) {
+    UnhookWindowsHookEx(g_keyboard_hook);
+    g_keyboard_hook = nullptr;
+  }
+  if (g_mouse_hook != nullptr) {
+    UnhookWindowsHookEx(g_mouse_hook);
+    g_mouse_hook = nullptr;
   }
   ReleaseAllPressed();
   g_callback = nullptr;

@@ -1,5 +1,53 @@
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart'
+    show kBackMouseButton, kForwardMouseButton;
 import 'package:flutter/services.dart';
+
+/// 受支持的桌面鼠标侧键合成键码与辅助换算。
+///
+/// 仅收录 Mouse 4（`kBackMouseButton`）与 Mouse 5（`kForwardMouseButton`），
+/// 不收录左键、右键与中键。合成 `keyId` 位于正 32 位保留区，与
+/// `LogicalKeyboardKey` 平面隔离，可在 Dart 与 Rust `i64` 持久化中无损往返。
+abstract final class HotkeyMouseButtons {
+  static const int mouse4KeyId = 0x7F000004;
+  static const int mouse5KeyId = 0x7F000005;
+
+  /// macOS / Linux 原生侧键码命名空间起始位，与键盘物理键码隔离。
+  static const int nativeCodeOffset = 0x10000;
+
+  static bool isSupportedKeyId(int keyId) =>
+      keyId == mouse4KeyId || keyId == mouse5KeyId;
+
+  /// 将指针按钮变化位掩码中的首枚受支持侧键转为合成键码；忽略左/右/中键。
+  static int? keyIdForButtonMask(int buttonMask) {
+    if ((buttonMask & kBackMouseButton) != 0) {
+      return mouse4KeyId;
+    }
+    if ((buttonMask & kForwardMouseButton) != 0) {
+      return mouse5KeyId;
+    }
+    return null;
+  }
+
+  /// 从指针按钮变化位掩码中按固定顺序提取所有受支持侧键合成键码。
+  static List<int> keyIdsForButtonMask(int buttonMask) {
+    final ids = <int>[];
+    if ((buttonMask & kBackMouseButton) != 0) {
+      ids.add(mouse4KeyId);
+    }
+    if ((buttonMask & kForwardMouseButton) != 0) {
+      ids.add(mouse5KeyId);
+    }
+    return ids;
+  }
+
+  /// 返回侧键展示名；非受支持侧键返回 `null`。
+  static String? displayName(int keyId) => switch (keyId) {
+    mouse4KeyId => 'Mouse 4',
+    mouse5KeyId => 'Mouse 5',
+    _ => null,
+  };
+}
 
 /// 可配置快捷键的客户端动作枚举。
 enum HotkeyAction {
@@ -143,7 +191,7 @@ abstract final class HotkeyModifiers {
       labels(modifiers, platform: platform).join(' + ');
 }
 
-/// 单个快捷键绑定：Flutter `LogicalKeyboardKey.keyId` 与修饰键位掩码。
+/// 单个快捷键绑定：键盘 `LogicalKeyboardKey.keyId` 或鼠标侧键合成 `keyId` 与修饰键位掩码。
 @immutable
 class HotkeyBinding {
   const HotkeyBinding({
@@ -215,10 +263,16 @@ class HotkeyBinding {
 
   /// 格式化为适合界面展示的快捷键文本。
   String formatLabel({TargetPlatform? platform}) {
-    final key = LogicalKeyboardKey.findKeyByKeyId(keyId);
-    final keyName = key == null
-        ? 'Key 0x${keyId.toRadixString(16)}'
-        : hotkeyKeyDisplayName(key);
+    final mouseName = HotkeyMouseButtons.displayName(keyId);
+    final String keyName;
+    if (mouseName != null) {
+      keyName = mouseName;
+    } else {
+      final key = LogicalKeyboardKey.findKeyByKeyId(keyId);
+      keyName = key == null
+          ? 'Key 0x${keyId.toRadixString(16)}'
+          : hotkeyKeyDisplayName(key);
+    }
     final modifierLabels = HotkeyModifiers.labels(
       modifiers,
       platform: platform,
@@ -290,18 +344,22 @@ class HotkeyRecordingResult {
   bool get isSuccess => binding != null;
 }
 
-/// 校验一次录制并返回可持久化的绑定。
+/// 按键码（键盘 `LogicalKeyboardKey.keyId` 或鼠标侧键合成 `keyId`）校验一次录制
+/// 并返回可持久化的绑定。
 ///
 /// 冲突以「键码 + 修饰键掩码」判定；动作策略（是否允许修饰键）与桌面平台
 /// 键码支持分别独立检查，因此调用方无需重复这些规则。
-HotkeyRecordingResult validateHotkeyRecording({
+HotkeyRecordingResult validateHotkeyKeyIdRecording({
   required HotkeyAction action,
-  required LogicalKeyboardKey key,
+  required int keyId,
   required int modifiers,
   required Map<HotkeyAction, HotkeyBinding> bindings,
   String? operatingSystem,
 }) {
-  if (HotkeyModifiers.isModifierKey(key)) {
+  final logicalKey = HotkeyMouseButtons.isSupportedKeyId(keyId)
+      ? null
+      : LogicalKeyboardKey.findKeyByKeyId(keyId);
+  if (logicalKey != null && HotkeyModifiers.isModifierKey(logicalKey)) {
     return const HotkeyRecordingResult.failure(
       HotkeyRecordingError.modifierOnly,
     );
@@ -312,15 +370,17 @@ HotkeyRecordingResult validateHotkeyRecording({
       HotkeyRecordingError.modifiersNotAllowed,
     );
   }
-  // 仅桌面三端（Windows / macOS / Linux）提供快捷键；非桌面平台或桌面键码表未收录的键均拒绝保存。
-  if (!isGlobalHotkeyPlatformSupported(operatingSystem) ||
-      nativeHotkeyCode(key, operatingSystem: operatingSystem) == null) {
+  // 仅桌面三端（Windows / macOS / Linux）提供快捷键；非桌面平台或当前平台未收录的键码均拒绝保存。
+  if (keyId <= 0 ||
+      !isGlobalHotkeyPlatformSupported(operatingSystem) ||
+      nativeHotkeyCodeForKeyId(keyId, operatingSystem: operatingSystem) ==
+          null) {
     return const HotkeyRecordingResult.failure(
       HotkeyRecordingError.unsupportedKey,
     );
   }
   final binding = HotkeyBinding(
-    keyId: key.keyId,
+    keyId: keyId,
     modifiers: sanitized,
   ).normalized(allowsModifiers: action.allowsModifiers);
   for (final entry in bindings.entries) {
@@ -334,6 +394,28 @@ HotkeyRecordingResult validateHotkeyRecording({
   return HotkeyRecordingResult.success(binding);
 }
 
+/// 校验一次键盘录制并返回可持久化的绑定。
+HotkeyRecordingResult validateHotkeyRecording({
+  required HotkeyAction action,
+  required LogicalKeyboardKey key,
+  required int modifiers,
+  required Map<HotkeyAction, HotkeyBinding> bindings,
+  String? operatingSystem,
+}) {
+  if (HotkeyModifiers.isModifierKey(key)) {
+    return const HotkeyRecordingResult.failure(
+      HotkeyRecordingError.modifierOnly,
+    );
+  }
+  return validateHotkeyKeyIdRecording(
+    action: action,
+    keyId: key.keyId,
+    modifiers: modifiers,
+    bindings: bindings,
+    operatingSystem: operatingSystem,
+  );
+}
+
 /// 把动作与绑定整理成原生层可消费的列表；未绑定或当前平台无键码的动作跳过。
 List<HotkeySyncBinding> buildNativeHotkeyBindings(
   Map<HotkeyAction, HotkeyBinding> bindings, {
@@ -345,11 +427,10 @@ List<HotkeySyncBinding> buildNativeHotkeyBindings(
     if (binding.keyId <= 0) {
       continue;
     }
-    final key = LogicalKeyboardKey.findKeyByKeyId(binding.keyId);
-    if (key == null) {
-      continue;
-    }
-    final code = nativeHotkeyCode(key, operatingSystem: operatingSystem);
+    final code = nativeHotkeyCodeForKeyId(
+      binding.keyId,
+      operatingSystem: operatingSystem,
+    );
     if (code == null) {
       continue;
     }
@@ -397,10 +478,11 @@ class HotkeySyncBinding {
 
 /// 快捷键动作的跨平台原生键码换算。
 ///
-/// 每个动作持久化 Flutter `LogicalKeyboardKey.keyId`（跨平台稳定），注册到系统时按
-/// 平台取原生键码：macOS 是 `CGKeyCode` 物理键码，Windows 是虚拟键码，Linux 是
-/// X11 键码（evdev + 8）。裸修饰键无法跨平台统一注册全局热键（Windows 钩子及
-/// 键码映射仅收录非修饰键），所以修饰键不能单独成为绑定。
+/// 每个动作持久化键盘 `LogicalKeyboardKey.keyId` 或鼠标侧键合成 `keyId`
+/// （跨平台稳定），注册到系统时按平台取原生码：macOS 键盘为 `CGKeyCode`、侧键为
+/// `0x10003` / `0x10004`，Windows 键盘为虚拟键码、侧键为 `VK_XBUTTON1` /
+/// `VK_XBUTTON2`，Linux 键盘为 X11 键码（evdev + 8）、侧键为 `0x10008` / `0x10009`。
+/// 裸修饰键无法跨平台统一注册全局热键，所以修饰键不能单独成为绑定。
 ///
 /// 同一个物理键在三种键盘布局下键码未必一致（如非 ANSI 布局的标点），这里
 /// 按美式布局登记；这是全局热键的常规取舍，TeamSpeak 也如此。
@@ -434,9 +516,10 @@ bool isGlobalHotkeyPlatformSupported([String? operatingSystem]) {
   return os == 'macos' || os == 'windows' || os == 'linux';
 }
 
-/// 当前平台下该逻辑键的原生键码；平台不支持或键不在支持列表里返回 `null`。
-int? nativeHotkeyCode(LogicalKeyboardKey key, {String? operatingSystem}) {
-  final codes = _codes[key.keyId];
+/// 当前平台下该键码（键盘 `LogicalKeyboardKey.keyId` 或鼠标侧键合成 `keyId`）的原生码；
+/// 平台不支持或键码不在支持列表里返回 `null`。
+int? nativeHotkeyCodeForKeyId(int keyId, {String? operatingSystem}) {
+  final codes = _mouseCodes[keyId] ?? _codes[keyId];
   if (codes == null) {
     return null;
   }
@@ -450,12 +533,37 @@ int? nativeHotkeyCode(LogicalKeyboardKey key, {String? operatingSystem}) {
   };
 }
 
+/// 当前平台下该逻辑键的原生键码；平台不支持或键不在支持列表里返回 `null`。
+int? nativeHotkeyCode(LogicalKeyboardKey key, {String? operatingSystem}) =>
+    nativeHotkeyCodeForKeyId(key.keyId, operatingSystem: operatingSystem);
+
+/// 该键码（键盘或鼠标侧键）能否在当前平台注册为热键。
+bool isSupportedHotkeyKeyId(int keyId, {String? operatingSystem}) =>
+    nativeHotkeyCodeForKeyId(keyId, operatingSystem: operatingSystem) != null;
+
 /// 该逻辑键能否在当前平台注册为全局热键。
 bool isSupportedHotkey(LogicalKeyboardKey key, {String? operatingSystem}) =>
     nativeHotkeyCode(key, operatingSystem: operatingSystem) != null;
 
-/// (macOS CGKeyCode, Windows VK, X11 keycode) 三元组；某平台没有该键时为 null。
+/// (macOS code, Windows VK, Linux code) 三元组；某平台没有该键时为 null。
+///
+/// 鼠标侧键原生码在 macOS（`0x10003` / `0x10004`，对应 `mouseEventButtonNumber` 3/4）
+/// 与 Linux（`0x10008` / `0x10009`，对应 X11 button 8/9）使用高位命名空间与键盘物理码
+/// 隔离；Windows 直接使用 `VK_XBUTTON1`（`0x05`）与 `VK_XBUTTON2`（`0x06`）。
 typedef _PlatformCodes = (int?, int, int);
+
+const Map<int, _PlatformCodes> _mouseCodes = <int, _PlatformCodes>{
+  HotkeyMouseButtons.mouse4KeyId: (
+    HotkeyMouseButtons.nativeCodeOffset | 3,
+    0x05,
+    HotkeyMouseButtons.nativeCodeOffset | 8,
+  ),
+  HotkeyMouseButtons.mouse5KeyId: (
+    HotkeyMouseButtons.nativeCodeOffset | 4,
+    0x06,
+    HotkeyMouseButtons.nativeCodeOffset | 9,
+  ),
+};
 
 final Map<int, _PlatformCodes> _codes = _buildCodes();
 

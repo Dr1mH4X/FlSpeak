@@ -80,7 +80,7 @@ impl Default for AudioSettings {
 /// 快捷键修饰键有效位掩码（低 4 位：Ctrl / Shift / Alt / Meta）。
 pub const HOTKEY_MODIFIER_MASK: u32 = 0x0F;
 
-/// 单个快捷键绑定：Flutter `LogicalKeyboardKey.keyId` 与修饰键位掩码。
+/// 单个快捷键绑定：键盘 `LogicalKeyboardKey.keyId` 或鼠标侧键合成 `keyId` 与修饰键位掩码。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct HotkeyBinding {
@@ -124,7 +124,7 @@ pub struct UiSettings {
     /// 多动作快捷键映射（action wireId -> HotkeyBinding）。
     #[serde(default, deserialize_with = "UiSettings::deserialize_hotkeys")]
     pub hotkeys: BTreeMap<String, HotkeyBinding>,
-    /// 按住说话快捷键键码（LogicalKeyboardKey keyId）。
+    /// 按住说话快捷键键码（键盘或鼠标侧键合成 keyId）。
     #[serde(default, deserialize_with = "UiSettings::deserialize_ptt_hotkey")]
     pub ptt_hotkey: Option<i64>,
     /// 频道栏宽度（逻辑像素）。
@@ -610,5 +610,42 @@ mod tests {
         let valid: UiSettings =
             serde_json::from_str(r#"{"nickname":"Alice","pttHotkey":42}"#).unwrap();
         assert_eq!(valid.ptt_hotkey, Some(42));
+    }
+
+    #[test]
+    fn ui_settings_round_trips_mouse_side_button_synthetic_key_ids() {
+        const MOUSE_4_KEY_ID: i64 = 0x7F00_0004;
+        const MOUSE_5_KEY_ID: i64 = 0x7F00_0005;
+
+        let mut parsed: UiSettings = serde_json::from_str(
+            r#"{
+                "hotkeys": {
+                    "pushToTalk": {"keyId": 2130706436, "modifiers": 3},
+                    "toggleMic": {"keyId": 2130706437, "modifiers": 1}
+                }
+            }"#,
+        )
+        .unwrap();
+        parsed.normalize_hotkeys();
+        assert_eq!(
+            parsed.hotkeys.get("pushToTalk"),
+            Some(&HotkeyBinding {
+                key_id: MOUSE_4_KEY_ID,
+                modifiers: 0,
+            })
+        );
+        assert_eq!(
+            parsed.hotkeys.get("toggleMic"),
+            Some(&HotkeyBinding {
+                key_id: MOUSE_5_KEY_ID,
+                modifiers: 1,
+            })
+        );
+        assert_eq!(parsed.ptt_hotkey, Some(MOUSE_4_KEY_ID));
+
+        let encoded = serde_json::to_string(&parsed).unwrap();
+        let reloaded: UiSettings = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(reloaded.hotkeys, parsed.hotkeys);
+        assert_eq!(reloaded.ptt_hotkey, Some(MOUSE_4_KEY_ID));
     }
 }
