@@ -1,3 +1,5 @@
+<!-- 请确认本 PR 基于 dev 分支创建，且目标分支（base）为 dev -->
+
 ## 改动描述
 
 <!-- 引用同仓库 Issue：Fixes #N 或 Refs #N -->
