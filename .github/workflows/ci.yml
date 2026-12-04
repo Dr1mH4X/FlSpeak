@@ -245,6 +245,15 @@ jobs:
         with:
           cache-provider: basic
 
+      # GitHub Actions 共享出口 IP 容易触发 repo.maven.apache.org 429/403，
+      # 且 Flutter 的 included build 默认只走 Plugin Portal（303 重定向回 Maven Central）；
+      # 通过 init.d 统一优先走 Google Maven Central 镜像，保留 Maven Central 末尾兜底。
+      - name: Install Gradle Maven Central mirror
+        run: |
+          gradle_home="${GRADLE_USER_HOME:-$HOME/.gradle}"
+          mkdir -p "$gradle_home/init.d"
+          cp .github/gradle/maven-central-mirror.init.gradle.kts "$gradle_home/init.d/"
+
       - name: Install dependencies
         run: flutter pub get
 
