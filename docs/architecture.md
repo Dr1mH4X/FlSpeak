@@ -61,11 +61,11 @@ Poked / AccessChanged / Transfer* / Log / Denied / Failed
 
 ## 版本更新检查
 
-FFI 的 `check_for_updates` 直接调用 `core/session` 的独立函数，不进入 Actor 命令队列；连接与消息命令不能被一次 HTTP 请求排在后面。请求固定访问 `api.github.com` 的 Releases 列表，按 SemVer 选出当前通道可用的最高版本，缓存 6 小时并携带 ETag。缓存文件 `update-cache.json` 与 `preferences.json` 同目录，只保存远端候选版本与 URL。Rust 用全局异步锁串行化检查，并把网络或解析失败合并为最近一次成功缓存的状态；Dart 只接收并渲染最终 `UpdateStateView`。应用展示版本号经 `plugins/flspeak_ffi` 的 `app_version` 返回，支持在构建时注入 `APP_DISPLAY_VERSION` 覆盖而保持 `CARGO_PKG_VERSION` 作为更新检查的唯一 SemVer 基准。
+FFI 的 `check_for_updates` 直接调用 `core/session` 的独立函数，不进入 Actor 命令队列；避免阻塞连接与消息命令。请求固定访问 `api.github.com` 的 Releases 列表，按 SemVer 选出当前通道可用的最高版本，缓存 6 小时并携带 ETag。缓存文件 `update-cache.json` 与 `preferences.json` 同目录，只保存远端候选版本与 URL。Rust 用全局异步锁串行化检查，并把网络或解析失败合并为最近一次成功缓存的状态；Dart 只接收并渲染最终 `UpdateStateView`。应用展示版本号经 `plugins/flspeak_ffi` 的 `app_version` 返回，支持在构建时注入 `APP_DISPLAY_VERSION` 覆盖而保持 `CARGO_PKG_VERSION` 作为更新检查的唯一 SemVer 基准。
 
 ## 日志
 
-Flutter 启动时把 `<应用支持目录>/logs` 传递给 Rust 与 Dart，两端分别按 UTC 日期输出结构化 NDJSON（`frontend.YYYY-MM-DD.log` 与 `backend.YYYY-MM-DD.log`）。Dart 观察器驱动生命周期清理，Rust 侧通过滚动文件 worker 兜底数量。记录字段、分层职责边界与保留策略见[跨平台日志分层与职责边界](defensive-patterns/logging.md)及[跨平台结构化日志](../.agents/notes/implemented/architecture/2026-11-07-cross-platform-logging.md)。
+Flutter 启动时把 `<应用支持目录>/logs` 传递给 Rust 与 Dart，两端分别按 UTC 日期输出结构化 NDJSON（`frontend.YYYY-MM-DD.log` 与 `backend.YYYY-MM-DD.log`）。Dart 观察器驱动生命周期清理，Rust 侧通过滚动文件 worker 控制保留数量。记录字段、分层职责边界与保留策略见[跨平台日志分层与职责边界](defensive-patterns/logging.md)及[跨平台结构化日志](../.agents/notes/implemented/architecture/2026-11-07-cross-platform-logging.md)。
 
 ## 线程与并发模型
 
@@ -92,7 +92,7 @@ Flutter 启动时把 `<应用支持目录>/logs` 传递给 Rust 与 Dart，两�
 
 ## 与 tsclient-rs 的关系
 
-依赖 crates.io 上 `Cargo.toml` 声明的 `tsclient-rs`。上游是 teamspeak-js 的结构化移植，公共 API 刻意与 JS 对齐，所以本项目的连接边界逻辑留在 `core/proto`，不推回上游；只有中性的、纯增量的改动才值得提 PR（候选见[双线程全双工音频架构](../.agents/notes/implemented/architecture/2026-10-18-full-duplex-audio.md)）。上游为每个处理器、每个包 spawn 一个任务，因此每类事件只注册一个处理器。本地替换上游调试的方式见[开发流程](development.md#本地改上游-tsclient-rs)。
+依赖 crates.io 上 `Cargo.toml` 声明的 `tsclient-rs`。上游是 teamspeak-js 的结构化移植，公共 API 刻意与 JS 对齐，所以本项目的连接边界逻辑留在 `core/proto`，不推回上游；仅将中性的纯增量改动提交上游 PR（候选见[双线程全双工音频架构](../.agents/notes/implemented/architecture/2026-10-18-full-duplex-audio.md)）。上游为每个处理器、每个包 spawn 一个任务，因此每类事件只注册一个处理器。本地替换上游调试的方式见[开发流程](development.md#本地改上游-tsclient-rs)。
 
 ## 尚未接线
 
@@ -102,5 +102,5 @@ Flutter 启动时把 `<应用支持目录>/logs` 传递给 Rust 与 Dart，两�
 - 文件传输：频道文件浏览、下载和进度已接线；普通文件上传 UI、断点续传尚未接线。详见 [channels.md](channels.md)。
 - 历史清除入口：历史已持久化并回放，设置页还不能清除。
 - 音频处理：没有回声消除（AEC）、自动增益控制（AGC）与去混响；上行语音降噪见[音频](audio.md)。
-- 频道创建/删除没有实时事件，靠 30s 轮询快照兜底。
+- 频道创建/删除没有实时事件，通过每 30 秒轮询一次快照同步。
 - 身份升级的挖矿进度只有开始/完成事件，没有百分比。

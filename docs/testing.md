@@ -2,7 +2,7 @@
 
 ## 单测摆放
 
-Rust 单测与实现同文件，为 `#[cfg(test)] mod tests { use super::*; }` 块，同 Rust 惯例：紧贴被测代码，可访问私有项。测试名称用描述性的英文 snake_case。
+Rust 单测与实现放在同一文件的 `#[cfg(test)] mod tests { use super::*; }` 块中，紧贴被测代码以便访问私有项。测试名称用描述性的英文 snake_case。
 
 - 同步测试用 `#[test]`，异步测试用 `#[tokio::test]`
 - 断言只用 `assert!` / `assert_eq!`
@@ -45,7 +45,7 @@ cargo test -p session --test live_connect -- --ignored --nocapture
 
 快捷命令：`just live-test ts.example.com [昵称]`。
 
-注意：tsclient-rs 走 UDP 9987，SRV/A 记录解析与官方主机检查见[连接边界](connection-boundary.md)，TSDNS 尚未实现。服务器对访客关闭 `channellist` 时，测试只验证连接与状态，列表调用会打印权限拒绝而不判失败。
+连接走 UDP 9987，SRV/A 记录解析与官方主机检查见[连接边界](connection-boundary.md)（TSDNS 尚未实现）。服务器对访客关闭 `channellist` 时，测试只验证连接与状态，列表调用会打印权限拒绝而不判失败。
 
 设置 `FLSPEAK_TEST_ICON_DIR` 时，真实连接测试还会通过 actor 下载非零频道图标，并把原始图片和 `channels.json` 保存到该目录；此模式要求目标服务器至少有一个自定义频道图标。
 

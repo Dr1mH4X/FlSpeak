@@ -1,10 +1,10 @@
 # 开发流程
 
-所有命令都在仓库根目录执行，除非写明工作目录。日常入口是仓库根的 `justfile`：`just`（或 `just --list`）列出全部任务，`just check` 是提交前的聚合验证，`just ci` 对齐 CI 的静态检查，`just codegen-check` 校验 FFI 生成物。本文保留原始命令，作为各任务的展开与平台细节。编码反面见 [defensive-patterns/README.md](defensive-patterns/README.md)，测试约定见 [testing.md](testing.md)。
+所有命令都在仓库根目录执行，除非写明工作目录。日常入口是仓库根的 `justfile`：`just`（或 `just --list`）列出全部任务，`just check` 是提交前的聚合验证，`just ci` 对齐 CI 的静态检查，`just codegen-check` 校验 FFI 生成物。本文保留原始命令，作为各任务的展开与平台细节。系统分层与模块职责见 [architecture.md](architecture.md)，编码反面见 [defensive-patterns/README.md](defensive-patterns/README.md)，测试约定见 [testing.md](testing.md)。
 
 ## Rust
 
-`rust-toolchain.toml` 与 `rustfmt.toml` 必须待在 `plugins/flspeak_ffi/rust/`（native assets 钩子只在那里找工具链；rustfmt 配置也跟着 crate 走，用来对齐生成代码的导入排序），所以想吃锁定工具链、想不被生成物干扰，就从那个目录跑 cargo：
+`rust-toolchain.toml` 与 `rustfmt.toml` 位于 `plugins/flspeak_ffi/rust/`（native assets 钩子只在该目录查找工具链，rustfmt 配置也随 crate 对齐生成代码的导入排序），因此从该目录执行 `cargo`：
 
 ```sh
 cd plugins/flspeak_ffi/rust
@@ -13,9 +13,7 @@ cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace --all-features
 ```
 
-Opus 编解码采用`rusty-opus`；Linux 上跑音频全量测试需要 ALSA 开发库与 `pkg-config`（`libasound2-dev pkg-config`）。
-
-Linux 桌面构建需要 `libsecret-1-dev`，用于图片上传配置的安全存储。开发机使用系统包管理器安装；CI 与发布流水线的 Linux 依赖步骤包含该包。
+Opus 编解码使用 `rusty-opus`；Linux 上构建桌面端需要 `libsecret-1-dev`（用于图片上传配置的安全存储），运行音频全量测试需要 `libasound2-dev` 与 `pkg-config`。
 
 ## FFI 绑定
 
@@ -44,7 +42,7 @@ flutter test                              # Dart 单测（位于 test/ 目录）
 cd plugins/flspeak_ffi && flutter analyze
 ```
 
-`flutter build` 会通过 native assets 钩子自动编译 Rust（首次会下载 `rust-toolchain.toml` 里列的 10 个 target）。想跳过：`--dart-define` 无效，用 `hooks.user_defines.flspeak_ffi.build_assets=false` 改 `pubspec.yaml`。
+`flutter build` 会通过 native assets 钩子自动编译 Rust（首次会下载 `rust-toolchain.toml` 里列的 10 个 target）。如需跳过编译，在 `pubspec.yaml` 中设置 `hooks.user_defines.flspeak_ffi.build_assets=false`（`--dart-define` 无效）。
 
 ## 输出语言检查
 
@@ -52,13 +50,13 @@ cd plugins/flspeak_ffi && flutter analyze
 
 ## 仓库脚本与构建配置
 
-`tool/` 下的维护脚本一律用 Dart 写，`dart run tool/<script>.dart` 直接可跑，不引入未锁定的二进制依赖；每个脚本在同目录配一份单测（如 `bump_version.dart` 与 `bump_version_test.dart`），由 `just test` 覆盖。跨平台逻辑归 Dart 或 `setup.dart`，不放按操作系统分叉的 shell 脚本。
+`tool/` 下的维护脚本统一用 Dart 编写，通过 `dart run tool/<script>.dart` 执行，不引入未锁定的二进制依赖；每个脚本在同目录配一份单测（如 `bump_version.dart` 与 `bump_version_test.dart`），由 `just test` 覆盖。跨平台逻辑归 Dart 或 `setup.dart`，不放按操作系统分叉的 shell 脚本。
 
 `.cargo/config.toml` 只固化确有需要的跨平台构建参数，不写包含个人机器路径的配置；跨平台构建环境变量由 CI 或 `setup.dart` 统一注入。
 
-## 开发流程
+## 代码与语言约定
 
-动手前先读完相关文件与全部需求，不盲目编辑；只修改当前任务涉及的文件，不给未改动的代码补 docstring 或类型注解，避免无谓 diff。注释只写「为什么」，不写「是什么」，且只在逻辑不清晰处添加。
+注释只写「为什么」，不写「是什么」，且只在逻辑不清晰处添加。
 
 语言约定：
 
