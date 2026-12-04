@@ -34,18 +34,13 @@ _又一个多平台，开放的 teamspeak 客户端._
 
 ### 下载
 
-前往 [GitHub Releases](https://github.com/Dr1mH4X/FlSpeak/releases/latest) 下载对应版本的安装包：
+| 平台 | 下载 |
+| :--- | :--- |
+| **Windows (x86_64 安装版)** | [下载链接](https://github.com/Dr1mH4X/FlSpeak/releases/download/v0.1.16/flspeak-0.1.16-windows-amd64-setup.exe) |
+| **macOS (Apple Silicon)** | [下载链接](https://github.com/Dr1mH4X/FlSpeak/releases/download/v0.1.16/flspeak-0.1.16-macos-arm64.dmg) |
+| **Android (ARM64-v8a)** | [下载链接](https://github.com/Dr1mH4X/FlSpeak/releases/download/v0.1.16/flspeak-0.1.16-android-arm64-v8a.apk) |
 
-| 平台 | 架构 | 文件名 | 说明 |
-| :--- | :--- | :--- | :--- |
-| **Windows** | x86_64 | `flspeak-*-windows-amd64-setup.exe` | **推荐**，标准安装程序，大多数 Windows 用户直接选这个 |
-| **Windows** | x86_64 | `flspeak-*-windows-amd64.zip` | 免安装便携版 |
-| **macOS** | Apple Silicon | `flspeak-*-macos-arm64.dmg` | M 系列芯片 Mac |
-| **macOS** | Intel | `flspeak-*-macos-amd64.dmg` | Intel 芯片 Mac |
-| **Linux** | x86_64 | `flspeak-*-linux-amd64.tar.gz` | Linux平台 |
-| **Android** | ARM64 | `flspeak-*-android-arm64-v8a.apk` | 主流安卓手机（64 位） |
-| **Android** | ARMv7 | `flspeak-*-android-armeabi-v7a.apk` | 较旧的 32 位安卓设备 |
-| **Android** | x86_64 | `flspeak-*-android-x86_64.apk` | 安卓模拟器或 x86 设备 |
+其他平台请前往 [GitHub Releases](https://github.com/Dr1mH4X/FlSpeak/releases/latest)。
 
 ## 参与贡献
 
