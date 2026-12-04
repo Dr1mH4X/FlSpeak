@@ -22,7 +22,7 @@ tag 推送只启动 `release.yml`，平台打包因此只发生一次；main 与
 | `tests.yml` | `rust-test` | `cargo test`（`--all-features`，含音频） |
 | `tests.yml` | `dart-test` | `flutter test`（针对 `test/` 目录） |
 
-codegen 用官方 release 的 x86_64 linux 预编译附件（版本与 sha256 固定在 `checks.yml` 顶部），不再从源码 `cargo install`；升级 `flutter_rust_bridge` 时把 `plugins/flspeak_ffi/pubspec.yaml`、`FRB_CODEGEN_VERSION` 与 `FRB_CODEGEN_SHA256` 一起改。
+codegen 用官方 release 的 x86_64 linux 预编译附件（版本与 sha256 固定在 `checks.yml` 顶部）；升级 `flutter_rust_bridge` 时把 `plugins/flspeak_ffi/pubspec.yaml`、`FRB_CODEGEN_VERSION` 与 `FRB_CODEGEN_SHA256` 一起改。
 
 环境细节约束：
 - **`rust-toolchain.toml` 放在 `plugins/flspeak_ffi/rust/`**：native assets 钩子只在 crate 目录里找它，找不到就直接失败。因此 cargo 也从那个目录跑（`defaults.run.working-directory`），这样锁定的工具链与 10 个 target 才会生效。同目录的 `rustfmt.toml`（`style_edition = "2024"`）让 rustfmt 的导入排序与 frb 生成代码一致，否则「生成物最新」与「格式干净」两个闸门会互相改写同一个文件。
