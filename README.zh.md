@@ -34,15 +34,22 @@ _又一个多平台，开放的 teamspeak 客户端._
 
 ### 下载
 
-在 [GitHub Releases](https://github.com/Dr1mH4X/FlSpeak/releases) 页面提供了适用于 macOS、Windows、Linux 和 Android 的安装包。
+前往 [GitHub Releases](https://github.com/Dr1mH4X/FlSpeak/releases/latest) 下载对应版本的安装包：
 
-### 从源码构建运行
-
-前置依赖与常用开发命令已统一整理在 [CONTRIBUTING.zh.md](CONTRIBUTING.zh.md#从源码构建与开发命令)。
+| 平台 | 架构 | 文件名 | 说明 |
+| :--- | :--- | :--- | :--- |
+| **Windows** | x86_64 | `flspeak-*-windows-amd64-setup.exe` | **推荐**，标准安装程序，大多数 Windows 用户直接选这个 |
+| **Windows** | x86_64 | `flspeak-*-windows-amd64.zip` | 免安装便携版 |
+| **macOS** | Apple Silicon | `flspeak-*-macos-arm64.dmg` | M 系列芯片 Mac |
+| **macOS** | Intel | `flspeak-*-macos-amd64.dmg` | Intel 芯片 Mac |
+| **Linux** | x86_64 | `flspeak-*-linux-amd64.tar.gz` | Linux平台 |
+| **Android** | ARM64 | `flspeak-*-android-arm64-v8a.apk` | 主流安卓手机（64 位） |
+| **Android** | ARMv7 | `flspeak-*-android-armeabi-v7a.apk` | 较旧的 32 位安卓设备 |
+| **Android** | x86_64 | `flspeak-*-android-x86_64.apk` | 安卓模拟器或 x86 设备 |
 
 ## 参与贡献
 
-欢迎提交贡献！所有 Pull Request 请基于 `dev` 分支创建并提交到 `dev`。完整流程与提交规范请查看 [CONTRIBUTING.zh.md](CONTRIBUTING.zh.md)。
+万事起头，不妨就从这里开始。完整流程与提交规范请查看 [CONTRIBUTING.zh.md](CONTRIBUTING.zh.md)。
 
 ## 许可证与免责声明
 

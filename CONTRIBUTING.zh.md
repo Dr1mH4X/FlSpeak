@@ -54,20 +54,7 @@ just run
 just check
 ```
 
-运行与 CI 一致的只读静态检查（不修改本地文件）：
-
-```sh
-just ci
-```
-
-如果修改了 `plugins/flspeak_ffi/rust/src/api/**` 下的 FFI 接口，需要重新生成并校验绑定：
-
-```sh
-just codegen
-just codegen-check
-```
-
-更多关于 Rust 工具链、FFI 生成、测试约定与发版构建的细节，请参阅 [docs/development.md](docs/development.md)。
+更多关于 Rust 工具链、FFI 生成、只读 CI 检查与测试约定的细节，请参阅 [docs/development.md](docs/development.md)。
 
 ## 提交与 PR 规范
 

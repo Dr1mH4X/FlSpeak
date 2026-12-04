@@ -34,15 +34,22 @@ Powered by [tsclient-rs](https://github.com/Dr1mH4X/tsclient-rs) · Supports [Op
 
 ### Download
 
-Pre-built binaries for macOS, Windows, Linux, and Android are published on [GitHub Releases](https://github.com/Dr1mH4X/FlSpeak/releases). Download the archive or installer matching your operating system and run directly.
+Download the installer or archive for your platform from [GitHub Releases](https://github.com/Dr1mH4X/FlSpeak/releases/latest):
 
-### Build and Run from Source
-
-Documented in [CONTRIBUTING.md](CONTRIBUTING.md#build-and-run-from-source).
+| Platform | Architecture | Filename | Notes |
+| :--- | :--- | :--- | :--- |
+| **Windows** | x86_64 | `flspeak-*-windows-amd64-setup.exe` | **Recommended**, standard installer for most Windows users |
+| **Windows** | x86_64 | `flspeak-*-windows-amd64.zip` | Portable archive (no installation required) |
+| **macOS** | Apple Silicon | `flspeak-*-macos-arm64.dmg` | For Apple Silicon Macs |
+| **macOS** | Intel | `flspeak-*-macos-amd64.dmg` | For Intel Macs |
+| **Linux** | x86_64 | `flspeak-*-linux-amd64.tar.gz` | Linux archive |
+| **Android** | ARM64 | `flspeak-*-android-arm64-v8a.apk` | Most modern 64-bit Android devices |
+| **Android** | ARMv7 | `flspeak-*-android-armeabi-v7a.apk` | Older 32-bit Android devices |
+| **Android** | x86_64 | `flspeak-*-android-x86_64.apk` | Android emulators or x86 devices |
 
 ## Contributing
 
-Contributions are welcome! Please branch off `dev` and target all Pull Requests to `dev`. See [CONTRIBUTING.md](CONTRIBUTING.md) for the full workflow and guidelines.
+Everything starts somewhere—why not right here. See [CONTRIBUTING.md](CONTRIBUTING.md) for the full workflow and commit guidelines.
 
 ## License & Disclaimer
 
