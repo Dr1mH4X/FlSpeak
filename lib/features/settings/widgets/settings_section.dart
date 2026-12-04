@@ -179,7 +179,14 @@ class SettingsOptionsTile<T> extends StatelessWidget {
 
     return ListItem<T>.options(
       leading: resolvedLeading,
-      title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
+      title: Text(
+        title,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: AppTextStyle.subheadline
+            .of(context)
+            .copyWith(color: scheme.onSurface),
+      ),
       options: options,
       value: value,
       textBuilder: textBuilder,
