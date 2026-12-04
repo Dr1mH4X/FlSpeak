@@ -1,6 +1,6 @@
 # 后端核心链路与生命周期
 
-本文定义后端（Rust `core/`）在会话调度、状态同步、断线重连、身份升级、消息历史、网络遥测与开放身份互认上的端到端运行时契约与并发边界。语音链路见[音频](audio.md)，聊天图片见[聊天图片与 TS6 富文本](images.md)，频道文件与权限见[频道访问、权限组与文件](channels.md)，版本更新检查见[架构](architecture.md#版本更新检查)。
+本文说明后端（Rust `core/`）的会话调度、状态同步、断线重连、身份升级、消息历史、网络遥测与开放身份互认机制。语音链路见[音频](audio.md)，聊天图片见[聊天图片与 TS6 富文本](images.md)，频道文件与权限见[频道访问、权限组与文件](channels.md)，版本更新检查见[架构](architecture.md#版本更新检查)。
 
 ## Actor 与所有权
 
@@ -21,9 +21,9 @@ Actor 内部按子域把状态封装在各子模块的私有结构体里，只�
 
 ## 频道与成员持续同步
 
-- 连接成功后 Actor 依次提交 `channelsubscribeall`、`channellist`、`clientlist` 与 `channellist -flags -codec`，广播 `Snapshot` 事件；订阅或标志读取失败执行优雅降级，不中断连接。
-- 服务端拒绝显式列表查询时，Actor 回退使用 `tsclient-rs` 根据欢迎包与通知维护的 `directory_snapshot()`；频道顺序、主题、密码标记、人数上限与 codec 优先来自返回行，缺失时由快照补齐。
-- 连接存活期间每 30 秒执行一次轮询，仅在结构内容变化时广播快照；成员变动事件保持实时增量派发，Dart 侧使用快照兜底。
+- 连接成功后 Actor 依次提交 `channelsubscribeall`、`channellist`、`clientlist` 与 `channellist -flags -codec`，广播 `Snapshot` 事件；订阅或标志读取失败时不中断连接，仅跳过对应字段。
+- 服务端拒绝显式列表查询时，Actor 回退使用 `tsclient-rs` 根据欢迎包与通知维护的 `directory_snapshot()`；频道顺序、主题、密码标记、人数上限与 codec 优先来自返回行，缺失时由快照补充。
+- 连接存活期间每 30 秒执行一次轮询，仅在结构内容变化时广播快照；成员变动事件保持实时增量派发，Dart 侧用定期快照同步修正状态。
 - 自己的当前频道以 `ClientMoved` 事件为准，收到后查询目标频道 codec 并同步至音频子系统。
 - 轮询与常规业务命令共享 Actor 串行队列，严格遵守命令限流阈值，不与建连并发。
 
@@ -59,7 +59,7 @@ Connected ──非主动断开──> Reconnecting{attempt, delay}
 ## 按需网络遥测
 
 - UI 在遥测面板可见期间发送 `SampleNetwork`；Actor 在命令循环里串行发送 `getconnectioninfo clid=<self>`（只等写入，不等回包），原始 `notifyconnectioninfo` 回到 Actor 后合并 ping、双向丢包与 idle 到 `NetworkMonitor`。面板关闭后停止采样。
-- 协议 ping 是延迟的权威值，目录探测延迟用于失败率、抖动兜底与协议字段缺失时的延迟。
+- 协议 ping 是延迟的权威值，目录探测延迟用于计算失败率、抖动，以及在协议字段缺失时补充延迟。
 - 服务器查询本端连接信息时，Actor 用已知协议 ping（缺失时用探测延迟）回答 `setconnectioninfo`，并合并短时间内的重复请求。
 
 ## 开放身份互认与斜杠命令
@@ -78,7 +78,7 @@ Connected ──非主动断开──> Reconnecting{attempt, delay}
 - 原始音频采集与播放帧不进入 Actor 事件通道，仅 Opus 编码压缩后的包通过专有通道由 Actor 调度。
 - 日志文件 worker 必须启用 `lossy(true)` 非阻塞队列；重复初始化具备幂等保护。
 - 版本更新检查是旁路：全局异步锁保证同一时刻只跑一个检查，不占用 Actor 命令队列，也不访问 `Client`；失败不得覆盖上次成功缓存。
-- 会话 Actor 维持单一 `current-thread` runtime 与 `LocalSet` 串行调度，子域状态只经窄方法与 `reset_on_disconnect()` / `reset_on_channel_change()` 收口。
+- 会话 Actor 维持单一 `current-thread` runtime 与 `LocalSet` 串行调度，子域状态只经窄方法与 `reset_on_disconnect()` / `reset_on_channel_change()` 统一清理。
 
 ## 相关决策
 

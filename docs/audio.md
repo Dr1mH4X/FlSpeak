@@ -1,6 +1,6 @@
 # 音频
 
-## 目标形态
+## 音频流水线
 
 ```text
 麦克风 ──cpal──> ArrayQueue ──> capture 线程
@@ -23,7 +23,7 @@ on_voice_data ──有界通道──> playback 线程
 | `session` actor | 独占 `Client`；所有协议调用串行；`send_voice` 也在这里 |
 | `voice-capture` | cpal 输入流、格式转换、VAD/PTT、20ms 分帧、Opus 编码、发送节拍 |
 | `voice-playback` | cpal 输出流、每说话人 jitter/解码/混音、设备格式转换 |
-| cpal 回调 | 只搬 `ArrayQueue` 里的 f32 样本 |
+| cpal 回调 | 只读写 `ArrayQueue` 中的 f32 样本 |
 
 控制命令（mute/deafen/设备/codec/PTT）走独立有界通道；语音帧走另一条有界通道，满了就丢，不会把 mute 之类的控制命令挤掉。
 

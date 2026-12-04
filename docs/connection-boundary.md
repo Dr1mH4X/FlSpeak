@@ -12,7 +12,7 @@ FlSpeak 的 TeamSpeak 连接只面向 TeamSpeak 服务器。边界由录入格�
 - 第三方图片 URL 仍然经过 `core/session/src/media/images.rs` 的 SSRF 检查（只允许 http/https、公网地址、有限重定向和大小）；官方媒体和 `ts.file.myts` 附件不访问。
 - 文件传输主机必须等于会话主机（`proto::check_transfer_host`）。
 - 版本更新检查只访问 `https://api.github.com/repos/Dr1mH4X/FlSpeak/releases`：固定主机与路径、不跟随重定向、8s 超时、4 MiB 响应上限、失败静默、不内置 token。请求携带 `User-Agent`、`Accept: application/vnd.github+json` 与 `X-GitHub-Api-Version: 2022-11-28`。
-- 放宽边界是一次需要留痕的决策：先在 `.agents/notes/` 按[笔记规则](../.agents/notes/AGENTS.md)写清理由与残余风险，并在同一改动里补上相似域名与目标重定向的测试。
+- 放宽边界属于架构决策：先在 `.agents/notes/` 按[笔记规则](../.agents/notes/AGENTS.md)写清理由与残余风险，并在同一改动里补上相似域名与目标重定向的测试。
 
 ## 域名解析
 
