@@ -16,20 +16,20 @@ description: 发版前写 docs/release/<tag>.md、补写或改写某个版本的
 
 ## 工作流步骤
 
-1. **定 tag 与范围**：tag 由用户指定；未指定时按 semver 从上一个 tag 推断，范围里有 `feat` 或破坏性变更进 minor/major，否则进 patch。`git fetch --tags` 后取 `git describe --tags --abbrev=0` 作为上一版，范围是它到 `HEAD`；仓库还没有 tag 时由用户定首版版本号，不要自己发明。
-2. **读全部提交并提炼用户结果**：逐条看主题与正文，把每个 `Merge pull request #N` 与它带进的改动对应起来，这样条目能附上 `（#N）`；直接提交到主干的提交没有 PR 号，省略即可。判断不准某条改动的用户可见结果时，用 `git show <sha>` 看它实际改了什么；无用户可感知影响的内部重构、测试或文档改动合并精简或省略。
+1. **定 tag 与范围**：tag 由用户指定；未指定时按 semver 从上一个 tag 推断，范围里有 `feat` 或破坏性变更进 minor/major，否则进 patch。`git fetch --tags` 后取 `git describe --tags --abbrev=0 main`（若无 `main` 或刚初始化则取当前分支）作为上一版。范围以**真正要发布到 `main` 的提交**为准：已在 `main` 上或发版后补写时取 `<上一个 tag>..main`；在 `dev`（或发布分支）准备 `dev -> main` 合并前起草时，确认该分支无未合入的后续改动后取 `<上一个 tag>..HEAD`。仓库还没有 tag 时由用户定首版版本号，不要自己发明。
+2. **读全部提交并提炼用户结果**：执行 `git log` 时**不要加 `--first-parent`**，确保穿透 `dev -> main` 的 merge commit 看到所有合入的功能提交。逐条看主题与正文，识别 `Merge pull request #N` 以及 squash 提交标题末尾的 `(#N)`，将条目附上 `（#N）`；跳过合入 `dev -> main` 的总发布 merge commit 本身，不要把整版条目都归到发版 PR 上；直接提交且无 PR 号的省略即可。判断不准某条改动的用户可见结果时，用 `git show <sha>` 看它实际改了什么；无用户可感知影响的内部重构、测试或文档改动合并精简或省略。
 3. **写正文并自查术语与腔调**：首行、分类顺序与写法判据见 [docs/release/AGENTS.md](../../../docs/release/AGENTS.md)。成稿后逐条通读，确认每条都像写给普通用户的说明：剔除函数名、类名、内部事件/FFI 符号、控件名与底层机制，并把「补齐」「接线」「落盘」「钻取」「退避」「遥测」「链路」等内部工程词改成自然直白的结果描述。
 4. **写升级注意**：检查范围内是否有需要终端用户手动处理的变更（如签名更换需卸载重装、新增系统权限要求、配置迁移、安装包形态或支持平台变更）；有人需要动手才写，没有就删掉整节。
-5. **写贡献者**：`git log <range> --pretty=%an` 取人类作者，机器人账号（如 `dependabot[bot]`）不计，写成 `@handle`。
+5. **写贡献者**：`git log <range> --no-merges --pretty=%an` 取人类作者，机器人账号（如 `dependabot[bot]`）不计，写成 `@handle`。
 6. **落盘**：写 `docs/release/<tag>.md`，与该版改动同一个 PR 提交。tag 打完后冻结，只有事实写错才回头修改，并在提交信息里说明改的是哪一处。
-7. **发布**：tag 推送后 CI 自动把该文件作为 Release 正文公开发布（带 `-beta`、`-rc`、`-dev` 时自动标为预发布）；需要手工补发或改写时用下面的 `gh` 命令。未知 tag 不要发明版本号，先与用户确认。
+7. **发布**：`dev -> main` 发版合并请使用 **Merge commit**（或 fast-forward），不要 Squash，以保留原提交与作者记录。tag 推送后 CI 自动把该文件作为 Release 正文公开发布（带 `-beta`、`-rc`、`-dev` 时自动标为预发布）；需要手工补发或改写时用下面的 `gh` 命令。未知 tag 不要发明版本号，先与用户确认。
 
 ## 验证命令
 
 ```sh
 git fetch --tags
-git describe --tags --abbrev=0
-git log --oneline "$(git describe --tags --abbrev=0)"..HEAD
+git describe --tags --abbrev=0 main
+git log --oneline "$(git describe --tags --abbrev=0 main)"..main   # 发版前在发布分支起草时把最后的 main 换为 HEAD
 
 # 文件与 tag 必须同名
 test -f "docs/release/<tag>.md" && echo ok

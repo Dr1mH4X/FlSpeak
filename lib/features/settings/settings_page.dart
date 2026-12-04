@@ -11,6 +11,8 @@ import 'package:go_router/go_router.dart';
 
 import '../../core/models.dart';
 import '../../core/notices.dart';
+import '../../core/hotkey_runtime.dart';
+import '../../core/hotkeys.dart';
 import '../../core/platform/global_hotkey.dart';
 import '../../core/preferences.dart';
 import '../../core/providers.dart';
@@ -27,14 +29,15 @@ import '../../widgets/update_dot.dart';
 import 'settings_state.dart';
 import 'widgets/about_card.dart';
 import 'widgets/image_host_dialog.dart';
-import 'widgets/ptt_hotkey_recorder.dart';
+import 'widgets/hotkey_recorder.dart';
+import 'widgets/mic_test_meter.dart';
 import 'widgets/settings_dialogs.dart';
 import 'widgets/settings_section.dart';
 import 'widgets/theme_settings_view.dart';
 
 enum SettingsCategory { appearance, general, about }
 
-enum GeneralSubcategory { voice, screenShare }
+enum GeneralSubcategory { voice, hotkeys, screenShare }
 
 /// 设置项页面：宽屏为左侧全局导航侧边栏 + 右侧总览；窄屏为总览。
 /// 二三级详情通过 `showExtend(forceFull: true)` 整页推入，窄屏为 CardPageRoute，
@@ -62,12 +65,27 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   SettingsCategory? _activeCategory;
   GeneralSubcategory? _activeGeneralSubcategory;
 
+  /// 页面销毁时 `ref` 已不可用，提前持有会话控制器用于收尾测试麦克风。
+  late final SessionController _session;
+
   @override
   void initState() {
     super.initState();
     _activeCategory = widget.initialCategory;
     _activeGeneralSubcategory = widget.initialGeneralSubcategory;
-    ref.read(pttHotkeyStatusProvider.notifier).requestRetry();
+    _session = ref.read(sessionViewProvider.notifier);
+    if (isDesktopHotkeyPlatform()) {
+      ref.read(hotkeyStatusesProvider.notifier).requestRetry();
+    }
+  }
+
+  @override
+  void dispose() {
+    // 离开「语音」设置页即结束测试麦克风。
+    if (_activeGeneralSubcategory == GeneralSubcategory.voice) {
+      unawaited(_session.stopMicTestIfActive());
+    }
+    super.dispose();
   }
 
   void _openDetail(SettingsPage page) {
@@ -144,26 +162,116 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     }
   }
 
-  Future<void> _pickPttHotkey() async {
-    if (ref.read(pttHotkeyRecordingProvider)) return;
-    await pickPttHotkey(context, ref);
+  Future<void> _authorizeHotkey() async {
+    switch (defaultTargetPlatform) {
+      case TargetPlatform.macOS:
+        const hotkey = GlobalHotkey();
+        final granted = await hotkey.requestPermission();
+        if (granted) {
+          if (mounted) {
+            ref
+                .read(hotkeyStatusesProvider.notifier)
+                .requestRetry(manual: true);
+          }
+          return;
+        }
+        await hotkey.openPermissionSettings();
+      case TargetPlatform.linux:
+        ref.read(hotkeyStatusesProvider.notifier).requestRetry(manual: true);
+      case TargetPlatform.windows:
+      case TargetPlatform.android:
+      case TargetPlatform.iOS:
+      case TargetPlatform.fuchsia:
+        return;
+    }
   }
 
-  Future<void> _authorizePttHotkey() async {
-    if (defaultTargetPlatform == TargetPlatform.macOS) {
-      const hotkey = GlobalHotkey();
-      final granted = await hotkey.requestPermission();
-      if (granted) {
-        if (mounted) {
-          ref.read(pttHotkeyStatusProvider.notifier).requestRetry(manual: true);
-        }
-        return;
-      }
-      await hotkey.openPermissionSettings();
-      return;
-    }
-    ref.read(pttHotkeyStatusProvider.notifier).requestRetry(manual: true);
+  String _hotkeyActionTitle(AppLocalizations l10n, HotkeyAction action) =>
+      switch (action) {
+        HotkeyAction.toggleMic => l10n.settingsHotkeyToggleMic,
+        HotkeyAction.toggleSpeaker => l10n.settingsHotkeyToggleSpeaker,
+        HotkeyAction.pushToTalk => l10n.settingsHotkeyPushToTalk,
+        HotkeyAction.toggleAway => l10n.settingsHotkeyToggleAway,
+        HotkeyAction.toggleVoiceMode => l10n.settingsHotkeyToggleVoiceMode,
+      };
+
+  IconData _hotkeyActionIcon(HotkeyAction action) => switch (action) {
+    HotkeyAction.toggleMic => Icons.mic_rounded,
+    HotkeyAction.toggleSpeaker => Icons.volume_up_rounded,
+    HotkeyAction.pushToTalk => Icons.record_voice_over_rounded,
+    HotkeyAction.toggleAway => Icons.nights_stay_outlined,
+    HotkeyAction.toggleVoiceMode => Icons.campaign_outlined,
+  };
+
+  String _hotkeySubtitle(
+    AppLocalizations l10n,
+    HotkeyBinding? binding,
+    HotkeyActionStatus? status,
+  ) {
+    if (binding == null) return l10n.settingsPttHotkeyNone;
+    final label = binding.formatLabel();
+    return switch (status?.state) {
+      HotkeyRegistrationState.permissionDenied =>
+        switch (defaultTargetPlatform) {
+          TargetPlatform.macOS =>
+            '$label · ${l10n.settingsPttHotkeyPermissionRequired}',
+          TargetPlatform.linux =>
+            '$label · ${l10n.settingsPttHotkeyPortalPermissionRequired}',
+          TargetPlatform.windows =>
+            '$label · ${l10n.settingsPttHotkeyInAppOnly}',
+          TargetPlatform.android ||
+          TargetPlatform.iOS ||
+          TargetPlatform.fuchsia => label,
+        },
+      HotkeyRegistrationState.unsupportedPlatform ||
+      HotkeyRegistrationState.unsupportedKey ||
+      HotkeyRegistrationState.conflict ||
+      HotkeyRegistrationState.failed =>
+        '$label · ${l10n.settingsPttHotkeyInAppOnly}',
+      HotkeyRegistrationState.inactive ||
+      HotkeyRegistrationState.registered ||
+      null => label,
+    };
   }
+
+  Widget _hotkeyTile(
+    AppLocalizations l10n, {
+    required HotkeyAction action,
+    required SessionPreferences preferences,
+    required Map<HotkeyAction, HotkeyActionStatus> statuses,
+    String? title,
+  }) {
+    final binding = preferences.hotkeyFor(action);
+    final status = statuses[action];
+    return SettingsTile(
+      icon: _hotkeyActionIcon(action),
+      title: title ?? _hotkeyActionTitle(l10n, action),
+      subtitle: _hotkeySubtitle(l10n, binding, status),
+      trailing: binding != null && status?.needsPermission == true
+          ? TonalButton(
+              size: TonalButtonSize.compact,
+              label: l10n.settingsPttHotkeyGrantPermission,
+              onPressed: () => unawaited(_authorizeHotkey()),
+            )
+          : null,
+      onTap: () => unawaited(pickHotkey(context, ref, action)),
+    );
+  }
+
+  Widget _voiceHotkeyTile(
+    AppLocalizations l10n, {
+    required HotkeyAction activeAction,
+    required SessionPreferences preferences,
+    required Map<HotkeyAction, HotkeyActionStatus> statuses,
+  }) => _hotkeyTile(
+    l10n,
+    action: activeAction,
+    preferences: preferences,
+    statuses: statuses,
+    title: activeAction == HotkeyAction.pushToTalk
+        ? l10n.settingsPttHotkey
+        : l10n.settingsMicHotkey,
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -174,16 +282,17 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     final latestVersion = update.available ? update.latestVersion : null;
     final compact = context.isCompact;
 
-    final pttHotkeyKey = preferences.pttHotkey == null
-        ? null
-        : LogicalKeyboardKey.findKeyByKeyId(preferences.pttHotkey!);
-    final pttHotkeyStatus = ref.watch(pttHotkeyStatusProvider);
+    final showHotkeys = isDesktopHotkeyPlatform();
+    final hotkeyStatuses = showHotkeys
+        ? ref.watch(hotkeyStatusesProvider)
+        : const <HotkeyAction, HotkeyActionStatus>{};
 
     final isSubPage =
         _activeCategory != null || _activeGeneralSubcategory != null;
 
     final String pageTitle = switch (_activeGeneralSubcategory) {
       GeneralSubcategory.voice => l10n.settingsVoice,
+      GeneralSubcategory.hotkeys => l10n.settingsHotkeys,
       GeneralSubcategory.screenShare => l10n.settingsScreenShare,
       null => switch (_activeCategory) {
         SettingsCategory.appearance => l10n.settingsTheme,
@@ -253,6 +362,13 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                     onTap: () =>
                         _enterGeneralSubcategory(GeneralSubcategory.voice),
                   ),
+                  if (showHotkeys)
+                    SettingsTile(
+                      icon: Icons.keyboard_alt_outlined,
+                      title: l10n.settingsHotkeys,
+                      onTap: () =>
+                          _enterGeneralSubcategory(GeneralSubcategory.hotkeys),
+                    ),
                   SettingsTile(
                     icon: Icons.screen_share_outlined,
                     title: l10n.settingsScreenShare,
@@ -319,27 +435,15 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                               .setPttMode(!view.pttMode),
                         ),
                       ),
-                      SettingsTile(
-                        icon: Icons.keyboard_rounded,
-                        title: l10n.settingsPttHotkey,
-                        subtitle: _pttHotkeySubtitle(
+                      if (showHotkeys)
+                        _voiceHotkeyTile(
                           l10n,
-                          pttHotkeyKey,
-                          pttHotkeyStatus,
+                          activeAction: view.pttMode
+                              ? HotkeyAction.pushToTalk
+                              : HotkeyAction.toggleMic,
+                          preferences: preferences,
+                          statuses: hotkeyStatuses,
                         ),
-                        trailing:
-                            pttHotkeyKey != null &&
-                                pttHotkeyStatus.state ==
-                                    PttHotkeyState.permissionDenied
-                            ? TonalButton(
-                                size: TonalButtonSize.compact,
-                                label: l10n.settingsPttHotkeyGrantPermission,
-                                onPressed: () =>
-                                    unawaited(_authorizePttHotkey()),
-                              )
-                            : null,
-                        onTap: () => unawaited(_pickPttHotkey()),
-                      ),
                       SettingsTile(
                         icon: Icons.settings_voice_rounded,
                         title: l10n.settingsNoiseSuppression,
@@ -352,6 +456,34 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                         onTap: () => ref
                             .read(preferencesProvider.notifier)
                             .setNoiseSuppression(!preferences.noiseSuppression),
+                      ),
+                      SettingsTile(
+                        icon: Icons.hearing_rounded,
+                        title: l10n.settingsMicTest,
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (view.testingMic) ...[
+                              const SizedBox(
+                                width: 88,
+                                height: 28,
+                                child: MicTestMeter(),
+                              ),
+                              const SizedBox(width: 8),
+                            ],
+                            TonalButton(
+                              size: TonalButtonSize.compact,
+                              label: view.testingMic
+                                  ? l10n.settingsMicTestStop
+                                  : l10n.settingsMicTestStart,
+                              onPressed: () => unawaited(
+                                ref
+                                    .read(sessionViewProvider.notifier)
+                                    .setMicTest(!view.testingMic),
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ],
                   ),
@@ -405,6 +537,26 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                   ),
                 ],
               );
+            case GeneralSubcategory.hotkeys:
+              subPageContent = showHotkeys
+                  ? Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        generateSection(
+                          title: l10n.settingsHotkeysSection,
+                          items: [
+                            for (final action in HotkeyAction.values)
+                              _hotkeyTile(
+                                l10n,
+                                action: action,
+                                preferences: preferences,
+                                statuses: hotkeyStatuses,
+                              ),
+                          ],
+                        ),
+                      ],
+                    )
+                  : const SizedBox.shrink();
             case GeneralSubcategory.screenShare:
               subPageContent = Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -658,24 +810,6 @@ class _AudioDevicePicker extends ConsumerWidget {
       },
     );
   }
-}
-
-String _pttHotkeySubtitle(
-  AppLocalizations l10n,
-  LogicalKeyboardKey? key,
-  PttHotkeyStatus status,
-) {
-  if (key == null) return l10n.settingsPttHotkeyNone;
-  final keyName = pttHotkeyDisplayName(key);
-  return switch (status.state) {
-    PttHotkeyState.permissionDenied =>
-      '$keyName · ${defaultTargetPlatform == TargetPlatform.macOS ? l10n.settingsPttHotkeyPermissionRequired : l10n.settingsPttHotkeyPortalPermissionRequired}',
-    PttHotkeyState.unsupportedPlatform ||
-    PttHotkeyState.unsupportedKey ||
-    PttHotkeyState.conflict ||
-    PttHotkeyState.failed => '$keyName · ${l10n.settingsPttHotkeyInAppOnly}',
-    PttHotkeyState.inactive || PttHotkeyState.registered => keyName,
-  };
 }
 
 String _localeLabel(AppLocalizations l10n, String? locale) => switch (locale) {

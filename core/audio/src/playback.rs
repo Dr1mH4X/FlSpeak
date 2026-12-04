@@ -34,6 +34,9 @@ const LOW_ENERGY_THRESHOLD: f32 = 0.008;
 /// 第 2 帧 PLC 起的每样本指数衰减系数（约每 20ms 帧衰减至 23.6%）。
 const PLC_DECAY_PER_SAMPLE: f32 = 0.9985;
 
+/// 测试麦克风回环流的伪说话人：不进入说话人集合与接收电平，扬声器静音时仍可听。
+pub const LOOPBACK_CLIENT_ID: i32 = i32::MIN;
+
 /// 按音频流类型区分的抖动缓冲与追赶策略配置。
 #[derive(Debug, Clone, Copy)]
 struct JitterProfile {
@@ -824,8 +827,10 @@ fn mean_abs(samples: &[f32]) -> f32 {
 pub struct PlaybackTick {
     /// 48kHz 立体声交织样本，长度固定 `MIX_SAMPLES`。
     pub samples: Vec<f32>,
-    /// 本 tick 仍活跃的说话人，用于低频 Speaking 事件。
+    /// 本 tick 仍活跃的远端说话人，用于低频 Speaking 事件；不含回环流。
     pub talkers: Vec<i32>,
+    /// 仅远端混音（软削波后）的 RMS，回环流不计入接收电平。
+    pub remote_rms: f32,
 }
 
 pub struct PlaybackPipeline {
@@ -843,10 +848,12 @@ impl PlaybackPipeline {
         }
     }
 
+    /// 扬声器静音只清空远端说话人，回环流不受影响。
     pub fn set_deafened(&mut self, deafened: bool) {
         self.deafened = deafened;
         if deafened {
-            self.talkers.clear();
+            self.talkers
+                .retain(|client_id, _| *client_id == LOOPBACK_CLIENT_ID);
         }
     }
 
@@ -862,7 +869,7 @@ impl PlaybackPipeline {
     }
 
     pub fn push_incoming(&mut self, frame: VoiceFrame, now: Instant) {
-        if self.deafened
+        if (self.deafened && frame.client_id != LOOPBACK_CLIENT_ID)
             || !matches!(frame.codec, VOICE_CODEC | MUSIC_CODEC)
             || (!frame.is_end_of_stream && frame.data.len() <= 1)
         {
@@ -890,18 +897,20 @@ impl PlaybackPipeline {
 
     pub fn tick(&mut self, now: Instant, samples_per_channel: usize) -> PlaybackTick {
         let mut mix = vec![0.0f32; samples_per_channel * 2];
+        let mut loopback: Option<Vec<f32>> = None;
         let mut talkers = Vec::new();
 
-        if self.deafened {
-            return PlaybackTick {
-                samples: mix,
-                talkers,
-            };
-        }
-
         for (client_id, talker) in &mut self.talkers {
+            if self.deafened && *client_id != LOOPBACK_CLIENT_ID {
+                continue;
+            }
             if talker.fill(now, mix.len()).is_err() {
                 self.dropped += 1;
+            }
+            if *client_id == LOOPBACK_CLIENT_ID {
+                let target = loopback.get_or_insert_with(|| vec![0.0f32; mix.len()]);
+                talker.mix_into(now, target);
+                continue;
             }
             talker.mix_into(now, &mut mix);
             if talker.is_active(now) {
@@ -910,6 +919,23 @@ impl PlaybackPipeline {
         }
         talkers.sort_unstable();
 
+        let remote_rms = if talkers.is_empty() {
+            0.0
+        } else {
+            let energy: f32 = mix
+                .iter()
+                .map(|sample| {
+                    let clipped = soft_clip(*sample);
+                    clipped * clipped
+                })
+                .sum();
+            (energy / mix.len() as f32).sqrt()
+        };
+        if let Some(loopback) = loopback {
+            for (target, sample) in mix.iter_mut().zip(loopback) {
+                *target += sample;
+            }
+        }
         for sample in &mut mix {
             *sample = soft_clip(*sample);
         }
@@ -918,6 +944,7 @@ impl PlaybackPipeline {
         PlaybackTick {
             samples: mix,
             talkers,
+            remote_rms,
         }
     }
 
@@ -1448,6 +1475,64 @@ mod tests {
         let tick = pipeline.tick(Instant::now(), MIX_SAMPLES_PER_CHANNEL);
         assert_eq!(tick.samples.len(), MIX_SAMPLES);
         assert_eq!(MIX_SAMPLES_PER_CHANNEL, FRAME_SAMPLES_PER_CHANNEL / 2);
+    }
+
+    #[test]
+    fn loopback_talker_is_mixed_but_excluded_from_talkers_and_remote_level() {
+        let t0 = Instant::now();
+        let packets = speech_packets(8, 0.4);
+
+        // 只有回环流：可听，但说话人集合为空、远端电平为 0。
+        let mut solo = PlaybackPipeline::new();
+        for (seq, data) in packets.iter().enumerate() {
+            let at = t0 + Duration::from_millis(20 * seq as u64);
+            solo.push_incoming(
+                voice_frame(LOOPBACK_CLIENT_ID, seq as u16, at, data.clone()),
+                at,
+            );
+        }
+        let mut audible = false;
+        for step in 0..20 {
+            let tick = solo.tick(
+                t0 + Duration::from_millis(10 * step),
+                MIX_SAMPLES_PER_CHANNEL,
+            );
+            assert!(tick.talkers.is_empty());
+            assert_eq!(tick.remote_rms, 0.0);
+            audible |= tick.samples.iter().any(|sample| sample.abs() > 0.001);
+        }
+        assert!(audible);
+
+        // 远端与回环同时出声：说话人集合只含远端，扬声器静音只清掉远端。
+        let mut mixed = PlaybackPipeline::new();
+        for (seq, data) in packets.iter().enumerate() {
+            let at = t0 + Duration::from_millis(20 * seq as u64);
+            mixed.push_incoming(
+                voice_frame(LOOPBACK_CLIENT_ID, seq as u16, at, data.clone()),
+                at,
+            );
+            mixed.push_incoming(voice_frame(5, seq as u16, at, data.clone()), at);
+        }
+        let mut saw_remote = false;
+        for step in 0..12 {
+            let tick = mixed.tick(
+                t0 + Duration::from_millis(10 * step),
+                MIX_SAMPLES_PER_CHANNEL,
+            );
+            assert!(!tick.talkers.contains(&LOOPBACK_CLIENT_ID));
+            if tick.talkers == vec![5] && tick.remote_rms > 0.0 {
+                saw_remote = true;
+            }
+        }
+        assert!(saw_remote);
+        mixed.set_deafened(true);
+        assert_eq!(mixed.active_talkers(), vec![LOOPBACK_CLIENT_ID]);
+        let late = t0 + Duration::from_millis(120);
+        mixed.push_incoming(voice_frame(5, 8, late, packets[0].clone()), late);
+        assert_eq!(mixed.active_talkers(), vec![LOOPBACK_CLIENT_ID]);
+        let tick = mixed.tick(late, MIX_SAMPLES_PER_CHANNEL);
+        assert!(tick.talkers.is_empty());
+        assert_eq!(tick.remote_rms, 0.0);
     }
 
     #[test]

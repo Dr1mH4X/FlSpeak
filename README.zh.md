@@ -38,36 +38,11 @@ _又一个多平台，开放的 teamspeak 客户端._
 
 ### 从源码构建运行
 
-#### 前置要求
+前置依赖与常用开发命令已统一整理在 [CONTRIBUTING.zh.md](CONTRIBUTING.zh.md#从源码构建与开发命令)。
 
-- **Flutter**：`>= 3.29.0`
-- **Rust**：`>= 1.85.0`
-- **just**：命令执行器（可通过 `cargo install just` 或 `brew install just` 安装）
-- **平台系统依赖**：
-  - macOS：`pkg-config`（推荐使用 `brew install pkgconf`）
-  - Linux：`libsecret-1-dev`、`libasound2-dev`
+## 参与贡献
 
-#### 步骤
-
-克隆代码并同步依赖：
-
-```sh
-git clone https://github.com/Dr1mH4X/FlSpeak.git
-cd FlSpeak
-flutter pub get
-```
-
-启动当前宿主平台的桌面开发客户端：
-
-```sh
-just run
-```
-
-运行全套质量门禁与跨语言测试：
-
-```sh
-just check
-```
+欢迎提交贡献！所有 Pull Request 请基于 `dev` 分支创建并提交到 `dev`。完整流程与提交规范请查看 [CONTRIBUTING.zh.md](CONTRIBUTING.zh.md)。
 
 ## 许可证与免责声明
 

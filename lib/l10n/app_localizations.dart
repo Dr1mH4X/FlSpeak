@@ -854,6 +854,78 @@ abstract class AppLocalizations {
   /// **'Push-to-talk hotkey'**
   String get settingsPttHotkey;
 
+  /// No description provided for @settingsHotkeys.
+  ///
+  /// In en, this message translates to:
+  /// **'Hotkeys'**
+  String get settingsHotkeys;
+
+  /// No description provided for @settingsHotkeysSection.
+  ///
+  /// In en, this message translates to:
+  /// **'Hotkeys'**
+  String get settingsHotkeysSection;
+
+  /// No description provided for @settingsHotkeyToggleMic.
+  ///
+  /// In en, this message translates to:
+  /// **'Toggle microphone'**
+  String get settingsHotkeyToggleMic;
+
+  /// No description provided for @settingsHotkeyToggleSpeaker.
+  ///
+  /// In en, this message translates to:
+  /// **'Toggle speaker'**
+  String get settingsHotkeyToggleSpeaker;
+
+  /// No description provided for @settingsHotkeyPushToTalk.
+  ///
+  /// In en, this message translates to:
+  /// **'Push to talk'**
+  String get settingsHotkeyPushToTalk;
+
+  /// No description provided for @settingsHotkeyToggleAway.
+  ///
+  /// In en, this message translates to:
+  /// **'Toggle away status'**
+  String get settingsHotkeyToggleAway;
+
+  /// No description provided for @settingsHotkeyToggleVoiceMode.
+  ///
+  /// In en, this message translates to:
+  /// **'Toggle voice mode'**
+  String get settingsHotkeyToggleVoiceMode;
+
+  /// No description provided for @settingsHotkeyRecordConflict.
+  ///
+  /// In en, this message translates to:
+  /// **'That shortcut is already used by another action. Choose another.'**
+  String get settingsHotkeyRecordConflict;
+
+  /// No description provided for @settingsHotkeyRecordModifierOnly.
+  ///
+  /// In en, this message translates to:
+  /// **'Press a non-modifier key, alone or with modifiers.'**
+  String get settingsHotkeyRecordModifierOnly;
+
+  /// No description provided for @settingsHotkeyRecordModifierNotAllowed.
+  ///
+  /// In en, this message translates to:
+  /// **'Push to talk accepts a single key without modifiers.'**
+  String get settingsHotkeyRecordModifierNotAllowed;
+
+  /// No description provided for @settingsHotkeyRecordUnsupported.
+  ///
+  /// In en, this message translates to:
+  /// **'That key is not supported. Choose another.'**
+  String get settingsHotkeyRecordUnsupported;
+
+  /// No description provided for @settingsMicHotkey.
+  ///
+  /// In en, this message translates to:
+  /// **'Microphone hotkey'**
+  String get settingsMicHotkey;
+
   /// No description provided for @settingsPttHotkeyNone.
   ///
   /// In en, this message translates to:
@@ -871,12 +943,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Press any key… (Esc to cancel)'**
   String get settingsPttHotkeyRecordHint;
-
-  /// No description provided for @settingsPttHotkeyUnsupported.
-  ///
-  /// In en, this message translates to:
-  /// **'This key is not supported. Try another one.'**
-  String get settingsPttHotkeyUnsupported;
 
   /// No description provided for @settingsPttHotkeyClear.
   ///
@@ -913,6 +979,30 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Noise suppression'**
   String get settingsNoiseSuppression;
+
+  /// No description provided for @settingsMicTest.
+  ///
+  /// In en, this message translates to:
+  /// **'Test microphone'**
+  String get settingsMicTest;
+
+  /// No description provided for @settingsMicTestStart.
+  ///
+  /// In en, this message translates to:
+  /// **'Start test'**
+  String get settingsMicTestStart;
+
+  /// No description provided for @settingsMicTestStop.
+  ///
+  /// In en, this message translates to:
+  /// **'Stop'**
+  String get settingsMicTestStop;
+
+  /// No description provided for @micTestAwayMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'Testing microphone'**
+  String get micTestAwayMessage;
 
   /// No description provided for @settingsInputDevice.
   ///
@@ -1610,11 +1700,11 @@ abstract class AppLocalizations {
   /// **'Voice state sync failed; it will retry automatically.'**
   String get noticeVoiceSyncFailed;
 
-  /// No description provided for @noticePttHotkeyInAppOnly.
+  /// No description provided for @noticeHotkeyInAppOnly.
   ///
   /// In en, this message translates to:
-  /// **'Global hotkey unavailable; push-to-talk works in-app only'**
-  String get noticePttHotkeyInAppOnly;
+  /// **'Global hotkey unavailable; working in-app only'**
+  String get noticeHotkeyInAppOnly;
 
   /// No description provided for @noticePttHotkeyPermissionDenied.
   ///

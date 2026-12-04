@@ -18,7 +18,6 @@ import 'platform/android_app_lifecycle.dart';
 import 'platform/android_audio_permission.dart';
 import 'platform/android_session_service.dart';
 import 'platform/file_export.dart';
-import 'platform/global_hotkey.dart';
 import 'preferences.dart';
 import 'stream_publisher.dart';
 import 'stream_viewer.dart';
@@ -137,13 +136,6 @@ final sessionViewProvider = NotifierProvider<SessionController, SessionView>(
 /// 电平独立成流：50Hz 的更新只让电平条重建，并在无活跃订阅时自动释放底层监听。
 final voiceLevelsProvider = StreamProvider.autoDispose<VoiceLevels>((ref) {
   return ref.watch(sessionViewProvider.notifier).levels;
-});
-
-final activePttHotkeyProvider = Provider<int?>((ref) {
-  if (ref.watch(pttHotkeyRecordingProvider)) return null;
-  final pttMode = ref.watch(sessionViewProvider.select((v) => v.pttMode));
-  if (!pttMode) return null;
-  return ref.watch(preferencesProvider.select((value) => value.pttHotkey));
 });
 
 final sessionAccessProvider = FutureProvider.autoDispose<AccessView>((
@@ -291,6 +283,11 @@ class SessionController extends Notifier<SessionView> {
         _stopAndroidSessionServiceIfNeeded(androidSessionService);
       });
     }
+
+    ref.listen<String>(
+      appLocalizationsProvider.select((l10n) => l10n.micTestAwayMessage),
+      (_, message) => _syncMicTestAwayMessage(message),
+    );
 
     // 初始档案在 spawn 时就广播过一次，广播通道不补发给订阅者；订阅后主动拉一遍，
     // 否则打开应用时已保存的服务器列表要等下一次增删才会出现。
@@ -745,6 +742,67 @@ class SessionController extends Notifier<SessionView> {
       await ref.read(coreSessionProvider).setAway(away: away);
     } on CoreError catch (error) {
       _notifyCoreError(error);
+    }
+  }
+
+  /// 测试麦克风：本地回环试听，已连接时对外声明离开并附当前语言的测试文案。
+  /// 只在操作者点停止、离开「语音」设置页或会话关闭时结束，不设超时。
+  Future<void> setMicTest(bool enabled) async {
+    try {
+      final session = ref.read(coreSessionProvider);
+      if (enabled) {
+        final permission = ref.read(microphonePermissionProvider);
+        if (permission.enforcesRuntimePermission) {
+          final status = await permission.request();
+          if (!ref.mounted) return;
+          switch (status) {
+            case MicrophonePermissionStatus.granted:
+              await session.setMicrophonePermission(granted: true);
+            case MicrophonePermissionStatus.denied:
+              _notify(
+                ref.read(appLocalizationsProvider).voiceMicPermissionDenied,
+                tone: NoticeTone.info,
+              );
+              return;
+            case MicrophonePermissionStatus.permanentlyDenied:
+              _notify(
+                ref.read(appLocalizationsProvider).voiceMicPermissionSettings,
+                tone: NoticeTone.info,
+              );
+              await permission.openSettings();
+              return;
+          }
+        }
+        if (!ref.mounted) return;
+      }
+      await session.setMicTest(
+        enabled: enabled,
+        awayMessage: ref.read(appLocalizationsProvider).micTestAwayMessage,
+      );
+    } on CoreError catch (error) {
+      _notifyCoreError(error);
+    }
+  }
+
+  /// 「语音」设置页销毁时调用：仅在测试进行中才停止。
+  Future<void> stopMicTestIfActive() async {
+    if (!ref.mounted || !state.testingMic) return;
+    await setMicTest(false);
+  }
+
+  /// 测试进行中切换界面语言时，把新语言的离开文案同步给 Rust。
+  void _syncMicTestAwayMessage(String message) {
+    if (!state.testingMic) return;
+    unawaited(_sendMicTestAwayMessage(message));
+  }
+
+  Future<void> _sendMicTestAwayMessage(String message) async {
+    try {
+      await ref
+          .read(coreSessionProvider)
+          .setMicTest(enabled: true, awayMessage: message);
+    } on CoreError catch (error) {
+      if (ref.mounted) _notifyCoreError(error);
     }
   }
 
@@ -1501,9 +1559,15 @@ class SessionController extends Notifier<SessionView> {
           deafened: voice.deafened,
           away: voice.away,
           pttMode: voice.pttMode,
+          testingMic: voice.testingMic,
           voiceInputReady: voice.inputReady,
           voiceOutputReady: voice.outputReady,
         );
+        // 未连接时停止测试麦克风，电平立即归零。
+        if (current.testingMic && !voice.testingMic && !current.connected) {
+          _latestLevels = VoiceLevels.silent;
+          _levels.add(_latestLevels);
+        }
         final message = voice.message;
         if (message == null) {
           _lastVoiceNotice = null;
@@ -1523,8 +1587,8 @@ class SessionController extends Notifier<SessionView> {
       case CoreEvent_SelfSpeaking(:final speaking):
         state = current.copyWith(selfSpeaking: speaking);
       case CoreEvent_Levels(:final mic, :final received):
-        // 断开后可能仍有在途的轻量指标，不能让它重新点亮电平条。
-        if (!current.connected) return;
+        // 断开后可能仍有在途的轻量指标，不能让它重新点亮电平条；测试麦克风例外。
+        if (!current.connected && !current.testingMic) return;
         _latestLevels = VoiceLevels(mic: mic, received: received);
         _levels.add(_latestLevels);
       case CoreEvent_IdentityUpgrade(:final to):

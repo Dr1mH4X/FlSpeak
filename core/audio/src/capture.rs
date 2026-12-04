@@ -275,6 +275,13 @@ impl CapturePipeline {
     }
 
     pub fn end(&mut self) {
+        self.finish_talkspurt();
+        self.enabled = false;
+        self.received_any = false;
+    }
+
+    /// 结束当前发言段：未静音时补齐淡出尾帧与单个 EOS 尾包，采集保持开启。
+    pub fn finish_talkspurt(&mut self) {
         if self.speaking {
             if self.muted || self.deafened {
                 self.discard_queued_audio_for_mute();
@@ -282,14 +289,22 @@ impl CapturePipeline {
                 self.finish_speaking_with_tail();
             }
         }
+        self.reset_talkspurt_state();
+    }
+
+    /// 丢弃当前发言段尚未取走的包与缓冲样本，不补尾帧也不补 EOS。
+    pub fn discard_talkspurt(&mut self) {
+        self.pending_packets.clear();
+        self.reset_talkspurt_state();
+    }
+
+    fn reset_talkspurt_state(&mut self) {
         self.pcm.clear();
         self.preroll.clear();
         self.vad.reset();
         self.speaking = false;
         self.silent_frames = 0;
         self.last_frame_faded_out = false;
-        self.enabled = false;
-        self.received_any = false;
     }
 
     pub fn set_codec(&mut self, codec: i32) -> Result<(), AudioError> {

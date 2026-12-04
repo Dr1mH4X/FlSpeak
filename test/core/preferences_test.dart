@@ -1,8 +1,11 @@
-import 'dart:io';
 import 'dart:convert';
+import 'dart:io';
 
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:flspeak/core/hotkeys.dart';
 import 'package:flspeak/core/preferences.dart';
 import 'package:flspeak/core/server_icon.dart';
 
@@ -351,6 +354,505 @@ void main() {
     expect(
       const SessionPreferences(nickname: '  Alice  ').hasExplicitNickname,
       isTrue,
+    );
+  });
+
+  test('hotkeys default to empty unmodifiable map and sync with pttHotkey', () {
+    const defaults = SessionPreferences(nickname: 'TestUser');
+    expect(defaults.hotkeys, isEmpty);
+    expect(defaults.pttHotkey, isNull);
+    expect(
+      () => defaults.hotkeys[HotkeyAction.toggleMic] = const HotkeyBinding(
+        keyId: 65,
+      ),
+      throwsUnsupportedError,
+    );
+
+    const legacyConstructed = SessionPreferences(
+      nickname: 'TestUser',
+      pttHotkey: 42,
+    );
+    expect(legacyConstructed.pttHotkey, 42);
+    expect(
+      legacyConstructed.hotkeyFor(HotkeyAction.pushToTalk),
+      const HotkeyBinding(keyId: 42),
+    );
+    expect(legacyConstructed.hotkeys, const <HotkeyAction, HotkeyBinding>{
+      HotkeyAction.pushToTalk: HotkeyBinding(keyId: 42),
+    });
+  });
+
+  test(
+    'withHotkey and copyWith normalize modifiers and keep pttHotkey synced',
+    () {
+      final initial = const SessionPreferences(nickname: 'TestUser')
+          .withHotkey(
+            HotkeyAction.toggleMic,
+            HotkeyBinding(
+              keyId: LogicalKeyboardKey.keyM.keyId,
+              modifiers: HotkeyModifiers.ctrl | HotkeyModifiers.shift,
+            ),
+          )
+          .withHotkey(
+            HotkeyAction.toggleSpeaker,
+            HotkeyBinding(
+              keyId: LogicalKeyboardKey.keyD.keyId,
+              modifiers: HotkeyModifiers.alt,
+            ),
+          )
+          .withHotkey(
+            HotkeyAction.pushToTalk,
+            HotkeyBinding(
+              keyId: LogicalKeyboardKey.space.keyId,
+              modifiers: HotkeyModifiers.ctrl,
+            ),
+          )
+          .withHotkey(
+            HotkeyAction.toggleAway,
+            HotkeyBinding(
+              keyId: LogicalKeyboardKey.keyA.keyId,
+              modifiers: HotkeyModifiers.meta,
+            ),
+          )
+          .withHotkey(
+            HotkeyAction.toggleVoiceMode,
+            HotkeyBinding(
+              keyId: LogicalKeyboardKey.keyV.keyId,
+              modifiers: HotkeyModifiers.ctrl,
+            ),
+          );
+
+      expect(initial.hotkeys.length, 5);
+      expect(
+        initial.hotkeyFor(HotkeyAction.pushToTalk),
+        HotkeyBinding(keyId: LogicalKeyboardKey.space.keyId),
+      );
+      expect(initial.pttHotkey, LogicalKeyboardKey.space.keyId);
+
+      final updatedPtt = initial.copyWith(
+        pttHotkey: LogicalKeyboardKey.f1.keyId,
+      );
+      expect(updatedPtt.pttHotkey, LogicalKeyboardKey.f1.keyId);
+      expect(
+        updatedPtt.hotkeyFor(HotkeyAction.pushToTalk),
+        HotkeyBinding(keyId: LogicalKeyboardKey.f1.keyId),
+      );
+      expect(
+        updatedPtt.hotkeyFor(HotkeyAction.toggleMic),
+        HotkeyBinding(
+          keyId: LogicalKeyboardKey.keyM.keyId,
+          modifiers: HotkeyModifiers.ctrl | HotkeyModifiers.shift,
+        ),
+      );
+
+      final clearedPtt = updatedPtt.copyWith(pttHotkey: null);
+      expect(clearedPtt.pttHotkey, isNull);
+      expect(clearedPtt.hotkeyFor(HotkeyAction.pushToTalk), isNull);
+      expect(clearedPtt.hotkeys.length, 4);
+
+      final replacedMap = updatedPtt.copyWith(
+        hotkeys: <HotkeyAction, HotkeyBinding>{
+          HotkeyAction.toggleMic: HotkeyBinding(
+            keyId: LogicalKeyboardKey.keyK.keyId,
+          ),
+        },
+      );
+      expect(replacedMap.pttHotkey, isNull);
+      expect(replacedMap.hotkeys.length, 1);
+    },
+  );
+
+  test('hotkeys round-trip through flat and nested ui json envelopes', () {
+    final prefs = SessionPreferences(
+      nickname: 'TestUser',
+      hotkeys: <HotkeyAction, HotkeyBinding>{
+        HotkeyAction.toggleMic: HotkeyBinding(
+          keyId: LogicalKeyboardKey.keyM.keyId,
+          modifiers: HotkeyModifiers.ctrl | HotkeyModifiers.shift,
+        ),
+        HotkeyAction.toggleSpeaker: HotkeyBinding(
+          keyId: LogicalKeyboardKey.keyD.keyId,
+          modifiers: HotkeyModifiers.alt,
+        ),
+        HotkeyAction.pushToTalk: HotkeyBinding(
+          keyId: LogicalKeyboardKey.space.keyId,
+        ),
+        HotkeyAction.toggleAway: HotkeyBinding(
+          keyId: LogicalKeyboardKey.keyA.keyId,
+          modifiers: HotkeyModifiers.meta,
+        ),
+        HotkeyAction.toggleVoiceMode: HotkeyBinding(
+          keyId: LogicalKeyboardKey.keyV.keyId,
+          modifiers: HotkeyModifiers.ctrl,
+        ),
+      },
+    );
+
+    final flatJson = prefs.toJson();
+    expect(flatJson['schemaVersion'], 5);
+    expect(flatJson['pttHotkey'], LogicalKeyboardKey.space.keyId);
+    expect(flatJson['hotkeys'], isA<Map<String, Object?>>());
+
+    final fromFlat = SessionPreferences.fromJson(flatJson);
+    expect(fromFlat.hotkeys, prefs.hotkeys);
+    expect(fromFlat.pttHotkey, LogicalKeyboardKey.space.keyId);
+
+    final fromNested = SessionPreferences.fromJson(<String, Object?>{
+      'schemaVersion': 5,
+      'ui': flatJson,
+    });
+    expect(fromNested.hotkeys, prefs.hotkeys);
+    expect(fromNested.pttHotkey, LogicalKeyboardKey.space.keyId);
+  });
+
+  test('legacy pttHotkey migrates when hotkeys lacks pushToTalk', () {
+    final migratedFlat = SessionPreferences.fromJson(const <String, Object?>{
+      'nickname': 'LegacyUser',
+      'pttHotkey': 65,
+    });
+    expect(migratedFlat.pttHotkey, 65);
+    expect(
+      migratedFlat.hotkeyFor(HotkeyAction.pushToTalk),
+      const HotkeyBinding(keyId: 65),
+    );
+
+    final migratedPartial = SessionPreferences.fromJson(const <String, Object?>{
+      'nickname': 'PartialUser',
+      'pttHotkey': 65,
+      'hotkeys': <String, Object?>{
+        'toggleMic': <String, Object?>{'keyId': 77, 'modifiers': 1},
+      },
+    });
+    expect(migratedPartial.pttHotkey, 65);
+    expect(
+      migratedPartial.hotkeyFor(HotkeyAction.pushToTalk),
+      const HotkeyBinding(keyId: 65),
+    );
+    expect(
+      migratedPartial.hotkeyFor(HotkeyAction.toggleMic),
+      const HotkeyBinding(keyId: 77, modifiers: 1),
+    );
+
+    final explicitWins = SessionPreferences.fromJson(const <String, Object?>{
+      'nickname': 'ExplicitUser',
+      'pttHotkey': 65,
+      'hotkeys': <String, Object?>{
+        'pushToTalk': <String, Object?>{'keyId': 99, 'modifiers': 0},
+      },
+    });
+    expect(explicitWins.pttHotkey, 99);
+    expect(
+      explicitWins.hotkeyFor(HotkeyAction.pushToTalk),
+      const HotkeyBinding(keyId: 99),
+    );
+
+    final migratedNested = SessionPreferences.fromJson(const <String, Object?>{
+      'schemaVersion': 5,
+      'ui': <String, Object?>{'nickname': 'NestedLegacy', 'pttHotkey': 88},
+    });
+    expect(migratedNested.pttHotkey, 88);
+    expect(
+      migratedNested.hotkeyFor(HotkeyAction.pushToTalk),
+      const HotkeyBinding(keyId: 88),
+    );
+  });
+
+  test('fromJson skips malformed hotkey entries and normalizes pushToTalk modifiers', () {
+    final nonMapHotkeys = SessionPreferences.fromJson(const <String, Object?>{
+      'hotkeys': <Object?>['bad'],
+      'pttHotkey': 42,
+    });
+    expect(nonMapHotkeys.pttHotkey, 42);
+    expect(nonMapHotkeys.hotkeys, const <HotkeyAction, HotkeyBinding>{
+      HotkeyAction.pushToTalk: HotkeyBinding(keyId: 42),
+    });
+
+    final partiallyCorrupted = SessionPreferences.fromJson(
+      const <String, Object?>{
+        'hotkeys': <String, Object?>{
+          'unknownAction': <String, Object?>{'keyId': 65, 'modifiers': 1},
+          'toggleMic': 'not-a-map',
+          'toggleSpeaker': <String, Object?>{'keyId': 0, 'modifiers': 0},
+          'toggleAway': <String, Object?>{'keyId': -5, 'modifiers': 0},
+          'toggleVoiceMode': <String, Object?>{'keyId': 86, 'modifiers': 'bad'},
+          'pushToTalk': <String, Object?>{'keyId': 32, 'modifiers': 3},
+        },
+      },
+    );
+    expect(partiallyCorrupted.hotkeys, const <HotkeyAction, HotkeyBinding>{
+      HotkeyAction.pushToTalk: HotkeyBinding(keyId: 32, modifiers: 0),
+    });
+    expect(partiallyCorrupted.pttHotkey, 32);
+  });
+
+  test('hotkeys and pttHotkey persist across PreferencesStore disk fallback reopen while preserving servers', () async {
+    final directory = await Directory.systemTemp.createTemp(
+      'flspeak-hotkeys-store-',
+    );
+    addTearDown(() => directory.delete(recursive: true));
+    final path = '${directory.path}/preferences.json';
+    await File(path).writeAsString(
+      jsonEncode(const <String, Object?>{
+        'servers': <Object?>[
+          <String, Object?>{
+            'id': 'ts.example.com:9987',
+            'label': 'Example',
+            'host': 'ts.example.com',
+            'port': 9987,
+          },
+        ],
+        'nickname': 'TestUser',
+        'pttHotkey': 42,
+      }),
+    );
+
+    final store = await PreferencesStore.load(path);
+    expect(store.current.pttHotkey, 42);
+    expect(
+      store.current.hotkeyFor(HotkeyAction.pushToTalk),
+      const HotkeyBinding(keyId: 42),
+    );
+
+    final updated = store.current
+        .withHotkey(
+          HotkeyAction.toggleMic,
+          const HotkeyBinding(
+            keyId: 77,
+            modifiers: HotkeyModifiers.ctrl | HotkeyModifiers.shift,
+          ),
+        )
+        .withHotkey(HotkeyAction.pushToTalk, const HotkeyBinding(keyId: 99));
+    await store.save(updated);
+
+    final reopened = await PreferencesStore.load(path);
+    expect(reopened.current.pttHotkey, 99);
+    expect(
+      reopened.current.hotkeyFor(HotkeyAction.pushToTalk),
+      const HotkeyBinding(keyId: 99),
+    );
+    expect(
+      reopened.current.hotkeyFor(HotkeyAction.toggleMic),
+      const HotkeyBinding(
+        keyId: 77,
+        modifiers: HotkeyModifiers.ctrl | HotkeyModifiers.shift,
+      ),
+    );
+
+    final rawDisk =
+        jsonDecode(await File(path).readAsString()) as Map<String, Object?>;
+    expect(rawDisk['servers'], isA<List<Object?>>());
+    expect((rawDisk['servers'] as List<Object?>).length, 1);
+  });
+
+  test('PreferencesStore disk fallback over nested v5 json updates ui, clears pushToTalk, updates audio, and preserves network.servers', () async {
+    final directory = await Directory.systemTemp.createTemp(
+      'flspeak-hotkeys-v5-fallback-',
+    );
+    addTearDown(() => directory.delete(recursive: true));
+    final path = '${directory.path}/preferences.json';
+    await File(path).writeAsString(
+      jsonEncode(const <String, Object?>{
+        'schemaVersion': 5,
+        'network': <String, Object?>{
+          'servers': <Object?>[
+            <String, Object?>{
+              'id': 'ts.example.com:9987',
+              'label': 'NestedServer',
+              'host': 'ts.example.com',
+              'port': 9987,
+            },
+          ],
+        },
+        'audio': <String, Object?>{
+          'vadThreshold': 0.015,
+          'noiseSuppression': true,
+        },
+        'ui': <String, Object?>{
+          'nickname': 'NestedUser',
+          'motion': 'system',
+          'pttHotkey': 42,
+          'hotkeys': <String, Object?>{
+            'pushToTalk': <String, Object?>{'keyId': 42, 'modifiers': 0},
+            'toggleAway': <String, Object?>{'keyId': 65, 'modifiers': 8},
+          },
+        },
+      }),
+    );
+
+    final store = await PreferencesStore.load(path);
+    expect(store.current.pttHotkey, 42);
+    expect(store.current.noiseSuppression, isTrue);
+
+    final updated = store.current
+        .withHotkey(HotkeyAction.pushToTalk, null)
+        .withHotkey(
+          HotkeyAction.toggleMic,
+          const HotkeyBinding(
+            keyId: 77,
+            modifiers: HotkeyModifiers.ctrl | HotkeyModifiers.shift,
+          ),
+        )
+        .copyWith(noiseSuppression: false);
+    await store.save(updated);
+
+    final rawDisk =
+        jsonDecode(await File(path).readAsString()) as Map<String, Object?>;
+    expect(rawDisk['schemaVersion'], 5);
+    final network = rawDisk['network'] as Map<String, Object?>;
+    expect((network['servers'] as List<Object?>).length, 1);
+    final audio = rawDisk['audio'] as Map<String, Object?>;
+    expect(audio['noiseSuppression'], isFalse);
+    expect(audio['vadThreshold'], 0.015);
+    final ui = rawDisk['ui'] as Map<String, Object?>;
+    expect(ui.containsKey('schemaVersion'), isFalse);
+    expect(ui['motion'], 'system');
+    expect(ui['pttHotkey'], isNull);
+
+    final reopened = await PreferencesStore.load(path);
+    expect(reopened.current.pttHotkey, isNull);
+    expect(reopened.current.hotkeyFor(HotkeyAction.pushToTalk), isNull);
+    expect(
+      reopened.current.hotkeyFor(HotkeyAction.toggleMic),
+      const HotkeyBinding(
+        keyId: 77,
+        modifiers: HotkeyModifiers.ctrl | HotkeyModifiers.shift,
+      ),
+    );
+    expect(
+      reopened.current.hotkeyFor(HotkeyAction.toggleAway),
+      const HotkeyBinding(keyId: 65, modifiers: HotkeyModifiers.meta),
+    );
+    expect(reopened.current.noiseSuppression, isFalse);
+  });
+
+  test('non-positive keyId bindings are treated as cleared in SessionPreferences and PreferencesController', () {
+    const seededInvalid = SessionPreferences(
+      nickname: 'GuardUser',
+      hotkeys: <HotkeyAction, HotkeyBinding>{
+        HotkeyAction.pushToTalk: HotkeyBinding(keyId: 0),
+        HotkeyAction.toggleMic: HotkeyBinding(keyId: -1, modifiers: 1),
+        HotkeyAction.toggleAway: HotkeyBinding(keyId: 65, modifiers: 4),
+      },
+    );
+    expect(seededInvalid.hotkeyFor(HotkeyAction.pushToTalk), isNull);
+    expect(seededInvalid.hotkeyFor(HotkeyAction.toggleMic), isNull);
+    expect(seededInvalid.pttHotkey, isNull);
+    expect(seededInvalid.hotkeys, const <HotkeyAction, HotkeyBinding>{
+      HotkeyAction.toggleAway: HotkeyBinding(keyId: 65, modifiers: 4),
+    });
+
+    final clearedViaWithHotkey = const SessionPreferences(
+      nickname: 'GuardUser',
+      pttHotkey: 42,
+    ).withHotkey(HotkeyAction.pushToTalk, const HotkeyBinding(keyId: 0));
+    expect(clearedViaWithHotkey.pttHotkey, isNull);
+    expect(clearedViaWithHotkey.hotkeyFor(HotkeyAction.pushToTalk), isNull);
+    expect(clearedViaWithHotkey.hotkeys, isEmpty);
+    expect(clearedViaWithHotkey.toJson()['pttHotkey'], isNull);
+
+    final clearedViaCopyWith =
+        const SessionPreferences(nickname: 'GuardUser', pttHotkey: 42).copyWith(
+          hotkeys: const <HotkeyAction, HotkeyBinding>{
+            HotkeyAction.pushToTalk: HotkeyBinding(keyId: -5),
+          },
+        );
+    expect(clearedViaCopyWith.pttHotkey, isNull);
+    expect(clearedViaCopyWith.hotkeys, isEmpty);
+
+    final store = PreferencesStore.inMemory(
+      preferences: const SessionPreferences(nickname: 'ControllerGuard'),
+    );
+    final container = ProviderContainer(
+      overrides: [preferencesStoreProvider.overrideWithValue(store)],
+    );
+    addTearDown(container.dispose);
+
+    final controller = container.read(preferencesProvider.notifier);
+    controller.setPttHotkey(42);
+    expect(container.read(preferencesProvider).pttHotkey, 42);
+
+    controller.setPttHotkey(0);
+    expect(container.read(preferencesProvider).pttHotkey, isNull);
+    expect(
+      container.read(preferencesProvider).hotkeyFor(HotkeyAction.pushToTalk),
+      isNull,
+    );
+
+    controller.setPttHotkey(42);
+    controller.setPttHotkey(-1);
+    expect(container.read(preferencesProvider).pttHotkey, isNull);
+    expect(
+      container.read(preferencesProvider).hotkeyFor(HotkeyAction.pushToTalk),
+      isNull,
+    );
+
+    controller.setHotkey(
+      HotkeyAction.toggleMic,
+      const HotkeyBinding(keyId: 77, modifiers: HotkeyModifiers.ctrl),
+    );
+    expect(
+      container.read(preferencesProvider).hotkeyFor(HotkeyAction.toggleMic),
+      const HotkeyBinding(keyId: 77, modifiers: HotkeyModifiers.ctrl),
+    );
+
+    controller.setHotkey(
+      HotkeyAction.toggleMic,
+      const HotkeyBinding(keyId: 0, modifiers: HotkeyModifiers.ctrl),
+    );
+    expect(
+      container.read(preferencesProvider).hotkeyFor(HotkeyAction.toggleMic),
+      isNull,
+    );
+  });
+
+  test('PreferencesController setHotkey and setPttHotkey update state synchronously', () {
+    final store = PreferencesStore.inMemory(
+      preferences: const SessionPreferences(nickname: 'ControllerUser'),
+    );
+    final container = ProviderContainer(
+      overrides: [preferencesStoreProvider.overrideWithValue(store)],
+    );
+    addTearDown(container.dispose);
+
+    final controller = container.read(preferencesProvider.notifier);
+    controller.setHotkey(
+      HotkeyAction.toggleMic,
+      HotkeyBinding(
+        keyId: LogicalKeyboardKey.keyM.keyId,
+        modifiers: HotkeyModifiers.ctrl,
+      ),
+    );
+    expect(
+      container.read(preferencesProvider).hotkeyFor(HotkeyAction.toggleMic),
+      HotkeyBinding(
+        keyId: LogicalKeyboardKey.keyM.keyId,
+        modifiers: HotkeyModifiers.ctrl,
+      ),
+    );
+
+    controller.setPttHotkey(LogicalKeyboardKey.space.keyId);
+    expect(
+      container.read(preferencesProvider).pttHotkey,
+      LogicalKeyboardKey.space.keyId,
+    );
+    expect(
+      container.read(preferencesProvider).hotkeyFor(HotkeyAction.pushToTalk),
+      HotkeyBinding(keyId: LogicalKeyboardKey.space.keyId),
+    );
+
+    // Calling again with identical value is a no-op.
+    final snapshotBefore = container.read(preferencesProvider);
+    controller.setPttHotkey(LogicalKeyboardKey.space.keyId);
+    expect(
+      identical(container.read(preferencesProvider), snapshotBefore),
+      isTrue,
+    );
+
+    controller.setPttHotkey(null);
+    expect(container.read(preferencesProvider).pttHotkey, isNull);
+    expect(
+      container.read(preferencesProvider).hotkeyFor(HotkeyAction.pushToTalk),
+      isNull,
     );
   });
 }

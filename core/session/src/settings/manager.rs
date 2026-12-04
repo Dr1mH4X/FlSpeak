@@ -141,6 +141,7 @@ impl SettingsManager {
         Self::update(|settings| {
             let res = f(&mut settings.ui);
             settings.ui.normalize_nickname();
+            settings.ui.sync_ptt_hotkey();
             res
         })
     }
@@ -175,6 +176,7 @@ impl SettingsManager {
         let mut ui: UiSettings = serde_json::from_str(json)
             .map_err(|e| format!("failed to deserialize UI settings: {e}"))?;
         ui.normalize_nickname();
+        ui.normalize_hotkeys();
         Self::update_ui(|current| {
             *current = ui;
         })
@@ -206,12 +208,14 @@ impl SettingsManager {
         let parsed: serde_json::Value = serde_json::from_str(&raw)
             .map_err(|e| format!("invalid JSON in the settings file: {e}"))?;
 
-        // 检测是否为旧版平铺格式（根节点存在 nickname/servers/theme 等且无 ui 对象）
+        // 检测是否为旧版平铺格式（根节点存在 nickname/servers/theme/pttHotkey/hotkeys 等且无 ui 对象）
         let is_legacy = parsed.is_object()
             && (parsed.get("ui").is_none()
                 && (parsed.get("nickname").is_some()
                     || parsed.get("theme").is_some()
-                    || parsed.get("servers").is_some()));
+                    || parsed.get("servers").is_some()
+                    || parsed.get("pttHotkey").is_some()
+                    || parsed.get("hotkeys").is_some()));
 
         let mut settings: AppSettings = if is_legacy {
             let mut migrated = AppSettings::default();
@@ -229,7 +233,14 @@ impl SettingsManager {
             if let Some(val) = parsed.get("motion").and_then(|v| v.as_str()) {
                 migrated.ui.motion = val.to_string();
             }
-            if let Some(val) = parsed.get("pttHotkey").and_then(|v| v.as_i64()) {
+            if let Some(hotkeys) = parsed.get("hotkeys") {
+                migrated.ui.hotkeys = UiSettings::parse_hotkeys_value(hotkeys);
+            }
+            if let Some(val) = parsed
+                .get("pttHotkey")
+                .and_then(|v| v.as_i64())
+                .filter(|&id| id > 0)
+            {
                 migrated.ui.ptt_hotkey = Some(val);
             }
             if let Some(val) = parsed.get("channelPanelWidth").and_then(|v| v.as_f64()) {
@@ -263,8 +274,9 @@ impl SettingsManager {
             serde_json::from_value(parsed).unwrap_or_default()
         };
 
-        // 规范化 UI 设置（例如空昵称自动回退为默认昵称）
+        // 规范化 UI 设置（例如空昵称自动回退为默认昵称，对齐热键与遗留 pttHotkey）
         settings.ui.normalize_nickname();
+        settings.ui.normalize_hotkeys();
 
         // 统一保持最新的 schema 版本并迁移存量配置
         if settings.schema_version < 5 {
@@ -357,6 +369,13 @@ mod tests {
         assert_eq!(settings.ui.theme, "dark");
         assert_eq!(settings.ui.motion, "off");
         assert_eq!(settings.ui.ptt_hotkey, Some(42));
+        assert_eq!(
+            settings.ui.hotkeys.get("pushToTalk"),
+            Some(&crate::settings::schema::HotkeyBinding {
+                key_id: 42,
+                modifiers: 0
+            })
+        );
         assert_eq!(settings.network.servers.len(), 1);
         assert_eq!(settings.network.servers[0].label, "Example Server");
 
@@ -366,6 +385,8 @@ mod tests {
         assert!(value.get("ui").is_some());
         assert!(value.get("network").is_some());
         assert_eq!(value["ui"]["nickname"], "TestUser");
+        assert_eq!(value["ui"]["hotkeys"]["pushToTalk"]["keyId"], 42);
+        assert_eq!(value["ui"]["hotkeys"]["pushToTalk"]["modifiers"], 0);
 
         // 验证前端 fallback 写入的 audio.noiseSuppression = false 在迁移时不会丢失
         let fallback_json = r#"{
@@ -617,6 +638,297 @@ mod tests {
         assert!(!reloaded.audio.noise_suppression);
         assert_eq!(reloaded.audio.input_device_id.as_deref(), Some("mic-1"));
         assert_eq!(reloaded.audio.output_device_id.as_deref(), Some("out-1"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_flat_json_with_hotkeys_preserves_bindings_on_migration() {
+        use crate::settings::schema::HotkeyBinding;
+
+        let dir = std::env::temp_dir().join(format!(
+            "flspeak-settings-hotkeys-flat-{:x}",
+            rand::random::<u64>()
+        ));
+        let path = dir.join("preferences.json");
+        let _ = std::fs::create_dir_all(&dir);
+
+        let fallback_json = r#"{
+            "nickname": "HotkeyUser",
+            "hotkeys": {
+                "toggleMic": {"keyId": 109, "modifiers": 3},
+                "toggleAway": {"keyId": 97, "modifiers": 8}
+            },
+            "pttHotkey": null
+        }"#;
+        std::fs::write(&path, fallback_json).unwrap();
+
+        let migrated = SettingsManager::load_and_migrate(&path).unwrap();
+        assert_eq!(migrated.ui.nickname, "HotkeyUser");
+        assert_eq!(migrated.ui.ptt_hotkey, None);
+        assert_eq!(
+            migrated.ui.hotkeys.get("toggleMic"),
+            Some(&HotkeyBinding {
+                key_id: 109,
+                modifiers: 3
+            })
+        );
+        assert_eq!(
+            migrated.ui.hotkeys.get("toggleAway"),
+            Some(&HotkeyBinding {
+                key_id: 97,
+                modifiers: 8
+            })
+        );
+        assert!(!migrated.ui.hotkeys.contains_key("pushToTalk"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn nested_v5_json_backfills_ptt_hotkey_and_preserves_servers_on_malformed_hotkeys() {
+        use crate::settings::schema::HotkeyBinding;
+
+        let dir = std::env::temp_dir().join(format!(
+            "flspeak-settings-hotkeys-v5-{:x}",
+            rand::random::<u64>()
+        ));
+        let path = dir.join("preferences.json");
+        let _ = std::fs::create_dir_all(&dir);
+
+        let v5_json = r#"{
+            "schemaVersion": 5,
+            "network": {
+                "servers": [
+                    {
+                        "id": "ts.example.com:9987",
+                        "label": "KeepServer",
+                        "host": "ts.example.com",
+                        "port": 9987,
+                        "server_password": null,
+                        "default_channel": null,
+                        "default_channel_password": null
+                    }
+                ]
+            },
+            "audio": { "vadThreshold": 0.015, "vadHangoverFrames": 15, "pttMode": false, "noiseSuppression": true, "inputDeviceId": null, "outputDeviceId": null },
+            "ui": {
+                "nickname": "User",
+                "pttHotkey": 77,
+                "hotkeys": {
+                    "toggleMic": {"keyId": 109, "modifiers": 1},
+                    "corrupted": {"keyId": "bad", "modifiers": -2}
+                }
+            }
+        }"#;
+        std::fs::write(&path, v5_json).unwrap();
+
+        let migrated = SettingsManager::load_and_migrate(&path).unwrap();
+        assert_eq!(migrated.network.servers.len(), 1);
+        assert_eq!(migrated.network.servers[0].label, "KeepServer");
+        assert_eq!(migrated.ui.ptt_hotkey, Some(77));
+        assert_eq!(
+            migrated.ui.hotkeys.get("pushToTalk"),
+            Some(&HotkeyBinding {
+                key_id: 77,
+                modifiers: 0
+            })
+        );
+        assert_eq!(
+            migrated.ui.hotkeys.get("toggleMic"),
+            Some(&HotkeyBinding {
+                key_id: 109,
+                modifiers: 1
+            })
+        );
+        assert!(!migrated.ui.hotkeys.contains_key("corrupted"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn update_ui_from_json_and_get_json_round_trip_syncs_all_actions_and_clears_ptt() {
+        use crate::settings::schema::HotkeyBinding;
+
+        let _guard = TEST_SETTINGS_LOCK.blocking_lock();
+        let dir = std::env::temp_dir().join(format!(
+            "flspeak-settings-hotkeys-rt-{:x}",
+            rand::random::<u64>()
+        ));
+        let path = dir.join("preferences.json");
+        let _ = std::fs::create_dir_all(&dir);
+
+        std::fs::write(
+            &path,
+            r#"{"schemaVersion":5,"ui":{"nickname":"Alice","pttHotkey":42}}"#,
+        )
+        .unwrap();
+
+        SettingsManager::init(path.clone()).unwrap();
+        let initial_json: serde_json::Value =
+            serde_json::from_str(&SettingsManager::get_json().unwrap()).unwrap();
+        assert_eq!(initial_json["ui"]["pttHotkey"], 42);
+        assert_eq!(initial_json["ui"]["hotkeys"]["pushToTalk"]["keyId"], 42);
+        assert_eq!(initial_json["ui"]["hotkeys"]["pushToTalk"]["modifiers"], 0);
+
+        SettingsManager::update_ui_from_json(
+            r#"{
+                "nickname": "Alice",
+                "hotkeys": {
+                    "toggleMic": {"keyId": 109, "modifiers": 3},
+                    "toggleSpeaker": {"keyId": 100, "modifiers": 4},
+                    "pushToTalk": {"keyId": 99, "modifiers": 0},
+                    "toggleAway": {"keyId": 97, "modifiers": 8},
+                    "toggleVoiceMode": {"keyId": 118, "modifiers": 1}
+                },
+                "pttHotkey": 42
+            }"#,
+        )
+        .unwrap();
+
+        let updated = SettingsManager::get().unwrap();
+        assert_eq!(updated.ui.hotkeys.len(), 5);
+        assert_eq!(updated.ui.ptt_hotkey, Some(99));
+        assert_eq!(
+            updated.ui.hotkeys.get("toggleVoiceMode"),
+            Some(&HotkeyBinding {
+                key_id: 118,
+                modifiers: 1
+            })
+        );
+
+        let updated_json: serde_json::Value =
+            serde_json::from_str(&SettingsManager::get_json().unwrap()).unwrap();
+        assert_eq!(updated_json["ui"]["pttHotkey"], 99);
+        assert_eq!(updated_json["ui"]["hotkeys"]["toggleMic"]["modifiers"], 3);
+
+        SettingsManager::update_ui_from_json(
+            r#"{
+                "nickname": "Alice",
+                "hotkeys": {
+                    "toggleMic": {"keyId": 109, "modifiers": 3}
+                },
+                "pttHotkey": null
+            }"#,
+        )
+        .unwrap();
+
+        let cleared = SettingsManager::get().unwrap();
+        assert_eq!(cleared.ui.ptt_hotkey, None);
+        assert!(!cleared.ui.hotkeys.contains_key("pushToTalk"));
+        assert_eq!(cleared.ui.hotkeys.len(), 1);
+
+        let reloaded = SettingsManager::load_and_migrate(&path).unwrap();
+        assert_eq!(reloaded.ui.ptt_hotkey, None);
+        assert!(!reloaded.ui.hotkeys.contains_key("pushToTalk"));
+
+        SettingsManager::update_ui_from_json(r#"{"nickname":"Alice","pttHotkey":77}"#).unwrap();
+        let legacy_updated = SettingsManager::get().unwrap();
+        assert_eq!(legacy_updated.ui.ptt_hotkey, Some(77));
+        assert_eq!(
+            legacy_updated.ui.hotkeys.get("pushToTalk"),
+            Some(&HotkeyBinding {
+                key_id: 77,
+                modifiers: 0
+            })
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn nested_v5_json_with_malformed_ptt_hotkey_preserves_servers_and_sanitizes_hotkeys() {
+        use crate::settings::schema::HotkeyBinding;
+
+        let dir = std::env::temp_dir().join(format!(
+            "flspeak-settings-bad-ptt-v5-{:x}",
+            rand::random::<u64>()
+        ));
+        let path = dir.join("preferences.json");
+        let _ = std::fs::create_dir_all(&dir);
+
+        let bad_ptt_v5 = r#"{
+            "schemaVersion": 5,
+            "network": {
+                "servers": [
+                    {
+                        "id": "ts.example.com:9987",
+                        "label": "KeepServer",
+                        "host": "ts.example.com",
+                        "port": 9987,
+                        "server_password": null,
+                        "default_channel": null,
+                        "default_channel_password": null
+                    }
+                ]
+            },
+            "audio": { "vadThreshold": 0.015, "vadHangoverFrames": 15, "pttMode": false, "noiseSuppression": true, "inputDeviceId": null, "outputDeviceId": null },
+            "ui": {
+                "nickname": "KeepNick",
+                "pttHotkey": "not-an-int",
+                "hotkeys": {
+                    "toggleMic": {"keyId": 77, "modifiers": 17}
+                }
+            }
+        }"#;
+        std::fs::write(&path, bad_ptt_v5).unwrap();
+
+        let loaded = SettingsManager::load_and_migrate(&path).unwrap();
+        assert_eq!(loaded.network.servers.len(), 1);
+        assert_eq!(loaded.network.servers[0].label, "KeepServer");
+        assert_eq!(loaded.ui.nickname, "KeepNick");
+        assert_eq!(loaded.ui.ptt_hotkey, None);
+        assert_eq!(
+            loaded.ui.hotkeys.get("toggleMic"),
+            Some(&HotkeyBinding {
+                key_id: 77,
+                modifiers: 1
+            })
+        );
+
+        let normalized_ptt_v5 = r#"{
+            "schemaVersion": 5,
+            "network": {
+                "servers": [
+                    {
+                        "id": "ts.example.com:9987",
+                        "label": "KeepServer",
+                        "host": "ts.example.com",
+                        "port": 9987,
+                        "server_password": null,
+                        "default_channel": null,
+                        "default_channel_password": null
+                    }
+                ]
+            },
+            "ui": {
+                "nickname": "KeepNick",
+                "pttHotkey": 42,
+                "hotkeys": {
+                    "pushToTalk": {"keyId": 99, "modifiers": 5},
+                    "toggleMic": {"keyId": 65, "modifiers": 17}
+                }
+            }
+        }"#;
+        std::fs::write(&path, normalized_ptt_v5).unwrap();
+
+        let normalized = SettingsManager::load_and_migrate(&path).unwrap();
+        assert_eq!(normalized.network.servers.len(), 1);
+        assert_eq!(normalized.ui.ptt_hotkey, Some(99));
+        assert_eq!(
+            normalized.ui.hotkeys.get("pushToTalk"),
+            Some(&HotkeyBinding {
+                key_id: 99,
+                modifiers: 0
+            })
+        );
+        assert_eq!(
+            normalized.ui.hotkeys.get("toggleMic"),
+            Some(&HotkeyBinding {
+                key_id: 65,
+                modifiers: 1
+            })
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

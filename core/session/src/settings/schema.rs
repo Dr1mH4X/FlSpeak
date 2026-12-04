@@ -1,6 +1,6 @@
 //! 设置 Schema：子结构体挂到 `AppSettings`，全部带 `#[serde(default, rename_all = "camelCase")]`。
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 use server::ServerProfile;
@@ -77,6 +77,17 @@ impl Default for AudioSettings {
     }
 }
 
+/// 快捷键修饰键有效位掩码（低 4 位：Ctrl / Shift / Alt / Meta）。
+pub const HOTKEY_MODIFIER_MASK: u32 = 0x0F;
+
+/// 单个快捷键绑定：键盘 `LogicalKeyboardKey.keyId` 或鼠标侧键合成 `keyId` 与修饰键位掩码。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct HotkeyBinding {
+    pub key_id: i64,
+    pub modifiers: u32,
+}
+
 /// 界面与交互偏好设置。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -110,7 +121,11 @@ pub struct UiSettings {
     pub motion: String,
     /// 液态玻璃效果档位：none / standard / ultra。
     pub liquid_glass: String,
-    /// 按住说话快捷键键码（LogicalKeyboardKey keyId）。
+    /// 多动作快捷键映射（action wireId -> HotkeyBinding）。
+    #[serde(default, deserialize_with = "UiSettings::deserialize_hotkeys")]
+    pub hotkeys: BTreeMap<String, HotkeyBinding>,
+    /// 按住说话快捷键键码（键盘或鼠标侧键合成 keyId）。
+    #[serde(default, deserialize_with = "UiSettings::deserialize_ptt_hotkey")]
     pub ptt_hotkey: Option<i64>,
     /// 频道栏宽度（逻辑像素）。
     pub channel_panel_width: Option<f64>,
@@ -139,6 +154,7 @@ pub struct UiSettings {
 impl UiSettings {
     /// 默认昵称常量。
     pub const DEFAULT_NICKNAME: &'static str = "FlSpeakUser";
+    pub const PUSH_TO_TALK_ACTION: &'static str = "pushToTalk";
 
     /// 默认主题主色（ARGB32）。
     pub const DEFAULT_PRIMARY_COLOR: u32 = 0xFFC4_4D78;
@@ -189,6 +205,98 @@ impl UiSettings {
             self.nickname = trimmed.to_string();
         }
     }
+
+    pub(crate) fn sanitize_hotkey_modifiers(action: &str, modifiers: u32) -> u32 {
+        if action == Self::PUSH_TO_TALK_ACTION {
+            0
+        } else {
+            modifiers & HOTKEY_MODIFIER_MASK
+        }
+    }
+
+    pub(crate) fn parse_hotkeys_value(
+        value: &serde_json::Value,
+    ) -> BTreeMap<String, HotkeyBinding> {
+        let Some(map) = value.as_object() else {
+            return BTreeMap::new();
+        };
+        let mut result = BTreeMap::new();
+        for (action, entry) in map {
+            let Some(obj) = entry.as_object() else {
+                continue;
+            };
+            let Some(key_id) = obj.get("keyId").and_then(serde_json::Value::as_i64) else {
+                continue;
+            };
+            if key_id <= 0 {
+                continue;
+            }
+            let raw_modifiers = match obj.get("modifiers") {
+                None | Some(serde_json::Value::Null) => 0,
+                Some(val) => match val.as_u64().and_then(|n| u32::try_from(n).ok()) {
+                    Some(bits) => bits,
+                    None => continue,
+                },
+            };
+            let modifiers = Self::sanitize_hotkey_modifiers(action, raw_modifiers);
+            result.insert(action.clone(), HotkeyBinding { key_id, modifiers });
+        }
+        result
+    }
+
+    fn deserialize_hotkeys<'de, D>(
+        deserializer: D,
+    ) -> Result<BTreeMap<String, HotkeyBinding>, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        Ok(Self::parse_hotkeys_value(&value))
+    }
+
+    fn deserialize_ptt_hotkey<'de, D>(deserializer: D) -> Result<Option<i64>, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        Ok(value.as_i64().filter(|&id| id > 0))
+    }
+
+    fn sanitize_hotkeys(&mut self) {
+        self.hotkeys.retain(|_, binding| binding.key_id > 0);
+        for (action, binding) in &mut self.hotkeys {
+            binding.modifiers = Self::sanitize_hotkey_modifiers(action, binding.modifiers);
+        }
+    }
+
+    /// 规范化所有快捷键修饰键，并将 `ptt_hotkey` 同步为 `pushToTalk` 绑定键码。
+    pub fn sync_ptt_hotkey(&mut self) {
+        self.sanitize_hotkeys();
+        self.ptt_hotkey = self
+            .hotkeys
+            .get(Self::PUSH_TO_TALK_ACTION)
+            .filter(|binding| binding.modifiers == 0 && binding.key_id > 0)
+            .map(|binding| binding.key_id);
+    }
+
+    /// 对齐 `hotkeys` 与遗留 `ptt_hotkey`：
+    /// 清理无效键码并按动作规则裁剪修饰键；当 `hotkeys` 缺少 `pushToTalk` 且 `ptt_hotkey`
+    /// 为正整数时自动回填，随后同步 `ptt_hotkey`。
+    pub fn normalize_hotkeys(&mut self) {
+        self.sanitize_hotkeys();
+        if !self.hotkeys.contains_key(Self::PUSH_TO_TALK_ACTION)
+            && let Some(key_id) = self.ptt_hotkey.filter(|&id| id > 0)
+        {
+            self.hotkeys.insert(
+                Self::PUSH_TO_TALK_ACTION.to_string(),
+                HotkeyBinding {
+                    key_id,
+                    modifiers: 0,
+                },
+            );
+        }
+        self.sync_ptt_hotkey();
+    }
 }
 
 impl Default for UiSettings {
@@ -206,6 +314,7 @@ impl Default for UiSettings {
             text_scale: 1.0,
             motion: "system".to_string(),
             liquid_glass: "none".to_string(),
+            hotkeys: BTreeMap::new(),
             ptt_hotkey: None,
             channel_panel_width: None,
             voice_meter_source: "microphone".to_string(),
@@ -224,7 +333,7 @@ impl Default for UiSettings {
 
 #[cfg(test)]
 mod tests {
-    use super::{AudioSettings, UiSettings};
+    use super::{AudioSettings, HotkeyBinding, UiSettings};
 
     #[test]
     fn audio_settings_noise_suppression_defaults_to_true_and_backfills_legacy_json() {
@@ -267,5 +376,276 @@ mod tests {
         assert_eq!(ui.primary_color, UiSettings::DEFAULT_PRIMARY_COLOR);
         assert_eq!(ui.primary_colors, UiSettings::DEFAULT_PRIMARY_COLORS);
         assert!(ui.floating_navigation_bar);
+    }
+
+    #[test]
+    fn ui_settings_hotkeys_default_and_camel_case_round_trip() {
+        let mut ui = UiSettings::default();
+        assert!(ui.hotkeys.is_empty());
+        assert_eq!(ui.ptt_hotkey, None);
+
+        let bindings = [
+            ("toggleMic", 0x6D_i64, 1_u32 | 2_u32),
+            ("toggleSpeaker", 0x0010_0000_0801_i64, 4_u32),
+            ("pushToTalk", 0x20_i64, 0_u32),
+            ("toggleAway", 0x61_i64, 8_u32),
+            ("toggleVoiceMode", 0x76_i64, 1_u32 | 2_u32 | 4_u32 | 8_u32),
+        ];
+        for (action, key_id, modifiers) in bindings {
+            ui.hotkeys
+                .insert(action.to_string(), HotkeyBinding { key_id, modifiers });
+        }
+        ui.normalize_hotkeys();
+        assert_eq!(ui.ptt_hotkey, Some(0x20));
+
+        let encoded = serde_json::to_value(&ui).unwrap();
+        assert_eq!(encoded["hotkeys"]["toggleMic"]["keyId"], 0x6D);
+        assert_eq!(encoded["hotkeys"]["toggleMic"]["modifiers"], 3);
+        assert_eq!(
+            encoded["hotkeys"]["toggleSpeaker"]["keyId"],
+            0x0010_0000_0801_i64
+        );
+        assert_eq!(encoded["pttHotkey"], 0x20);
+
+        let decoded: UiSettings = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded.hotkeys, ui.hotkeys);
+        assert_eq!(decoded.ptt_hotkey, Some(0x20));
+    }
+
+    #[test]
+    fn ui_settings_hotkeys_ignores_null_and_malformed_entries() {
+        let null_hotkeys: UiSettings =
+            serde_json::from_str(r#"{"nickname":"Alice","hotkeys":null}"#).unwrap();
+        assert!(null_hotkeys.hotkeys.is_empty());
+
+        let array_hotkeys: UiSettings =
+            serde_json::from_str(r#"{"nickname":"Alice","hotkeys":[1,2,3]}"#).unwrap();
+        assert!(array_hotkeys.hotkeys.is_empty());
+
+        let mixed: UiSettings = serde_json::from_str(
+            r#"{
+                "hotkeys": {
+                    "toggleMic": {"keyId": 65},
+                    "toggleSpeaker": {"keyId": 66, "modifiers": null},
+                    "toggleAway": {"keyId": 67, "modifiers": 5},
+                    "missingKey": {"modifiers": 1},
+                    "zeroKey": {"keyId": 0, "modifiers": 0},
+                    "negativeKey": {"keyId": -42, "modifiers": 0},
+                    "stringKey": {"keyId": "65", "modifiers": 0},
+                    "negativeModifiers": {"keyId": 68, "modifiers": -1},
+                    "stringModifiers": {"keyId": 69, "modifiers": "ctrl"},
+                    "nonObject": "bad"
+                }
+            }"#,
+        )
+        .unwrap();
+
+        assert_eq!(mixed.hotkeys.len(), 3);
+        assert_eq!(
+            mixed.hotkeys.get("toggleMic"),
+            Some(&HotkeyBinding {
+                key_id: 65,
+                modifiers: 0
+            })
+        );
+        assert_eq!(
+            mixed.hotkeys.get("toggleSpeaker"),
+            Some(&HotkeyBinding {
+                key_id: 66,
+                modifiers: 0
+            })
+        );
+        assert_eq!(
+            mixed.hotkeys.get("toggleAway"),
+            Some(&HotkeyBinding {
+                key_id: 67,
+                modifiers: 5
+            })
+        );
+    }
+
+    #[test]
+    fn ui_settings_normalize_hotkeys_backfills_and_syncs_ptt_hotkey() {
+        let mut legacy = UiSettings {
+            ptt_hotkey: Some(42),
+            ..UiSettings::default()
+        };
+        legacy.normalize_hotkeys();
+        assert_eq!(
+            legacy.hotkeys.get("pushToTalk"),
+            Some(&HotkeyBinding {
+                key_id: 42,
+                modifiers: 0
+            })
+        );
+        assert_eq!(legacy.ptt_hotkey, Some(42));
+
+        let mut invalid_legacy = UiSettings {
+            ptt_hotkey: Some(0),
+            ..UiSettings::default()
+        };
+        invalid_legacy.normalize_hotkeys();
+        assert!(!invalid_legacy.hotkeys.contains_key("pushToTalk"));
+        assert_eq!(invalid_legacy.ptt_hotkey, None);
+
+        let mut modified_ptt = UiSettings {
+            ptt_hotkey: Some(42),
+            ..UiSettings::default()
+        };
+        modified_ptt.hotkeys.insert(
+            "pushToTalk".to_string(),
+            HotkeyBinding {
+                key_id: 99,
+                modifiers: 5,
+            },
+        );
+        modified_ptt.hotkeys.insert(
+            "toggleMic".to_string(),
+            HotkeyBinding {
+                key_id: 65,
+                modifiers: 17,
+            },
+        );
+        modified_ptt.normalize_hotkeys();
+        assert_eq!(
+            modified_ptt.hotkeys.get("pushToTalk"),
+            Some(&HotkeyBinding {
+                key_id: 99,
+                modifiers: 0
+            })
+        );
+        assert_eq!(
+            modified_ptt.hotkeys.get("toggleMic"),
+            Some(&HotkeyBinding {
+                key_id: 65,
+                modifiers: 1
+            })
+        );
+        assert_eq!(modified_ptt.ptt_hotkey, Some(99));
+
+        let mut synced_ptt = UiSettings::default();
+        synced_ptt.hotkeys.insert(
+            "pushToTalk".to_string(),
+            HotkeyBinding {
+                key_id: 88,
+                modifiers: 5,
+            },
+        );
+        synced_ptt.hotkeys.insert(
+            "toggleSpeaker".to_string(),
+            HotkeyBinding {
+                key_id: 68,
+                modifiers: 17,
+            },
+        );
+        synced_ptt.sync_ptt_hotkey();
+        assert_eq!(
+            synced_ptt.hotkeys.get("pushToTalk"),
+            Some(&HotkeyBinding {
+                key_id: 88,
+                modifiers: 0
+            })
+        );
+        assert_eq!(
+            synced_ptt.hotkeys.get("toggleSpeaker"),
+            Some(&HotkeyBinding {
+                key_id: 68,
+                modifiers: 1
+            })
+        );
+        assert_eq!(synced_ptt.ptt_hotkey, Some(88));
+
+        let mut plain_ptt = UiSettings {
+            ptt_hotkey: Some(42),
+            ..UiSettings::default()
+        };
+        plain_ptt.hotkeys.insert(
+            "pushToTalk".to_string(),
+            HotkeyBinding {
+                key_id: 99,
+                modifiers: 0,
+            },
+        );
+        plain_ptt.normalize_hotkeys();
+        assert_eq!(plain_ptt.ptt_hotkey, Some(99));
+    }
+
+    #[test]
+    fn ui_settings_deserializes_ptt_hotkey_resiliently_and_sanitizes_modifiers() {
+        let parsed: UiSettings = serde_json::from_str(
+            r#"{
+                "nickname": "KeepNick",
+                "pttHotkey": "not-an-int",
+                "hotkeys": {
+                    "pushToTalk": {"keyId": 99, "modifiers": 5},
+                    "toggleMic": {"keyId": 65, "modifiers": 17}
+                }
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(parsed.nickname, "KeepNick");
+        assert_eq!(parsed.ptt_hotkey, None);
+        assert_eq!(
+            parsed.hotkeys.get("pushToTalk"),
+            Some(&HotkeyBinding {
+                key_id: 99,
+                modifiers: 0
+            })
+        );
+        assert_eq!(
+            parsed.hotkeys.get("toggleMic"),
+            Some(&HotkeyBinding {
+                key_id: 65,
+                modifiers: 1
+            })
+        );
+
+        for raw_ptt in [r#"null"#, r#"0"#, r#"-7"#, r#"1.5"#, r#"true"#, r#"[]"#] {
+            let json = format!(r#"{{"nickname":"Alice","pttHotkey":{raw_ptt}}}"#);
+            let ui: UiSettings = serde_json::from_str(&json).unwrap();
+            assert_eq!(ui.nickname, "Alice");
+            assert_eq!(ui.ptt_hotkey, None);
+        }
+
+        let valid: UiSettings =
+            serde_json::from_str(r#"{"nickname":"Alice","pttHotkey":42}"#).unwrap();
+        assert_eq!(valid.ptt_hotkey, Some(42));
+    }
+
+    #[test]
+    fn ui_settings_round_trips_mouse_side_button_synthetic_key_ids() {
+        const MOUSE_4_KEY_ID: i64 = 0x7F00_0004;
+        const MOUSE_5_KEY_ID: i64 = 0x7F00_0005;
+
+        let mut parsed: UiSettings = serde_json::from_str(
+            r#"{
+                "hotkeys": {
+                    "pushToTalk": {"keyId": 2130706436, "modifiers": 3},
+                    "toggleMic": {"keyId": 2130706437, "modifiers": 1}
+                }
+            }"#,
+        )
+        .unwrap();
+        parsed.normalize_hotkeys();
+        assert_eq!(
+            parsed.hotkeys.get("pushToTalk"),
+            Some(&HotkeyBinding {
+                key_id: MOUSE_4_KEY_ID,
+                modifiers: 0,
+            })
+        );
+        assert_eq!(
+            parsed.hotkeys.get("toggleMic"),
+            Some(&HotkeyBinding {
+                key_id: MOUSE_5_KEY_ID,
+                modifiers: 1,
+            })
+        );
+        assert_eq!(parsed.ptt_hotkey, Some(MOUSE_4_KEY_ID));
+
+        let encoded = serde_json::to_string(&parsed).unwrap();
+        let reloaded: UiSettings = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(reloaded.hotkeys, parsed.hotkeys);
+        assert_eq!(reloaded.ptt_hotkey, Some(MOUSE_4_KEY_ID));
     }
 }

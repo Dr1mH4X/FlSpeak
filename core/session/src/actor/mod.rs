@@ -272,6 +272,10 @@ pub(crate) struct Actor {
     dns_resolver: proto::HickoryDnsResolver,
     reconnect: ReconnectState,
     voice_state: VoiceStateView,
+    /// 操作者手动设置的离开意图；测试麦克风期间对外有效状态另行叠加。
+    manual_away: bool,
+    /// 测试麦克风时向服务器声明的离开文案，随界面语言下发。
+    mic_test_away_message: String,
     input_device: Option<String>,
     output_device: Option<String>,
     capture_active: bool,
@@ -361,6 +365,8 @@ impl Actor {
             dns_resolver: proto::HickoryDnsResolver::new(),
             reconnect: ReconnectState::default(),
             voice_state: VoiceStateView::default(),
+            manual_away: false,
+            mic_test_away_message: String::new(),
             input_device: initial_input_device,
             output_device: initial_output_device,
             capture_active: false,
@@ -731,6 +737,21 @@ impl Actor {
                 let _ = reply.send(Ok(()));
                 self.request_state_update().await;
             }
+            SessionCommand::SetMicTest {
+                enabled,
+                away_message,
+                reply,
+            } => match self.set_mic_test(enabled, away_message) {
+                Ok(report) => {
+                    let _ = reply.send(Ok(()));
+                    if report {
+                        self.request_state_update().await;
+                    }
+                }
+                Err(err) => {
+                    let _ = reply.send(Err(err));
+                }
+            },
             SessionCommand::SetPttMode { enabled, reply } => {
                 let _ = reply.send(self.set_ptt_mode(enabled));
             }
@@ -1138,7 +1159,7 @@ impl Actor {
                 mut input_muted,
                 mut output_muted,
                 mut away,
-                away_message,
+                mut away_message,
                 server_groups,
                 avatar_hash,
             } => {
@@ -1162,20 +1183,27 @@ impl Actor {
                         self.self_uid = Some(resolved_uid.clone());
                     }
                     self.directory.sync_self_server_groups(&server_groups);
-                    let local = VoiceFlagsSnapshot::from_voice_state(&self.voice_state);
+                    let local = self.local_voice_flags();
                     let resolved = self.voice_report.resolve_self_flags(
-                        local,
+                        &local,
                         input_muted,
                         output_muted,
                         away,
+                        away_message.as_deref(),
                     );
                     input_muted = Some(resolved.input_muted);
                     output_muted = Some(resolved.output_muted);
+                    if away.is_some() || away_message.is_some() {
+                        // 自身离开文案以合并结果覆盖，清空时下发空串抹掉本地缓存的旧文案。
+                        away_message = Some(resolved.away_message.clone());
+                    }
                     if away.is_some() {
                         away = Some(resolved.away);
                         if (self.voice_report.dirty_mask & DIRTY_AWAY) == 0
+                            && !self.voice_state.testing_mic
                             && self.voice_state.away != resolved.away
                         {
+                            self.manual_away = resolved.away;
                             self.voice_state.away = resolved.away;
                             self.emit_voice_state();
                         }
@@ -1292,16 +1320,17 @@ impl Actor {
         self.client.clone().ok_or(SessionError::NotConnected)
     }
     pub(super) fn set_state(&mut self, state: SessionState) {
-        let scope =
-            matches!(&state, SessionState::Connected { .. }).then_some(self.connection_epoch);
-        self.voice.set_meter_epoch(scope);
-        self.levels.set_epoch(scope);
         self.state = state.clone();
+        self.apply_level_scope(self.level_scope());
         self.sync_voice_gate();
         self.emit(SessionEvent::State {
             state,
             connection_epoch: self.connection_epoch,
         });
+        // 测试麦克风期间连上或断开服务器时，对外有效的离开状态随之切换。
+        if self.refresh_effective_away() {
+            self.emit_voice_state();
+        }
     }
     pub(super) fn emit_voice_state(&self) {
         self.sync_voice_gate();
@@ -1313,16 +1342,18 @@ impl Actor {
     }
 
     fn apply_self_voice_flags_to_row(&mut self, row: &mut ClientView) {
-        let local = VoiceFlagsSnapshot::from_voice_state(&self.voice_state);
+        let local = self.local_voice_flags();
         let resolved = self.voice_report.resolve_self_flags(
-            local,
+            &local,
             row.input_muted,
             row.output_muted,
             row.away,
+            row.away_message.as_deref(),
         );
         row.input_muted = Some(resolved.input_muted);
         row.output_muted = Some(resolved.output_muted);
         row.away = Some(resolved.away);
+        row.away_message = resolved.row_away_message();
     }
 
     fn build_moved_client_view(&mut self, id: i32, channel_id: u64) -> ClientView {

@@ -48,7 +48,7 @@ bool FlutterWindow::OnCreate() {
   // 默认开启沉浸式隐藏标题栏
   window_style_.SetTitleBarStyle(window::TitleBarStyle::kHidden, false, hwnd);
 
-  // 全局按住说话热键。低级键盘钩子只观察不吞键，其他程序不受影响。
+  // 全局多动作热键。低级键盘与鼠标侧键钩子按需安装，只观察不吞输入。
   hotkey_channel_ =
       std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
           flutter_controller_->engine()->messenger(), "flspeak/global_hotkey",
@@ -91,47 +91,90 @@ void FlutterWindow::OnDestroy() {
 void FlutterWindow::HandleHotkeyCall(
     const flutter::MethodCall<flutter::EncodableValue>& call,
     std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
-  if (call.method_name() == "register") {
-    int64_t code = -1;
-    if (const auto* int32_value = std::get_if<int32_t>(call.arguments())) {
-      code = *int32_value;
-    } else if (const auto* int64_value = std::get_if<int64_t>(call.arguments())) {
-      code = *int64_value;
+  if (call.method_name() == "syncBindings") {
+    std::vector<flspeak::HookBinding> bindings;
+    std::vector<std::string> ids;
+    if (const auto* list = std::get_if<flutter::EncodableList>(call.arguments())) {
+      for (const auto& item : *list) {
+        const auto* map = std::get_if<flutter::EncodableMap>(&item);
+        if (map == nullptr) {
+          continue;
+        }
+        std::string id;
+        int64_t code = -1;
+        int64_t modifiers = 0;
+        for (const auto& entry : *map) {
+          const auto& key = entry.first;
+          const auto& value = entry.second;
+          if (!std::holds_alternative<std::string>(key)) {
+            continue;
+          }
+          const std::string& name = std::get<std::string>(key);
+          if (name == "id") {
+            if (const auto* str = std::get_if<std::string>(&value)) {
+              id = *str;
+            }
+          } else if (name == "code") {
+            if (const auto* int32_value = std::get_if<int32_t>(&value)) {
+              code = *int32_value;
+            } else if (const auto* int64_value =
+                           std::get_if<int64_t>(&value)) {
+              code = *int64_value;
+            }
+          } else if (name == "modifiers") {
+            if (const auto* int32_value = std::get_if<int32_t>(&value)) {
+              modifiers = *int32_value;
+            } else if (const auto* int64_value =
+                           std::get_if<int64_t>(&value)) {
+              modifiers = *int64_value;
+            }
+          }
+        }
+        if (id.empty() || code <= 0 || code > 0xFFFFFFFF) {
+          continue;
+        }
+        ids.push_back(id);
+        bindings.push_back(flspeak::HookBinding{
+            id, static_cast<uint32_t>(code),
+            static_cast<uint32_t>(modifiers) & 0xFU});
+      }
     }
-    flutter::EncodableMap response;
-    if (code <= 0 || code > 0xFFFFFFFF) {
-      response[flutter::EncodableValue("ok")] = flutter::EncodableValue(false);
-      response[flutter::EncodableValue("reason")] =
-          flutter::EncodableValue("unsupportedKey");
-      response[flutter::EncodableValue("code")] = flutter::EncodableValue();
-      result->Success(flutter::EncodableValue(response));
-      return;
-    }
+
     const auto start_result = keyboard_hook_.Start(
-        static_cast<uint32_t>(code),
-        [this](bool down) {
+        std::move(bindings),
+        [this](const std::string& id, bool down) {
           if (hotkey_channel_) {
-            hotkey_channel_->InvokeMethod(down ? "onKeyDown" : "onKeyUp",
-                                          nullptr);
+            flutter::EncodableMap args;
+            args[flutter::EncodableValue("id")] = flutter::EncodableValue(id);
+            hotkey_channel_->InvokeMethod(
+                down ? "onKeyDown" : "onKeyUp",
+                std::make_unique<flutter::EncodableValue>(args));
           }
         });
-    if (start_result.ok) {
-      response[flutter::EncodableValue("ok")] = flutter::EncodableValue(true);
-      response[flutter::EncodableValue("reason")] =
-          flutter::EncodableValue("registered");
-      response[flutter::EncodableValue("code")] = flutter::EncodableValue();
-    } else {
-      const char* reason = start_result.error_code == ERROR_ACCESS_DENIED
-                               ? "permissionDenied"
-                               : "failed";
-      response[flutter::EncodableValue("ok")] = flutter::EncodableValue(false);
-      response[flutter::EncodableValue("reason")] =
-          flutter::EncodableValue(reason);
-      response[flutter::EncodableValue("code")] =
-          flutter::EncodableValue(static_cast<int64_t>(start_result.error_code));
+
+    flutter::EncodableMap response;
+    for (const auto& id : ids) {
+      flutter::EncodableMap status;
+      if (start_result.ok) {
+        status[flutter::EncodableValue("ok")] = flutter::EncodableValue(true);
+        status[flutter::EncodableValue("reason")] =
+            flutter::EncodableValue("registered");
+        status[flutter::EncodableValue("code")] = flutter::EncodableValue();
+      } else {
+        const char* reason = start_result.error_code == ERROR_ACCESS_DENIED
+                                 ? "permissionDenied"
+                                 : "failed";
+        status[flutter::EncodableValue("ok")] = flutter::EncodableValue(false);
+        status[flutter::EncodableValue("reason")] =
+            flutter::EncodableValue(reason);
+        status[flutter::EncodableValue("code")] = flutter::EncodableValue(
+            static_cast<int64_t>(start_result.error_code));
+      }
+      response[flutter::EncodableValue(id)] =
+          flutter::EncodableValue(status);
     }
     result->Success(flutter::EncodableValue(response));
-  } else if (call.method_name() == "unregister") {
+  } else if (call.method_name() == "unregisterAll") {
     keyboard_hook_.Stop();
     result->Success(flutter::EncodableValue(true));
   } else {

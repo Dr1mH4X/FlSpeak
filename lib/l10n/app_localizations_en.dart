@@ -426,6 +426,46 @@ class AppLocalizationsEn extends AppLocalizations {
   String get settingsPttHotkey => 'Push-to-talk hotkey';
 
   @override
+  String get settingsHotkeys => 'Hotkeys';
+
+  @override
+  String get settingsHotkeysSection => 'Hotkeys';
+
+  @override
+  String get settingsHotkeyToggleMic => 'Toggle microphone';
+
+  @override
+  String get settingsHotkeyToggleSpeaker => 'Toggle speaker';
+
+  @override
+  String get settingsHotkeyPushToTalk => 'Push to talk';
+
+  @override
+  String get settingsHotkeyToggleAway => 'Toggle away status';
+
+  @override
+  String get settingsHotkeyToggleVoiceMode => 'Toggle voice mode';
+
+  @override
+  String get settingsHotkeyRecordConflict =>
+      'That shortcut is already used by another action. Choose another.';
+
+  @override
+  String get settingsHotkeyRecordModifierOnly =>
+      'Press a non-modifier key, alone or with modifiers.';
+
+  @override
+  String get settingsHotkeyRecordModifierNotAllowed =>
+      'Push to talk accepts a single key without modifiers.';
+
+  @override
+  String get settingsHotkeyRecordUnsupported =>
+      'That key is not supported. Choose another.';
+
+  @override
+  String get settingsMicHotkey => 'Microphone hotkey';
+
+  @override
   String get settingsPttHotkeyNone => 'Not set';
 
   @override
@@ -433,10 +473,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsPttHotkeyRecordHint => 'Press any key… (Esc to cancel)';
-
-  @override
-  String get settingsPttHotkeyUnsupported =>
-      'This key is not supported. Try another one.';
 
   @override
   String get settingsPttHotkeyClear => 'Clear';
@@ -457,6 +493,18 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsNoiseSuppression => 'Noise suppression';
+
+  @override
+  String get settingsMicTest => 'Test microphone';
+
+  @override
+  String get settingsMicTestStart => 'Start test';
+
+  @override
+  String get settingsMicTestStop => 'Stop';
+
+  @override
+  String get micTestAwayMessage => 'Testing microphone';
 
   @override
   String get settingsInputDevice => 'Microphone';
@@ -840,8 +888,8 @@ class AppLocalizationsEn extends AppLocalizations {
       'Voice state sync failed; it will retry automatically.';
 
   @override
-  String get noticePttHotkeyInAppOnly =>
-      'Global hotkey unavailable; push-to-talk works in-app only';
+  String get noticeHotkeyInAppOnly =>
+      'Global hotkey unavailable; working in-app only';
 
   @override
   String get noticePttHotkeyPermissionDenied =>

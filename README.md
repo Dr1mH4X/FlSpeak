@@ -38,36 +38,11 @@ Pre-built binaries for macOS, Windows, Linux, and Android are published on [GitH
 
 ### Build and Run from Source
 
-#### Prerequisites
+Documented in [CONTRIBUTING.md](CONTRIBUTING.md#build-and-run-from-source).
 
-- **Flutter**: `>= 3.29.0`
-- **Rust**: `>= 1.85.0`
-- **just**: command runner (`cargo install just` or `brew install just`)
-- **Platform Dependencies**:
-  - macOS: `pkg-config` (recommended: `brew install pkgconf`)
-  - Linux: `libsecret-1-dev`, `libasound2-dev`
+## Contributing
 
-#### Steps
-
-Clone the repository and install dependencies:
-
-```sh
-git clone https://github.com/Dr1mH4X/FlSpeak.git
-cd FlSpeak
-flutter pub get
-```
-
-Run the desktop client on your current platform:
-
-```sh
-just run
-```
-
-To run checks and tests across Dart and Rust codebases:
-
-```sh
-just check
-```
+Contributions are welcome! Please branch off `dev` and target all Pull Requests to `dev`. See [CONTRIBUTING.md](CONTRIBUTING.md) for the full workflow and guidelines.
 
 ## License & Disclaimer
 

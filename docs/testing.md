@@ -64,3 +64,15 @@ cargo run -p session --example live_probe
 快捷命令：`just probe example.com [昵称] [秒数]`。
 
 访客身份可能没有服务器广播权限（`insufficient client permissions`）；连接、收消息不受影响。停止用 Ctrl-C，或把 `FLSPEAK_PROBE_SECONDS` 设小。
+
+### 真机屏幕共享联调（WebRTC）
+
+`integration_test/live_publish_test.dart` 位于顶层 `integration_test/`（不走 `just test` 与 CI），使用真实 `flutter_webrtc` 栈在 macOS 桌面端发起屏幕共享推流，等待频道内目标客户端点击观看并输出协商过程：
+
+```sh
+flutter test integration_test/live_publish_test.dart -d macos --timeout none --dart-define=LIVE_TARGET=x414
+```
+
+快捷命令：`just live-share [target]`（`target` 默认 `x414`，按昵称子串匹配频道内的观看方客户端）。
+
+运行前提：本机已保存至少一个服务器配置（优先匹配主机名含 `dreamhax` 的条目，否则取首条），且系统已授予屏幕录制权限。
