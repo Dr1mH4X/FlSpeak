@@ -65,3 +65,5 @@ website/dist/
 website/public/release.json
 website/public/CHANGELOG.md
 
+# Code Agents
+.pi/
