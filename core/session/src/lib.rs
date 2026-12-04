@@ -153,6 +153,8 @@ pub struct VoiceStateView {
     pub input_ready: bool,
     pub output_ready: bool,
     pub message: Option<String>,
+    /// 是否正在测试麦克风（本地回环试听，不向服务器发送语音）。
+    pub testing_mic: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -403,6 +405,12 @@ pub enum SessionCommand {
     },
     SetAway {
         away: bool,
+        reply: oneshot::Sender<Result<(), SessionError>>,
+    },
+    /// 开关测试麦克风；`away_message` 为当前语言的离开文案，测试中再次下发用于切换语言。
+    SetMicTest {
+        enabled: bool,
+        away_message: Option<String>,
         reply: oneshot::Sender<Result<(), SessionError>>,
     },
     SetPttMode {
@@ -902,6 +910,20 @@ impl SessionHandle {
     pub async fn set_away(&self, away: bool) -> Result<(), SessionError> {
         let (reply, rx) = oneshot::channel();
         self.send(SessionCommand::SetAway { away, reply })?;
+        rx.await.map_err(|_| SessionError::Closed)?
+    }
+
+    pub async fn set_mic_test(
+        &self,
+        enabled: bool,
+        away_message: Option<String>,
+    ) -> Result<(), SessionError> {
+        let (reply, rx) = oneshot::channel();
+        self.send(SessionCommand::SetMicTest {
+            enabled,
+            away_message,
+            reply,
+        })?;
         rx.await.map_err(|_| SessionError::Closed)?
     }
 

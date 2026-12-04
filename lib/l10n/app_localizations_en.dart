@@ -495,6 +495,18 @@ class AppLocalizationsEn extends AppLocalizations {
   String get settingsNoiseSuppression => 'Noise suppression';
 
   @override
+  String get settingsMicTest => 'Test microphone';
+
+  @override
+  String get settingsMicTestStart => 'Start test';
+
+  @override
+  String get settingsMicTestStop => 'Stop';
+
+  @override
+  String get micTestAwayMessage => 'Testing microphone';
+
+  @override
   String get settingsInputDevice => 'Microphone';
 
   @override

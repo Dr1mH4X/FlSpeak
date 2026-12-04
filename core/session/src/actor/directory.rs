@@ -513,21 +513,23 @@ impl Actor {
         let Some(self_id) = self.self_client_id else {
             return;
         };
-        let local = VoiceFlagsSnapshot::from_voice_state(&self.voice_state);
+        let local = self.local_voice_flags();
         match rows.iter_mut().find(|row| row.id == self_id) {
             Some(row) => {
                 if row.channel_id == 0 {
                     row.channel_id = self.self_channel_id;
                 }
                 let resolved = self.voice_report.resolve_self_flags(
-                    local,
+                    &local,
                     row.input_muted,
                     row.output_muted,
                     row.away,
+                    row.away_message.as_deref(),
                 );
                 row.input_muted = Some(resolved.input_muted);
                 row.output_muted = Some(resolved.output_muted);
                 row.away = Some(resolved.away);
+                row.away_message = resolved.row_away_message();
             }
             None => rows.push(ClientView {
                 id: self_id,
@@ -541,7 +543,7 @@ impl Actor {
                 input_muted: Some(local.input_muted),
                 output_muted: Some(local.output_muted),
                 away: Some(local.away),
-                away_message: None,
+                away_message: local.row_away_message(),
                 is_streaming: false,
                 client_type: ClientType::FlSpeak,
                 app_name: Some("FlSpeak".into()),

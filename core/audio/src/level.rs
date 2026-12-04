@@ -25,11 +25,14 @@ pub(crate) struct SharedMeter {
 
 #[cfg(any(feature = "audio", test))]
 impl SharedMeter {
-    pub fn set_epoch(&self, epoch: Option<u64>) {
+    /// 返回代次是否发生变化。
+    pub fn set_epoch(&self, epoch: Option<u64>) -> bool {
         let next = epoch.unwrap_or(0);
-        if self.epoch.swap(next, Ordering::AcqRel) != next {
+        let changed = self.epoch.swap(next, Ordering::AcqRel) != next;
+        if changed {
             self.clear_mic();
         }
+        changed
     }
 
     pub fn epoch(&self) -> u64 {

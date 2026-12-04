@@ -96,6 +96,7 @@ class SessionView {
     this.speaking = const <int>{},
     this.selfSpeaking = false,
     this.pttMode = false,
+    this.testingMic = false,
     this.identityUpgradeTarget,
     this.transfers = const {},
     this.activeFileDownloads = const {},
@@ -198,6 +199,9 @@ class SessionView {
   final bool selfSpeaking;
 
   final bool pttMode;
+
+  /// 是否正在测试麦克风；未连接时也据此放行电平。
+  final bool testingMic;
 
   /// 非空表示正在提升身份等级，值为目标等级。
   final int? identityUpgradeTarget;
@@ -372,6 +376,7 @@ class SessionView {
     Set<int>? speaking,
     bool? selfSpeaking,
     bool? pttMode,
+    bool? testingMic,
     Object? identityUpgradeTarget = _unset,
     bool? networkPanelPinned,
   }) => SessionView(
@@ -415,6 +420,7 @@ class SessionView {
     speaking: speaking ?? this.speaking,
     selfSpeaking: selfSpeaking ?? this.selfSpeaking,
     pttMode: pttMode ?? this.pttMode,
+    testingMic: testingMic ?? this.testingMic,
     identityUpgradeTarget: identical(identityUpgradeTarget, _unset)
         ? this.identityUpgradeTarget
         : identityUpgradeTarget as int?,

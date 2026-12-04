@@ -13,24 +13,27 @@ pub(super) const DIRTY_OUTPUT_MUTED: u8 = 1 << 1;
 pub(super) const DIRTY_AWAY: u8 = 1 << 2;
 pub(super) const DIRTY_ALL: u8 = DIRTY_INPUT_MUTED | DIRTY_OUTPUT_MUTED | DIRTY_AWAY;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(super) struct VoiceFlagsSnapshot {
     pub input_muted: bool,
     pub output_muted: bool,
     pub away: bool,
+    /// 离开说明；空串表示清空服务器上的离开文案。
+    pub away_message: String,
 }
 
 impl VoiceFlagsSnapshot {
-    pub(super) fn from_voice_state(state: &VoiceStateView) -> Self {
+    pub(super) fn from_voice_state(state: &VoiceStateView, away_message: &str) -> Self {
         let (input, output) = mute_flags(state.muted, state.deafened);
         Self {
             input_muted: input == "1",
             output_muted: output == "1",
             away: state.away,
+            away_message: away_message.to_owned(),
         }
     }
 
-    fn params(self) -> Vec<(&'static str, &'static str)> {
+    fn params(&self) -> Vec<(&'static str, &str)> {
         vec![
             (
                 "client_input_muted",
@@ -41,7 +44,13 @@ impl VoiceFlagsSnapshot {
                 if self.output_muted { "1" } else { "0" },
             ),
             ("client_away", if self.away { "1" } else { "0" }),
+            ("client_away_message", self.away_message.as_str()),
         ]
+    }
+
+    /// 自身成员行展示用：空文案视为没有离开说明。
+    pub(super) fn row_away_message(&self) -> Option<String> {
+        (!self.away_message.is_empty()).then(|| self.away_message.clone())
     }
 }
 
@@ -186,13 +195,8 @@ impl VoiceReportState {
     pub(super) fn record_success(
         &mut self,
         sent: VoiceFlagsSnapshot,
-        current_local: VoiceFlagsSnapshot,
+        current_local: &VoiceFlagsSnapshot,
     ) {
-        self.server_confirmed = sent;
-        self.window = VOICE_REPORT_BASE_WINDOW;
-        self.flood_retries = 0;
-        self.unconfirmed = false;
-        self.notified_unconfirmed = false;
         if !self.trailing_scheduled {
             if sent.input_muted == current_local.input_muted {
                 self.dirty_mask &= !DIRTY_INPUT_MUTED;
@@ -200,13 +204,18 @@ impl VoiceReportState {
             if sent.output_muted == current_local.output_muted {
                 self.dirty_mask &= !DIRTY_OUTPUT_MUTED;
             }
-            if sent.away == current_local.away {
+            if sent.away == current_local.away && sent.away_message == current_local.away_message {
                 self.dirty_mask &= !DIRTY_AWAY;
             }
             if self.dirty_mask == 0 {
                 self.dirty_since = None;
             }
         }
+        self.server_confirmed = sent;
+        self.window = VOICE_REPORT_BASE_WINDOW;
+        self.flood_retries = 0;
+        self.unconfirmed = false;
+        self.notified_unconfirmed = false;
     }
 
     pub(super) fn record_failure(
@@ -255,10 +264,11 @@ impl VoiceReportState {
 
     pub(super) fn resolve_self_flags(
         &mut self,
-        local: VoiceFlagsSnapshot,
+        local: &VoiceFlagsSnapshot,
         server_input: Option<bool>,
         server_output: Option<bool>,
         server_away: Option<bool>,
+        server_away_message: Option<&str>,
     ) -> VoiceFlagsSnapshot {
         if let Some(v) = server_input {
             self.server_confirmed.input_muted = v;
@@ -272,25 +282,37 @@ impl VoiceReportState {
                 self.dirty_mask &= !DIRTY_OUTPUT_MUTED;
             }
         }
+        match server_away_message {
+            Some(message) => self.server_confirmed.away_message = message.to_owned(),
+            // 服务器回显取消离开却没带文案时，视为文案已清空。
+            None if server_away == Some(false) => self.server_confirmed.away_message.clear(),
+            None => {}
+        }
         if let Some(v) = server_away {
             self.server_confirmed.away = v;
-            if !self.trailing_scheduled && v == local.away {
-                self.dirty_mask &= !DIRTY_AWAY;
-            }
+        }
+        if (server_away.is_some() || server_away_message.is_some())
+            && !self.trailing_scheduled
+            && self.server_confirmed.away == local.away
+            && self.server_confirmed.away_message == local.away_message
+        {
+            self.dirty_mask &= !DIRTY_AWAY;
         }
         if self.dirty_mask == 0 {
             self.dirty_since = None;
             self.unconfirmed = false;
             self.notified_unconfirmed = false;
         }
+        let away_source = if (self.dirty_mask & DIRTY_AWAY) != 0 {
+            local
+        } else {
+            &self.server_confirmed
+        };
         VoiceFlagsSnapshot {
             input_muted: local.input_muted,
             output_muted: local.output_muted,
-            away: if (self.dirty_mask & DIRTY_AWAY) != 0 {
-                local.away
-            } else {
-                self.server_confirmed.away
-            },
+            away: away_source.away,
+            away_message: away_source.away_message.clone(),
         }
     }
 
@@ -359,11 +381,137 @@ impl Actor {
 
     /// 离开只是服务器上的标志，不影响本地音频采集与播放。
     pub(super) fn apply_away(&mut self, away: bool) {
-        self.voice_state.away = away;
+        self.manual_away = away;
+        self.refresh_effective_away();
         self.voice_report
             .mark_dirty(DIRTY_AWAY, ReportInstant::now());
         self.emit_voice_state();
         self.sync_self_voice_to_snapshot();
+    }
+
+    /// 已连接服务器时测试麦克风对外声明离开，并带上当前语言的测试文案。
+    fn mic_test_away_active(&self) -> bool {
+        self.voice_state.testing_mic && self.client.is_some()
+    }
+
+    pub(super) fn local_away_message(&self) -> &str {
+        if self.mic_test_away_active() {
+            &self.mic_test_away_message
+        } else {
+            ""
+        }
+    }
+
+    pub(super) fn local_voice_flags(&self) -> VoiceFlagsSnapshot {
+        VoiceFlagsSnapshot::from_voice_state(&self.voice_state, self.local_away_message())
+    }
+
+    /// 按操作者的手动离开意图与测试状态刷新对外有效的离开标志，返回是否变化。
+    pub(super) fn refresh_effective_away(&mut self) -> bool {
+        let away = self.manual_away || self.mic_test_away_active();
+        let changed = self.voice_state.away != away;
+        self.voice_state.away = away;
+        changed
+    }
+
+    /// 电平代次：已连接用连接代次；未连接但在测试麦克风时用独立的测试代次。
+    pub(super) fn level_scope(&self) -> Option<u64> {
+        match self.state {
+            SessionState::Connected { .. } => Some(self.connection_epoch),
+            _ => self.mic_test_level_scope(),
+        }
+    }
+
+    pub(super) fn mic_test_level_scope(&self) -> Option<u64> {
+        self.voice_state
+            .testing_mic
+            .then_some(crate::events::MIC_TEST_LEVEL_EPOCH)
+    }
+
+    pub(super) fn apply_level_scope(&self, scope: Option<u64>) {
+        if let Err(err) = self.voice.set_meter_epoch(scope) {
+            crate::log_warn!(error = err.to_string(); "failed to update level scope");
+        }
+        self.levels.set_epoch(scope);
+    }
+
+    /// 测试麦克风：本地回环试听真实的降噪与语音门限效果，不向服务器发送语音。
+    /// 返回是否需要向服务器上报离开状态。
+    pub(super) fn set_mic_test(
+        &mut self,
+        enabled: bool,
+        away_message: Option<String>,
+    ) -> Result<bool, SessionError> {
+        let message_changed = match away_message {
+            Some(message) if message != self.mic_test_away_message => {
+                self.mic_test_away_message = message;
+                true
+            }
+            _ => false,
+        };
+        if enabled == self.voice_state.testing_mic {
+            if !(enabled && message_changed && self.mic_test_away_active()) {
+                return Ok(false);
+            }
+            self.voice_report
+                .mark_dirty(DIRTY_AWAY, ReportInstant::now());
+            self.sync_self_voice_to_snapshot();
+            return Ok(true);
+        }
+
+        if self.audio_enabled {
+            self.voice.set_loopback_test(enabled)?;
+        }
+        self.voice_state.testing_mic = enabled;
+        self.audio_since = Instant::now();
+        // 门控先于引擎关闭：开启前正在发言时，淡出尾帧与单个 EOS 仍经收尾段发出。
+        self.sync_voice_gate();
+        self.apply_level_scope(self.level_scope());
+        if enabled {
+            if self.audio_enabled
+                && self.client.is_none()
+                && let Err(err) = self.voice.start_playback(self.output_device.clone())
+            {
+                crate::log_warn!(error = err.to_string(); "failed to start audio playback");
+                self.voice_state.message = Some(crate::notices::VOICE_OUTPUT_UNAVAILABLE.into());
+            }
+            self.ensure_capture_started();
+        } else if self.client.is_none() {
+            if self.audio_enabled {
+                let _ = self.voice.stop();
+            }
+            self.capture_active = false;
+            self.voice_state.input_ready = false;
+            self.voice_state.output_ready = false;
+        } else if !self.session_wants_capture() && self.capture_active {
+            let _ = self.voice.stop_capture();
+            self.capture_active = false;
+        }
+
+        let connected = self.client.is_some();
+        self.refresh_effective_away();
+        if connected {
+            self.voice_report
+                .mark_dirty(DIRTY_AWAY, ReportInstant::now());
+            self.sync_self_voice_to_snapshot();
+        }
+        self.emit(SessionEvent::SelfSpeaking { speaking: false });
+        self.emit_voice_state();
+        Ok(connected)
+    }
+
+    /// 会话离开时（`Actor::teardown`）停止测试麦克风，不上报服务器。
+    pub(super) fn stop_mic_test_for_teardown(&mut self) {
+        if !self.voice_state.testing_mic {
+            return;
+        }
+        if self.audio_enabled {
+            let _ = self.voice.set_loopback_test(false);
+        }
+        self.voice_state.testing_mic = false;
+        self.refresh_effective_away();
+        self.apply_level_scope(self.level_scope());
+        self.emit_voice_state();
     }
 
     fn finish_local_voice_change(&mut self, dirty_mask: u8, close_ptt: bool) {
@@ -385,7 +533,7 @@ impl Actor {
         let Some(self_id) = self.self_client_id else {
             return;
         };
-        let flags = VoiceFlagsSnapshot::from_voice_state(&self.voice_state);
+        let flags = self.local_voice_flags();
         self.directory.update_client_flags(
             self_id,
             Some(self_id),
@@ -394,7 +542,7 @@ impl Actor {
                 input_muted: Some(flags.input_muted),
                 output_muted: Some(flags.output_muted),
                 away: Some(flags.away),
-                away_message: None,
+                away_message: Some(&flags.away_message),
             },
         );
         self.emit(SessionEvent::ClientUpdated {
@@ -402,7 +550,7 @@ impl Actor {
             input_muted: Some(flags.input_muted),
             output_muted: Some(flags.output_muted),
             away: Some(flags.away),
-            away_message: None,
+            away_message: Some(flags.away_message),
         });
     }
 
@@ -468,7 +616,7 @@ impl Actor {
             }
         }
 
-        let sent = VoiceFlagsSnapshot::from_voice_state(&self.voice_state);
+        let sent = self.local_voice_flags();
         let params = sent.params();
         let result = match tsclient_rs::clientUpdate(&client, &params).await {
             Ok(()) => Ok(()),
@@ -477,9 +625,9 @@ impl Actor {
         };
         match result {
             Ok(()) => {
-                let current_local = VoiceFlagsSnapshot::from_voice_state(&self.voice_state);
+                let current_local = self.local_voice_flags();
                 let was_backed_off = self.voice_report.flood_retries > 0;
-                self.voice_report.record_success(sent, current_local);
+                self.voice_report.record_success(sent, &current_local);
                 if was_backed_off {
                     self.emit(SessionEvent::Log {
                         level: "debug".into(),
@@ -575,6 +723,11 @@ impl Actor {
         Ok(())
     }
 
+    /// 已连接服务器或正在测试麦克风时，音频引擎流处于运行期，设备变更需实时下发。
+    fn voice_engine_active(&self) -> bool {
+        self.client.is_some() || self.voice_state.testing_mic
+    }
+
     pub(super) fn set_audio_devices(
         &mut self,
         input: Option<String>,
@@ -594,7 +747,7 @@ impl Actor {
             self.output_device = prev_output;
             return Err(err);
         }
-        if self.audio_enabled && self.client.is_some() {
+        if self.audio_enabled && self.voice_engine_active() {
             if self.input_device != prev_input {
                 self.voice.set_input_device(self.input_device.clone())?;
             }
@@ -641,7 +794,7 @@ impl Actor {
                 "failed to persist fallback audio devices"
             );
         }
-        if self.audio_enabled && self.client.is_some() {
+        if self.audio_enabled && self.voice_engine_active() {
             if reset_input {
                 let _ = self.voice.set_input_device(None);
             }
@@ -699,7 +852,7 @@ impl Actor {
             });
         }
         if channel_id == 0 {
-            if self.capture_active {
+            if self.capture_active && !self.voice_state.testing_mic {
                 let _ = self.voice.stop_capture();
                 self.capture_active = false;
             }
@@ -741,12 +894,15 @@ impl Actor {
         self.emit_voice_state();
     }
 
+    /// 会话语音本身是否需要采集：已连接、在频道中且频道编码可用。
+    fn session_wants_capture(&self) -> bool {
+        self.client.is_some() && self.self_channel_id != 0 && is_supported_codec(self.current_codec)
+    }
+
     fn ensure_capture_started(&mut self) {
         if !self.audio_enabled
             || !self.mic_permitted
-            || self.client.is_none()
-            || self.self_channel_id == 0
-            || !is_supported_codec(self.current_codec)
+            || !(self.session_wants_capture() || self.voice_state.testing_mic)
         {
             if !self.mic_permitted {
                 self.capture_active = false;
@@ -773,7 +929,8 @@ impl Actor {
     }
 
     fn stop_capture_with_message(&mut self, notice: &str) {
-        if self.capture_active {
+        // 测试麦克风固定使用人声编码，频道编码不可用时仍保留测试采集。
+        if self.capture_active && !self.voice_state.testing_mic {
             let _ = self.voice.stop_capture();
             self.capture_active = false;
         }
@@ -875,6 +1032,7 @@ impl Actor {
             deafened: self.voice_state.deafened,
             ptt_mode: self.voice_state.ptt_mode,
             ptt_active: self.voice_state.ptt_active,
+            testing_mic: self.voice_state.testing_mic,
             current_codec: self.current_codec,
             audio_since: self.audio_since,
             active_eos_pending: false,
@@ -934,10 +1092,13 @@ impl Actor {
     }
 
     pub(super) fn stop_voice(&mut self) {
-        if self.audio_enabled {
-            let _ = self.voice.stop();
+        // 测试麦克风跨越断开继续进行，本地采集与播放保留到操作者停止测试。
+        if !self.voice_state.testing_mic {
+            if self.audio_enabled {
+                let _ = self.voice.stop();
+            }
+            self.capture_active = false;
         }
-        self.capture_active = false;
         self.sync_voice_gate();
     }
 }
@@ -962,6 +1123,8 @@ pub(super) struct VoiceTxGate {
     pub deafened: bool,
     pub ptt_mode: bool,
     pub ptt_active: bool,
+    /// 测试麦克风期间上行门控关闭：只放行收尾段的淡出尾帧与 EOS。
+    pub testing_mic: bool,
     pub current_codec: i32,
     pub audio_since: Instant,
     pub active_eos_pending: bool,
@@ -979,6 +1142,7 @@ impl Default for VoiceTxGate {
             deafened: false,
             ptt_mode: false,
             ptt_active: false,
+            testing_mic: false,
             current_codec: VOICE_CODEC,
             audio_since: Instant::now(),
             active_eos_pending: false,
@@ -1002,6 +1166,7 @@ impl VoiceTxGate {
         self.deafened = snapshot.deafened;
         self.ptt_mode = snapshot.ptt_mode;
         self.ptt_active = snapshot.ptt_active;
+        self.testing_mic = snapshot.testing_mic;
         self.current_codec = snapshot.current_codec;
         self.audio_since = snapshot.audio_since;
 
@@ -1048,6 +1213,7 @@ impl VoiceTxGate {
             && self.capture_active
             && !self.muted
             && !self.deafened
+            && !self.testing_mic
             && (!self.ptt_mode || self.ptt_active)
     }
 
@@ -1332,8 +1498,9 @@ mod tests {
             input_muted: true,
             output_muted: false,
             away: false,
+            away_message: String::new(),
         };
-        state.record_success(ok_snap, ok_snap);
+        state.record_success(ok_snap.clone(), &ok_snap);
         assert_eq!(state.window, VOICE_REPORT_BASE_WINDOW);
         assert_eq!(state.flood_retries, 0);
         assert_eq!(state.dirty_mask, 0);
@@ -1388,6 +1555,7 @@ mod tests {
             input_muted: true,
             output_muted: false,
             away: false,
+            away_message: String::new(),
         };
         state.mark_dirty(DIRTY_INPUT_MUTED, t0);
         assert!(state.try_begin(VoiceReportMode::Leading, t0).is_some());
@@ -1399,10 +1567,11 @@ mod tests {
 
         // 尾随调度仍在挂起时，旧回显不能覆盖本地 dirty 字段，但可更新非 dirty 的 away 字段。
         let resolved_pending = state.resolve_self_flags(
-            VoiceFlagsSnapshot::default(),
+            &VoiceFlagsSnapshot::default(),
             Some(true),
             Some(false),
             Some(true),
+            None,
         );
         assert!(!resolved_pending.input_muted);
         assert!(resolved_pending.away);
@@ -1417,9 +1586,10 @@ mod tests {
                 )
                 .is_some()
         );
-        state.record_success(local_muted, local_muted);
+        state.record_success(local_muted.clone(), &local_muted);
         assert_eq!(state.dirty_mask, 0);
-        let settled = state.resolve_self_flags(local_muted, Some(true), Some(false), Some(false));
+        let settled =
+            state.resolve_self_flags(&local_muted, Some(true), Some(false), Some(false), None);
         assert_eq!(settled, local_muted);
     }
 
@@ -1906,17 +2076,18 @@ mod tests {
             input_muted: true,
             output_muted: true,
             away: true,
+            away_message: String::new(),
         };
-        let lagged = report.resolve_self_flags(local, Some(false), Some(false), Some(false));
+        let lagged = report.resolve_self_flags(&local, Some(false), Some(false), Some(false), None);
         assert_eq!(lagged, local);
         assert_eq!(report.dirty_mask, DIRTY_ALL);
 
-        let confirmed = report.resolve_self_flags(local, Some(true), Some(true), Some(true));
+        let confirmed = report.resolve_self_flags(&local, Some(true), Some(true), Some(true), None);
         assert_eq!(confirmed, local);
         assert_eq!(report.dirty_mask, 0);
 
         let server_cleared_away =
-            report.resolve_self_flags(local, Some(false), Some(false), Some(false));
+            report.resolve_self_flags(&local, Some(false), Some(false), Some(false), None);
         assert!(server_cleared_away.input_muted);
         assert!(server_cleared_away.output_muted);
         assert!(!server_cleared_away.away);
@@ -2011,6 +2182,369 @@ mod tests {
             events.try_recv().unwrap(),
             SessionEvent::ClientJoined(c) if c.id == 9 && !c.is_streaming
         ));
+    }
+
+    fn recording_client(calls: &Arc<std::sync::Mutex<Vec<String>>>) -> Client {
+        let client = Client::new(
+            tsclient_rs::generateIdentity(0),
+            "127.0.0.1:9987".into(),
+            "test".into(),
+            tsclient_rs::ClientOptions {
+                command_middleware: vec![Box::new(RecordingClientUpdateMiddleware {
+                    calls: Arc::clone(calls),
+                    next_result: Arc::new(std::sync::Mutex::new(VecDeque::new())),
+                })],
+                ..Default::default()
+            },
+        );
+        client.mark_connected();
+        client
+    }
+
+    async fn send_mic_test(actor: &mut Actor, enabled: bool, away_message: &str) {
+        // 跳过节流窗口，让每次切换都立即上报。
+        actor.voice_report.last_attempt = Some(ReportInstant::now() - VOICE_REPORT_BASE_WINDOW);
+        let (reply, result) = oneshot::channel();
+        assert!(
+            actor
+                .handle(SessionCommand::SetMicTest {
+                    enabled,
+                    away_message: Some(away_message.into()),
+                    reply,
+                })
+                .await
+        );
+        result.await.unwrap().unwrap();
+    }
+
+    fn self_updates(
+        events: &mut broadcast::Receiver<SessionEvent>,
+    ) -> Vec<(Option<bool>, Option<String>)> {
+        std::iter::from_fn(|| events.try_recv().ok())
+            .filter_map(|event| match event {
+                SessionEvent::ClientUpdated {
+                    id: 1,
+                    away,
+                    away_message,
+                    ..
+                } => Some((away, away_message)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn offline_mic_test_publishes_levels_and_follows_connection_without_auto_stop() {
+        let (events, _) = broadcast::channel(64);
+        let (commands, _) = mpsc::unbounded_channel();
+        let (_, audio) = mpsc::channel(16);
+        let voice = VoiceEngine::spawn(|_| {}, |_| {}).unwrap();
+        let (levels, level_rx) = crate::events::level_channel();
+        let publisher = levels.clone();
+        let mut subscription =
+            crate::events::SessionSubscription::new(events.subscribe(), level_rx);
+        let mut actor = Actor::new(
+            PathBuf::new(),
+            ServerRegistry::new(),
+            events,
+            commands,
+            SessionAudio {
+                voice,
+                events: audio,
+                levels,
+                enabled: false,
+            },
+        );
+        let test_reading = |mic: f32| audio::level::LevelReading {
+            connection_epoch: crate::events::MIC_TEST_LEVEL_EPOCH,
+            mic,
+            received: 0.0,
+        };
+
+        // 未连接也未测试时，测试代次的电平不会被采纳。
+        publisher.publish(test_reading(0.9));
+        assert!(
+            !actor
+                .set_mic_test(true, Some("Testing microphone".into()))
+                .unwrap()
+        );
+        assert!(actor.voice_state.testing_mic);
+        assert!(!actor.voice_state.away);
+        assert_eq!(
+            actor.level_scope(),
+            Some(crate::events::MIC_TEST_LEVEL_EPOCH)
+        );
+        loop {
+            match subscription.recv().await.unwrap() {
+                SessionEvent::Voice(voice) => {
+                    assert!(voice.testing_mic);
+                    break;
+                }
+                SessionEvent::SelfSpeaking { speaking: false } => {}
+                other => panic!("unexpected event before voice state: {other:?}"),
+            }
+        }
+        publisher.publish(test_reading(0.6));
+        assert!(matches!(
+            subscription.recv().await.unwrap(),
+            SessionEvent::Levels { mic, .. } if mic == 0.6
+        ));
+
+        // 测试中连上服务器：对外声明离开并带测试文案；断开后测试继续，离开恢复为手动意图。
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        actor.client = Some(Arc::new(recording_client(&calls)));
+        actor.self_client_id = Some(1);
+        actor.set_state(SessionState::Connected {
+            client_id: 1,
+            channel_id: 5,
+        });
+        assert!(actor.voice_state.away);
+        assert_eq!(actor.local_voice_flags().away_message, "Testing microphone");
+        assert_eq!(actor.level_scope(), Some(actor.connection_epoch));
+
+        actor.client = None;
+        actor.self_client_id = None;
+        actor.set_state(SessionState::Disconnected);
+        assert!(actor.voice_state.testing_mic);
+        assert!(!actor.voice_state.away);
+        assert_eq!(actor.local_voice_flags().away_message, "");
+        assert_eq!(
+            actor.level_scope(),
+            Some(crate::events::MIC_TEST_LEVEL_EPOCH)
+        );
+
+        // 停止测试且未连接：电平代次归零，迟到的测试电平被丢弃。
+        assert!(!actor.set_mic_test(false, None).unwrap());
+        assert!(!actor.voice_state.testing_mic);
+        assert_eq!(actor.level_scope(), None);
+        publisher.publish(test_reading(0.8));
+        let mut stopped = false;
+        while let Ok(Ok(event)) =
+            tokio::time::timeout(Duration::from_millis(50), subscription.recv()).await
+        {
+            match event {
+                SessionEvent::Voice(voice) if !voice.testing_mic => stopped = true,
+                SessionEvent::Levels { mic, .. } => {
+                    assert!(
+                        !stopped,
+                        "levels must stop after the offline test ends, got {mic}"
+                    )
+                }
+                _ => {}
+            }
+        }
+        assert!(stopped);
+    }
+
+    #[tokio::test]
+    async fn teardown_stops_mic_test() {
+        let mut actor = audio_actor();
+        actor.state = SessionState::Disconnected;
+        actor
+            .set_mic_test(true, Some("Testing microphone".into()))
+            .unwrap();
+        actor.teardown().await;
+        assert!(!actor.voice_state.testing_mic);
+        assert_eq!(actor.level_scope(), None);
+    }
+
+    #[tokio::test]
+    async fn connected_mic_test_closes_uplink_reports_away_message_and_restores() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+                let mut actor = audio_actor();
+                actor.audio_enabled = true;
+                actor.self_client_id = Some(1);
+                actor.client = Some(Arc::new(recording_client(&calls)));
+                actor
+                    .directory
+                    .upsert_client(sample_client(1, "self-uid", 5));
+                actor.sync_voice_gate();
+                let mut events = actor.events.subscribe();
+
+                // 开启前正在自由发言。
+                let talkspurt = actor.audio_since;
+                assert!(actor.voice_tx_gate.borrow_mut().dispatch_outbound(
+                    VOICE_CODEC,
+                    vec![1, 2],
+                    talkspurt,
+                    Instant::now(),
+                ));
+
+                send_mic_test(&mut actor, true, "Mic test").await;
+                assert!(actor.voice_state.testing_mic);
+                assert!(actor.voice_state.away);
+                assert!(actor.voice.loopback_test().unwrap());
+
+                // 收尾段放行淡出尾帧与单个 EOS，随后彻底阻断上行。
+                assert!(actor.voice_tx_gate.borrow_mut().dispatch_outbound(
+                    VOICE_CODEC,
+                    vec![3, 4],
+                    talkspurt,
+                    Instant::now(),
+                ));
+                assert!(actor.voice_tx_gate.borrow_mut().dispatch_outbound(
+                    VOICE_CODEC,
+                    vec![],
+                    talkspurt,
+                    Instant::now(),
+                ));
+                assert!(!actor.voice_tx_gate.borrow_mut().dispatch_outbound(
+                    VOICE_CODEC,
+                    vec![],
+                    talkspurt,
+                    Instant::now(),
+                ));
+                assert!(!actor.voice_tx_gate.borrow_mut().dispatch_outbound(
+                    VOICE_CODEC,
+                    vec![5, 6],
+                    Instant::now(),
+                    Instant::now(),
+                ));
+                actor.handle_audio(AudioEvent::SelfSpeaking { speaking: true });
+
+                let recorded = calls.lock().unwrap().clone();
+                assert_eq!(recorded.len(), 1);
+                assert!(recorded[0].contains("client_away=1"), "{}", recorded[0]);
+                assert!(
+                    recorded[0].contains(r"client_away_message=Mic\stest"),
+                    "{}",
+                    recorded[0]
+                );
+                let updates = self_updates(&mut events);
+                assert!(updates.contains(&(Some(true), Some("Mic test".into()))));
+
+                // 测试中切换语言，离开文案随之更新。
+                send_mic_test(&mut actor, true, "Testing microphone").await;
+                let recorded = calls.lock().unwrap().clone();
+                assert_eq!(recorded.len(), 2);
+                assert!(
+                    recorded[1].contains(r"client_away_message=Testing\smicrophone"),
+                    "{}",
+                    recorded[1]
+                );
+                assert!(
+                    self_updates(&mut events)
+                        .contains(&(Some(true), Some("Testing microphone".into())))
+                );
+
+                // 停止测试：恢复手动离开意图并清空服务器与本地缓存的离开文案。
+                send_mic_test(&mut actor, false, "Testing microphone").await;
+                assert!(!actor.voice_state.testing_mic);
+                assert!(!actor.voice_state.away);
+                assert!(!actor.voice.loopback_test().unwrap());
+                let recorded = calls.lock().unwrap().clone();
+                assert_eq!(recorded.len(), 3);
+                assert!(recorded[2].contains("client_away=0"), "{}", recorded[2]);
+                assert!(
+                    recorded[2]
+                        .split(' ')
+                        .any(|param| param == "client_away_message="),
+                    "{}",
+                    recorded[2]
+                );
+                assert!(self_updates(&mut events).contains(&(Some(false), Some(String::new()))));
+                let row = actor.directory.known_client_row(1).unwrap();
+                assert_eq!(row.away, Some(false));
+                assert_eq!(row.away_message.as_deref(), Some(""));
+
+                // 服务器回显取消离开而未带文案时，自身成员行同样不残留测试文案。
+                actor
+                    .handle_signal(SessionSignal::ClientUpdated {
+                        epoch: actor.connection_epoch,
+                        id: 1,
+                        uid: "self-uid".into(),
+                        channel_id: 5,
+                        input_muted: None,
+                        output_muted: None,
+                        away: Some(false),
+                        away_message: None,
+                        server_groups: Vec::new(),
+                        avatar_hash: None,
+                    })
+                    .await;
+                assert!(self_updates(&mut events).contains(&(Some(false), Some(String::new()))));
+                let row = actor.directory.known_client_row(1).unwrap();
+                assert_eq!(row.away, Some(false));
+                assert_eq!(row.away_message.as_deref(), Some(""));
+
+                // 上行门控按会话原状态恢复，测试前排队的旧包不会补发。
+                assert!(!actor.voice_tx_gate.borrow_mut().dispatch_outbound(
+                    VOICE_CODEC,
+                    vec![7, 8],
+                    talkspurt,
+                    Instant::now(),
+                ));
+                assert!(actor.voice_tx_gate.borrow_mut().dispatch_outbound(
+                    VOICE_CODEC,
+                    vec![7, 8],
+                    actor.audio_since,
+                    Instant::now(),
+                ));
+            })
+            .await;
+    }
+
+    #[test]
+    fn mic_test_keeps_manual_away_and_restores_it_on_stop() {
+        let mut actor = audio_actor();
+        actor.client = Some(Arc::new(Client::new(
+            tsclient_rs::generateIdentity(0),
+            "127.0.0.1:9987".into(),
+            "test".into(),
+            tsclient_rs::ClientOptions::default(),
+        )));
+        actor.apply_away(true);
+        assert!(
+            actor
+                .set_mic_test(true, Some("Testing microphone".into()))
+                .unwrap()
+        );
+        assert!(actor.voice_state.away);
+        // 测试期间操作者取消离开：对外仍是离开，停止后按最新意图恢复。
+        actor.apply_away(false);
+        assert!(actor.voice_state.away);
+        assert!(actor.set_mic_test(false, None).unwrap());
+        assert!(!actor.voice_state.away);
+        assert_eq!(actor.local_voice_flags().away_message, "");
+
+        actor.apply_away(true);
+        actor.set_mic_test(true, None).unwrap();
+        actor.set_mic_test(false, None).unwrap();
+        assert!(actor.voice_state.away);
+    }
+
+    #[test]
+    fn offline_mic_test_forwards_device_selection_and_reconcile_to_voice_engine() {
+        let mut actor = audio_actor();
+        actor.state = SessionState::Disconnected;
+        actor.self_channel_id = 0;
+        actor.capture_active = false;
+        actor.audio_enabled = true;
+
+        // 未连接且未测试时只更新持久化内存字段，不下发给空闲引擎。
+        actor
+            .set_audio_devices(Some("mic-idle".into()), Some("out-idle".into()))
+            .unwrap();
+        assert_eq!(actor.voice.input_device().unwrap(), None);
+        assert_eq!(actor.voice.output_device().unwrap(), None);
+
+        // 未连接但处于测试麦克风期间，切换与校准输入输出设备立即转发给引擎。
+        actor.voice_state.testing_mic = true;
+        actor
+            .set_audio_devices(Some("mic-live".into()), Some("out-live".into()))
+            .unwrap();
+        let selected_in = actor.voice.input_device().unwrap();
+        let selected_out = actor.voice.output_device().unwrap();
+        assert_eq!(selected_in.as_deref(), Some("mic-live"));
+        assert_eq!(selected_out.as_deref(), Some("out-live"));
+
+        actor.reconcile_audio_devices(&[], &[]);
+        assert_eq!(actor.input_device, None);
+        assert_eq!(actor.output_device, None);
+        assert_eq!(actor.voice.input_device().unwrap(), None);
+        assert_eq!(actor.voice.output_device().unwrap(), None);
     }
 
     #[test]

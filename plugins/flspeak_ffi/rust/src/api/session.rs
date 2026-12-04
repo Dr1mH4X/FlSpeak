@@ -108,6 +108,7 @@ pub struct CoreMessage {
     pub at: u64,
 }
 
+#[frb]
 #[derive(Debug, Clone)]
 pub struct CoreVoiceState {
     pub muted: bool,
@@ -118,6 +119,9 @@ pub struct CoreVoiceState {
     pub input_ready: bool,
     pub output_ready: bool,
     pub message: Option<String>,
+    /// 是否正在测试麦克风。
+    #[frb(default = "false")]
+    pub testing_mic: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -592,6 +596,15 @@ impl CoreSession {
 
     pub async fn set_away(&self, away: bool) -> Result<(), CoreError> {
         Ok(self.handle.set_away(away).await?)
+    }
+
+    /// 开关测试麦克风；`away_message` 为当前语言的离开文案，测试中切换语言时再次下发。
+    pub async fn set_mic_test(
+        &self,
+        enabled: bool,
+        away_message: Option<String>,
+    ) -> Result<(), CoreError> {
+        Ok(self.handle.set_mic_test(enabled, away_message).await?)
     }
 
     pub async fn set_ptt_mode(&self, enabled: bool) -> Result<(), CoreError> {
@@ -1106,6 +1119,7 @@ impl From<session::VoiceStateView> for CoreVoiceState {
             input_ready: state.input_ready,
             output_ready: state.output_ready,
             message: state.message,
+            testing_mic: state.testing_mic,
         }
     }
 }

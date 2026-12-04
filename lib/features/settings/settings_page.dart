@@ -30,6 +30,7 @@ import 'settings_state.dart';
 import 'widgets/about_card.dart';
 import 'widgets/image_host_dialog.dart';
 import 'widgets/hotkey_recorder.dart';
+import 'widgets/mic_test_meter.dart';
 import 'widgets/settings_dialogs.dart';
 import 'widgets/settings_section.dart';
 import 'widgets/theme_settings_view.dart';
@@ -64,14 +65,27 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   SettingsCategory? _activeCategory;
   GeneralSubcategory? _activeGeneralSubcategory;
 
+  /// 页面销毁时 `ref` 已不可用，提前持有会话控制器用于收尾测试麦克风。
+  late final SessionController _session;
+
   @override
   void initState() {
     super.initState();
     _activeCategory = widget.initialCategory;
     _activeGeneralSubcategory = widget.initialGeneralSubcategory;
+    _session = ref.read(sessionViewProvider.notifier);
     if (isDesktopHotkeyPlatform()) {
       ref.read(hotkeyStatusesProvider.notifier).requestRetry();
     }
+  }
+
+  @override
+  void dispose() {
+    // 离开「语音」设置页即结束测试麦克风。
+    if (_activeGeneralSubcategory == GeneralSubcategory.voice) {
+      unawaited(_session.stopMicTestIfActive());
+    }
+    super.dispose();
   }
 
   void _openDetail(SettingsPage page) {
@@ -442,6 +456,34 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                         onTap: () => ref
                             .read(preferencesProvider.notifier)
                             .setNoiseSuppression(!preferences.noiseSuppression),
+                      ),
+                      SettingsTile(
+                        icon: Icons.hearing_rounded,
+                        title: l10n.settingsMicTest,
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (view.testingMic) ...[
+                              const SizedBox(
+                                width: 88,
+                                height: 28,
+                                child: MicTestMeter(),
+                              ),
+                              const SizedBox(width: 8),
+                            ],
+                            TonalButton(
+                              size: TonalButtonSize.compact,
+                              label: view.testingMic
+                                  ? l10n.settingsMicTestStop
+                                  : l10n.settingsMicTestStart,
+                              onPressed: () => unawaited(
+                                ref
+                                    .read(sessionViewProvider.notifier)
+                                    .setMicTest(!view.testingMic),
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ],
                   ),

@@ -676,6 +676,7 @@ impl Actor {
         }
     }
     pub(super) async fn teardown(&mut self) {
+        self.stop_mic_test_for_teardown();
         self.reconnect.reset_on_disconnect();
         self.invalidate_handlers();
         if let Some(client) = self.client.take() {
@@ -688,8 +689,8 @@ impl Actor {
     pub(super) fn invalidate_handlers(&mut self) {
         self.media.reset_on_disconnect();
         self.audio_since = Instant::now();
-        self.voice.set_meter_epoch(None);
-        self.levels.set_epoch(None);
+        // 旧连接的电平立即作废；测试麦克风仍在进行时改用测试代次继续推送。
+        self.apply_level_scope(self.mic_test_level_scope());
         self.transfer_target = None;
         self.last_network_sample_error = None;
         self.open_protocol.reset(Instant::now());

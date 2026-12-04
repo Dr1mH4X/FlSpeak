@@ -480,6 +480,18 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsNoiseSuppression => '降噪';
 
   @override
+  String get settingsMicTest => '测试麦克风';
+
+  @override
+  String get settingsMicTestStart => '开始测试';
+
+  @override
+  String get settingsMicTestStop => '停止';
+
+  @override
+  String get micTestAwayMessage => '测试麦克风';
+
+  @override
   String get settingsInputDevice => '麦克风';
 
   @override

@@ -980,6 +980,30 @@ abstract class AppLocalizations {
   /// **'Noise suppression'**
   String get settingsNoiseSuppression;
 
+  /// No description provided for @settingsMicTest.
+  ///
+  /// In en, this message translates to:
+  /// **'Test microphone'**
+  String get settingsMicTest;
+
+  /// No description provided for @settingsMicTestStart.
+  ///
+  /// In en, this message translates to:
+  /// **'Start test'**
+  String get settingsMicTestStart;
+
+  /// No description provided for @settingsMicTestStop.
+  ///
+  /// In en, this message translates to:
+  /// **'Stop'**
+  String get settingsMicTestStop;
+
+  /// No description provided for @micTestAwayMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'Testing microphone'**
+  String get micTestAwayMessage;
+
   /// No description provided for @settingsInputDevice.
   ///
   /// In en, this message translates to:

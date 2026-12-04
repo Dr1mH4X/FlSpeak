@@ -5,6 +5,9 @@ use tokio::sync::{broadcast, watch};
 
 use crate::{SessionEvent, SessionState};
 
+/// 未连接服务器时测试麦克风的电平代次；连接代次从 0 递增，不会与它相撞。
+pub(crate) const MIC_TEST_LEVEL_EPOCH: u64 = u64::MAX;
+
 #[derive(Clone)]
 pub(crate) struct LevelPublisher {
     sender: watch::Sender<LevelReading>,
@@ -42,11 +45,13 @@ impl LevelPublisher {
     }
 }
 
-/// 连接与消息优先，电平按订阅时的当前连接及随后交付的状态校验代次。
+/// 连接与消息优先，电平按订阅时的当前连接及随后交付的状态校验代次；
+/// 未连接时只有测试麦克风期间放行测试代次的电平。
 pub struct SessionSubscription {
     events: broadcast::Receiver<SessionEvent>,
     levels: watch::Receiver<LevelReading>,
     connected_epoch: Option<u64>,
+    testing_mic: bool,
 }
 
 impl SessionSubscription {
@@ -55,10 +60,19 @@ impl SessionSubscription {
         levels: watch::Receiver<LevelReading>,
     ) -> Self {
         let epoch = levels.borrow().connection_epoch;
+        let testing_mic = epoch == MIC_TEST_LEVEL_EPOCH;
         Self {
             events,
             levels,
-            connected_epoch: (epoch != 0).then_some(epoch),
+            connected_epoch: (epoch != 0 && !testing_mic).then_some(epoch),
+            testing_mic,
+        }
+    }
+
+    fn accepts(&self, epoch: u64) -> bool {
+        match self.connected_epoch {
+            Some(connected) => connected == epoch,
+            None => self.testing_mic && epoch == MIC_TEST_LEVEL_EPOCH,
         }
     }
 
@@ -68,9 +82,13 @@ impl SessionSubscription {
                 biased;
                 event = self.events.recv() => {
                     let event = event?;
-                    if let SessionEvent::State { state, connection_epoch } = &event {
-                        self.connected_epoch = matches!(state, SessionState::Connected { .. })
-                            .then_some(*connection_epoch);
+                    match &event {
+                        SessionEvent::State { state, connection_epoch } => {
+                            self.connected_epoch = matches!(state, SessionState::Connected { .. })
+                                .then_some(*connection_epoch);
+                        }
+                        SessionEvent::Voice(voice) => self.testing_mic = voice.testing_mic,
+                        _ => {}
                     }
                     return Ok(event);
                 }
@@ -78,7 +96,7 @@ impl SessionSubscription {
                     // 发送者由 actor 与音频线程持有；二者退出后订阅随之结束。
                     changed.map_err(|_| broadcast::error::RecvError::Closed)?;
                     let reading = *self.levels.borrow_and_update();
-                    if self.connected_epoch == Some(reading.connection_epoch) {
+                    if self.accepts(reading.connection_epoch) {
                         return Ok(SessionEvent::Levels { mic: reading.mic, received: reading.received });
                     }
                 }
