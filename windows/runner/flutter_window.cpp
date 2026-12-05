@@ -38,16 +38,12 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());
-  SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   HWND hwnd = GetHandle();
   HWND view = flutter_controller_->view()->GetNativeWindow();
   window_controller_.Initialize(hwnd, view);
-  window::AllowRelaunchMessagesThroughUipi(hwnd);
 
-  // 默认开启沉浸式隐藏标题栏
-  window_style_.SetTitleBarStyle(window::TitleBarStyle::kHidden, false, hwnd);
-
+  // 尽早注册所有原生通道，避免启动期 Dart 侧调用时撞上 MissingPluginException。
   // 全局多动作热键。低级键盘与鼠标侧键钩子按需安装，只观察不吞输入。
   hotkey_channel_ =
       std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
@@ -77,6 +73,12 @@ bool FlutterWindow::OnCreate() {
       [this](const auto& call, auto result) {
         HandleTrayCall(call, std::move(result));
       });
+
+  SetChildContent(view);
+  window::AllowRelaunchMessagesThroughUipi(hwnd);
+
+  // 默认开启沉浸式隐藏标题栏
+  window_style_.SetTitleBarStyle(window::TitleBarStyle::kHidden, false, hwnd);
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
     this->Show();
