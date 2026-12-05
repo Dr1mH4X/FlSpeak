@@ -22,7 +22,7 @@ tag 推送只启动 `release.yml`，平台打包因此只发生一次；main 与
 | `tests.yml` | `rust-test` | `cargo test`（`--all-features`，含音频） |
 | `tests.yml` | `dart-test` | `flutter test`（针对 `test/` 目录） |
 
-codegen 用官方 release 的 x86_64 linux 预编译附件（版本与 sha256 固定在 `checks.yml` 顶部），不再从源码 `cargo install`；升级 `flutter_rust_bridge` 时把 `plugins/flspeak_ffi/pubspec.yaml`、`FRB_CODEGEN_VERSION` 与 `FRB_CODEGEN_SHA256` 一起改。
+codegen 用官方 release 的 x86_64 linux 预编译附件（版本与 sha256 固定在 `checks.yml` 顶部）；升级 `flutter_rust_bridge` 时把 `plugins/flspeak_ffi/pubspec.yaml`、`FRB_CODEGEN_VERSION` 与 `FRB_CODEGEN_SHA256` 一起改。
 
 环境细节约束：
 - **`rust-toolchain.toml` 放在 `plugins/flspeak_ffi/rust/`**：native assets 钩子只在 crate 目录里找它，找不到就直接失败。因此 cargo 也从那个目录跑（`defaults.run.working-directory`），这样锁定的工具链与 10 个 target 才会生效。同目录的 `rustfmt.toml`（`style_edition = "2024"`）让 rustfmt 的导入排序与 frb 生成代码一致，否则「生成物最新」与「格式干净」两个闸门会互相改写同一个文件。
@@ -37,6 +37,8 @@ codegen 用官方 release 的 x86_64 linux 预编译附件（版本与 sha256 �
 | --- | --- |
 | `desktop` | linux / windows / macos 各跑一次 `flutter build <platform> --debug`，打包完整 bundle 并上传 artifact，包含 Rust 动态库与 Flutter 资源 |
 | `android` | 装 NDK（链接进 SDK，避免构建时重复下载）后按 `pubspec.yaml` 基础版本、`github.run_number` 与来源（main/PR/dev + 短 SHA）注入 `--build-name`/`--build-number` 与编译期 `APP_DISPLAY_VERSION` 执行 `flutter build apk --debug`，并上传带版本号命名的 APK；Gradle 依赖与构建状态由 `gradle/actions/setup-gradle` 缓存 |
+
+`android` 作业把 `.github/gradle/maven-central-mirror.init.gradle.kts` 拷进 `$GRADLE_USER_HOME/init.d`：GitHub Actions 共享出口 IP 容易触发 Maven Central（`repo.maven.apache.org`）的 HTTP 429/403 限流，且 Flutter 的 Gradle 插件工程以 included build 参与构建，不继承本工程 `pluginManagement` 的仓库，默认只走 Gradle Plugin Portal（对非托管的 Kotlin 等传递依赖会 303 重定向回 Maven Central）。该 init script 会把所有 build（含 included build）的 Maven Central 仓库原地改写为 Google 镜像（`https://maven-central.storage-download.googleapis.com/maven2/`），并在仓库列表末尾保留原始 Maven Central 兜底（应对镜像约 1 天的同步延迟），同时为未声明 `pluginManagement` 仓库的 included build 补上镜像优先的解析顺序。`release.yml` 的 android 条目同样这样做。
 
 构建成功后，在 Actions 对应运行页的 Artifacts 区域下载。桌面产物名为 `flspeak-<platform>-<runner.arch>-debug`，Android 为 `flspeak-android-debug`，保留 14 天。Linux 包为 tar.gz，Windows 包为完整目录 zip，macOS 包保留 `.app` 目录结构；桌面包需要整体解压运行。Debug 产物用于测试，macOS 包未做分发签名与公证。
 

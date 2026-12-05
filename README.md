@@ -34,15 +34,17 @@ Powered by [tsclient-rs](https://github.com/Dr1mH4X/tsclient-rs) · Supports [Op
 
 ### Download
 
-Pre-built binaries for macOS, Windows, Linux, and Android are published on [GitHub Releases](https://github.com/Dr1mH4X/FlSpeak/releases). Download the archive or installer matching your operating system and run directly.
+| Platform | Download |
+| :--- | :--- |
+| **Windows (x86_64 Setup)** | [Download](https://github.com/Dr1mH4X/FlSpeak/releases/download/v0.1.16/flspeak-0.1.16-windows-amd64-setup.exe) |
+| **macOS (Apple Silicon)** | [Download](https://github.com/Dr1mH4X/FlSpeak/releases/download/v0.1.16/flspeak-0.1.16-macos-arm64.dmg) |
+| **Android (ARM64-v8a)** | [Download](https://github.com/Dr1mH4X/FlSpeak/releases/download/v0.1.16/flspeak-0.1.16-android-arm64-v8a.apk) |
 
-### Build and Run from Source
-
-Documented in [CONTRIBUTING.md](CONTRIBUTING.md#build-and-run-from-source).
+For other platforms, see [GitHub Releases](https://github.com/Dr1mH4X/FlSpeak/releases/latest).
 
 ## Contributing
 
-Contributions are welcome! Please branch off `dev` and target all Pull Requests to `dev`. See [CONTRIBUTING.md](CONTRIBUTING.md) for the full workflow and guidelines.
+Everything starts somewhere—why not right here. See [CONTRIBUTING.md](CONTRIBUTING.md) for the full workflow and commit guidelines.
 
 ## License & Disclaimer
 

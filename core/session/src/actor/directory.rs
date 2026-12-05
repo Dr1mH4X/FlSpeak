@@ -28,6 +28,8 @@ pub(super) struct DirectoryState {
     subscribed_all_channels: bool,
     self_server_groups: Vec<String>,
     channel_tools: crate::channel_tools::ChannelTools,
+    #[cfg(test)]
+    test_channel_info: HashMap<u64, ChannelInfoLookup>,
 }
 
 impl DirectoryState {
@@ -114,6 +116,16 @@ impl DirectoryState {
 
     pub(super) fn set_channel_codec(&mut self, channel_id: u64, codec: i32) {
         self.channel_codecs.insert(channel_id, codec);
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_test_channel_info(&mut self, channel_id: u64, info: ChannelInfoLookup) {
+        self.test_channel_info.insert(channel_id, info);
+    }
+
+    #[cfg(test)]
+    pub(super) fn take_test_channel_info(&self, channel_id: u64) -> Option<ChannelInfoLookup> {
+        self.test_channel_info.get(&channel_id).cloned()
     }
 
     pub(super) fn replace_channel_codecs(&mut self, codecs: HashMap<u64, i32>) {
@@ -766,21 +778,28 @@ impl Actor {
         }
     }
 
-    pub(super) async fn on_self_moved(&mut self, channel_id: u64) {
+    pub(super) async fn on_self_moved(&mut self, channel_id: u64) -> bool {
         if self.self_channel_id == channel_id {
-            return;
+            return self.ensure_self_channel_known_to_ui(channel_id, None).await;
         }
+        let epoch = self.connection_epoch;
         self.directory.reset_on_channel_change();
+        self.power.reset_on_channel_change();
         let mut codec = self.directory.channel_codec(channel_id);
+        let mut fetched_channel = None;
         if codec.is_none()
             && channel_id != 0
             && let Some(client) = self.client.clone()
         {
-            match fetch_channel_codec(&client, channel_id).await {
+            match self.lookup_channel_info(&client, channel_id).await {
                 Ok(found) => {
-                    codec = found;
-                    if let Some(found) = found {
-                        self.directory.set_channel_codec(channel_id, found);
+                    if self.connection_epoch != epoch {
+                        return false;
+                    }
+                    codec = found.codec;
+                    fetched_channel = found.channel;
+                    if let Some(found_codec) = codec {
+                        self.directory.set_channel_codec(channel_id, found_codec);
                     }
                 }
                 Err(err) => self.emit(SessionEvent::Log {
@@ -790,9 +809,16 @@ impl Actor {
             }
         }
         self.apply_self_channel(channel_id, codec);
+        let snapshot_emitted = self
+            .ensure_self_channel_known_to_ui(channel_id, fetched_channel)
+            .await;
+        if self.connection_epoch != epoch {
+            return false;
+        }
         if channel_id != 0 {
             self.open_protocol_self_moved(channel_id);
         }
+        snapshot_emitted
     }
 
     pub(super) fn handle_directory_snapshot(&mut self, snapshot: tsclient_rs::DirectorySnapshot) {
@@ -893,9 +919,21 @@ impl Actor {
             self.self_uid = Some(uid);
         }
         if let Some((channels, clients)) = commit.emitted {
-            self.emit(SessionEvent::Snapshot { channels, clients });
+            self.emit_ui_snapshot(channels, clients, force);
         }
         self.sync_streams_view();
+    }
+
+    pub(super) async fn lookup_channel_info(
+        &self,
+        client: &Client,
+        channel_id: u64,
+    ) -> Result<ChannelInfoLookup, SessionError> {
+        #[cfg(test)]
+        if let Some(found) = self.directory.take_test_channel_info(channel_id) {
+            return Ok(found);
+        }
+        fetch_channel_info(client, channel_id).await
     }
 }
 
@@ -912,18 +950,32 @@ fn is_permission_denied(err: &tsclient_rs::Error) -> bool {
     matches!(err, tsclient_rs::Error::ServerError { id, .. } if id == "2568")
 }
 
+#[derive(Clone)]
+pub(super) struct ChannelInfoLookup {
+    pub(super) codec: Option<i32>,
+    pub(super) channel: Option<ChannelView>,
+}
+
+pub(super) async fn fetch_channel_info(
+    client: &Client,
+    channel_id: u64,
+) -> Result<ChannelInfoLookup, SessionError> {
+    let info = client
+        .get_channel_info(channel_id)
+        .await
+        .map_err(protocol_error)?;
+    let codec = info.codec;
+    let channel = (!info.name.is_empty()).then(|| channel_view(info, None));
+    Ok(ChannelInfoLookup { codec, channel })
+}
+
 async fn fetch_channel_codec(
     client: &Client,
     channel_id: u64,
 ) -> Result<Option<i32>, SessionError> {
-    let rows = client
-        .exec_command_with_response(&format!("channelinfo cid={channel_id}"), 5_000)
+    fetch_channel_info(client, channel_id)
         .await
-        .map_err(protocol_error)?;
-    Ok(rows
-        .first()
-        .and_then(|row| row.get("channel_codec"))
-        .and_then(|value| value.parse::<i32>().ok()))
+        .map(|info| info.codec)
 }
 
 #[cfg(test)]

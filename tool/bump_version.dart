@@ -28,6 +28,7 @@ final _versionRegex = RegExp(
 /// 1. 根目录 `pubspec.yaml`
 /// 2. `plugins/flspeak_ffi/pubspec.yaml`
 /// 3. 根目录 `Cargo.toml`
+/// 4. 根目录 `README.md` 与 `README.zh.md` 的下载直链
 List<String> bumpAllVersions(String inputVersion, {String rootDir = '.'}) {
   final (semver, buildNumber) = parseVersion(inputVersion);
   final fullDartVersion = '$semver+$buildNumber';
@@ -74,7 +75,30 @@ List<String> bumpAllVersions(String inputVersion, {String rootDir = '.'}) {
     }
   }
 
+  // 4. 根目录 README.md / README.zh.md 下载直链
+  for (final name in const ['README.md', 'README.zh.md']) {
+    final readmeFile = File(p.join(rootDir, name));
+    if (readmeFile.existsSync()) {
+      final content = readmeFile.readAsStringSync();
+      final updated = _updateReadmeDownloadUrls(content, semver);
+      if (updated != content) {
+        readmeFile.writeAsStringSync(updated);
+        updatedFiles.add(p.relative(readmeFile.path, from: rootDir));
+      }
+    }
+  }
+
   return updatedFiles;
+}
+
+final _readmeDownloadUrlRegex = RegExp(
+  r'(https://github\.com/Dr1mH4X/FlSpeak/releases/download/v)([^/]+)(/flspeak-)([^/]+?)(-(?:windows|macos|android|linux)-)',
+);
+
+String _updateReadmeDownloadUrls(String content, String semver) {
+  return content.replaceAllMapped(_readmeDownloadUrlRegex, (match) {
+    return '${match.group(1)}$semver${match.group(3)}$semver${match.group(5)}';
+  });
 }
 
 String _updateWorkspaceCargoVersion(String content, String semver) {

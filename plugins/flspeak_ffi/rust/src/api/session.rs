@@ -10,10 +10,11 @@ use server::ServerProfile as ServerProfileCore;
 use session::{
     AudioDeviceView as CoreAudioDeviceView, BotCommandView as CoreBotCommandView,
     ChannelView as CoreChannelView, ClientType as CoreClientType, ClientView as CoreClientView,
-    PublisherSignal as CorePublisherSignal, ServerIconView as CoreServerIconView, SessionError,
-    SessionEvent, SessionHandle, SessionState as SessionStateCore,
-    StreamEndReason as CoreStreamEndReason, StreamView as CoreStreamView,
-    TextMessageView as CoreTextMessage, TransferDirection as SessionTransferDirection,
+    PowerMode as CoreSessionPowerMode, PublisherSignal as CorePublisherSignal,
+    ServerIconView as CoreServerIconView, SessionError, SessionEvent, SessionHandle,
+    SessionState as SessionStateCore, StreamEndReason as CoreStreamEndReason,
+    StreamView as CoreStreamView, TextMessageView as CoreTextMessage,
+    TransferDirection as SessionTransferDirection,
 };
 use tokio::runtime::{Builder, Runtime};
 
@@ -188,6 +189,13 @@ pub enum PublisherSignal {
         mid: Option<String>,
         m_line: Option<i32>,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CorePowerMode {
+    Foreground,
+    ShallowSleep,
+    DeepSleep,
 }
 
 #[derive(Debug, Clone)]
@@ -879,6 +887,10 @@ impl CoreSession {
             .await?)
     }
 
+    pub async fn set_power_mode(&self, mode: CorePowerMode) -> Result<(), CoreError> {
+        Ok(self.handle.set_power_mode(mode.into()).await?)
+    }
+
     pub async fn shutdown(&self) -> Result<(), CoreError> {
         Ok(self.handle.shutdown().await?)
     }
@@ -941,6 +953,16 @@ fn runtime() -> Result<&'static Runtime, CoreError> {
     RUNTIME.get().ok_or(CoreError::Internal {
         message: "tokio runtime initialization race".into(),
     })
+}
+
+impl From<CorePowerMode> for CoreSessionPowerMode {
+    fn from(mode: CorePowerMode) -> Self {
+        match mode {
+            CorePowerMode::Foreground => Self::Foreground,
+            CorePowerMode::ShallowSleep => Self::ShallowSleep,
+            CorePowerMode::DeepSleep => Self::DeepSleep,
+        }
+    }
 }
 
 impl From<ServerProfileCore> for ServerProfileView {

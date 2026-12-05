@@ -4,6 +4,7 @@ import 'package:file_selector/file_selector.dart';
 import 'package:flspeak_ffi/flspeak_ffi.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../power_mode.dart';
 import '../providers.dart';
 
 class _AvatarCache {
@@ -24,6 +25,10 @@ class _AvatarCache {
     }
   }
 
+  void clearRequests() {
+    requests.clear();
+  }
+
   void dispose() {
     alive = false;
     requests.clear();
@@ -40,6 +45,11 @@ final Provider<_AvatarCache?> _memberAvatarCacheProvider =
       );
       if (!session.$3 || session.$1 == null) return null;
       final cache = _AvatarCache();
+      ref.listen<bool>(isAppDeepSleepProvider, (previous, deepSleep) {
+        if (deepSleep && previous != true) {
+          cache.clearRequests();
+        }
+      });
       final subscription = ref
           .read(sessionViewProvider.notifier)
           .avatarUpdates

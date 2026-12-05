@@ -11,7 +11,7 @@ impl Actor {
             monitor.apply_packet_loss(packet_loss);
             let round_trip_ms = reached.then(|| started.elapsed().as_secs_f64() * 1_000.0);
             let telemetry = monitor.record(round_trip_ms, now_millis());
-            self.emit(SessionEvent::Network(telemetry));
+            self.emit_ui_network(telemetry);
         }
     }
 

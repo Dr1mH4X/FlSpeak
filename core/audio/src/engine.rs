@@ -187,6 +187,12 @@ impl VoiceEngine {
         self.incoming.clone()
     }
 
+    /// 控制电平计算与发布开关：低占用休眠期间关闭，恢复前台后立即开启，
+    /// 不影响语音采集、编解码、混音与播放。
+    pub fn set_meter_active(&self, active: bool) {
+        self.meter.set_active(active);
+    }
+
     /// 由会话状态控制指标发布；指标不排入协议 actor 的音频事件队列。
     /// 代次变化时同步给正在运行的采集与播放流，旧代次的读数随之清零。
     pub fn set_meter_epoch(&self, epoch: Option<u64>) -> Result<(), AudioError> {
@@ -532,6 +538,10 @@ impl CaptureLoopState {
     }
 
     fn meter_outbound(&mut self, is_eos: bool, now: Instant) {
+        if !self.meter.is_active() {
+            self.mic_meter.silence();
+            return;
+        }
         if is_eos {
             self.mic_meter.end_of_stream();
         } else {
@@ -936,13 +946,17 @@ fn capture_loop(
         }
         state.release_loopback(Instant::now());
 
-        let mic = if state.stream.is_some() && state.pipeline.is_capturing() {
-            state.mic_meter.tick(Instant::now())
+        if state.meter.is_active() {
+            let mic = if state.stream.is_some() && state.pipeline.is_capturing() {
+                state.mic_meter.tick(Instant::now())
+            } else {
+                state.mic_meter.silence()
+            };
+            // 只是共享给 playback 线程合成事件；跨 FFI 的频率由那边控制。
+            state.meter.store_mic(state.capture_epoch, mic);
         } else {
-            state.mic_meter.silence()
-        };
-        // 只是共享给 playback 线程合成事件；跨 FFI 的频率由那边控制。
-        state.meter.store_mic(state.capture_epoch, mic);
+            state.mic_meter.silence();
+        }
 
         state.sync_self_speaking();
     }
@@ -1044,13 +1058,14 @@ impl PlaybackLoopState {
 
     fn poll_playback(&mut self, now: Instant) -> usize {
         let mut ticks = 0;
+        let meter_active = self.meter.is_active();
         if let (Some(stream), Some(converter)) = (&self.stream, &mut self.converter) {
             let target_watermark = playback_watermark_samples(stream.format);
             while ticks < MAX_PLAYBACK_TICKS_PER_WAKE
                 && stream.buffered_samples() < target_watermark
             {
                 let tick = self.pipeline.tick(now, MIX_SAMPLES_PER_CHANNEL);
-                self.last_received_level = if !tick.talkers.is_empty() {
+                self.last_received_level = if meter_active && !tick.talkers.is_empty() {
                     self.received_meter.update(tick.remote_rms)
                 } else {
                     self.received_meter.silence()
@@ -1076,7 +1091,9 @@ impl PlaybackLoopState {
             self.last_received_level = self.received_meter.silence();
         }
 
-        if self.received_clock.due(now) {
+        if !meter_active {
+            self.last_received_level = self.received_meter.silence();
+        } else if self.received_clock.due(now) {
             let epoch = self.meter.epoch();
             let received = if epoch == self.playback_epoch {
                 self.last_received_level

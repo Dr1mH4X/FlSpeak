@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/models.dart';
+import '../../../core/power_mode.dart';
 import '../../../core/preferences.dart';
 import '../../../core/providers.dart';
 import '../../../theme/app_theme.dart';
@@ -16,27 +17,29 @@ class VoiceActivityRibbon extends ConsumerStatefulWidget {
       _VoiceActivityRibbonState();
 }
 
-class _VoiceActivityRibbonState extends ConsumerState<VoiceActivityRibbon>
-    with WidgetsBindingObserver {
+class _VoiceActivityRibbonState extends ConsumerState<VoiceActivityRibbon> {
   bool _isForeground = true;
   bool _isTickerEnabled = true;
+  ProviderSubscription<bool>? _foregroundSub;
   ProviderSubscription<AsyncValue<VoiceLevels>>? _levelsSub;
   VoiceLevels _levels = VoiceLevels.silent;
 
   bool get _isActive => _isForeground && _isTickerEnabled;
 
-  static bool _isLifecycleVisible(AppLifecycleState? state) => switch (state) {
-    AppLifecycleState.hidden ||
-    AppLifecycleState.paused ||
-    AppLifecycleState.detached => false,
-    AppLifecycleState.resumed || AppLifecycleState.inactive || null => true,
-  };
-
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addObserver(this);
-    _isForeground = _isLifecycleVisible(WidgetsBinding.instance.lifecycleState);
+    _isForeground = ref.read(isAppForegroundProvider);
+    _foregroundSub = ref.listenManual<bool>(isAppForegroundProvider, (
+      _,
+      isForeground,
+    ) {
+      if (_isForeground == isForeground) {
+        return;
+      }
+      _isForeground = isForeground;
+      _syncListening(notify: true);
+    });
   }
 
   @override
@@ -44,16 +47,6 @@ class _VoiceActivityRibbonState extends ConsumerState<VoiceActivityRibbon>
     super.didChangeDependencies();
     _isTickerEnabled = TickerMode.valuesOf(context).enabled;
     _syncListening(notify: false);
-  }
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    final isForeground = _isLifecycleVisible(state);
-    if (_isForeground == isForeground) {
-      return;
-    }
-    _isForeground = isForeground;
-    _syncListening(notify: true);
   }
 
   void _syncListening({required bool notify}) {
@@ -98,7 +91,8 @@ class _VoiceActivityRibbonState extends ConsumerState<VoiceActivityRibbon>
 
   @override
   void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
+    _foregroundSub?.close();
+    _foregroundSub = null;
     _levelsSub?.close();
     _levelsSub = null;
     super.dispose();

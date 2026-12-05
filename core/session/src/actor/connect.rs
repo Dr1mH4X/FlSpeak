@@ -696,6 +696,7 @@ impl Actor {
         self.open_protocol.reset(Instant::now());
         self.open_protocol_flood_halted = false;
         self.voice_report.reset();
+        self.power.reset_on_disconnect();
         self.directory.reset_on_disconnect();
         self.self_uid = None;
         self.streams
@@ -760,11 +761,11 @@ fn register_handlers(
         }
     }));
 
-    let channel = events.clone();
+    let channel = signals.clone();
     let live = Arc::clone(&current);
     client.on_own_permissions_changed(Arc::new(move |_| {
         if live.load(Ordering::Relaxed) == epoch {
-            emit(&channel, SessionEvent::AccessChanged);
+            let _ = channel.send(SessionSignal::AccessChanged { epoch });
         }
     }));
 
@@ -812,7 +813,6 @@ fn register_handlers(
         }
     }));
 
-    let channel = events.clone();
     let left = signals.clone();
     let live = Arc::clone(&current);
     client.on_client_leave(Arc::new(move |event: ProtocolEvent| {
@@ -820,7 +820,6 @@ fn register_handlers(
             return;
         }
         if let ProtocolEvent::ClientLeave(info) = event {
-            emit(&channel, SessionEvent::ClientLeft { id: info.id });
             let _ = left.send(SessionSignal::ClientLeft { epoch, id: info.id });
         }
     }));

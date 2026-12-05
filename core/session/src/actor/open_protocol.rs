@@ -80,7 +80,7 @@ impl Actor {
             self.self_uid = Some(uid);
         }
         if let Some((channels, clients)) = commit.emitted {
-            self.emit(SessionEvent::Snapshot { channels, clients });
+            self.emit_ui_snapshot(channels, clients, false);
         }
     }
 
@@ -109,6 +109,10 @@ impl Actor {
         now: Instant,
         effects: &mut EngineEffects,
     ) {
+        if self.power.is_deep_sleep() {
+            self.power.mark_open_protocol_sync_deferred();
+            return;
+        }
         if self.open_protocol_flood_halted
             || clid <= 0
             || uid.is_empty()
@@ -227,6 +231,10 @@ impl Actor {
         if self.client.is_none() {
             return;
         }
+        if self.power.is_deep_sleep() {
+            self.power.mark_open_protocol_sync_deferred();
+            return;
+        }
         let now = Instant::now();
         let peers: Vec<(i32, &str, u64)> = clients
             .iter()
@@ -241,6 +249,10 @@ impl Actor {
 
     pub(super) fn open_protocol_peer_joined(&mut self, clid: i32, uid: &str) {
         if self.client.is_none() {
+            return;
+        }
+        if self.power.is_deep_sleep() {
+            self.power.mark_open_protocol_sync_deferred();
             return;
         }
         let now = Instant::now();
@@ -264,8 +276,25 @@ impl Actor {
     }
 
     pub(super) fn handle_open_protocol_timer(&mut self, token: TimerToken) {
+        if self.power.is_deep_sleep() && matches!(token, TimerToken::ProbeNext) {
+            self.power.mark_open_protocol_probe_timer_deferred();
+            return;
+        }
         let effects = self.open_protocol.on_timer(token, Instant::now());
         self.apply_open_protocol_effects(effects);
+    }
+
+    pub(super) fn resume_open_protocol_probing(
+        &mut self,
+        probe_timer_deferred: bool,
+        sync_deferred: bool,
+    ) {
+        if probe_timer_deferred {
+            self.handle_open_protocol_timer(TimerToken::ProbeNext);
+        }
+        if sync_deferred && let Some((_, clients)) = self.directory.snapshot_clone() {
+            self.open_protocol_sync_peers(&clients);
+        }
     }
 
     pub(super) fn handle_open_protocol_send_result(

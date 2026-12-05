@@ -10,8 +10,7 @@ description: 发版前写 docs/release/<tag>.md、补写或改写某个版本的
 ## Sources of truth
 
 - [docs/release/AGENTS.md](../../../docs/release/AGENTS.md)：文件格式、分类顺序、写法判据与生命周期的唯一归属地，动笔前先读，本技能不复述。
-- [docs/ci-cd.md](../../../docs/ci-cd.md)：发布流程、发布矩阵与 `setup.dart` 的已知简化。
-- [docs/development.md](../../../docs/development.md)：发版打包命令与版本号推导。
+- [docs/ci-cd.md](../../../docs/ci-cd.md)：发布流程、发布矩阵、版本号推导与 `setup.dart` 的已知简化。
 - git：上一个 tag、范围内的提交主题与正文、merge commit 里的 PR 号、提交作者。
 
 ## 工作流步骤

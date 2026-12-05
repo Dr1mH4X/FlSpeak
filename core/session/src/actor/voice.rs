@@ -495,7 +495,7 @@ impl Actor {
                 .mark_dirty(DIRTY_AWAY, ReportInstant::now());
             self.sync_self_voice_to_snapshot();
         }
-        self.emit(SessionEvent::SelfSpeaking { speaking: false });
+        self.emit_self_speaking(false);
         self.emit_voice_state();
         Ok(connected)
     }
@@ -517,7 +517,7 @@ impl Actor {
     fn finish_local_voice_change(&mut self, dirty_mask: u8, close_ptt: bool) {
         self.audio_since = Instant::now();
         if close_ptt {
-            self.emit(SessionEvent::SelfSpeaking { speaking: false });
+            self.emit_self_speaking(false);
             self.voice_state.ptt_active = false;
             if self.audio_enabled {
                 let _ = self.voice.set_ptt_active(false);
@@ -545,7 +545,7 @@ impl Actor {
                 away_message: Some(&flags.away_message),
             },
         );
-        self.emit(SessionEvent::ClientUpdated {
+        self.emit_ui_directory_event(SessionEvent::ClientUpdated {
             id: self_id,
             input_muted: Some(flags.input_muted),
             output_muted: Some(flags.output_muted),
@@ -684,7 +684,7 @@ impl Actor {
         self.voice_state.ptt_mode = enabled;
         self.audio_since = Instant::now();
         if enabled && !self.voice_state.ptt_active {
-            self.emit(SessionEvent::SelfSpeaking { speaking: false });
+            self.emit_self_speaking(false);
         }
         if !enabled {
             self.voice_state.ptt_active = false;
@@ -717,7 +717,7 @@ impl Actor {
         }
 
         if !active {
-            self.emit(SessionEvent::SelfSpeaking { speaking: false });
+            self.emit_self_speaking(false);
         }
         self.emit_voice_state();
         Ok(())
@@ -953,12 +953,11 @@ impl Actor {
                 );
             }
             AudioEvent::Talkers { client_ids } => {
-                self.emit(SessionEvent::Speaking { client_ids });
+                self.emit_speaking(client_ids);
             }
             AudioEvent::SelfSpeaking { speaking } => {
-                self.emit(SessionEvent::SelfSpeaking {
-                    speaking: speaking && self.voice_gate_open(),
-                });
+                let effective = speaking && self.voice_gate_open();
+                self.emit_self_speaking(effective);
             }
             AudioEvent::CaptureState { ready } => {
                 self.voice_state.input_ready = ready;
@@ -1046,7 +1045,7 @@ impl Actor {
             .update_from(self.voice_tx_snapshot());
     }
 
-    fn voice_gate_open(&self) -> bool {
+    pub(super) fn voice_gate_open(&self) -> bool {
         self.voice_tx_snapshot().voice_gate_open()
     }
 
@@ -2170,6 +2169,10 @@ mod tests {
         actor
             .handle_signal(SessionSignal::ClientLeft { epoch: 4, id: 9 })
             .await;
+        assert!(matches!(
+            events.try_recv().unwrap(),
+            SessionEvent::ClientLeft { id: 9 }
+        ));
         let rejoin = sample_client(9, "uid-9", 5);
         actor
             .handle_signal(SessionSignal::ClientJoined {
@@ -2239,10 +2242,10 @@ mod tests {
         let (commands, _) = mpsc::unbounded_channel();
         let (_, audio) = mpsc::channel(16);
         let voice = VoiceEngine::spawn(|_| {}, |_| {}).unwrap();
-        let (levels, level_rx) = crate::events::level_channel();
+        let (levels, level_rx, levels_active) = crate::events::level_channel();
         let publisher = levels.clone();
         let mut subscription =
-            crate::events::SessionSubscription::new(events.subscribe(), level_rx);
+            crate::events::SessionSubscription::new(events.subscribe(), level_rx, levels_active);
         let mut actor = Actor::new(
             PathBuf::new(),
             ServerRegistry::new(),
@@ -2562,7 +2565,7 @@ mod tests {
             let (commands, cmd_rx) = mpsc::unbounded_channel();
             let (_audio_tx, audio_rx) = mpsc::channel(16);
             let voice = VoiceEngine::spawn(|_| {}, |_| {}).unwrap();
-            let (levels, _) = crate::events::level_channel();
+            let (levels, _, _) = crate::events::level_channel();
             let actor = Actor::new(
                 path,
                 ServerRegistry::new(),

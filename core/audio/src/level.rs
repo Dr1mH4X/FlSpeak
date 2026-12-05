@@ -1,7 +1,7 @@
 //! 低频电平聚合：经 dB 映射与噪声门后按 `METER_INTERVAL` 节流输出 0–1 响度。
 
 #[cfg(any(feature = "audio", test))]
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// 聚合电平每 20ms 发布一次，音频样本不随事件传输。
@@ -16,15 +16,39 @@ pub struct LevelReading {
 
 /// capture 是麦克风电平的唯一写入者；代次在电平之后发布。
 #[cfg(any(feature = "audio", test))]
-#[derive(Default)]
 pub(crate) struct SharedMeter {
     epoch: AtomicU64,
     mic_epoch: AtomicU64,
     mic: AtomicU32,
+    active: AtomicBool,
+}
+
+#[cfg(any(feature = "audio", test))]
+impl Default for SharedMeter {
+    fn default() -> Self {
+        Self {
+            epoch: AtomicU64::new(0),
+            mic_epoch: AtomicU64::new(0),
+            mic: AtomicU32::new(0),
+            active: AtomicBool::new(true),
+        }
+    }
 }
 
 #[cfg(any(feature = "audio", test))]
 impl SharedMeter {
+    pub fn is_active(&self) -> bool {
+        self.active.load(Ordering::Acquire)
+    }
+
+    pub fn set_active(&self, active: bool) -> bool {
+        let changed = self.active.swap(active, Ordering::AcqRel) != active;
+        if !active {
+            self.clear_mic();
+        }
+        changed
+    }
+
     /// 返回代次是否发生变化。
     pub fn set_epoch(&self, epoch: Option<u64>) -> bool {
         let next = epoch.unwrap_or(0);
@@ -50,7 +74,7 @@ impl SharedMeter {
     }
 
     pub fn reading(&self, epoch: u64, received: f32) -> Option<LevelReading> {
-        if epoch == 0 || self.epoch() != epoch {
+        if !self.is_active() || epoch == 0 || self.epoch() != epoch {
             return None;
         }
         let mic = if self.mic_epoch.load(Ordering::Acquire) == epoch {
@@ -58,7 +82,7 @@ impl SharedMeter {
         } else {
             0.0
         };
-        (self.epoch() == epoch).then_some(LevelReading {
+        (self.is_active() && self.epoch() == epoch).then_some(LevelReading {
             connection_epoch: epoch,
             mic,
             received,
@@ -207,6 +231,52 @@ mod tests {
         assert_eq!(meter.reading(2, 0.0).unwrap().mic, 0.3);
         meter.clear_mic();
         assert_eq!(meter.reading(2, 0.0).unwrap().mic, 0.0);
+    }
+
+    #[test]
+    fn shared_meter_inactivity_suppresses_readings_and_clears_mic() {
+        let meter = SharedMeter::default();
+        assert!(meter.is_active());
+        meter.set_epoch(Some(1));
+        meter.store_mic(1, 0.7);
+        assert_eq!(
+            meter.reading(1, 0.5),
+            Some(LevelReading {
+                connection_epoch: 1,
+                mic: 0.7,
+                received: 0.5,
+            })
+        );
+
+        assert!(meter.set_active(false));
+        assert!(!meter.set_active(false));
+        assert!(!meter.is_active());
+        assert!(meter.reading(1, 0.5).is_none());
+
+        meter.store_mic(1, 0.9);
+        assert!(meter.reading(1, 0.5).is_none());
+
+        assert!(meter.set_active(true));
+        assert!(meter.is_active());
+        assert_eq!(
+            meter.reading(1, 0.2),
+            Some(LevelReading {
+                connection_epoch: 1,
+                mic: 0.9,
+                received: 0.2,
+            })
+        );
+
+        assert!(meter.set_active(false));
+        assert!(meter.set_active(true));
+        assert_eq!(
+            meter.reading(1, 0.2),
+            Some(LevelReading {
+                connection_epoch: 1,
+                mic: 0.0,
+                received: 0.2,
+            })
+        );
     }
 
     #[test]

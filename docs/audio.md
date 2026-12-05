@@ -1,6 +1,6 @@
 # 音频
 
-## 目标形态
+## 音频流水线
 
 ```text
 麦克风 ──cpal──> ArrayQueue ──> capture 线程
@@ -23,7 +23,7 @@ on_voice_data ──有界通道──> playback 线程
 | `session` actor | 独占 `Client`；所有协议调用串行；`send_voice` 也在这里 |
 | `voice-capture` | cpal 输入流、格式转换、VAD/PTT、20ms 分帧、Opus 编码、发送节拍 |
 | `voice-playback` | cpal 输出流、每说话人 jitter/解码/混音、设备格式转换 |
-| cpal 回调 | 只搬 `ArrayQueue` 里的 f32 样本 |
+| cpal 回调 | 只读写 `ArrayQueue` 中的 f32 样本 |
 
 控制命令（mute/deafen/设备/codec/PTT）走独立有界通道；语音帧走另一条有界通道，满了就丢，不会把 mute 之类的控制命令挤掉。
 
@@ -60,6 +60,7 @@ on_voice_data ──有界通道──> playback 线程
 - 采集与播放的启动命令携带电平代次（已连接使用连接代次，未连接但在测试麦克风时使用独立的 `MIC_TEST_LEVEL_EPOCH`），共享发送电平也带生产代次。断开（非测试态）、停止测试、采集停止和新代次都会清零读数，旧采集值、旧播放包络及迟到回调不会混入当前代次。
 - 事件只带两个 0–1 标量，不携带音频样本；Dart 用独立流接收，50Hz 更新仅重建电平画布。界面直接绘制最新读数，保留约半秒历史，不叠加 UI 插值；切换声源、进出频道和连接时清空历史。
 - 发送电平只在有非 EOS 包离开采集线程时更新；两次发包之间的 10ms 空 tick 保持读数，超过一个 20ms 帧周期没有新包、发出 EOS、静音、聋听或停采时归零。未进频道时界面把发送源显示为平直，接收源不受影响。
+- 进入低占用休眠（`ShallowSleep` / `DeepSleep`）时，Actor 通过 `VoiceEngine::set_meter_active(false)` 与 `LevelPublisher::set_active(false)` 暂停 RMS 电平计算与 50Hz 读数推送，音频采集、编解码、混音与播放线程保持运行；恢复前台后立即重新开启电平发布。
 
 ## 失败语义
 

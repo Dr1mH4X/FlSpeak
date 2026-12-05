@@ -4,6 +4,7 @@ mod connect;
 mod directory;
 mod messaging;
 mod open_protocol;
+mod power;
 mod snapshot;
 mod streams;
 mod telemetry;
@@ -43,13 +44,14 @@ use crate::store::{self, identity_path};
 use crate::streams::{StreamEndReason, StreamView};
 use crate::{
     AudioDeviceView, AudioDevicesView, AudioSettings, BotCommandView, ChannelView, ClientType,
-    ClientView, SessionCommand, SessionError, SessionEvent, SessionState, SettingsManager,
-    TextMessageView, TransferDirection, VoiceStateView,
+    ClientView, PowerMode, SessionCommand, SessionError, SessionEvent, SessionState,
+    SettingsManager, TextMessageView, TransferDirection, VoiceStateView,
 };
 
 use connect::{IdentityUpgradeFinish, ReconnectState, validate_port};
 use directory::{ClientFlagsPatch, DirectoryState};
 use open_protocol::*;
+use power::PowerSleepState;
 use streams::StreamCoordinatorState;
 use transfers::*;
 use voice::*;
@@ -240,6 +242,14 @@ pub(crate) enum SessionSignal {
         epoch: u64,
         seq: u64,
     },
+    /// 权限变更通知，经 actor 串行化以支持低占用休眠合并。
+    AccessChanged {
+        epoch: u64,
+    },
+    /// 深休眠期间跳过了周期目录轮询，唤醒前台后执行一次确定性权威快照同步。
+    WakeupDirectorySync {
+        epoch: u64,
+    },
     /// 来自音频线程的非上行控制事件（状态/说话人/错误）。
     AudioControl(AudioEvent),
 }
@@ -296,6 +306,7 @@ pub(crate) struct Actor {
     #[cfg(test)]
     open_protocol_outbound_log: Vec<(&'static str, Option<i32>, String)>,
     voice_report: VoiceReportState,
+    power: PowerSleepState,
     media: MediaTransferState,
     disconnect_tx: watch::Sender<u64>,
     disconnect_rx: watch::Receiver<u64>,
@@ -387,6 +398,7 @@ impl Actor {
             #[cfg(test)]
             open_protocol_outbound_log: Vec::new(),
             voice_report: VoiceReportState::default(),
+            power: PowerSleepState::default(),
             media,
             disconnect_tx,
             disconnect_rx,
@@ -482,8 +494,14 @@ impl Actor {
                     self.finish_server_image(result, reply);
                 }
                 _ = snapshots.tick() => {
-                    self.media.interrupt_active_image();
-                    self.poll_snapshot().await;
+                    if self.power.is_deep_sleep() {
+                        if matches!(self.state, SessionState::Connected { .. }) {
+                            self.power.mark_directory_poll_skipped();
+                        }
+                    } else {
+                        self.media.interrupt_active_image();
+                        self.poll_snapshot().await;
+                    }
                 }
             }
         }
@@ -910,6 +928,10 @@ impl Actor {
             } => {
                 let _ = reply.send(self.fetch_bot_commands(target_clid, &target_uid));
             }
+            SessionCommand::SetPowerMode { mode, reply } => {
+                self.set_power_mode(mode);
+                let _ = reply.send(Ok(()));
+            }
             SessionCommand::SyncAudioSettings(mut audio) => {
                 if !self.store_path.as_os_str().is_empty()
                     && let Ok((input, output)) = SettingsManager::with(|s| {
@@ -989,7 +1011,7 @@ impl Actor {
                 self.open_protocol_peer_joined(client.id, &client.uid);
                 self.enrich_client(&mut client);
                 self.directory.upsert_client(client.clone());
-                self.emit(SessionEvent::ClientJoined(client));
+                self.emit_ui_directory_event(SessionEvent::ClientJoined(client));
                 self.record_client_channel(client_id, client_channel_id);
                 self.sync_streams_view();
             }
@@ -1001,20 +1023,24 @@ impl Actor {
                 if epoch != self.connection_epoch {
                     return;
                 }
-                if self.self_client_id == Some(id) {
-                    self.on_self_moved(channel_id).await;
-                } else {
-                    self.on_stream_peer_moved(id, channel_id);
-                }
                 let moved_client = self.build_moved_client_view(id, channel_id);
                 self.directory.upsert_client(moved_client.clone());
-                self.emit(SessionEvent::ClientMoved(moved_client));
+                let snapshot_emitted = if self.self_client_id == Some(id) {
+                    self.on_self_moved(channel_id).await
+                } else {
+                    self.on_stream_peer_moved(id, channel_id);
+                    false
+                };
+                if !snapshot_emitted {
+                    self.emit_ui_directory_event(SessionEvent::ClientMoved(moved_client));
+                }
             }
             SessionSignal::ClientLeft { epoch, id } => {
                 if epoch == self.connection_epoch {
                     self.directory.remove_client(id);
                     self.open_protocol_peer_left(id);
                     self.on_stream_peer_left(id);
+                    self.emit_ui_directory_event(SessionEvent::ClientLeft { id });
                 }
             }
             SessionSignal::PluginCommand { epoch, event } => {
@@ -1144,7 +1170,7 @@ impl Actor {
                 monitor.apply_packet_loss(packet_loss);
                 monitor.apply_connection_info(params);
                 let telemetry = monitor.snapshot(now_millis());
-                self.emit(SessionEvent::Network(telemetry));
+                self.emit_ui_network(telemetry);
             }
             SessionSignal::Snapshot { epoch, snapshot } => {
                 if epoch == self.connection_epoch {
@@ -1220,7 +1246,7 @@ impl Actor {
                         away_message: away_message.as_ref(),
                     },
                 );
-                self.emit(SessionEvent::ClientUpdated {
+                self.emit_ui_directory_event(SessionEvent::ClientUpdated {
                     id,
                     input_muted,
                     output_muted,
@@ -1307,6 +1333,17 @@ impl Actor {
                 }
                 self.report_voice_flags_step(VoiceReportMode::Timer { seq })
                     .await;
+            }
+            SessionSignal::AccessChanged { epoch } => {
+                if epoch == self.connection_epoch {
+                    self.emit_ui_access_changed();
+                }
+            }
+            SessionSignal::WakeupDirectorySync { epoch } => {
+                if epoch == self.connection_epoch && !self.power.is_deep_sleep() {
+                    self.media.interrupt_active_image();
+                    self.poll_snapshot().await;
+                }
             }
             SessionSignal::AudioControl(event) => {
                 self.handle_audio(event);

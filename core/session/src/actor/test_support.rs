@@ -14,7 +14,7 @@ pub(super) fn audio_actor() -> Actor {
     let (commands, _) = mpsc::unbounded_channel();
     let (_, audio) = mpsc::channel(16);
     let voice = VoiceEngine::spawn(|_| {}, |_| {}).unwrap();
-    let (levels, _) = crate::events::level_channel();
+    let (levels, _, _) = crate::events::level_channel();
     let mut actor = Actor::new(
         PathBuf::new(),
         ServerRegistry::new(),

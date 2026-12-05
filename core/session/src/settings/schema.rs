@@ -147,6 +147,9 @@ pub struct UiSettings {
     pub screen_share_degradation: String,
     /// 是否在启动时自动检查更新。
     pub auto_check_update: bool,
+    /// 关闭主窗口时是否隐藏至系统托盘（仅桌面端生效）。
+    #[serde(default = "default_true")]
+    pub close_to_tray: bool,
     /// 日志等级：debug / info / warning / error。
     pub log_level: String,
 }
@@ -326,6 +329,7 @@ impl Default for UiSettings {
             screen_share_codec: "h264".to_string(),
             screen_share_degradation: "maintainFramerate".to_string(),
             auto_check_update: true,
+            close_to_tray: true,
             log_level: Self::default_log_level().to_string(),
         }
     }
@@ -647,5 +651,23 @@ mod tests {
         let reloaded: UiSettings = serde_json::from_str(&encoded).unwrap();
         assert_eq!(reloaded.hotkeys, parsed.hotkeys);
         assert_eq!(reloaded.ptt_hotkey, Some(MOUSE_4_KEY_ID));
+    }
+
+    #[test]
+    fn ui_settings_close_to_tray_defaults_to_true_and_round_trips_camel_case() {
+        assert!(UiSettings::default().close_to_tray);
+
+        let legacy: UiSettings = serde_json::from_str(r#"{"nickname":"Alice"}"#).unwrap();
+        assert!(legacy.close_to_tray);
+
+        let disabled: UiSettings =
+            serde_json::from_str(r#"{"nickname":"Alice","closeToTray":false}"#).unwrap();
+        assert!(!disabled.close_to_tray);
+
+        let encoded = serde_json::to_value(&disabled).unwrap();
+        assert_eq!(encoded["closeToTray"], false);
+
+        let reloaded: UiSettings = serde_json::from_value(encoded).unwrap();
+        assert!(!reloaded.close_to_tray);
     }
 }

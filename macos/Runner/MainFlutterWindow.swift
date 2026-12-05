@@ -3,7 +3,7 @@
 import Cocoa
 import FlutterMacOS
 
-class MainFlutterWindow: NSWindow {
+class MainFlutterWindow: NSWindow, NSWindowDelegate {
   /// 多动作全局快捷键：通过 Listen-Only CGEventTap 按需观察物理键盘与鼠标侧键
   /// （Mouse 4 / Mouse 5），只观察不吞输入，依赖系统「输入监控」（Input Monitoring）
   /// 运行时权限。每个动作以标识 + 原生键码 + 修饰键掩码登记，回调原样带回标识。
@@ -26,7 +26,36 @@ class MainFlutterWindow: NSWindow {
 
   /// Flutter 主题的 surface 色。窗口底色与标题栏跟随主题，
   /// 圆角边缘不再露出系统默认的 windowBackgroundColor。
+  private enum TrayIconState: String {
+    case disconnected
+    case online
+    case muted
+    case deafened
+    case away
+  }
+
   private var windowChannel: FlutterMethodChannel?
+  private var trayChannel: FlutterMethodChannel?
+  private var statusItem: NSStatusItem?
+  private var statusMenu: NSMenu?
+  private var currentTrayIconState: TrayIconState = .disconnected
+  private var trayIconCache: [TrayIconState: NSImage] = [:]
+  private var closeToTrayEnabled = true
+  private(set) var isHiddenToTray = false
+  private var pendingHideAfterExitFullScreen = false
+  private var isExplicitlyTerminating = false
+  private(set) var explicitQuitFromDart = false
+  private var hasShownOnce = false
+  private var lastReportedMinimized = false
+  private var lastReportedVisible = true
+
+  var shouldKeepRunningInTray: Bool {
+    closeToTrayEnabled && isTrayAvailable && !isExplicitlyTerminating
+  }
+
+  private var isTrayAvailable: Bool {
+    statusItem?.button != nil
+  }
 
   override func awakeFromNib() {
     let flutterViewController = FlutterViewController()
@@ -41,8 +70,10 @@ class MainFlutterWindow: NSWindow {
 
     RegisterGeneratedPlugins(registry: flutterViewController)
     DesktopCaptureFocusGuard.installIfNeeded()
+    self.delegate = self
     setupGlobalHotkey(flutterViewController)
     setupWindowChannel(flutterViewController)
+    setupTrayChannel(flutterViewController)
     NotificationCenter.default.addObserver(
       self,
       selector: #selector(fullScreenStateChanged(_:)),
@@ -53,18 +84,449 @@ class MainFlutterWindow: NSWindow {
       selector: #selector(fullScreenStateChanged(_:)),
       name: NSWindow.didExitFullScreenNotification,
       object: self)
+    NotificationCenter.default.addObserver(
+      self,
+      selector: #selector(windowVisibilityChanged(_:)),
+      name: NSWindow.didMiniaturizeNotification,
+      object: self)
+    NotificationCenter.default.addObserver(
+      self,
+      selector: #selector(windowVisibilityChanged(_:)),
+      name: NSWindow.didDeminiaturizeNotification,
+      object: self)
+    NotificationCenter.default.addObserver(
+      self,
+      selector: #selector(windowVisibilityChanged(_:)),
+      name: NSWindow.didChangeOcclusionStateNotification,
+      object: self)
+    NotificationCenter.default.addObserver(
+      self,
+      selector: #selector(windowVisibilityChanged(_:)),
+      name: NSApplication.didHideNotification,
+      object: NSApp)
+    NotificationCenter.default.addObserver(
+      self,
+      selector: #selector(windowVisibilityChanged(_:)),
+      name: NSApplication.didUnhideNotification,
+      object: NSApp)
 
     super.awakeFromNib()
   }
 
   deinit {
+    teardownTray()
     unregisterHotkey()
     NotificationCenter.default.removeObserver(self)
+  }
+
+  override func performKeyEquivalent(with event: NSEvent) -> Bool {
+    if event.type == .keyDown,
+      event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+      event.charactersIgnoringModifiers?.lowercased() == "w"
+    {
+      self.performClose(nil)
+      return true
+    }
+    return super.performKeyEquivalent(with: event)
+  }
+
+  func windowShouldClose(_ sender: NSWindow) -> Bool {
+    if shouldKeepRunningInTray {
+      hideToTray()
+      return false
+    }
+    return true
+  }
+
+  override func order(_ place: NSWindow.OrderingMode, relativeTo otherWin: Int) {
+    super.order(place, relativeTo: otherWin)
+    if place != .out {
+      hasShownOnce = true
+      if isHiddenToTray {
+        setTrayHidden(false)
+      }
+    }
+    syncWindowVisibilityEvents()
+  }
+
+  override func orderOut(_ sender: Any?) {
+    super.orderOut(sender)
+    syncWindowVisibilityEvents()
+  }
+
+  private var currentSurfaceVisible: Bool {
+    if !hasShownOnce && self.isVisible {
+      hasShownOnce = true
+    }
+    let windowVisible = !hasShownOnce || self.isVisible
+    return windowVisible && !NSApplication.shared.isHidden
+  }
+
+  private func emitWindowEvent(_ name: String) {
+    windowChannel?.invokeMethod("onEvent", arguments: ["name": name])
+  }
+
+  @objc private func windowVisibilityChanged(_ notification: Notification) {
+    syncWindowVisibilityEvents()
+  }
+
+  private func syncWindowVisibilityEvents() {
+    let minimized = self.isMiniaturized
+    if minimized != lastReportedMinimized {
+      lastReportedMinimized = minimized
+      emitWindowEvent(minimized ? "minimize" : "restore")
+    }
+    let visible = currentSurfaceVisible
+    if visible != lastReportedVisible {
+      lastReportedVisible = visible
+      emitWindowEvent(visible ? "show" : "hide")
+    }
   }
 
   @objc private func fullScreenStateChanged(_ notification: Notification) {
     windowChannel?.invokeMethod(
       "onFullScreenChanged", arguments: styleMask.contains(.fullScreen))
+    if notification.name == NSWindow.didExitFullScreenNotification
+      && pendingHideAfterExitFullScreen
+    {
+      pendingHideAfterExitFullScreen = false
+      if shouldKeepRunningInTray {
+        setTrayHidden(true)
+        orderOut(nil)
+      } else {
+        setTrayHidden(false)
+      }
+    }
+  }
+
+  func prepareForExplicitQuit(fromDart: Bool) {
+    isExplicitlyTerminating = true
+    pendingHideAfterExitFullScreen = false
+    if fromDart {
+      explicitQuitFromDart = true
+    }
+  }
+
+  func teardownTray() {
+    if let item = statusItem {
+      NSStatusBar.system.removeStatusItem(item)
+      statusItem = nil
+    }
+    statusMenu = nil
+    trayIconCache.removeAll()
+  }
+
+  private func hideToTray() {
+    guard shouldKeepRunningInTray else {
+      return
+    }
+    if styleMask.contains(.fullScreen) {
+      // 全屏态下直接 orderOut 会残留黑屏 Space，先退出全屏再隐藏窗口。
+      pendingHideAfterExitFullScreen = true
+      toggleFullScreen(nil)
+      return
+    }
+    setTrayHidden(true)
+    orderOut(nil)
+  }
+
+  func showFromTray() {
+    pendingHideAfterExitFullScreen = false
+    if NSApplication.shared.isHidden {
+      NSApplication.shared.unhide(nil)
+    }
+    if isMiniaturized {
+      deminiaturize(nil)
+    }
+    if !styleMask.contains(.fullScreen) {
+      titleVisibility = .hidden
+      titlebarAppearsTransparent = true
+      styleMask.insert(.fullSizeContentView)
+    }
+    makeKeyAndOrderFront(nil)
+    NSApplication.shared.activate(ignoringOtherApps: true)
+    setTrayHidden(false)
+    syncWindowVisibilityEvents()
+  }
+
+  private func setTrayHidden(_ hidden: Bool) {
+    guard isHiddenToTray != hidden else {
+      return
+    }
+    isHiddenToTray = hidden
+    trayChannel?.invokeMethod("onTrayHiddenChanged", arguments: ["hidden": hidden])
+  }
+
+  private func trayIconImage(for state: TrayIconState) -> NSImage {
+    if let cached = trayIconCache[state] {
+      return cached
+    }
+    let image = NSImage(size: NSSize(width: 18, height: 18), flipped: true) { rect in
+      guard let ctx = NSGraphicsContext.current?.cgContext else {
+        return false
+      }
+      ctx.saveGState()
+      ctx.scaleBy(x: rect.width / 24.0, y: rect.height / 24.0)
+      ctx.setShouldAntialias(true)
+      ctx.setAllowsAntialiasing(true)
+      ctx.setLineCap(.round)
+      ctx.setLineJoin(.round)
+      ctx.setStrokeColor(NSColor.black.cgColor)
+      ctx.setFillColor(NSColor.black.cgColor)
+
+      func drawMicrophone() {
+        let capsule = CGPath(
+          roundedRect: CGRect(x: 9.2, y: 3.8, width: 5.6, height: 9.4),
+          cornerWidth: 2.8,
+          cornerHeight: 2.8,
+          transform: nil)
+        ctx.addPath(capsule)
+        ctx.fillPath()
+
+        ctx.setLineWidth(2.0)
+        ctx.move(to: CGPoint(x: 6.4, y: 10.5))
+        ctx.addLine(to: CGPoint(x: 6.4, y: 12.0))
+        ctx.addArc(
+          center: CGPoint(x: 12.0, y: 12.0),
+          radius: 5.6,
+          startAngle: .pi,
+          endAngle: 0,
+          clockwise: true)
+        ctx.addLine(to: CGPoint(x: 17.6, y: 10.5))
+        ctx.strokePath()
+
+        ctx.move(to: CGPoint(x: 12.0, y: 17.6))
+        ctx.addLine(to: CGPoint(x: 12.0, y: 20.4))
+        ctx.move(to: CGPoint(x: 8.8, y: 20.4))
+        ctx.addLine(to: CGPoint(x: 15.2, y: 20.4))
+        ctx.strokePath()
+      }
+
+      func drawDiagonalSlashWithKnockout() {
+        ctx.setBlendMode(.clear)
+        ctx.setLineWidth(4.4)
+        ctx.move(to: CGPoint(x: 3.8, y: 3.8))
+        ctx.addLine(to: CGPoint(x: 20.2, y: 20.2))
+        ctx.strokePath()
+
+        ctx.setBlendMode(.normal)
+        ctx.setLineWidth(2.1)
+        ctx.move(to: CGPoint(x: 4.2, y: 4.2))
+        ctx.addLine(to: CGPoint(x: 19.8, y: 19.8))
+        ctx.strokePath()
+      }
+
+      switch state {
+      case .disconnected:
+        // 空闲未连接态：镂空单色耳机轮廓。
+        ctx.setLineWidth(2.0)
+        ctx.addArc(
+          center: CGPoint(x: 12.0, y: 12.5),
+          radius: 7.8,
+          startAngle: .pi,
+          endAngle: 0,
+          clockwise: false)
+        ctx.strokePath()
+
+        ctx.setLineWidth(1.8)
+        let leftCup = CGPath(
+          roundedRect: CGRect(x: 4.2, y: 12.5, width: 4.0, height: 6.6),
+          cornerWidth: 1.4,
+          cornerHeight: 1.4,
+          transform: nil)
+        let rightCup = CGPath(
+          roundedRect: CGRect(x: 15.8, y: 12.5, width: 4.0, height: 6.6),
+          cornerWidth: 1.4,
+          cornerHeight: 1.4,
+          transform: nil)
+        ctx.addPath(leftCup)
+        ctx.addPath(rightCup)
+        ctx.strokePath()
+
+      case .online:
+        drawMicrophone()
+
+      case .muted:
+        ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+        drawMicrophone()
+        drawDiagonalSlashWithKnockout()
+        ctx.endTransparencyLayer()
+
+      case .deafened:
+        ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+        ctx.setLineWidth(2.1)
+        ctx.addArc(
+          center: CGPoint(x: 12.0, y: 12.5),
+          radius: 7.8,
+          startAngle: .pi,
+          endAngle: 0,
+          clockwise: false)
+        ctx.strokePath()
+
+        let leftCup = CGPath(
+          roundedRect: CGRect(x: 3.9, y: 12.2, width: 4.6, height: 7.2),
+          cornerWidth: 1.6,
+          cornerHeight: 1.6,
+          transform: nil)
+        let rightCup = CGPath(
+          roundedRect: CGRect(x: 15.5, y: 12.2, width: 4.6, height: 7.2),
+          cornerWidth: 1.6,
+          cornerHeight: 1.6,
+          transform: nil)
+        ctx.addPath(leftCup)
+        ctx.addPath(rightCup)
+        ctx.fillPath()
+        drawDiagonalSlashWithKnockout()
+        ctx.endTransparencyLayer()
+
+      case .away:
+        ctx.setLineWidth(2.1)
+        ctx.addEllipse(in: CGRect(x: 3.8, y: 3.8, width: 16.4, height: 16.4))
+        ctx.strokePath()
+
+        ctx.move(to: CGPoint(x: 12.0, y: 7.2))
+        ctx.addLine(to: CGPoint(x: 12.0, y: 12.0))
+        ctx.addLine(to: CGPoint(x: 15.8, y: 14.3))
+        ctx.strokePath()
+      }
+
+      ctx.restoreGState()
+      return true
+    }
+    image.isTemplate = true
+    trayIconCache[state] = image
+    return image
+  }
+
+  private func applyTrayIconState(_ state: TrayIconState, force: Bool = false) {
+    if !force && currentTrayIconState == state {
+      return
+    }
+    currentTrayIconState = state
+    guard let button = statusItem?.button else {
+      return
+    }
+    button.image = trayIconImage(for: state)
+    button.imagePosition = .imageOnly
+  }
+
+  private func ensureStatusItem() -> Bool {
+    if let existing = statusItem, existing.button != nil {
+      return true
+    }
+    let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+    guard let button = item.button else {
+      NSStatusBar.system.removeStatusItem(item)
+      statusItem = nil
+      return false
+    }
+    button.image = trayIconImage(for: currentTrayIconState)
+    button.imagePosition = .imageOnly
+    button.toolTip = "FlSpeak"
+    let menu = NSMenu()
+    menu.autoenablesItems = false
+    item.menu = menu
+    statusItem = item
+    statusMenu = menu
+    return true
+  }
+
+  private func applyTrayMenuPayload(_ payload: [String: Any]) {
+    if let rawIconState = payload["iconState"] as? String,
+      let iconState = TrayIconState(rawValue: rawIconState)
+    {
+      applyTrayIconState(iconState)
+    }
+    if let tooltip = payload["tooltip"] as? String, !tooltip.isEmpty {
+      statusItem?.button?.toolTip = tooltip
+    }
+    guard let rawItems = payload["items"] as? [[String: Any]] else {
+      return
+    }
+    let menu = statusMenu ?? NSMenu()
+    menu.autoenablesItems = false
+    menu.removeAllItems()
+    for raw in rawItems {
+      if raw["separator"] as? Bool == true {
+        menu.addItem(NSMenuItem.separator())
+        continue
+      }
+      let id = raw["id"] as? String ?? ""
+      let label = raw["label"] as? String ?? ""
+      let enabled = raw["enabled"] as? Bool ?? true
+      let canInvoke = enabled && !id.isEmpty
+      let item = NSMenuItem(
+        title: label,
+        action: canInvoke ? #selector(handleTrayMenuItem(_:)) : nil,
+        keyEquivalent: "")
+      item.target = canInvoke ? self : nil
+      item.representedObject = id
+      item.isEnabled = canInvoke
+      menu.addItem(item)
+    }
+    statusMenu = menu
+    statusItem?.menu = menu
+  }
+
+  @objc private func handleTrayMenuItem(_ sender: NSMenuItem) {
+    guard let actionId = sender.representedObject as? String, !actionId.isEmpty else {
+      return
+    }
+    trayChannel?.invokeMethod("onAction", arguments: ["id": actionId])
+  }
+
+  private func setupTrayChannel(_ controller: FlutterViewController) {
+    trayChannel = FlutterMethodChannel(
+      name: "flspeak/tray",
+      binaryMessenger: controller.engine.binaryMessenger)
+
+    trayChannel?.setMethodCallHandler { [weak self] call, result in
+      guard let self = self else {
+        result(false)
+        return
+      }
+      switch call.method {
+      case "initialize":
+        let payload = call.arguments as? [String: Any] ?? [:]
+        if let closeToTray = payload["closeToTray"] as? Bool {
+          self.closeToTrayEnabled = closeToTray
+        }
+        let available = self.ensureStatusItem()
+        if available {
+          self.applyTrayMenuPayload(payload)
+        }
+        result(available)
+      case "setCloseToTray":
+        guard let enabled = call.arguments as? Bool else {
+          result(FlutterError(code: "bad_args", message: "setCloseToTray: value", details: nil))
+          return
+        }
+        self.closeToTrayEnabled = enabled
+        if !enabled {
+          self.pendingHideAfterExitFullScreen = false
+        }
+        result(true)
+      case "updateMenu":
+        if let payload = call.arguments as? [String: Any] {
+          self.applyTrayMenuPayload(payload)
+        }
+        result(true)
+      case "isAvailable":
+        result(self.isTrayAvailable)
+      case "showWindow":
+        self.showFromTray()
+        result(true)
+      case "quit":
+        self.prepareForExplicitQuit(fromDart: true)
+        self.teardownTray()
+        result(true)
+        DispatchQueue.main.async {
+          NSApplication.shared.terminate(nil)
+        }
+      default:
+        result(FlutterMethodNotImplemented)
+      }
+    }
   }
 
   private func setupWindowChannel(_ controller: FlutterViewController) {
@@ -107,6 +569,16 @@ class MainFlutterWindow: NSWindow {
         result(true)
       case "isFullScreen":
         result(self?.styleMask.contains(.fullScreen) ?? false)
+      case "isMinimized":
+        result(self?.isMiniaturized ?? false)
+      case "isVisible":
+        result(self?.currentSurfaceVisible ?? true)
+      case "close":
+        self?.performClose(nil)
+        result(true)
+      case "focus":
+        self?.showFromTray()
+        result(true)
       default:
         result(FlutterMethodNotImplemented)
       }

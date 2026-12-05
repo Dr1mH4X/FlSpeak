@@ -939,6 +939,89 @@ void main() {
   );
 
   testWidgets(
+    'inactive ServerRow dims leaf widgets without Opacity or AnimatedOpacity layers',
+    (tester) async {
+      tester.view.physicalSize = const Size(1000, 700);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final theme = buildAppTheme(Brightness.light);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            coreSessionProvider.overrideWithValue(_FakeCore()),
+            sessionViewProvider.overrideWith(_TestSessionController.new),
+          ],
+          child: MaterialApp(
+            theme: theme,
+            locale: const Locale('zh'),
+            localizationsDelegates: appLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            builder: (context, child) =>
+                PrismRootScope(brightness: Brightness.light, child: child!),
+            home: Scaffold(
+              body: ServerRow(
+                profile: const ServerProfileView(
+                  id: 'server-1',
+                  label: 'Test Server',
+                  host: '127.0.0.1',
+                  port: 9987,
+                ),
+                connected: false,
+                connecting: false,
+                enabled: false,
+                lastConnected: null,
+                onTap: () {},
+                onRemove: () {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final rowFinder = find.byType(ServerRow);
+      expect(
+        find.descendant(of: rowFinder, matching: find.byType(AnimatedOpacity)),
+        findsNothing,
+      );
+      expect(
+        find.descendant(of: rowFinder, matching: find.byType(Opacity)),
+        findsNothing,
+      );
+
+      final badge = tester.widget<ServerBadge>(find.byType(ServerBadge));
+      expect(badge.opacity, closeTo(0.5, 0.001));
+
+      final frame = tester.widget<ExpressiveFrame>(
+        find.byType(ExpressiveFrame),
+      );
+      expect(
+        frame.color?.a,
+        closeTo(theme.colorScheme.surfaceContainerHigh.a * 0.5, 0.01),
+      );
+
+      final title = tester.widget<Text>(find.text('Test Server'));
+      expect(title.style?.color?.a, closeTo(0.5, 0.01));
+
+      final host = tester.widget<Text>(find.text('127.0.0.1:9987'));
+      expect(
+        host.style?.color?.a,
+        closeTo(theme.colorScheme.onSurfaceVariant.a * 0.5, 0.01),
+      );
+
+      final arrow = tester.widget<Icon>(
+        find.byIcon(Icons.arrow_forward_rounded),
+      );
+      expect(
+        arrow.color?.a,
+        closeTo(theme.colorScheme.onSurfaceVariant.a * 0.5, 0.01),
+      );
+    },
+  );
+
+  testWidgets(
     'the circular search button remains visible with an empty server list and aligns to the right of the Servers label',
     (tester) async {
       tester.view.physicalSize = const Size(1280, 800);

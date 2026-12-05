@@ -115,6 +115,8 @@ class ChatPane extends StatefulWidget {
     this.onUploadImage,
     this.onMessagesCopied,
     this.avatarBuilder,
+    this.initialDraft,
+    this.onDraftChanged,
     super.key,
   });
 
@@ -142,6 +144,8 @@ class ChatPane extends StatefulWidget {
   final Future<String?> Function(Uint8List)? onUploadImage;
   final VoidCallback? onMessagesCopied;
   final Widget Function(ChatMessage message)? avatarBuilder;
+  final TextEditingValue? initialDraft;
+  final ValueChanged<TextEditingValue>? onDraftChanged;
 
   @override
   State<ChatPane> createState() => _ChatPaneState();
@@ -165,6 +169,7 @@ class _ChatPaneState extends State<ChatPane> {
   String _dragSelection = '';
 
   bool _sending = false;
+  bool _restoringDraft = false;
   PickedChatImage? _image;
   String? _uploadedImageUrl;
   final _drafts = <_DraftTarget, _ComposerDraft>{};
@@ -231,8 +236,17 @@ class _ChatPaneState extends State<ChatPane> {
   @override
   void initState() {
     super.initState();
+    if (widget.initialDraft != null) {
+      _input.value = widget.initialDraft!;
+    }
+    _input.addListener(_handleInputChanged);
     _recipientName = _selectedRecipient?.nickname;
     _scheduleScrollToEnd();
+  }
+
+  void _handleInputChanged() {
+    if (_restoringDraft) return;
+    widget.onDraftChanged?.call(_input.value);
   }
 
   /// 私聊对象离线后仍保留会话标题，历史还能读。
@@ -284,8 +298,14 @@ class _ChatPaneState extends State<ChatPane> {
       if (_input.text.isNotEmpty || _image != null) {
         _drafts[previous] = _snapshot();
       }
-      final draft = _drafts.remove(current) ?? const _ComposerDraft();
+      final draft =
+          _drafts.remove(current) ??
+          (widget.initialDraft != null
+              ? _ComposerDraft(value: widget.initialDraft!)
+              : const _ComposerDraft());
+      _restoringDraft = true;
       _input.value = draft.value;
+      _restoringDraft = false;
       _image = draft.image;
       _uploadedImageUrl = draft.uploadedUrl;
       _selecting = false;
@@ -314,6 +334,7 @@ class _ChatPaneState extends State<ChatPane> {
 
   @override
   void dispose() {
+    _input.removeListener(_handleInputChanged);
     _input.dispose();
     _focus.dispose();
     _selectionFocus.dispose();

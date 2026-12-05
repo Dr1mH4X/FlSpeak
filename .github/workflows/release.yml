@@ -105,6 +105,14 @@ jobs:
         with:
           cache-provider: basic
 
+      # 同 ci.yml：统一将 Maven Central（含 included build 经 Portal 303 重定向）优先路由到 Google 镜像。
+      - name: Install Gradle Maven Central mirror
+        if: matrix.platform == 'android'
+        run: |
+          gradle_home="${GRADLE_USER_HOME:-$HOME/.gradle}"
+          mkdir -p "$gradle_home/init.d"
+          cp .github/gradle/maven-central-mirror.init.gradle.kts "$gradle_home/init.d/"
+
       - name: Setup NDK
         if: matrix.platform == 'android'
         uses: nttld/setup-ndk@v1

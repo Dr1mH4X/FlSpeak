@@ -832,9 +832,7 @@ impl Actor {
                     uid.to_owned(),
                 );
             }
-            self.emit(SessionEvent::AvatarUpdated {
-                uid: uid.to_owned(),
-            });
+            self.emit_ui_avatar_updated(uid.to_owned());
         }
     }
 
@@ -1431,9 +1429,7 @@ impl Actor {
                 );
             }
             self.media.bump_avatar_revision(uid);
-            self.emit(SessionEvent::AvatarUpdated {
-                uid: uid.to_owned(),
-            });
+            self.emit_ui_avatar_updated(uid.to_owned());
         } else {
             // 先应用 hash 让 record_avatar_hash 清旧缓存并广播；再入队 save，
             // 磁盘队列顺序为 remove -> save，后续 load_hit 能命中新图。

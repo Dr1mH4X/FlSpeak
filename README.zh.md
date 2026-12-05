@@ -34,15 +34,17 @@ _又一个多平台，开放的 teamspeak 客户端._
 
 ### 下载
 
-在 [GitHub Releases](https://github.com/Dr1mH4X/FlSpeak/releases) 页面提供了适用于 macOS、Windows、Linux 和 Android 的安装包。
+| 平台 | 下载 |
+| :--- | :--- |
+| **Windows (x86_64 安装版)** | [下载链接](https://github.com/Dr1mH4X/FlSpeak/releases/download/v0.1.16/flspeak-0.1.16-windows-amd64-setup.exe) |
+| **macOS (Apple Silicon)** | [下载链接](https://github.com/Dr1mH4X/FlSpeak/releases/download/v0.1.16/flspeak-0.1.16-macos-arm64.dmg) |
+| **Android (ARM64-v8a)** | [下载链接](https://github.com/Dr1mH4X/FlSpeak/releases/download/v0.1.16/flspeak-0.1.16-android-arm64-v8a.apk) |
 
-### 从源码构建运行
-
-前置依赖与常用开发命令已统一整理在 [CONTRIBUTING.zh.md](CONTRIBUTING.zh.md#从源码构建与开发命令)。
+其他平台请前往 [GitHub Releases](https://github.com/Dr1mH4X/FlSpeak/releases/latest)。
 
 ## 参与贡献
 
-欢迎提交贡献！所有 Pull Request 请基于 `dev` 分支创建并提交到 `dev`。完整流程与提交规范请查看 [CONTRIBUTING.zh.md](CONTRIBUTING.zh.md)。
+万事起头，不妨就从这里开始。完整流程与提交规范请查看 [CONTRIBUTING.zh.md](CONTRIBUTING.zh.md)。
 
 ## 许可证与免责声明
 

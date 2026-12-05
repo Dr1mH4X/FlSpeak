@@ -12,6 +12,7 @@
 #include <string>
 
 #include "keyboard_hook.h"
+#include "tray_manager.h"
 #include "win32_window.h"
 #include "window_controller.h"
 #include "window_style.h"
@@ -48,6 +49,15 @@ class FlutterWindow : public Win32Window {
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
       window_channel_;
 
+  // flspeak/tray 系统托盘与关闭至托盘拦截状态。
+  flspeak::TrayManager tray_manager_;
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
+      tray_channel_;
+  bool close_to_tray_ = true;
+  bool tray_hidden_ = false;
+  bool restore_maximized_on_show_ = false;
+  bool explicit_quit_ = false;
+
   // 处理 flspeak/global_hotkey 通道调用。
   void HandleHotkeyCall(
       const flutter::MethodCall<flutter::EncodableValue>& call,
@@ -57,6 +67,19 @@ class FlutterWindow : public Win32Window {
   void HandleWindowCall(
       const flutter::MethodCall<flutter::EncodableValue>& call,
       std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result);
+
+  // 处理 flspeak/tray 通道调用。
+  void HandleTrayCall(
+      const flutter::MethodCall<flutter::EncodableValue>& call,
+      std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result);
+
+  bool ShouldHideOnClose() const;
+  void HideToTray();
+  void ShowFromTray();
+  void SetTrayHidden(bool hidden);
+  void EmitTrayAction(const std::string& action_id);
+  void EmitTrayAvailability(bool available);
+  void ApplyTrayMenuPayload(const flutter::EncodableMap& payload);
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

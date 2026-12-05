@@ -14,7 +14,10 @@
 
 #include <string.h>
 
+#include <utility>
+
 #include "flutter/generated_plugin_registrant.h"
+#include "tray_manager.h"
 
 namespace {
 
@@ -43,6 +46,26 @@ constexpr guint kMouseCodeNamespace = 0x10000u;
 struct _MyApplication {
   GtkApplication parent_instance;
   char** dart_entrypoint_arguments;
+
+  // 窗口状态与可见性通道（最小化、隐藏/撤回与恢复）。
+  GtkWindow* main_window;
+  FlMethodChannel* window_channel;
+  FlMethodCodec* window_codec;
+  gboolean window_shown_once;
+  gboolean window_minimized;
+  gboolean window_withdrawn;
+  gboolean window_reported_minimized;
+  gboolean window_reported_visible;
+  gboolean window_maximized;
+  gboolean window_fullscreen;
+
+  // 系统托盘与关闭至托盘状态（零外部依赖 GIO D-Bus SNI + DBusMenu）。
+  FlMethodChannel* tray_channel;
+  FlMethodCodec* tray_codec;
+  flspeak::LinuxTrayManager* tray_manager;
+  gboolean close_to_tray;
+  gboolean tray_hidden;
+  gboolean explicit_quit;
 
   // 全局多动作热键：纯 X11 使用 XInput2（被动只观察）；Wayland / XWayland
   // 使用 org.freedesktop.portal.GlobalShortcuts。
@@ -1313,6 +1336,383 @@ static void hotkey_method_call_cb(FlMethodChannel*, FlMethodCall* call,
   }
 }
 
+static void emit_window_event(MyApplication* self, const gchar* name) {
+  if (self->window_channel == nullptr || name == nullptr) {
+    return;
+  }
+  g_autoptr(FlValue) args = fl_value_new_map();
+  fl_value_set_string_take(args, "name", fl_value_new_string(name));
+  fl_method_channel_invoke_method(self->window_channel, "onEvent", args,
+                                  nullptr, nullptr, nullptr);
+}
+
+static gboolean compute_linux_window_visible(MyApplication* self) {
+  if (!self->window_shown_once) {
+    return TRUE;
+  }
+  if (self->main_window == nullptr) {
+    return FALSE;
+  }
+  GtkWidget* widget = GTK_WIDGET(self->main_window);
+  if (!gtk_widget_get_visible(widget) || !gtk_widget_get_mapped(widget)) {
+    return FALSE;
+  }
+  GdkWindow* gdk_window = gtk_widget_get_window(widget);
+  const gboolean withdrawn =
+      gdk_window != nullptr
+          ? (gdk_window_get_state(gdk_window) & GDK_WINDOW_STATE_WITHDRAWN) != 0
+          : self->window_withdrawn;
+  return !withdrawn;
+}
+
+static void sync_linux_window_visibility(MyApplication* self) {
+  const gboolean minimized = self->window_minimized;
+  if (minimized != self->window_reported_minimized) {
+    self->window_reported_minimized = minimized;
+    emit_window_event(self, minimized ? "minimize" : "restore");
+  }
+  if (!self->window_shown_once) {
+    return;
+  }
+  const gboolean visible = compute_linux_window_visible(self);
+  if (visible != self->window_reported_visible) {
+    self->window_reported_visible = visible;
+    emit_window_event(self, visible ? "show" : "hide");
+  }
+}
+
+static gboolean window_state_event_cb(GtkWidget*, GdkEventWindowState* event,
+                                      gpointer user_data) {
+  auto* self = MY_APPLICATION(user_data);
+  self->window_minimized =
+      (event->new_window_state & GDK_WINDOW_STATE_ICONIFIED) != 0;
+  self->window_withdrawn =
+      (event->new_window_state & GDK_WINDOW_STATE_WITHDRAWN) != 0;
+  const gboolean maximized =
+      (event->new_window_state & GDK_WINDOW_STATE_MAXIMIZED) != 0;
+  const gboolean fullscreen =
+      (event->new_window_state & GDK_WINDOW_STATE_FULLSCREEN) != 0;
+  if (maximized != self->window_maximized) {
+    self->window_maximized = maximized;
+    emit_window_event(self, maximized ? "maximize" : "unmaximize");
+  }
+  if (fullscreen != self->window_fullscreen) {
+    self->window_fullscreen = fullscreen;
+    emit_window_event(
+        self, fullscreen ? "enter-full-screen" : "leave-full-screen");
+  }
+  sync_linux_window_visibility(self);
+  return FALSE;
+}
+
+static void set_linux_tray_hidden(MyApplication* self, gboolean hidden) {
+  if (self->tray_hidden == hidden) {
+    return;
+  }
+  self->tray_hidden = hidden;
+  if (self->tray_channel != nullptr) {
+    g_autoptr(FlValue) args = fl_value_new_map();
+    fl_value_set_string_take(args, "hidden", fl_value_new_bool(hidden));
+    fl_method_channel_invoke_method(self->tray_channel, "onTrayHiddenChanged",
+                                    args, nullptr, nullptr, nullptr);
+  }
+}
+
+static void emit_linux_tray_action(MyApplication* self,
+                                   const std::string& action_id) {
+  if (self->tray_channel == nullptr || action_id.empty()) {
+    return;
+  }
+  g_autoptr(FlValue) args = fl_value_new_map();
+  fl_value_set_string_take(args, "id", fl_value_new_string(action_id.c_str()));
+  fl_method_channel_invoke_method(self->tray_channel, "onAction", args, nullptr,
+                                  nullptr, nullptr);
+}
+
+static gboolean is_linux_tray_available(MyApplication* self) {
+  return self->tray_manager != nullptr && self->tray_manager->IsAvailable();
+}
+
+static gboolean should_hide_linux_window_on_close(MyApplication* self) {
+  return self->close_to_tray && !self->explicit_quit &&
+         is_linux_tray_available(self);
+}
+
+static void hide_linux_window_to_tray(MyApplication* self) {
+  if (self->main_window == nullptr || !is_linux_tray_available(self)) {
+    return;
+  }
+  if (self->window_fullscreen) {
+    gtk_window_unfullscreen(self->main_window);
+  }
+  gtk_widget_hide(GTK_WIDGET(self->main_window));
+  set_linux_tray_hidden(self, TRUE);
+  sync_linux_window_visibility(self);
+}
+
+static void show_linux_window_from_tray(MyApplication* self) {
+  if (self->main_window == nullptr) {
+    return;
+  }
+  gtk_widget_show(GTK_WIDGET(self->main_window));
+  gtk_window_deiconify(self->main_window);
+  gtk_window_present(self->main_window);
+  set_linux_tray_hidden(self, FALSE);
+  sync_linux_window_visibility(self);
+}
+
+static void emit_linux_tray_availability(MyApplication* self, bool available) {
+  if (!available && self->tray_hidden && !self->explicit_quit) {
+    show_linux_window_from_tray(self);
+  }
+  if (self->tray_channel == nullptr) {
+    return;
+  }
+  g_autoptr(FlValue) args = fl_value_new_map();
+  fl_value_set_string_take(args, "available",
+                           fl_value_new_bool(available ? TRUE : FALSE));
+  fl_method_channel_invoke_method(self->tray_channel, "onAvailabilityChanged",
+                                  args, nullptr, nullptr, nullptr);
+}
+
+static void apply_linux_tray_menu_payload(MyApplication* self, FlValue* args) {
+  if (self->tray_manager == nullptr || args == nullptr ||
+      fl_value_get_type(args) != FL_VALUE_TYPE_MAP) {
+    return;
+  }
+  FlValue* icon_val = fl_value_lookup_string(args, "iconState");
+  if (icon_val != nullptr &&
+      fl_value_get_type(icon_val) == FL_VALUE_TYPE_STRING) {
+    const gchar* icon_id = fl_value_get_string(icon_val);
+    if (icon_id != nullptr) {
+      self->tray_manager->UpdateIconState(icon_id);
+    }
+  }
+  FlValue* tooltip_val = fl_value_lookup_string(args, "tooltip");
+  if (tooltip_val != nullptr &&
+      fl_value_get_type(tooltip_val) == FL_VALUE_TYPE_STRING) {
+    const gchar* text = fl_value_get_string(tooltip_val);
+    if (text != nullptr) {
+      self->tray_manager->UpdateTooltip(text);
+    }
+  }
+  FlValue* items_val = fl_value_lookup_string(args, "items");
+  if (items_val == nullptr ||
+      fl_value_get_type(items_val) != FL_VALUE_TYPE_LIST) {
+    return;
+  }
+  const size_t count = fl_value_get_length(items_val);
+  std::vector<flspeak::LinuxTrayMenuItem> items;
+  items.reserve(count);
+  for (size_t i = 0; i < count; ++i) {
+    FlValue* entry = fl_value_get_list_value(items_val, i);
+    if (entry == nullptr || fl_value_get_type(entry) != FL_VALUE_TYPE_MAP) {
+      continue;
+    }
+    flspeak::LinuxTrayMenuItem item;
+    FlValue* id_val = fl_value_lookup_string(entry, "id");
+    if (id_val != nullptr &&
+        fl_value_get_type(id_val) == FL_VALUE_TYPE_STRING) {
+      const gchar* s = fl_value_get_string(id_val);
+      if (s != nullptr) item.id = s;
+    }
+    FlValue* label_val = fl_value_lookup_string(entry, "label");
+    if (label_val != nullptr &&
+        fl_value_get_type(label_val) == FL_VALUE_TYPE_STRING) {
+      const gchar* s = fl_value_get_string(label_val);
+      if (s != nullptr) item.label = s;
+    }
+    FlValue* enabled_val = fl_value_lookup_string(entry, "enabled");
+    if (enabled_val != nullptr &&
+        fl_value_get_type(enabled_val) == FL_VALUE_TYPE_BOOL) {
+      item.enabled = fl_value_get_bool(enabled_val) != FALSE;
+    }
+    FlValue* sep_val = fl_value_lookup_string(entry, "separator");
+    if (sep_val != nullptr &&
+        fl_value_get_type(sep_val) == FL_VALUE_TYPE_BOOL) {
+      item.separator = fl_value_get_bool(sep_val) != FALSE;
+    }
+    items.push_back(std::move(item));
+  }
+  self->tray_manager->UpdateMenu(std::move(items));
+}
+
+static void respond_tray_bool(FlMethodCall* call, gboolean value) {
+  g_autoptr(FlValue) result = fl_value_new_bool(value);
+  g_autoptr(FlMethodResponse) response =
+      FL_METHOD_RESPONSE(fl_method_success_response_new(result));
+  if (!fl_method_call_respond(call, response, nullptr)) {
+    g_warning("flspeak/tray: failed to respond to method call");
+  }
+}
+
+static void tray_method_call_cb(FlMethodChannel*, FlMethodCall* call,
+                                gpointer data) {
+  auto* self = MY_APPLICATION(data);
+  const gchar* name = fl_method_call_get_name(call);
+  FlValue* args = fl_method_call_get_args(call);
+  if (strcmp(name, "initialize") == 0) {
+    if (args != nullptr && fl_value_get_type(args) == FL_VALUE_TYPE_MAP) {
+      FlValue* close_val = fl_value_lookup_string(args, "closeToTray");
+      if (close_val != nullptr &&
+          fl_value_get_type(close_val) == FL_VALUE_TYPE_BOOL) {
+        self->close_to_tray = fl_value_get_bool(close_val);
+      }
+    }
+    if (self->tray_manager == nullptr) {
+      self->tray_manager = new flspeak::LinuxTrayManager();
+    }
+    self->tray_manager->Initialize(
+        [self](const std::string& action_id) {
+          emit_linux_tray_action(self, action_id);
+        },
+        [self](bool available) {
+          emit_linux_tray_availability(self, available);
+        });
+    apply_linux_tray_menu_payload(self, args);
+    if (self->main_window != nullptr &&
+        self->tray_manager->GetWindowIcon() != nullptr) {
+      gtk_window_set_icon(self->main_window,
+                          self->tray_manager->GetWindowIcon());
+    }
+    respond_tray_bool(call, is_linux_tray_available(self));
+    return;
+  }
+  if (strcmp(name, "setCloseToTray") == 0) {
+    if (args != nullptr && fl_value_get_type(args) == FL_VALUE_TYPE_BOOL) {
+      self->close_to_tray = fl_value_get_bool(args);
+      respond_tray_bool(call, TRUE);
+      return;
+    }
+    g_autoptr(FlMethodResponse) response = FL_METHOD_RESPONSE(
+        fl_method_error_response_new("bad_args", "setCloseToTray: value",
+                                     nullptr));
+    if (!fl_method_call_respond(call, response, nullptr)) {
+      g_warning("flspeak/tray: failed to respond to method call");
+    }
+    return;
+  }
+  if (strcmp(name, "updateMenu") == 0) {
+    apply_linux_tray_menu_payload(self, args);
+    respond_tray_bool(call, TRUE);
+    return;
+  }
+  if (strcmp(name, "isAvailable") == 0) {
+    respond_tray_bool(call, is_linux_tray_available(self));
+    return;
+  }
+  if (strcmp(name, "showWindow") == 0) {
+    show_linux_window_from_tray(self);
+    respond_tray_bool(call, TRUE);
+    return;
+  }
+  if (strcmp(name, "quit") == 0) {
+    self->explicit_quit = TRUE;
+    if (self->tray_manager != nullptr) {
+      self->tray_manager->Destroy();
+    }
+    respond_tray_bool(call, TRUE);
+    g_application_quit(G_APPLICATION(self));
+    return;
+  }
+  g_autoptr(FlMethodResponse) response =
+      FL_METHOD_RESPONSE(fl_method_not_implemented_response_new());
+  if (!fl_method_call_respond(call, response, nullptr)) {
+    g_warning("flspeak/tray: failed to respond to method call");
+  }
+}
+
+static gboolean window_delete_event_cb(GtkWidget*, GdkEvent*,
+                                       gpointer user_data) {
+  auto* self = MY_APPLICATION(user_data);
+  if (should_hide_linux_window_on_close(self)) {
+    hide_linux_window_to_tray(self);
+    return TRUE;
+  }
+  return FALSE;
+}
+
+static void window_map_cb(GtkWidget* widget, gpointer user_data) {
+  auto* self = MY_APPLICATION(user_data);
+  self->window_shown_once = TRUE;
+  if (self->tray_hidden) {
+    set_linux_tray_hidden(self, FALSE);
+  }
+  GdkWindow* gdk_window = gtk_widget_get_window(widget);
+  if (gdk_window != nullptr) {
+    const GdkWindowState state = gdk_window_get_state(gdk_window);
+    self->window_minimized = (state & GDK_WINDOW_STATE_ICONIFIED) != 0;
+    self->window_withdrawn = (state & GDK_WINDOW_STATE_WITHDRAWN) != 0;
+  }
+  sync_linux_window_visibility(self);
+}
+
+static void window_visibility_cb(GtkWidget*, gpointer user_data) {
+  auto* self = MY_APPLICATION(user_data);
+  sync_linux_window_visibility(self);
+}
+
+static void window_destroy_cb(GtkWidget*, gpointer user_data) {
+  auto* self = MY_APPLICATION(user_data);
+  if (self->tray_manager != nullptr) {
+    self->tray_manager->Destroy();
+  }
+  self->main_window = nullptr;
+  sync_linux_window_visibility(self);
+}
+
+static void respond_window_bool(FlMethodCall* call, gboolean value) {
+  g_autoptr(FlValue) result = fl_value_new_bool(value);
+  g_autoptr(FlMethodResponse) response =
+      FL_METHOD_RESPONSE(fl_method_success_response_new(result));
+  if (!fl_method_call_respond(call, response, nullptr)) {
+    g_warning("flspeak/window: failed to respond to method call");
+  }
+}
+
+static void window_method_call_cb(FlMethodChannel*, FlMethodCall* call,
+                                  gpointer data) {
+  auto* self = MY_APPLICATION(data);
+  const gchar* name = fl_method_call_get_name(call);
+  if (strcmp(name, "isMinimized") == 0) {
+    respond_window_bool(call, self->window_minimized);
+    return;
+  }
+  if (strcmp(name, "isVisible") == 0) {
+    respond_window_bool(call, compute_linux_window_visible(self));
+    return;
+  }
+  if (strcmp(name, "isMaximized") == 0) {
+    respond_window_bool(call, self->window_maximized);
+    return;
+  }
+  if (strcmp(name, "isFullScreen") == 0) {
+    respond_window_bool(call, self->window_fullscreen);
+    return;
+  }
+  if (strcmp(name, "isAlwaysOnTop") == 0) {
+    respond_window_bool(call, FALSE);
+    return;
+  }
+  if (strcmp(name, "close") == 0) {
+    if (self->main_window != nullptr) {
+      gtk_window_close(self->main_window);
+    }
+    respond_window_bool(call, TRUE);
+    return;
+  }
+  if (strcmp(name, "focus") == 0) {
+    show_linux_window_from_tray(self);
+    respond_window_bool(call, TRUE);
+    return;
+  }
+  g_autoptr(FlMethodResponse) response =
+      FL_METHOD_RESPONSE(fl_method_not_implemented_response_new());
+  if (!fl_method_call_respond(call, response, nullptr)) {
+    g_warning("flspeak/window: failed to respond to method call");
+  }
+}
+
 // Called when first Flutter frame received.
 static void first_frame_cb(MyApplication*, FlView* view) {
   gtk_widget_show(gtk_widget_get_toplevel(GTK_WIDGET(view)));
@@ -1321,6 +1721,11 @@ static void first_frame_cb(MyApplication*, FlView* view) {
 // Implements GApplication::activate.
 static void my_application_activate(GApplication* application) {
   MyApplication* self = MY_APPLICATION(application);
+  if (self->main_window != nullptr) {
+    show_linux_window_from_tray(self);
+    emit_window_event(self, "activate");
+    return;
+  }
   GtkWindow* window =
       GTK_WINDOW(gtk_application_window_new(GTK_APPLICATION(application)));
 
@@ -1374,9 +1779,35 @@ static void my_application_activate(GApplication* application) {
 
   fl_register_plugins(FL_PLUGIN_REGISTRY(view));
 
+  self->main_window = window;
+  g_signal_connect(window, "delete-event", G_CALLBACK(window_delete_event_cb),
+                   self);
+  g_signal_connect(window, "window-state-event",
+                   G_CALLBACK(window_state_event_cb), self);
+  g_signal_connect(window, "map", G_CALLBACK(window_map_cb), self);
+  g_signal_connect(window, "show", G_CALLBACK(window_visibility_cb), self);
+  g_signal_connect(window, "hide", G_CALLBACK(window_visibility_cb), self);
+  g_signal_connect(window, "unmap", G_CALLBACK(window_visibility_cb), self);
+  g_signal_connect(window, "destroy", G_CALLBACK(window_destroy_cb), self);
+
   // 全局多动作热键通道：纯 X11 走 XInput2 被动观察；Wayland/XWayland 走
   // GlobalShortcuts Portal，不可用时退回应用内按键。
   FlEngine* engine = fl_view_get_engine(view);
+  self->window_codec = FL_METHOD_CODEC(fl_standard_method_codec_new());
+  self->window_channel = fl_method_channel_new(
+      fl_engine_get_binary_messenger(engine), "flspeak/window",
+      self->window_codec);
+  fl_method_channel_set_method_call_handler(self->window_channel,
+                                            window_method_call_cb, self,
+                                            nullptr);
+
+  self->tray_codec = FL_METHOD_CODEC(fl_standard_method_codec_new());
+  self->tray_channel = fl_method_channel_new(
+      fl_engine_get_binary_messenger(engine), "flspeak/tray",
+      self->tray_codec);
+  fl_method_channel_set_method_call_handler(self->tray_channel,
+                                            tray_method_call_cb, self, nullptr);
+
   self->hotkey_codec = FL_METHOD_CODEC(fl_standard_method_codec_new());
   self->hotkey_channel = fl_method_channel_new(
       fl_engine_get_binary_messenger(engine), "flspeak/global_hotkey",
@@ -1422,6 +1853,15 @@ static void my_application_shutdown(GApplication* application) {
 // Implements GObject::dispose.
 static void my_application_dispose(GObject* object) {
   MyApplication* self = MY_APPLICATION(object);
+  self->main_window = nullptr;
+  if (self->tray_manager != nullptr) {
+    delete self->tray_manager;
+    self->tray_manager = nullptr;
+  }
+  g_clear_object(&self->tray_channel);
+  g_clear_object(&self->tray_codec);
+  g_clear_object(&self->window_channel);
+  g_clear_object(&self->window_codec);
   g_clear_object(&self->hotkey_channel);
   unregister_hotkey(self);
   g_clear_pointer(&self->hotkey_bindings, g_hash_table_unref);
@@ -1445,6 +1885,8 @@ static void my_application_class_init(MyApplicationClass* klass) {
 
 static void my_application_init(MyApplication* self) {
   self->hotkey_xi_opcode = -1;
+  self->window_reported_visible = TRUE;
+  self->close_to_tray = TRUE;
 }
 
 MyApplication* my_application_new() {
@@ -1454,7 +1896,20 @@ MyApplication* my_application_new() {
   // the application to be recognized beyond its binary name.
   g_set_prgname(APPLICATION_ID);
 
+  // 默认启用单实例唯一标识，使隐藏至托盘后再次从桌面启动器激活时唤醒已有窗口；
+  // 本地多实例调试可通过 FLSPEAK_ALLOW_MULTIPLE_INSTANCES=1 显式放开。
+  GApplicationFlags flags =
+#if GLIB_CHECK_VERSION(2, 74, 0)
+      G_APPLICATION_DEFAULT_FLAGS;
+#else
+      G_APPLICATION_FLAGS_NONE;
+#endif
+  const gchar* allow_multiple = g_getenv("FLSPEAK_ALLOW_MULTIPLE_INSTANCES");
+  if (allow_multiple != nullptr && g_strcmp0(allow_multiple, "1") == 0) {
+    flags = static_cast<GApplicationFlags>(flags | G_APPLICATION_NON_UNIQUE);
+  }
+
   return MY_APPLICATION(g_object_new(my_application_get_type(),
                                      "application-id", APPLICATION_ID, "flags",
-                                     G_APPLICATION_NON_UNIQUE, nullptr));
+                                     flags, nullptr));
 }
