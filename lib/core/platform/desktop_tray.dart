@@ -340,6 +340,10 @@ class DesktopTrayChannel implements DesktopTrayGateway {
           }) ??
           false;
     } on MissingPluginException {
+      logWarn(
+        'desktop system tray channel missing on native runner',
+        target: 'app',
+      );
       return false;
     } on PlatformException catch (error) {
       logWarn(

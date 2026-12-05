@@ -156,6 +156,41 @@ void main() {
       expect(wmCloseIdx, greaterThan(0));
       expect(flutterProcIdx, greaterThan(wmCloseIdx));
 
+      // WindowController::Initialize must not call GetTaskbarList() eagerly:
+      // STA CoCreateInstance pumps Win32 messages during OnCreate and causes
+      // early Dart channel calls to hit MissingPluginException.
+      final ctrlInitMatch = RegExp(
+        r'void WindowController::Initialize\([^\)]*\)\s*\{([\s\S]*?)\n\}',
+      ).firstMatch(controllerSource);
+      expect(ctrlInitMatch, isNotNull);
+      expect(
+        ctrlInitMatch!.group(1)!.contains('GetTaskbarList('),
+        isFalse,
+        reason: 'WindowController::Initialize must lazily defer GetTaskbarList() until SetSkipTaskbar()',
+      );
+
+      // Native channels must be registered before SetChildContent / SetTitleBarStyle in OnCreate.
+      final onCreateMatch = RegExp(
+        r'bool FlutterWindow::OnCreate\(\)\s*\{([\s\S]*?)\n\}',
+      ).firstMatch(windowSource);
+      expect(onCreateMatch, isNotNull);
+      final onCreateBody = onCreateMatch!.group(1)!;
+      final setTitleBarIdx = onCreateBody.indexOf('window_style_.SetTitleBarStyle(');
+      expect(setTitleBarIdx, greaterThan(0));
+      for (final channelName in const <String>[
+        '"flspeak/global_hotkey"',
+        '"flspeak/window"',
+        '"flspeak/tray"',
+      ]) {
+        final channelIdx = onCreateBody.indexOf(channelName);
+        expect(channelIdx, greaterThan(0));
+        expect(
+          channelIdx,
+          lessThan(setTitleBarIdx),
+          reason: '$channelName must be registered before SetTitleBarStyle in OnCreate',
+        );
+      }
+
       expect(windowSource.contains('"hideToTray"'), isFalse);
     });
 

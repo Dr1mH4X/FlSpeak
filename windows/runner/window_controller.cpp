@@ -32,7 +32,9 @@ void WindowController::Initialize(HWND hwnd, HWND view) {
   }
   hwnd_ = hwnd;
   view_ = view;
-  GetTaskbarList();
+  // 不在启动期预初始化 ITaskbarList3：STA 下的 CoCreateInstance 会泵送 Win32 消息，
+  // 提前分发 Dart 通道请求导致未注册的通道返回 MissingPluginException；改为首次
+  // SetSkipTaskbar 时懒加载。
   ::ShowWindow(hwnd_, SW_HIDE);
 }
 
