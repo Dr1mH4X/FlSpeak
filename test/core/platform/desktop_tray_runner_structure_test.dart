@@ -175,7 +175,9 @@ void main() {
       ).firstMatch(windowSource);
       expect(onCreateMatch, isNotNull);
       final onCreateBody = onCreateMatch!.group(1)!;
-      final setTitleBarIdx = onCreateBody.indexOf('window_style_.SetTitleBarStyle(');
+      final setTitleBarIdx = onCreateBody.indexOf(
+        'window_style_.SetTitleBarStyle(',
+      );
       expect(setTitleBarIdx, greaterThan(0));
       for (final channelName in const <String>[
         '"flspeak/global_hotkey"',
@@ -187,7 +189,8 @@ void main() {
         expect(
           channelIdx,
           lessThan(setTitleBarIdx),
-          reason: '$channelName must be registered before SetTitleBarStyle in OnCreate',
+          reason:
+              '$channelName must be registered before SetTitleBarStyle in OnCreate',
         );
       }
 

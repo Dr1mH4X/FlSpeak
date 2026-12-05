@@ -286,8 +286,12 @@ void main() {
         expect(heights[1], heights[0]);
         expect(heights[2], heights[0]);
 
-        final plainTitleStyle = tester.widget<Text>(find.text('Plain Action')).style;
-        final popupTitleStyle = tester.widget<Text>(find.text('Popup Option')).style;
+        final plainTitleStyle = tester
+            .widget<Text>(find.text('Plain Action'))
+            .style;
+        final popupTitleStyle = tester
+            .widget<Text>(find.text('Popup Option'))
+            .style;
         expect(popupTitleStyle?.fontSize, AppTextStyle.subheadline.size);
         expect(popupTitleStyle?.fontSize, plainTitleStyle?.fontSize);
         expect(popupTitleStyle?.fontWeight, plainTitleStyle?.fontWeight);

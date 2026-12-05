@@ -204,10 +204,7 @@ void main() {
       expect(find.text('v0.1.0-debug'), findsOneWidget);
 
       await tester.pumpWidget(
-        buildTestWidget(
-          version: '0.1.15-main.123.abc1234',
-          isDebug: true,
-        ),
+        buildTestWidget(version: '0.1.15-main.123.abc1234', isDebug: true),
       );
       await tester.pumpAndSettle();
       expect(find.text('FlSpeak Debug'), findsOneWidget);

@@ -11,7 +11,8 @@ import 'package:material_ui/material_ui.dart'
         Switch,
         TextButton,
         TextField;
-import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform;
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform;
 import 'package:flutter/gestures.dart' show kSecondaryMouseButton;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -1309,10 +1310,7 @@ void main() {
       msg('Alice', '去年', DateTime(2025, 12, 31, 23, 59)),
       msg('Bob', '新年', DateTime(2026, 1, 1, 0, 1)),
     ]);
-    expect(
-      multiYear,
-      '2025-12-31 23:59 Alice: 去年\n2026-01-01 00:01 Bob: 新年',
-    );
+    expect(multiYear, '2025-12-31 23:59 Alice: 去年\n2026-01-01 00:01 Bob: 新年');
   });
 
   testWidgets(
@@ -1398,10 +1396,7 @@ void main() {
       }
 
       // 右键第三条消息进入多选，再补选第一条，复制时按时间顺序输出格式化记录。
-      await tester.tap(
-        find.text('third line'),
-        buttons: kSecondaryMouseButton,
-      );
+      await tester.tap(find.text('third line'), buttons: kSecondaryMouseButton);
       await tester.pumpAndSettle();
       await tester.tap(find.text('多选'));
       await tester.pumpAndSettle();

@@ -27,7 +27,7 @@ codegen 用官方 release 的 x86_64 linux 预编译附件（版本与 sha256 �
 环境细节约束：
 - **`rust-toolchain.toml` 放在 `plugins/flspeak_ffi/rust/`**：native assets 钩子只在 crate 目录里找它，找不到就直接失败。因此 cargo 也从那个目录跑（`defaults.run.working-directory`），这样锁定的工具链与 10 个 target 才会生效。同目录的 `rustfmt.toml`（`style_edition = "2024"`）让 rustfmt 的导入排序与 frb 生成代码一致，否则「生成物最新」与「格式干净」两个闸门会互相改写同一个文件。
 
-`FLUTTER_VERSION` 在 `checks.yml`、`ci.yml`、`release.yml` 各有一份，升级时三处一起改。
+`FLUTTER_VERSION` 在 `checks.yml`、`tests.yml`、`ci.yml`、`release.yml` 各有一份，升级时四处一起改。Flutter 的补丁版本也可能改变 `dart format` 的输出，升级后要在同一个提交里重跑 `dart format lib test setup.dart`，否则格式闸门会拦下与本次升级无关的文件。
 
 ## `ci.yml`
 
