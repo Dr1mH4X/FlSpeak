@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../l10n/app_localizations.dart';
+import '../app_shutdown.dart';
 import '../channel_display.dart';
 import '../logging/logger.dart';
 import '../models.dart';
@@ -486,9 +487,10 @@ final desktopTrayGatewayProvider = Provider<DesktopTrayGateway>(
   (ref) => const DesktopTrayChannel(),
 );
 
-/// 显式退出前执行的收尾回调，默认落盘并关闭前后端日志管道；单测可覆盖。
+/// 显式退出前执行的收尾回调，默认落盘偏好并关闭前后端日志管道；单测可覆盖。
 final desktopTrayQuitCleanupProvider = Provider<Future<void> Function()>(
-  (ref) => shutdownLoggingPipeline,
+  (ref) =>
+      () => shutdownAppPipelines(ref.read(preferencesStoreProvider)),
 );
 
 final desktopTrayProvider =

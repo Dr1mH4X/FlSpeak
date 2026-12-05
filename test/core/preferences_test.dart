@@ -33,6 +33,28 @@ class _RenameFailure extends Fake implements File {
       Future.error(FileSystemException('rename failed', newPath));
 }
 
+class _RecordingPreferencesStore extends PreferencesStore {
+  _RecordingPreferencesStore([SessionPreferences? preferences])
+    : super.inMemory(preferences: preferences);
+
+  final List<SessionPreferences> saveCalls = <SessionPreferences>[];
+
+  @override
+  Future<SessionPreferences> save(SessionPreferences preferences) {
+    saveCalls.add(preferences);
+    return super.save(preferences);
+  }
+}
+
+/// 删除测试临时目录；目录里出现未排空的写入时直接失败，不静默留下残留。
+Future<void> _deleteTempDir(Directory directory) async {
+  try {
+    await directory.delete(recursive: true);
+  } on FileSystemException catch (error) {
+    fail('temp dir not empty after teardown: ${directory.path}\n$error');
+  }
+}
+
 void main() {
   test('a failed rename preserves the existing preferences file', () async {
     final directory = await Directory.systemTemp.createTemp('flspeak-rename-');
@@ -856,39 +878,78 @@ void main() {
     );
   });
 
-  test('closeToTray defaults to true, backfills legacy JSON, and round-trips through PreferencesStore', () async {
+  test(
+    'closeToTray defaults to true and backfills JSON without the field',
+    () async {
+      expect(
+        const SessionPreferences(nickname: 'TrayUser').closeToTray,
+        isTrue,
+      );
+      expect(
+        SessionPreferences.fromJson(const {'nickname': 'Legacy'}).closeToTray,
+        isTrue,
+      );
+      expect(
+        SessionPreferences.fromJson(const {
+          'schemaVersion': 5,
+          'ui': {'nickname': 'Nested', 'closeToTray': false},
+        }).closeToTray,
+        isFalse,
+      );
+
+      final directory = await Directory.systemTemp.createTemp(
+        'flspeak-close-to-tray-',
+      );
+      addTearDown(() => _deleteTempDir(directory));
+      final path = '${directory.path}/preferences.json';
+      await File(path).writeAsString(jsonEncode(const {'nickname': 'Legacy'}));
+
+      expect((await PreferencesStore.load(path)).current.closeToTray, isTrue);
+    },
+  );
+
+  test('closeToTray round-trips through PreferencesStore on disk', () async {
     final directory = await Directory.systemTemp.createTemp(
       'flspeak-close-to-tray-',
     );
-    addTearDown(() => directory.delete(recursive: true));
+    addTearDown(() => _deleteTempDir(directory));
     final path = '${directory.path}/preferences.json';
-
-    expect(const SessionPreferences(nickname: 'TrayUser').closeToTray, isTrue);
-    expect(
-      SessionPreferences.fromJson(const {'nickname': 'Legacy'}).closeToTray,
-      isTrue,
-    );
-    expect(
-      SessionPreferences.fromJson(const {
-        'schemaVersion': 5,
-        'ui': {'nickname': 'Nested', 'closeToTray': false},
-      }).closeToTray,
-      isFalse,
-    );
 
     final store = await PreferencesStore.load(path);
     expect(store.current.closeToTray, isTrue);
 
-    await store.save(store.current.copyWith(closeToTray: false));
-    final reopened = await PreferencesStore.load(path);
-    expect(reopened.current.closeToTray, isFalse);
+    final saved = await store.save(store.current.copyWith(closeToTray: false));
+    expect(saved.closeToTray, isFalse);
+    expect((await PreferencesStore.load(path)).current.closeToTray, isFalse);
+  });
 
+  test('setCloseToTray updates state and hands the snapshot to the store', () {
+    final store = _RecordingPreferencesStore();
     final container = ProviderContainer(
-      overrides: [preferencesStoreProvider.overrideWithValue(reopened)],
+      overrides: [preferencesStoreProvider.overrideWithValue(store)],
     );
     addTearDown(container.dispose);
 
-    container.read(preferencesProvider.notifier).setCloseToTray(true);
     expect(container.read(preferencesProvider).closeToTray, isTrue);
+
+    container.read(preferencesProvider.notifier).setCloseToTray(false);
+
+    expect(container.read(preferencesProvider).closeToTray, isFalse);
+    expect(store.saveCalls.last.closeToTray, isFalse);
+  });
+
+  test('flush waits for queued saves to reach disk', () async {
+    final directory = await Directory.systemTemp.createTemp('flspeak-flush-');
+    addTearDown(() => _deleteTempDir(directory));
+    final path = '${directory.path}/preferences.json';
+    final store = await PreferencesStore.load(path);
+
+    final first = store.save(const SessionPreferences(nickname: 'first'));
+    final second = store.save(const SessionPreferences(nickname: 'second'));
+    await store.flush();
+    await first;
+    await second;
+
+    expect((await PreferencesStore.load(path)).current.nickname, 'second');
   });
 }

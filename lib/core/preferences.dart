@@ -747,6 +747,9 @@ class PreferencesStore {
 
   SessionPreferences get current => _preferences;
 
+  /// 等待已入队的写入落盘。调用前先停掉会触发写入的 UI，之后的新写入不再覆盖这次等待。
+  Future<void> flush() => _writeCompleted;
+
   static Future<PreferencesStore> load(String path) async {
     if (ffi.isRustLibInitialized) {
       try {

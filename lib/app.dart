@@ -10,6 +10,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flspeak_ffi/flspeak_ffi.dart' show UpdateStateView;
 
+import 'core/app_shutdown.dart';
 import 'core/hotkey_runtime.dart';
 import 'core/hotkeys.dart';
 import 'core/identity/identity.dart';
@@ -209,7 +210,7 @@ class _TsClientAppState extends ConsumerState<TsClientApp>
   @override
   Future<AppExitResponse> didRequestAppExit() async {
     await _cleanupHotkeysForExit();
-    await shutdownLoggingPipeline();
+    await shutdownAppPipelines(ref.read(preferencesStoreProvider));
     return AppExitResponse.exit;
   }
 
@@ -225,7 +226,7 @@ class _TsClientAppState extends ConsumerState<TsClientApp>
         _pointerButtons.clear();
         _setPtt(false);
       }
-      unawaited(shutdownLoggingPipeline());
+      unawaited(shutdownAppPipelines(ref.read(preferencesStoreProvider)));
       return;
     }
     if (!_hotkeysEnabled) {

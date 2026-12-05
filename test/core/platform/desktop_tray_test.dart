@@ -28,6 +28,19 @@ import 'package:material_ui/material_ui.dart'
         Switch,
         TextButton;
 
+class _RecordingPreferencesStore extends PreferencesStore {
+  _RecordingPreferencesStore([SessionPreferences? preferences])
+    : super.inMemory(preferences: preferences);
+
+  int flushCalls = 0;
+
+  @override
+  Future<void> flush() {
+    flushCalls++;
+    return super.flush();
+  }
+}
+
 class _FakeDesktopTrayGateway implements DesktopTrayGateway {
   _FakeDesktopTrayGateway({
     this.isSupported = true,
@@ -857,6 +870,17 @@ void main() {
           _connectedSessionView(pttMode: true),
         );
         final trayGateway = _FakeDesktopTrayGateway(initialAvailable: true);
+        final store = _RecordingPreferencesStore(
+          SessionPreferences(
+            nickname: 'Tester',
+            locale: 'zh',
+            hotkeys: {
+              HotkeyAction.pushToTalk: HotkeyBinding(
+                keyId: LogicalKeyboardKey.keyV.keyId,
+              ),
+            },
+          ),
+        );
         final container = ProviderContainer(
           overrides: [
             desktopTrayGatewayProvider.overrideWithValue(trayGateway),
@@ -865,19 +889,7 @@ void main() {
               '/tmp/flspeak-tray-exit-test/preferences.json',
             ),
             startupUpdateCheckEnabledProvider.overrideWithValue(false),
-            preferencesStoreProvider.overrideWithValue(
-              PreferencesStore.inMemory(
-                preferences: SessionPreferences(
-                  nickname: 'Tester',
-                  locale: 'zh',
-                  hotkeys: {
-                    HotkeyAction.pushToTalk: HotkeyBinding(
-                      keyId: LogicalKeyboardKey.keyV.keyId,
-                    ),
-                  },
-                ),
-              ),
-            ),
+            preferencesStoreProvider.overrideWithValue(store),
           ],
         );
         addTearDown(container.dispose);
@@ -907,8 +919,24 @@ void main() {
         expect(response, AppExitResponse.exit);
         expect(sessionController.pttActiveCalls, equals([true, false]));
         expect(hotkeyMethods, contains('unregisterAll'));
+        expect(store.flushCalls, 1);
       },
       variant: TargetPlatformVariant.only(TargetPlatform.macOS),
+    );
+
+    test(
+      'tray quit flushes queued preference writes before shutting down',
+      () async {
+        final store = _RecordingPreferencesStore();
+        final container = ProviderContainer(
+          overrides: [preferencesStoreProvider.overrideWithValue(store)],
+        );
+        addTearDown(container.dispose);
+
+        await container.read(desktopTrayQuitCleanupProvider)();
+
+        expect(store.flushCalls, 1);
+      },
     );
   });
 
