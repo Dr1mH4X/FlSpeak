@@ -30,6 +30,7 @@ class ServerBadge extends ConsumerWidget {
     this.online = false,
     this.selected = false,
     this.loading = false,
+    this.opacity = 1.0,
     super.key,
   });
 
@@ -38,10 +39,12 @@ class ServerBadge extends ConsumerWidget {
   final bool online;
   final bool selected;
   final bool loading;
+  final double opacity;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final scheme = context.scheme;
+    final clampedOpacity = opacity.clamp(0.0, 1.0);
     final choice = ref.watch(
       preferencesProvider.select(
         (preferences) => preferences.serverIcons[id] ?? ServerIconChoice.auto,
@@ -50,6 +53,17 @@ class ServerBadge extends ConsumerWidget {
     final serverBytes = ref.watch(
       sessionViewProvider.select((view) => view.serverIconBytes[id]),
     );
+    final frameBase = selected
+        ? scheme.primaryContainer
+        : scheme.surfaceContainerHigh;
+    final frameColor = clampedOpacity < 1.0
+        ? frameBase.withValues(alpha: frameBase.a * clampedOpacity)
+        : frameBase;
+    final statusColor = clampedOpacity < 1.0
+        ? context.status.live.withValues(
+            alpha: context.status.live.a * clampedOpacity,
+          )
+        : context.status.live;
     return ExcludeSemantics(
       child: SizedBox.square(
         dimension: size,
@@ -59,9 +73,7 @@ class ServerBadge extends ConsumerWidget {
             ExpressiveFrame(
               size: size,
               loading: loading,
-              color: selected
-                  ? scheme.primaryContainer
-                  : scheme.surfaceContainerHigh,
+              color: frameColor,
               child: ServerIconGlyph(
                 choice: choice,
                 serverIconBytes: serverBytes,
@@ -69,6 +81,7 @@ class ServerBadge extends ConsumerWidget {
                 fallbackColor: selected
                     ? scheme.onPrimaryContainer
                     : scheme.onSurfaceVariant,
+                opacity: clampedOpacity,
               ),
             ),
             if (online)
@@ -76,7 +89,7 @@ class ServerBadge extends ConsumerWidget {
                 right: -2,
                 bottom: -2,
                 child: StatusDot(
-                  color: context.status.live,
+                  color: statusColor,
                   ringColor: context.cardColor,
                   size: size * 0.25,
                 ),
@@ -95,6 +108,7 @@ class ServerIconGlyph extends StatelessWidget {
     required this.fallbackColor,
     this.serverIconBytes,
     this.useAutoGlyph = false,
+    this.opacity = 1.0,
     super.key,
   });
 
@@ -103,13 +117,18 @@ class ServerIconGlyph extends StatelessWidget {
   final double size;
   final Color fallbackColor;
   final bool useAutoGlyph;
+  final double opacity;
 
   @override
   Widget build(BuildContext context) {
+    final clampedOpacity = opacity.clamp(0.0, 1.0);
+    final effectiveFallbackColor = clampedOpacity < 1.0
+        ? fallbackColor.withValues(alpha: fallbackColor.a * clampedOpacity)
+        : fallbackColor;
     final fallback = Icon(
       useAutoGlyph ? choice.pickerIcon : choice.fallbackPreset.icon,
       size: size * 0.5,
-      color: fallbackColor,
+      color: effectiveFallbackColor,
     );
     final bytes = choice.isAuto ? serverIconBytes : null;
     if (bytes == null) return fallback;
@@ -122,6 +141,9 @@ class ServerIconGlyph extends StatelessWidget {
       width: imageSize,
       height: imageSize,
       fit: BoxFit.contain,
+      opacity: clampedOpacity < 1.0
+          ? AlwaysStoppedAnimation<double>(clampedOpacity)
+          : null,
       cacheWidth: cacheExtent,
       cacheHeight: cacheExtent,
       excludeFromSemantics: true,

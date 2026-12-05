@@ -129,114 +129,133 @@ class _ServerRowState extends ConsumerState<ServerRow> {
                 onTap: widget.enabled ? widget.onTap : null,
                 // M3 state layer：hover 是 onSurface 8%，不再自定底色。
                 hoverColor: scheme.onSurface.withValues(alpha: 0.08),
-                child: AnimatedOpacity(
+                // 直接向叶级颜色与图像透明度插值，避免整行 OpacityLayer 触发离屏合成。
+                child: TweenAnimationBuilder<double>(
+                  tween: Tween<double>(end: active ? 1.0 : 0.5),
                   duration: reduceMotion
                       ? Duration.zero
                       : Motion.effectsDefault,
                   curve: Motion.effectsDefaultCurve,
-                  opacity: active ? 1 : 0.5,
-                  child: Padding(
-                    // 与身份卡的内容缩进（20）对齐，两卡头像才能落在同一条线上。
-                    padding: EdgeInsets.fromLTRB(
-                      narrow ? 16 : 20,
-                      12,
-                      showMoreButton ? 4 : 20,
-                      12,
-                    ),
-                    child: Row(
-                      children: [
-                        ServerBadge(
-                          id: widget.profile.id,
-                          size: 44,
-                          online: connected,
-                          selected: connected,
-                          loading: widget.connecting,
-                        ),
-                        SizedBox(width: narrow ? 12 : 16),
-                        Expanded(
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                widget.profile.label,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: texts.titleMedium,
+                  builder: (context, opacity, _) {
+                    Color fade(Color color) => opacity < 1.0
+                        ? color.withValues(alpha: color.a * opacity)
+                        : color;
+                    final titleBaseColor =
+                        texts.titleMedium?.color ??
+                        DefaultTextStyle.of(context).style.color ??
+                        scheme.onSurface;
+                    final titleStyle = opacity < 1.0
+                        ? (texts.titleMedium ?? const TextStyle()).copyWith(
+                            color: fade(titleBaseColor),
+                          )
+                        : texts.titleMedium;
+                    final secondaryColor = fade(scheme.onSurfaceVariant);
+                    final primaryColor = fade(scheme.primary);
+                    return Padding(
+                      // 与身份卡的内容缩进（20）对齐，两卡头像才能落在同一条线上。
+                      padding: EdgeInsets.fromLTRB(
+                        narrow ? 16 : 20,
+                        12,
+                        showMoreButton ? 4 : 20,
+                        12,
+                      ),
+                      child: Row(
+                        children: [
+                          ServerBadge(
+                            id: widget.profile.id,
+                            size: 44,
+                            online: connected,
+                            selected: connected,
+                            loading: widget.connecting,
+                            opacity: opacity,
+                          ),
+                          SizedBox(width: narrow ? 12 : 16),
+                          Expanded(
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  widget.profile.label,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: titleStyle,
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  '${widget.profile.host}:${widget.profile.port}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: texts.bodySmall?.copyWith(
+                                    color: secondaryColor,
+                                    fontFeatures: tabularFigures,
+                                  ),
+                                ),
+                                if (narrow && (connected || widget.connecting))
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 4),
+                                    child: Text(
+                                      widget.connecting
+                                          ? l10n.sessionConnecting
+                                          : l10n.sessionConnected,
+                                      style: texts.labelSmall?.copyWith(
+                                        color: primaryColor,
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          if (!narrow && widget.connecting)
+                            Text(
+                              l10n.sessionConnecting,
+                              style: texts.labelMedium?.copyWith(
+                                fontSize: 12,
+                                color: primaryColor,
                               ),
-                              const SizedBox(height: 2),
-                              Text(
-                                '${widget.profile.host}:${widget.profile.port}',
+                            )
+                          else if (!narrow && connected)
+                            _ConnectedChip(label: l10n.sessionConnected)
+                          else if (showLastConnected)
+                            ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 160),
+                              child: Text(
+                                lastConnectedLabel(
+                                  context,
+                                  widget.lastConnected,
+                                ),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: texts.bodySmall?.copyWith(
-                                  color: scheme.onSurfaceVariant,
+                                  color: secondaryColor,
                                   fontFeatures: tabularFigures,
                                 ),
                               ),
-                              if (narrow && (connected || widget.connecting))
-                                Padding(
-                                  padding: const EdgeInsets.only(top: 4),
-                                  child: Text(
-                                    widget.connecting
-                                        ? l10n.sessionConnecting
-                                        : l10n.sessionConnected,
-                                    style: texts.labelSmall?.copyWith(
-                                      color: scheme.primary,
-                                    ),
-                                  ),
-                                ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        if (!narrow && widget.connecting)
-                          Text(
-                            l10n.sessionConnecting,
-                            style: texts.labelMedium?.copyWith(
-                              fontSize: 12,
-                              color: scheme.primary,
                             ),
-                          )
-                        else if (!narrow && connected)
-                          _ConnectedChip(label: l10n.sessionConnected)
-                        else if (showLastConnected)
-                          ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 160),
-                            child: Text(
-                              lastConnectedLabel(context, widget.lastConnected),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: texts.bodySmall?.copyWith(
-                                color: scheme.onSurfaceVariant,
-                                fontFeatures: tabularFigures,
-                              ),
+                          const SizedBox(width: 6),
+                          // hover 反馈按 M3 归到 effects fast：nudge 只有 2px，
+                          // 用 slow 的 spatial 档反而拖沓。
+                          AnimatedContainer(
+                            duration: reduceMotion
+                                ? Duration.zero
+                                : Motion.effectsFast,
+                            curve: Motion.effectsFastCurve,
+                            transform: Matrix4.translationValues(
+                              _hovered && active ? 2 : 0,
+                              0,
+                              0,
+                            ),
+                            child: Icon(
+                              Icons.arrow_forward_rounded,
+                              size: IconSizes.medium,
+                              color: connected ? primaryColor : secondaryColor,
                             ),
                           ),
-                        const SizedBox(width: 6),
-                        // hover 反馈按 M3 归到 effects fast：nudge 只有 2px，
-                        // 用 slow 的 spatial 档反而拖沓。
-                        AnimatedContainer(
-                          duration: reduceMotion
-                              ? Duration.zero
-                              : Motion.effectsFast,
-                          curve: Motion.effectsFastCurve,
-                          transform: Matrix4.translationValues(
-                            _hovered && active ? 2 : 0,
-                            0,
-                            0,
-                          ),
-                          child: Icon(
-                            Icons.arrow_forward_rounded,
-                            size: IconSizes.medium,
-                            color: connected
-                                ? scheme.primary
-                                : scheme.onSurfaceVariant,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
+                        ],
+                      ),
+                    );
+                  },
                 ),
               ),
             ),
