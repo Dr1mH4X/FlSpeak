@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import 'logging/logger.dart';
 import 'platform/desktop_window.dart';
 
 /// 窗口持续不可见满该时长后，从浅休眠转入深休眠。
@@ -164,13 +165,16 @@ class AppPowerModeController extends Notifier<AppPowerMode> {
       return AppPowerMode.foreground;
     }
     if (_input.lifecycleState == AppLifecycleState.detached) {
+      _logTransition(to: AppPowerMode.shallowSleep);
       return AppPowerMode.shallowSleep;
     }
     final delay = ref.read(deepSleepDelayProvider);
     if (delay <= Duration.zero) {
+      _logTransition(to: AppPowerMode.deepSleep);
       return AppPowerMode.deepSleep;
     }
     _deepSleepTimer = Timer(delay, _enterDeepSleep);
+    _logTransition(to: AppPowerMode.shallowSleep);
     return AppPowerMode.shallowSleep;
   }
 
@@ -214,9 +218,7 @@ class AppPowerModeController extends Notifier<AppPowerMode> {
 
     if (_input.isSurfaceVisible) {
       _cancelDeepSleepTimer();
-      if (state != AppPowerMode.foreground) {
-        state = AppPowerMode.foreground;
-      }
+      _transitionTo(AppPowerMode.foreground);
       return;
     }
 
@@ -224,7 +226,7 @@ class AppPowerModeController extends Notifier<AppPowerMode> {
     if (_input.lifecycleState == AppLifecycleState.detached) {
       _cancelDeepSleepTimer();
       if (state == AppPowerMode.foreground) {
-        state = AppPowerMode.shallowSleep;
+        _transitionTo(AppPowerMode.shallowSleep);
       }
       return;
     }
@@ -233,7 +235,7 @@ class AppPowerModeController extends Notifier<AppPowerMode> {
       return;
     }
     if (state == AppPowerMode.foreground) {
-      state = AppPowerMode.shallowSleep;
+      _transitionTo(AppPowerMode.shallowSleep);
     }
     _armDeepSleepTimerIfNeeded();
   }
@@ -257,9 +259,37 @@ class AppPowerModeController extends Notifier<AppPowerMode> {
         _input.lifecycleState == AppLifecycleState.detached) {
       return;
     }
-    if (state != AppPowerMode.deepSleep) {
-      state = AppPowerMode.deepSleep;
+    _transitionTo(AppPowerMode.deepSleep);
+  }
+
+  void _transitionTo(AppPowerMode next) {
+    final previous = state;
+    if (previous == next) {
+      return;
     }
+    state = next;
+    _logTransition(from: previous, to: next);
+  }
+
+  void _logTransition({AppPowerMode? from, required AppPowerMode to}) {
+    final lifecycle = _input.lifecycleState?.name ?? 'null';
+    final transition = from == null ? to.name : '${from.name} -> ${to.name}';
+    logInfo(
+      'power mode $transition '
+      '(minimized=${_input.windowMinimized}, '
+      'visible=${_input.windowVisible}, '
+      'trayHidden=${_input.trayHidden}, '
+      'lifecycle=$lifecycle)',
+      target: 'power',
+      fields: <String, dynamic>{
+        if (from != null) 'from': from.name,
+        'to': to.name,
+        'minimized': _input.windowMinimized,
+        'visible': _input.windowVisible,
+        'trayHidden': _input.trayHidden,
+        'lifecycle': lifecycle,
+      },
+    );
   }
 
   void _cancelDeepSleepTimer() {

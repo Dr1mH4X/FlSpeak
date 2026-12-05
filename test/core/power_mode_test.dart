@@ -4,6 +4,8 @@ import 'package:fake_async/fake_async.dart';
 import 'package:flspeak/app.dart';
 import 'package:flspeak/core/hotkeys.dart';
 import 'package:flspeak/core/identity/avatars.dart';
+import 'package:flspeak/core/logging/json_lines_file_observer.dart';
+import 'package:flspeak/core/logging/logger.dart';
 import 'package:flspeak/core/models.dart';
 import 'package:flspeak/core/platform/android_session_service.dart';
 import 'package:flspeak/core/platform/desktop_window.dart';
@@ -597,8 +599,9 @@ void main() {
       });
     });
 
-    test('invisible surface enters shallowSleep immediately and deepSleep after 10s delay', () {
+    test('invisible surface enters shallowSleep immediately, deepSleep after 10s delay, and logs each transition', () {
       fakeAsync((async) {
+        talker.cleanHistory();
         final container = ProviderContainer();
         addTearDown(container.dispose);
 
@@ -618,6 +621,23 @@ void main() {
         controller.updateWindowState(minimized: false);
         expect(container.read(appPowerModeProvider), AppPowerMode.foreground);
         expect(container.read(isAppForegroundProvider), isTrue);
+
+        final powerLogs = talker.history
+            .whereType<StructuredTalkerLog>()
+            .where((entry) => entry.title == 'power')
+            .toList();
+        expect(
+          powerLogs.map((e) => (e.fields?['from'], e.fields?['to'])).toList(),
+          equals([
+            ('foreground', 'shallowSleep'),
+            ('shallowSleep', 'deepSleep'),
+            ('deepSleep', 'foreground'),
+          ]),
+        );
+        expect(
+          powerLogs.first.message,
+          contains('power mode foreground -> shallowSleep (minimized=true'),
+        );
       });
     });
 

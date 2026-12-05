@@ -164,6 +164,14 @@ impl PowerSleepState {
     }
 }
 
+fn power_mode_label(mode: PowerMode) -> &'static str {
+    match mode {
+        PowerMode::Foreground => "foreground",
+        PowerMode::ShallowSleep => "shallowSleep",
+        PowerMode::DeepSleep => "deepSleep",
+    }
+}
+
 impl Actor {
     pub(super) fn set_power_mode(&mut self, mode: PowerMode) {
         let prev = self.power.mode();
@@ -174,6 +182,12 @@ impl Actor {
         let meters_active = mode == PowerMode::Foreground;
         self.voice.set_meter_active(meters_active);
         self.levels.set_active(meters_active);
+        crate::log_info!(
+            from = power_mode_label(prev),
+            to = power_mode_label(mode),
+            meters_active = meters_active;
+            "session power mode changed"
+        );
 
         if mode == PowerMode::Foreground {
             self.reconcile_on_wakeup(prev);
@@ -199,6 +213,15 @@ impl Actor {
         }
 
         let wakeup = self.power.take_deep_sleep_reconciliation();
+        crate::log_info!(
+            directory_dirty = wakeup.directory_dirty,
+            directory_poll_skipped = wakeup.directory_poll_skipped,
+            streams_dirty = wakeup.streams_dirty,
+            network_dirty = wakeup.network_dirty,
+            access_dirty = wakeup.access_dirty,
+            dirty_avatars = wakeup.dirty_avatars.len();
+            "reconciled session state after deep sleep"
+        );
         if wakeup.directory_dirty
             && let Some((channels, clients)) = self.directory.snapshot_clone()
         {
