@@ -275,6 +275,7 @@ class SessionPreferences {
         ScreenShareDegradationPreference.maintainFramerate,
     this.noiseSuppression = true,
     this.autoCheckUpdate = true,
+    this.closeToTray = true,
     this.logLevel = AppLogLevel.defaultForBuild,
   }) : _rawHotkeys = hotkeys,
        _rawPttHotkey = pttHotkey;
@@ -380,6 +381,7 @@ class SessionPreferences {
   final ScreenShareDegradationPreference screenShareDegradation;
   final bool noiseSuppression;
   final bool autoCheckUpdate;
+  final bool closeToTray;
   final AppLogLevel logLevel;
 
   SessionPreferences copyWith({
@@ -408,6 +410,7 @@ class SessionPreferences {
     ScreenShareDegradationPreference? screenShareDegradation,
     bool? noiseSuppression,
     bool? autoCheckUpdate,
+    bool? closeToTray,
     AppLogLevel? logLevel,
   }) {
     final (resolvedHotkeys, resolvedPttHotkey) = _resolveHotkeys(
@@ -451,6 +454,7 @@ class SessionPreferences {
           screenShareDegradation ?? this.screenShareDegradation,
       noiseSuppression: noiseSuppression ?? this.noiseSuppression,
       autoCheckUpdate: autoCheckUpdate ?? this.autoCheckUpdate,
+      closeToTray: closeToTray ?? this.closeToTray,
       logLevel: logLevel ?? this.logLevel,
     );
   }
@@ -555,6 +559,7 @@ class SessionPreferences {
     'screenShareDegradation': screenShareDegradation.id,
     'noiseSuppression': noiseSuppression,
     'autoCheckUpdate': autoCheckUpdate,
+    'closeToTray': closeToTray,
     'logLevel': logLevel.id,
   };
 
@@ -654,6 +659,7 @@ class SessionPreferences {
         ? ui['noiseSuppression']
         : json['noiseSuppression'];
     final rawAutoCheckUpdate = ui['autoCheckUpdate'];
+    final rawCloseToTray = ui['closeToTray'];
     return SessionPreferences(
       nickname: nickname.isEmpty || nickname == _legacyFallbackNickname
           ? fallbackNickname
@@ -707,6 +713,7 @@ class SessionPreferences {
           ? rawNoiseSuppression
           : true,
       autoCheckUpdate: rawAutoCheckUpdate is bool ? rawAutoCheckUpdate : true,
+      closeToTray: rawCloseToTray is bool ? rawCloseToTray : true,
       logLevel: AppLogLevel.fromId(ui['logLevel']),
     );
   }
@@ -1076,6 +1083,13 @@ class PreferencesController extends Notifier<SessionPreferences> {
       return;
     }
     _update(state.copyWith(autoCheckUpdate: enabled));
+  }
+
+  void setCloseToTray(bool enabled) {
+    if (enabled == state.closeToTray) {
+      return;
+    }
+    _update(state.copyWith(closeToTray: enabled));
   }
 
   void setNoiseSuppression(bool enabled) {

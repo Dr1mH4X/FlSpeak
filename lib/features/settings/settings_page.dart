@@ -13,6 +13,7 @@ import '../../core/models.dart';
 import '../../core/notices.dart';
 import '../../core/hotkey_runtime.dart';
 import '../../core/hotkeys.dart';
+import '../../core/platform/desktop_tray.dart';
 import '../../core/platform/global_hotkey.dart';
 import '../../core/preferences.dart';
 import '../../core/providers.dart';
@@ -283,6 +284,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     final compact = context.isCompact;
 
     final showHotkeys = isDesktopHotkeyPlatform();
+    final showDesktopTray = isDesktopTrayPlatform();
     final hotkeyStatuses = showHotkeys
         ? ref.watch(hotkeyStatusesProvider)
         : const <HotkeyAction, HotkeyActionStatus>{};
@@ -381,6 +383,20 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                     title: l10n.imageHostTitle,
                     onTap: () => showImageHostSettings(context),
                   ),
+                  if (showDesktopTray)
+                    SettingsTile(
+                      icon: Icons.close_fullscreen_rounded,
+                      title: l10n.settingsCloseToTray,
+                      trailing: Switch(
+                        value: preferences.closeToTray,
+                        onChanged: ref
+                            .read(preferencesProvider.notifier)
+                            .setCloseToTray,
+                      ),
+                      onTap: () => ref
+                          .read(preferencesProvider.notifier)
+                          .setCloseToTray(!preferences.closeToTray),
+                    ),
                   SettingsTile(
                     icon: Icons.update_rounded,
                     title: l10n.settingsAutoCheckUpdate,

@@ -15,6 +15,7 @@ import 'core/hotkeys.dart';
 import 'core/identity/identity.dart';
 import 'core/logging/logger.dart';
 import 'core/notices.dart';
+import 'core/platform/desktop_tray.dart';
 import 'core/platform/desktop_window.dart';
 import 'core/platform/global_hotkey.dart';
 import 'core/power_mode.dart';
@@ -80,6 +81,14 @@ class _TsClientAppState extends ConsumerState<TsClientApp>
       }
     });
     _hotkeysEnabled = isDesktopHotkeyPlatform();
+    ref.listenManual<bool>(
+      desktopTrayProvider.select((state) => state.quitting),
+      (previous, quitting) {
+        if (quitting) {
+          unawaited(_cleanupHotkeysForExit());
+        }
+      },
+    );
     if (_hotkeysEnabled) {
       HardwareKeyboard.instance.addHandler(_handleInAppKey);
       GestureBinding.instance.pointerRouter.addGlobalRoute(_handleInAppPointer);
@@ -188,10 +197,25 @@ class _TsClientAppState extends ConsumerState<TsClientApp>
     super.dispose();
   }
 
+  Future<void> _cleanupHotkeysForExit() async {
+    if (!_hotkeysEnabled) {
+      return;
+    }
+    _pointerButtons.clear();
+    _setPtt(false);
+    await _hotkey.unregisterAll();
+  }
+
   @override
   Future<AppExitResponse> didRequestAppExit() async {
+    await _cleanupHotkeysForExit();
     await shutdownLoggingPipeline();
     return AppExitResponse.exit;
+  }
+
+  @override
+  void didChangeLocales(List<Locale>? locales) {
+    ref.invalidate(appLocalizationsProvider);
   }
 
   @override

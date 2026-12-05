@@ -68,6 +68,16 @@ bool FlutterWindow::OnCreate() {
         HandleWindowCall(call, std::move(result));
       });
 
+  // flspeak/tray 系统托盘与关闭至托盘通道
+  tray_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          flutter_controller_->engine()->messenger(), "flspeak/tray",
+          &flutter::StandardMethodCodec::GetInstance());
+  tray_channel_->SetMethodCallHandler(
+      [this](const auto& call, auto result) {
+        HandleTrayCall(call, std::move(result));
+      });
+
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
     this->Show();
   });
@@ -78,9 +88,11 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  tray_manager_.Destroy();
   keyboard_hook_.Stop();
   hotkey_channel_ = nullptr;
   window_channel_ = nullptr;
+  tray_channel_ = nullptr;
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }
@@ -252,13 +264,193 @@ void FlutterWindow::HandleWindowCall(
       bool is_dark = (((argb >> 16) & 0xFF) + ((argb >> 8) & 0xFF) + (argb & 0xFF)) / 3 < 128;
       window_style_.dark_mode = is_dark;
       window_style_.Apply(window_controller_.GetWindow());
+      tray_manager_.SetMenuDarkMode(is_dark);
       result->Success(flutter::EncodableValue(true));
       return;
     }
     result->Success(flutter::EncodableValue(true));
   } else if (method == "focus") {
-    window_controller_.Focus();
+    ShowFromTray();
     result->Success(flutter::EncodableValue(true));
+  } else {
+    result->NotImplemented();
+  }
+}
+
+bool FlutterWindow::ShouldHideOnClose() const {
+  return close_to_tray_ && !explicit_quit_ && tray_manager_.IsAvailable();
+}
+
+void FlutterWindow::HideToTray() {
+  if (!tray_manager_.IsAvailable()) {
+    return;
+  }
+  if (window_controller_.IsFullScreen()) {
+    restore_maximized_on_show_ = window_controller_.ExitFullScreenForHide();
+  }
+  window_controller_.SetSkipTaskbar(true);
+  window_controller_.Hide();
+  SetTrayHidden(true);
+}
+
+void FlutterWindow::ShowFromTray() {
+  window_controller_.RestoreAndShow();
+  if (restore_maximized_on_show_) {
+    restore_maximized_on_show_ = false;
+    window_controller_.Maximize();
+  }
+  // 窗口具备 WS_VISIBLE 后再恢复任务栏按钮，避免 Explorer 忽略隐藏窗口的 AddTab。
+  window_controller_.SetSkipTaskbar(false);
+  window_style_.Apply(window_controller_.GetWindow());
+  SetTrayHidden(false);
+}
+
+void FlutterWindow::SetTrayHidden(bool hidden) {
+  if (tray_hidden_ == hidden) {
+    return;
+  }
+  tray_hidden_ = hidden;
+  if (tray_channel_) {
+    flutter::EncodableMap args;
+    args[flutter::EncodableValue("hidden")] = flutter::EncodableValue(hidden);
+    tray_channel_->InvokeMethod(
+        "onTrayHiddenChanged",
+        std::make_unique<flutter::EncodableValue>(args));
+  }
+}
+
+void FlutterWindow::EmitTrayAction(const std::string& action_id) {
+  if (!tray_channel_ || action_id.empty()) {
+    return;
+  }
+  flutter::EncodableMap args;
+  args[flutter::EncodableValue("id")] = flutter::EncodableValue(action_id);
+  tray_channel_->InvokeMethod(
+      "onAction", std::make_unique<flutter::EncodableValue>(args));
+}
+
+void FlutterWindow::EmitTrayAvailability(bool available) {
+  if (!available && tray_hidden_ && !explicit_quit_) {
+    ShowFromTray();
+  }
+  if (!tray_channel_) {
+    return;
+  }
+  flutter::EncodableMap args;
+  args[flutter::EncodableValue("available")] =
+      flutter::EncodableValue(available);
+  tray_channel_->InvokeMethod(
+      "onAvailabilityChanged",
+      std::make_unique<flutter::EncodableValue>(args));
+}
+
+void FlutterWindow::ApplyTrayMenuPayload(const flutter::EncodableMap& payload) {
+  const auto icon_it = payload.find(flutter::EncodableValue("iconState"));
+  if (icon_it != payload.end()) {
+    if (const auto* icon_state = std::get_if<std::string>(&icon_it->second)) {
+      tray_manager_.UpdateIconState(*icon_state);
+    }
+  }
+  const auto tooltip_it = payload.find(flutter::EncodableValue("tooltip"));
+  if (tooltip_it != payload.end()) {
+    if (const auto* tooltip = std::get_if<std::string>(&tooltip_it->second)) {
+      tray_manager_.UpdateTooltip(*tooltip);
+    }
+  }
+  const auto items_it = payload.find(flutter::EncodableValue("items"));
+  if (items_it == payload.end()) {
+    return;
+  }
+  const auto* raw_items =
+      std::get_if<flutter::EncodableList>(&items_it->second);
+  if (raw_items == nullptr) {
+    return;
+  }
+  std::vector<flspeak::TrayMenuItem> items;
+  items.reserve(raw_items->size());
+  for (const auto& entry : *raw_items) {
+    const auto* map = std::get_if<flutter::EncodableMap>(&entry);
+    if (map == nullptr) {
+      continue;
+    }
+    flspeak::TrayMenuItem item;
+    for (const auto& kv : *map) {
+      const auto* key = std::get_if<std::string>(&kv.first);
+      if (key == nullptr) {
+        continue;
+      }
+      if (*key == "id") {
+        if (const auto* value = std::get_if<std::string>(&kv.second)) {
+          item.id = *value;
+        }
+      } else if (*key == "label") {
+        if (const auto* value = std::get_if<std::string>(&kv.second)) {
+          item.label = *value;
+        }
+      } else if (*key == "enabled") {
+        if (const auto* value = std::get_if<bool>(&kv.second)) {
+          item.enabled = *value;
+        }
+      } else if (*key == "separator") {
+        if (const auto* value = std::get_if<bool>(&kv.second)) {
+          item.separator = *value;
+        }
+      }
+    }
+    items.push_back(std::move(item));
+  }
+  tray_manager_.UpdateMenu(std::move(items));
+}
+
+void FlutterWindow::HandleTrayCall(
+    const flutter::MethodCall<flutter::EncodableValue>& call,
+    std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
+  const std::string& method = call.method_name();
+  if (method == "initialize") {
+    const auto* map = std::get_if<flutter::EncodableMap>(call.arguments());
+    if (map != nullptr) {
+      const auto close_it = map->find(flutter::EncodableValue("closeToTray"));
+      if (close_it != map->end()) {
+        if (const auto* enabled = std::get_if<bool>(&close_it->second)) {
+          close_to_tray_ = *enabled;
+        }
+      }
+    }
+    const bool available = tray_manager_.Initialize(
+        GetHandle(),
+        [this](const std::string& action_id) { EmitTrayAction(action_id); },
+        [this](bool next_available) { EmitTrayAvailability(next_available); });
+    if (map != nullptr) {
+      ApplyTrayMenuPayload(*map);
+    }
+    result->Success(flutter::EncodableValue(available));
+  } else if (method == "setCloseToTray") {
+    if (call.arguments()) {
+      if (const auto* val = std::get_if<bool>(call.arguments())) {
+        close_to_tray_ = *val;
+        result->Success(flutter::EncodableValue(true));
+        return;
+      }
+    }
+    result->Error("bad_args", "setCloseToTray: value");
+  } else if (method == "updateMenu") {
+    if (const auto* map =
+            std::get_if<flutter::EncodableMap>(call.arguments())) {
+      ApplyTrayMenuPayload(*map);
+    }
+    result->Success(flutter::EncodableValue(true));
+  } else if (method == "isAvailable") {
+    result->Success(flutter::EncodableValue(tray_manager_.IsAvailable()));
+  } else if (method == "showWindow") {
+    ShowFromTray();
+    result->Success(flutter::EncodableValue(true));
+  } else if (method == "quit") {
+    explicit_quit_ = true;
+    tray_manager_.Destroy();
+    result->Success(flutter::EncodableValue(true));
+    if (HWND hwnd = GetHandle()) {
+      ::PostMessageW(hwnd, WM_CLOSE, 0, 0);
+    }
   } else {
     result->NotImplemented();
   }
@@ -268,6 +460,52 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (message == WM_QUERYENDSESSION) {
+    return TRUE;
+  }
+  if (message == WM_ENDSESSION) {
+    if (wparam != FALSE) {
+      explicit_quit_ = true;
+      tray_manager_.Destroy();
+      ::DestroyWindow(hwnd);
+    }
+    return 0;
+  }
+
+  if (auto tray_result =
+          tray_manager_.HandleWindowMessage(hwnd, message, wparam, lparam)) {
+    return *tray_result;
+  }
+
+  if (tray_manager_.IsTaskbarCreatedMessage(message) && !tray_hidden_ &&
+      window_controller_.IsVisible()) {
+    window_controller_.SetSkipTaskbar(false);
+  }
+
+  if (message == WM_CLOSE) {
+    if (ShouldHideOnClose()) {
+      HideToTray();
+      return 0;
+    }
+    if (explicit_quit_) {
+      tray_manager_.Destroy();
+      ::DestroyWindow(hwnd);
+      return 0;
+    }
+  }
+
+  if (message != WM_NULL && message == window::GetActivateMessage()) {
+    ShowFromTray();
+    if (window_channel_) {
+      flutter::EncodableMap args;
+      args[flutter::EncodableValue("name")] =
+          flutter::EncodableValue("activate");
+      window_channel_->InvokeMethod(
+          "onEvent", std::make_unique<flutter::EncodableValue>(args));
+    }
+    return 0;
+  }
+
   // Give Flutter, including plugins, an opportunity to handle window messages.
   if (flutter_controller_) {
     if (message == WM_SHOWWINDOW || message == WM_SIZE) {
@@ -281,6 +519,11 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     if (result) {
       return *result;
     }
+  }
+
+  if (message == WM_SHOWWINDOW && lparam == 0 && wparam == TRUE &&
+      tray_hidden_) {
+    SetTrayHidden(false);
   }
 
   if (auto result = window_controller_.HandleWindowMessage(hwnd, message,

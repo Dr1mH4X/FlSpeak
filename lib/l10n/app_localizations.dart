@@ -2647,6 +2647,60 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Disconnect'**
   String get sessionNotificationDisconnect;
+
+  /// No description provided for @settingsCloseToTray.
+  ///
+  /// In en, this message translates to:
+  /// **'Close to tray'**
+  String get settingsCloseToTray;
+
+  /// No description provided for @trayShowWindow.
+  ///
+  /// In en, this message translates to:
+  /// **'Show FlSpeak'**
+  String get trayShowWindow;
+
+  /// No description provided for @trayMuteMic.
+  ///
+  /// In en, this message translates to:
+  /// **'Mute Mic'**
+  String get trayMuteMic;
+
+  /// No description provided for @trayUnmuteMic.
+  ///
+  /// In en, this message translates to:
+  /// **'Unmute Mic'**
+  String get trayUnmuteMic;
+
+  /// No description provided for @trayMuteSpeaker.
+  ///
+  /// In en, this message translates to:
+  /// **'Mute Speaker'**
+  String get trayMuteSpeaker;
+
+  /// No description provided for @trayUnmuteSpeaker.
+  ///
+  /// In en, this message translates to:
+  /// **'Unmute Speaker'**
+  String get trayUnmuteSpeaker;
+
+  /// No description provided for @traySetAway.
+  ///
+  /// In en, this message translates to:
+  /// **'Set Away'**
+  String get traySetAway;
+
+  /// No description provided for @trayUnsetAway.
+  ///
+  /// In en, this message translates to:
+  /// **'Unset Away'**
+  String get trayUnsetAway;
+
+  /// No description provided for @trayQuit.
+  ///
+  /// In en, this message translates to:
+  /// **'Quit'**
+  String get trayQuit;
 }
 
 class _AppLocalizationsDelegate

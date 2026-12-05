@@ -81,6 +81,17 @@ void WindowController::Show(bool inactive) {
   }
 }
 
+void WindowController::RestoreAndShow() {
+  if (hwnd_ == nullptr) {
+    return;
+  }
+  // 最小化态同步执行 SW_RESTORE 以直接恢复原有正常/最大化状态，
+  // 避免异步 PostMessage(SC_RESTORE) 与 SW_SHOW 产生时序竞态。
+  ::ShowWindow(hwnd_, IsMinimized() ? SW_RESTORE : SW_SHOW);
+  ::SetWindowPos(hwnd_, HWND_TOP, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE);
+  ::SetForegroundWindow(hwnd_);
+}
+
 void WindowController::Hide() {
   if (hwnd_ != nullptr) {
     ::ShowWindow(hwnd_, SW_HIDE);
@@ -214,6 +225,33 @@ void WindowController::SetFullScreen(bool value) {
     style_->Apply(hwnd_);
   }
   emit_event_("leave-full-screen");
+}
+
+bool WindowController::ExitFullScreenForHide() {
+  if (hwnd_ == nullptr || !is_fullscreen_) {
+    return false;
+  }
+  const bool was_maximized = fullscreen_saved_.maximized;
+  is_fullscreen_ = false;
+  ::SetWindowLongPtrW(
+      hwnd_, GWL_STYLE,
+      fullscreen_saved_.style | (WS_THICKFRAME | WS_MAXIMIZEBOX));
+  if (::IsZoomed(hwnd_)) {
+    ::SetWindowPos(hwnd_, nullptr, 0, 0, 0, 0,
+                   SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
+                       SWP_FRAMECHANGED);
+  } else {
+    ::SetWindowPos(hwnd_, nullptr, fullscreen_saved_.frame.left,
+                   fullscreen_saved_.frame.top,
+                   fullscreen_saved_.frame.right - fullscreen_saved_.frame.left,
+                   fullscreen_saved_.frame.bottom - fullscreen_saved_.frame.top,
+                   SWP_NOACTIVATE | SWP_NOZORDER | SWP_FRAMECHANGED);
+  }
+  if (style_ != nullptr) {
+    style_->Apply(hwnd_);
+  }
+  emit_event_("leave-full-screen");
+  return was_maximized;
 }
 
 WindowBounds WindowController::GetBounds() const {

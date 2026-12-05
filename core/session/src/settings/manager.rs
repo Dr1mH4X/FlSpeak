@@ -259,6 +259,9 @@ impl SettingsManager {
             if let Some(map) = parsed.get("serverIcons") {
                 migrated.ui.server_icons = serde_json::from_value(map.clone()).unwrap_or_default();
             }
+            if let Some(val) = parsed.get("closeToTray").and_then(|v| v.as_bool()) {
+                migrated.ui.close_to_tray = val;
+            }
             if let Some(audio) = parsed.get("audio")
                 && let Ok(audio_settings) = serde_json::from_value::<AudioSettings>(audio.clone())
             {
@@ -929,6 +932,41 @@ mod tests {
                 modifiers: 1
             })
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn update_ui_from_json_and_get_json_round_trip_close_to_tray() {
+        let _guard = TEST_SETTINGS_LOCK.lock().await;
+        let dir = std::env::temp_dir().join(format!(
+            "flspeak-settings-close-to-tray-{:x}",
+            rand::random::<u64>()
+        ));
+        let path = dir.join("preferences.json");
+        let _ = std::fs::create_dir_all(&dir);
+
+        // 旧配置缺少 closeToTray 时自动回填为 true。
+        std::fs::write(&path, r#"{"schemaVersion":5,"ui":{"nickname":"TrayUser"}}"#).unwrap();
+        SettingsManager::init(path.clone()).unwrap();
+        let initial: serde_json::Value =
+            serde_json::from_str(&SettingsManager::get_json().unwrap()).unwrap();
+        assert_eq!(initial["ui"]["closeToTray"], true);
+
+        SettingsManager::update_ui_from_json(r#"{"nickname":"TrayUser","closeToTray":false}"#)
+            .unwrap();
+        let after_disable: serde_json::Value =
+            serde_json::from_str(&SettingsManager::get_json().unwrap()).unwrap();
+        assert_eq!(after_disable["ui"]["closeToTray"], false);
+
+        let persisted = SettingsManager::load_and_migrate(&path).unwrap();
+        assert!(!persisted.ui.close_to_tray);
+
+        SettingsManager::update_ui_from_json(r#"{"nickname":"TrayUser","closeToTray":true}"#)
+            .unwrap();
+        let after_enable: serde_json::Value =
+            serde_json::from_str(&SettingsManager::get_json().unwrap()).unwrap();
+        assert_eq!(after_enable["ui"]["closeToTray"], true);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -57,6 +57,7 @@ Poked / AccessChanged / Transfer* / Log / Denied / Failed
 - 广播通道容量 256；订阅慢时旧事件被丢弃，订阅者收到 `Lagged` 后继续。
 - 电平使用独立的最新值缓存，经会话订阅合并到单个 FFI 事件流；投递与代次规则见[音频](audio.md#电平)。
 - 前端功耗状态机经 `set_power_mode` 向 Actor 同步 `Foreground` / `ShallowSleep` / `DeepSleep` 三档位，在窗口不可见期间分级停发电平、说话光环与非关键增量事件；详细策略见[后端核心链路与生命周期](backend.md#低占用休眠与唤醒对齐)。
+- 桌面三端原生宿主经 `flspeak/window` 与 `flspeak/tray` 通道承接窗口可见性、系统托盘（菜单栏）常驻、关闭至托盘拦截与单实例唤醒；Dart 侧 `DesktopTrayController` 响应式同步菜单状态并闭环驱动功耗状态机的 `trayHidden` 输入，详见[桌面系统托盘与关闭至托盘架构](../.agents/notes/implemented/architecture/2026-12-05-desktop-system-tray.md)。
 - `Log` 事件目前不入界面，保留给调试面板。
 - 语音帧不在这条链路上。
 

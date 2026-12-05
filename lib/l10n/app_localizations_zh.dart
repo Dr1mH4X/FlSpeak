@@ -1352,4 +1352,31 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get sessionNotificationDisconnect => '断开连接';
+
+  @override
+  String get settingsCloseToTray => '关闭至托盘';
+
+  @override
+  String get trayShowWindow => '显示 FlSpeak';
+
+  @override
+  String get trayMuteMic => '关闭麦克风';
+
+  @override
+  String get trayUnmuteMic => '开启麦克风';
+
+  @override
+  String get trayMuteSpeaker => '关闭扬声器';
+
+  @override
+  String get trayUnmuteSpeaker => '开启扬声器';
+
+  @override
+  String get traySetAway => '标记离开';
+
+  @override
+  String get trayUnsetAway => '取消离开';
+
+  @override
+  String get trayQuit => '退出';
 }

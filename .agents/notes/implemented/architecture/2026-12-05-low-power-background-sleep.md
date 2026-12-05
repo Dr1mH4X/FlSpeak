@@ -46,3 +46,4 @@ Status: implemented
 - [音频](../../../../docs/audio.md#电平)
 - [Flutter 界面性能与帧预算](../../../../docs/defensive-patterns/ui-performance.md#后台与不可见状态休眠)
 - [会话 Actor 调度与 tsclient-rs 所有权](2026-10-08-session-actor.md)
+- [桌面系统托盘与关闭至托盘架构](2026-12-05-desktop-system-tray.md)

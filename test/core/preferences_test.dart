@@ -855,4 +855,40 @@ void main() {
       isNull,
     );
   });
+
+  test('closeToTray defaults to true, backfills legacy JSON, and round-trips through PreferencesStore', () async {
+    final directory = await Directory.systemTemp.createTemp(
+      'flspeak-close-to-tray-',
+    );
+    addTearDown(() => directory.delete(recursive: true));
+    final path = '${directory.path}/preferences.json';
+
+    expect(const SessionPreferences(nickname: 'TrayUser').closeToTray, isTrue);
+    expect(
+      SessionPreferences.fromJson(const {'nickname': 'Legacy'}).closeToTray,
+      isTrue,
+    );
+    expect(
+      SessionPreferences.fromJson(const {
+        'schemaVersion': 5,
+        'ui': {'nickname': 'Nested', 'closeToTray': false},
+      }).closeToTray,
+      isFalse,
+    );
+
+    final store = await PreferencesStore.load(path);
+    expect(store.current.closeToTray, isTrue);
+
+    await store.save(store.current.copyWith(closeToTray: false));
+    final reopened = await PreferencesStore.load(path);
+    expect(reopened.current.closeToTray, isFalse);
+
+    final container = ProviderContainer(
+      overrides: [preferencesStoreProvider.overrideWithValue(reopened)],
+    );
+    addTearDown(container.dispose);
+
+    container.read(preferencesProvider.notifier).setCloseToTray(true);
+    expect(container.read(preferencesProvider).closeToTray, isTrue);
+  });
 }

@@ -637,5 +637,14 @@
       }
     }
   },
-  "sessionNotificationDisconnect": "断开连接"
+  "sessionNotificationDisconnect": "断开连接",
+  "settingsCloseToTray": "关闭至托盘",
+  "trayShowWindow": "显示 FlSpeak",
+  "trayMuteMic": "关闭麦克风",
+  "trayUnmuteMic": "开启麦克风",
+  "trayMuteSpeaker": "关闭扬声器",
+  "trayUnmuteSpeaker": "开启扬声器",
+  "traySetAway": "标记离开",
+  "trayUnsetAway": "取消离开",
+  "trayQuit": "退出"
 }

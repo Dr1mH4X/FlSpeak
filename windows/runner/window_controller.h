@@ -44,6 +44,7 @@ class WindowController {
                                              WPARAM wparam, LPARAM lparam);
 
   void Show(bool inactive);
+  void RestoreAndShow();
   void Hide();
   bool IsVisible() const;
   void Focus();
@@ -59,6 +60,7 @@ class WindowController {
 
   bool IsFullScreen() const { return is_fullscreen_; }
   void SetFullScreen(bool value);
+  bool ExitFullScreenForHide();
 
   WindowBounds GetBounds() const;
   void SetBounds(std::optional<double> x, std::optional<double> y,

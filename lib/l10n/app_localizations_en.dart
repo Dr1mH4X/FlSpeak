@@ -1399,4 +1399,31 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get sessionNotificationDisconnect => 'Disconnect';
+
+  @override
+  String get settingsCloseToTray => 'Close to tray';
+
+  @override
+  String get trayShowWindow => 'Show FlSpeak';
+
+  @override
+  String get trayMuteMic => 'Mute Mic';
+
+  @override
+  String get trayUnmuteMic => 'Unmute Mic';
+
+  @override
+  String get trayMuteSpeaker => 'Mute Speaker';
+
+  @override
+  String get trayUnmuteSpeaker => 'Unmute Speaker';
+
+  @override
+  String get traySetAway => 'Set Away';
+
+  @override
+  String get trayUnsetAway => 'Unset Away';
+
+  @override
+  String get trayQuit => 'Quit';
 }

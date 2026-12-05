@@ -644,5 +644,14 @@
       }
     }
   },
-  "sessionNotificationDisconnect": "Disconnect"
+  "sessionNotificationDisconnect": "Disconnect",
+  "settingsCloseToTray": "Close to tray",
+  "trayShowWindow": "Show FlSpeak",
+  "trayMuteMic": "Mute Mic",
+  "trayUnmuteMic": "Unmute Mic",
+  "trayMuteSpeaker": "Mute Speaker",
+  "trayUnmuteSpeaker": "Unmute Speaker",
+  "traySetAway": "Set Away",
+  "trayUnsetAway": "Unset Away",
+  "trayQuit": "Quit"
 }
