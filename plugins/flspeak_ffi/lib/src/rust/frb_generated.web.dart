@@ -122,6 +122,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   CoreMessage dco_decode_core_message(dynamic raw);
 
   @protected
+  CorePowerMode dco_decode_core_power_mode(dynamic raw);
+
+  @protected
   CoreSessionState dco_decode_core_session_state(dynamic raw);
 
   @protected
@@ -355,6 +358,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   CoreMessage sse_decode_core_message(SseDeserializer deserializer);
+
+  @protected
+  CorePowerMode sse_decode_core_power_mode(SseDeserializer deserializer);
 
   @protected
   CoreSessionState sse_decode_core_session_state(SseDeserializer deserializer);
@@ -632,6 +638,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_core_message(CoreMessage self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_core_power_mode(CorePowerMode self, SseSerializer serializer);
 
   @protected
   void sse_encode_core_session_state(

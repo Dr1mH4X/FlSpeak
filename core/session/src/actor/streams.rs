@@ -389,6 +389,16 @@ impl StreamCoordinatorState {
         self.client_channels.get(&clid).copied()
     }
 
+    pub(super) fn has_active_publish(&self) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(|session| session.publish.is_some() || session.starting_publish.is_some())
+    }
+
+    pub(super) fn last_streams_state(&self) -> (Vec<StreamView>, Option<String>) {
+        self.last_streams_state.clone()
+    }
+
     pub(super) fn update_streams_view(
         &mut self,
         next: (Vec<StreamView>, Option<String>),
@@ -701,7 +711,15 @@ impl Actor {
             None => (Vec::new(), None),
         };
         if let Some((streams, watching)) = self.streams.update_streams_view(next) {
-            self.emit(SessionEvent::Streams { streams, watching });
+            if !self.power.is_deep_sleep()
+                || watching.is_some()
+                || self.streams.has_active_publish()
+            {
+                self.power.clear_streams_dirty();
+                self.emit(SessionEvent::Streams { streams, watching });
+            } else {
+                self.power.mark_streams_dirty();
+            }
         }
     }
 
@@ -3780,5 +3798,101 @@ mod tests {
         state.reset_on_disconnect(StreamEndReason::Disconnected, &events);
         assert_eq!(state.stream_epoch(), epoch_before + 3);
         assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn deep_sleep_coalesces_idle_streams_view_and_keeps_publisher_live() {
+        run_local(async {
+            let mut actor = audio_actor();
+            let client = make_client();
+            client.mark_connected();
+            actor.client = Some(Arc::clone(&client));
+            actor.self_client_id = Some(1);
+            actor.self_channel_id = 5;
+            actor.init_stream_session(&client);
+            let mut rx = actor.events.subscribe();
+            actor.record_client_channel(2, 5);
+            actor.set_power_mode(PowerMode::DeepSleep);
+
+            // 未观看也未推流时，深休眠合并频道流列表变化，唤醒时补发最新视图。
+            actor
+                .streams
+                .session
+                .as_mut()
+                .unwrap()
+                .test_infos
+                .insert("remote-1".into(), stream_info("remote-1", 2, "Game"));
+            actor.sync_streams_view();
+            assert!(rx.try_recv().is_err());
+
+            actor.set_power_mode(PowerMode::Foreground);
+            let mut saw_remote_stream = false;
+            while let Ok(event) = rx.try_recv() {
+                if let SessionEvent::Streams { streams, watching } = event {
+                    assert!(watching.is_none());
+                    if streams.iter().any(|s| s.id == "remote-1") {
+                        saw_remote_stream = true;
+                    }
+                }
+            }
+            assert!(saw_remote_stream);
+
+            // 本机处于推流态时，深休眠绝不抑制推流视图与观众信令。
+            actor.streams.session.as_mut().unwrap().publish = Some(ActivePublish {
+                stream: PublishedStreamHandle::Test {
+                    id: "pub-live".into(),
+                },
+                viewer_limit: crate::DEFAULT_MAX_STREAM_VIEWERS,
+                requests: HashMap::new(),
+                viewers: HashMap::new(),
+                _task: PumpGuard(tokio::task::spawn_local(async {})),
+            });
+            actor.set_power_mode(PowerMode::DeepSleep);
+            while rx.try_recv().is_ok() {}
+
+            let (peer, _peer_tx) = make_test_peer("pub-live");
+            let (req, _req_handle) = make_test_request(88, Ok(peer));
+            actor.handle_published_stream_request("pub-live".into(), req);
+            let mut saw_join_request = false;
+            while let Ok(event) = rx.try_recv() {
+                if matches!(
+                    event,
+                    SessionEvent::StreamViewerJoinRequested {
+                        ref stream_id,
+                        viewer_clid: 88,
+                    } if stream_id == "pub-live"
+                ) {
+                    saw_join_request = true;
+                }
+            }
+            assert!(saw_join_request);
+
+            let (reply_tx, reply_rx) = oneshot::channel();
+            actor.respond_stream_join_request(88, true, "v=0\r\nm=video 9\r\n".into(), reply_tx);
+            pump_actor_signals(&mut actor).await;
+            assert!(reply_rx.await.unwrap().is_ok());
+
+            actor.record_client_channel(3, 5);
+            actor
+                .streams
+                .session
+                .as_mut()
+                .unwrap()
+                .test_infos
+                .insert("remote-2".into(), stream_info("remote-2", 3, "Co-streamer"));
+            actor.sync_streams_view();
+            let mut saw_pub_stream = false;
+            while let Ok(event) = rx.try_recv() {
+                if matches!(
+                    event,
+                    SessionEvent::Streams { ref streams, .. }
+                        if streams.iter().any(|s| s.id == "remote-2")
+                ) {
+                    saw_pub_stream = true;
+                }
+            }
+            assert!(saw_pub_stream);
+        })
+        .await;
     }
 }

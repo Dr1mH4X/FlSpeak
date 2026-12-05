@@ -17,6 +17,7 @@ import 'core/logging/logger.dart';
 import 'core/notices.dart';
 import 'core/platform/desktop_window.dart';
 import 'core/platform/global_hotkey.dart';
+import 'core/power_mode.dart';
 import 'core/preferences.dart';
 import 'core/providers.dart';
 import 'core/update_check.dart';
@@ -70,6 +71,14 @@ class _TsClientAppState extends ConsumerState<TsClientApp>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    ref.listenManual<AppPowerMode>(appPowerModeProvider, (previous, next) {
+      if (next == AppPowerMode.deepSleep &&
+          previous != AppPowerMode.deepSleep) {
+        final imageCache = PaintingBinding.instance.imageCache;
+        imageCache.clear();
+        imageCache.clearLiveImages();
+      }
+    });
     _hotkeysEnabled = isDesktopHotkeyPlatform();
     if (_hotkeysEnabled) {
       HardwareKeyboard.instance.addHandler(_handleInAppKey);
@@ -636,7 +645,11 @@ class _TsClientAppState extends ConsumerState<TsClientApp>
               sized: false,
               child: _WindowBackgroundSync(
                 child: _StartupLoggingNotice(
-                  child: _WindowFrame(child: child ?? const SizedBox.shrink()),
+                  child: _AppTickerMode(
+                    child: _WindowFrame(
+                      child: child ?? const SizedBox.shrink(),
+                    ),
+                  ),
                 ),
               ),
             ),
@@ -770,6 +783,19 @@ class _IdentityAvatarSync extends ConsumerWidget {
       }
     });
     return child;
+  }
+}
+
+/// 非前台休眠时统一关闭整棵应用树的动画驱动，恢复可见时即时恢复。
+class _AppTickerMode extends ConsumerWidget {
+  const _AppTickerMode({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final enabled = ref.watch(isAppForegroundProvider);
+    return TickerMode(enabled: enabled, child: child);
   }
 }
 

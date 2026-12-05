@@ -88,7 +88,14 @@ void WindowController::Hide() {
 }
 
 bool WindowController::IsVisible() const {
-  return hwnd_ != nullptr && ::IsWindowVisible(hwnd_) != FALSE;
+  if (hwnd_ == nullptr) {
+    return false;
+  }
+  // 首次渲染前启动期窗口刻意保持 SW_HIDE，避免首帧前误判为隐藏。
+  if (!has_shown_once_) {
+    return true;
+  }
+  return ::IsWindowVisible(hwnd_) != FALSE;
 }
 
 void WindowController::Focus() {
@@ -347,22 +354,28 @@ std::optional<LRESULT> WindowController::HandleWindowMessage(
     emit_event_("geometry-changed");
     return 0;
   } else if (message == WM_SIZE) {
-    if (!is_fullscreen_) {
-      if (wparam == SIZE_MAXIMIZED) {
-        emit_event_("maximize");
-        last_state_ = WindowState::kMaximized;
-      } else if (wparam == SIZE_MINIMIZED) {
+    if (wparam == SIZE_MINIMIZED) {
+      if (last_state_ != WindowState::kMinimized) {
         emit_event_("minimize");
         last_state_ = WindowState::kMinimized;
-        return 0;
-      } else if (wparam == SIZE_RESTORED) {
-        if (last_state_ == WindowState::kMaximized) {
-          emit_event_("unmaximize");
-          last_state_ = WindowState::kNormal;
-        } else if (last_state_ == WindowState::kMinimized) {
-          emit_event_("restore");
-          last_state_ = WindowState::kNormal;
-        }
+      }
+      return 0;
+    } else if (wparam == SIZE_RESTORED) {
+      if (last_state_ == WindowState::kMinimized) {
+        emit_event_("restore");
+        last_state_ = WindowState::kNormal;
+      } else if (!is_fullscreen_ && last_state_ == WindowState::kMaximized) {
+        emit_event_("unmaximize");
+        last_state_ = WindowState::kNormal;
+      }
+    } else if (wparam == SIZE_MAXIMIZED) {
+      if (last_state_ == WindowState::kMinimized) {
+        emit_event_("restore");
+        last_state_ = WindowState::kNormal;
+      }
+      if (!is_fullscreen_) {
+        emit_event_("maximize");
+        last_state_ = WindowState::kMaximized;
       }
     }
     if (view_ == nullptr) {
@@ -418,7 +431,14 @@ std::optional<LRESULT> WindowController::HandleWindowMessage(
       return -1;
     }
   } else if (message == WM_SHOWWINDOW) {
-    emit_event_(wparam == TRUE ? "show" : "hide");
+    if (lparam == 0) {
+      if (wparam == TRUE) {
+        has_shown_once_ = true;
+        emit_event_("show");
+      } else if (has_shown_once_) {
+        emit_event_("hide");
+      }
+    }
   } else if (message != WM_NULL && message == GetActivateMessage()) {
     emit_event_("activate");
     Show(false);

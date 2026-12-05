@@ -27,6 +27,8 @@ pub use channel_tools::{AccessView, ChannelFileView, GroupKind, KickTarget, Memb
 pub use events::SessionSubscription;
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -57,6 +59,16 @@ pub const HISTORY_LIMIT: usize = 500;
 
 /// 非主动断开后的最大重连次数。
 pub const RECONNECT_MAX_ATTEMPTS: u32 = 5;
+
+/// 前端表面可见性驱动的后端运行档位：控制视觉高频事件、周期轮询与跨频道探测降载，
+/// 不影响语音采集/编解码/播放、协议心跳、重连、聊天落盘与本机推流。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PowerMode {
+    #[default]
+    Foreground,
+    ShallowSleep,
+    DeepSleep,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SessionState {
@@ -566,6 +578,10 @@ pub enum SessionCommand {
         target_uid: String,
         reply: oneshot::Sender<Result<(), SessionError>>,
     },
+    SetPowerMode {
+        mode: PowerMode,
+        reply: oneshot::Sender<Result<(), SessionError>>,
+    },
     SyncAudioSettings(AudioSettings),
     Shutdown,
 }
@@ -644,6 +660,7 @@ pub struct SessionHandle {
     commands: mpsc::UnboundedSender<SessionCommand>,
     events: broadcast::Sender<SessionEvent>,
     levels: watch::Receiver<audio::level::LevelReading>,
+    levels_active: Arc<AtomicBool>,
     store_path: PathBuf,
 }
 
@@ -666,7 +683,7 @@ impl SessionHandle {
         let (commands, command_rx) = mpsc::unbounded_channel();
         let (events, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
         let (audio_events, audio_rx) = mpsc::channel(actor::AUDIO_EVENT_CAPACITY);
-        let (level_publisher, levels) = events::level_channel();
+        let (level_publisher, levels, levels_active) = events::level_channel();
         let audio_levels = level_publisher.clone();
         let voice = audio::engine::VoiceEngine::spawn(
             move |event| {
@@ -681,6 +698,7 @@ impl SessionHandle {
             commands: commands.clone(),
             events: events.clone(),
             levels,
+            levels_active,
             store_path: store_path.clone(),
         };
 
@@ -739,7 +757,11 @@ impl SessionHandle {
     }
 
     pub fn subscribe(&self) -> SessionSubscription {
-        SessionSubscription::new(self.events.subscribe(), self.levels.clone())
+        SessionSubscription::new(
+            self.events.subscribe(),
+            self.levels.clone(),
+            Arc::clone(&self.levels_active),
+        )
     }
 
     pub fn store_path(&self) -> &Path {
@@ -1253,6 +1275,14 @@ impl SessionHandle {
             target_uid,
             reply,
         })?;
+        rx.await.map_err(|_| SessionError::Closed)?
+    }
+
+    /// 切换后端运行档位：进入浅/深休眠后关停高频视觉事件与非必要后台轮询，
+    /// 恢复前台后由 actor 确定性补齐权威快照与说话状态。
+    pub async fn set_power_mode(&self, mode: PowerMode) -> Result<(), SessionError> {
+        let (reply, rx) = oneshot::channel();
+        self.send(SessionCommand::SetPowerMode { mode, reply })?;
         rx.await.map_err(|_| SessionError::Closed)?
     }
 

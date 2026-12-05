@@ -27,6 +27,9 @@ class MainFlutterWindow: NSWindow {
   /// Flutter 主题的 surface 色。窗口底色与标题栏跟随主题，
   /// 圆角边缘不再露出系统默认的 windowBackgroundColor。
   private var windowChannel: FlutterMethodChannel?
+  private var hasShownOnce = false
+  private var lastReportedMinimized = false
+  private var lastReportedVisible = true
 
   override func awakeFromNib() {
     let flutterViewController = FlutterViewController()
@@ -53,6 +56,31 @@ class MainFlutterWindow: NSWindow {
       selector: #selector(fullScreenStateChanged(_:)),
       name: NSWindow.didExitFullScreenNotification,
       object: self)
+    NotificationCenter.default.addObserver(
+      self,
+      selector: #selector(windowVisibilityChanged(_:)),
+      name: NSWindow.didMiniaturizeNotification,
+      object: self)
+    NotificationCenter.default.addObserver(
+      self,
+      selector: #selector(windowVisibilityChanged(_:)),
+      name: NSWindow.didDeminiaturizeNotification,
+      object: self)
+    NotificationCenter.default.addObserver(
+      self,
+      selector: #selector(windowVisibilityChanged(_:)),
+      name: NSWindow.didChangeOcclusionStateNotification,
+      object: self)
+    NotificationCenter.default.addObserver(
+      self,
+      selector: #selector(windowVisibilityChanged(_:)),
+      name: NSApplication.didHideNotification,
+      object: NSApp)
+    NotificationCenter.default.addObserver(
+      self,
+      selector: #selector(windowVisibilityChanged(_:)),
+      name: NSApplication.didUnhideNotification,
+      object: NSApp)
 
     super.awakeFromNib()
   }
@@ -60,6 +88,48 @@ class MainFlutterWindow: NSWindow {
   deinit {
     unregisterHotkey()
     NotificationCenter.default.removeObserver(self)
+  }
+
+  override func order(_ place: NSWindow.OrderingMode, relativeTo otherWin: Int) {
+    super.order(place, relativeTo: otherWin)
+    if place != .out {
+      hasShownOnce = true
+    }
+    syncWindowVisibilityEvents()
+  }
+
+  override func orderOut(_ sender: Any?) {
+    super.orderOut(sender)
+    syncWindowVisibilityEvents()
+  }
+
+  private var currentSurfaceVisible: Bool {
+    if !hasShownOnce && self.isVisible {
+      hasShownOnce = true
+    }
+    let windowVisible = !hasShownOnce || self.isVisible
+    return windowVisible && !NSApplication.shared.isHidden
+  }
+
+  private func emitWindowEvent(_ name: String) {
+    windowChannel?.invokeMethod("onEvent", arguments: ["name": name])
+  }
+
+  @objc private func windowVisibilityChanged(_ notification: Notification) {
+    syncWindowVisibilityEvents()
+  }
+
+  private func syncWindowVisibilityEvents() {
+    let minimized = self.isMiniaturized
+    if minimized != lastReportedMinimized {
+      lastReportedMinimized = minimized
+      emitWindowEvent(minimized ? "minimize" : "restore")
+    }
+    let visible = currentSurfaceVisible
+    if visible != lastReportedVisible {
+      lastReportedVisible = visible
+      emitWindowEvent(visible ? "show" : "hide")
+    }
   }
 
   @objc private func fullScreenStateChanged(_ notification: Notification) {
@@ -107,6 +177,10 @@ class MainFlutterWindow: NSWindow {
         result(true)
       case "isFullScreen":
         result(self?.styleMask.contains(.fullScreen) ?? false)
+      case "isMinimized":
+        result(self?.isMiniaturized ?? false)
+      case "isVisible":
+        result(self?.currentSurfaceVisible ?? true)
       default:
         result(FlutterMethodNotImplemented)
       }

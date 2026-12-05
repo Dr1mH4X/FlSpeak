@@ -19,6 +19,7 @@ import 'package:flspeak_ffi/flspeak_ffi.dart';
 import '../../core/channel_display.dart';
 import '../../core/models.dart';
 import '../../core/notices.dart';
+import '../../core/power_mode.dart';
 import '../../core/providers.dart';
 import '../../core/stream_publisher.dart';
 import '../../core/stream_viewer.dart';
@@ -119,16 +120,12 @@ class WorkspacePage extends ConsumerStatefulWidget {
   ConsumerState<WorkspacePage> createState() => _WorkspacePageState();
 }
 
-enum _MainTab { chat, media, files, details }
-
 class _WorkspacePageState extends ConsumerState<WorkspacePage> {
-  _MainTab _tab = _MainTab.chat;
-
-  void _selectTab(_MainTab tab) {
-    if (tab == _tab) {
+  void _selectTab(WorkspaceMainTab tab) {
+    if (tab == ref.read(workspaceMainTabProvider)) {
       return;
     }
-    if (tab == _MainTab.chat) {
+    if (tab == WorkspaceMainTab.chat) {
       final selectedMember = ref.read(selectedMemberProvider);
       if (selectedMember != null &&
           selectedMember.serverId ==
@@ -141,7 +138,7 @@ class _WorkspacePageState extends ConsumerState<WorkspacePage> {
             );
       }
     }
-    setState(() => _tab = tab);
+    ref.read(workspaceMainTabProvider.notifier).select(tab);
   }
 
   @override
@@ -164,11 +161,33 @@ class _WorkspacePageState extends ConsumerState<WorkspacePage> {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context);
-    final reduceMotion = MediaQuery.disableAnimationsOf(context);
     final compact =
         widget.forceCompact ||
         MediaQuery.sizeOf(context).width < Breakpoints.compact;
+
+    // 窄屏二级频道页是推入的路由；连接结束后退回一级频道总览，深休眠期间也保持监听。
+    ref.listen<bool>(
+      sessionViewProvider.select(
+        (view) => view.connected || view.connecting || view.reconnecting,
+      ),
+      (previous, hasSession) {
+        if (hasSession || !mounted || !compact) {
+          return;
+        }
+        final navigator = Navigator.maybeOf(context);
+        if (navigator?.canPop() == true) {
+          unawaited(navigator!.maybePop());
+        }
+      },
+    );
+
+    if (ref.watch(isAppDeepSleepProvider)) {
+      return ColoredBox(color: context.pageColor);
+    }
+
+    final l10n = AppLocalizations.of(context);
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    final tab = ref.watch(workspaceMainTabProvider);
     final channelId = ref.watch(activeChannelIdProvider);
     final detailsTarget = ref.watch(activeDetailsTargetProvider);
     final detailsGlyph = detailsTarget is MemberDetailsTarget
@@ -208,7 +227,10 @@ class _WorkspacePageState extends ConsumerState<WorkspacePage> {
       (previous, next) {
         if (next.$1 != ChatScope.direct) return;
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted && _tab != _MainTab.chat) _selectTab(_MainTab.chat);
+          if (mounted &&
+              ref.read(workspaceMainTabProvider) != WorkspaceMainTab.chat) {
+            _selectTab(WorkspaceMainTab.chat);
+          }
         });
       },
     );
@@ -216,28 +238,14 @@ class _WorkspacePageState extends ConsumerState<WorkspacePage> {
     ref.listen(selectedMemberProvider, (previous, next) {
       if (next != null) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted && !compact && _tab != _MainTab.details) {
-            _selectTab(_MainTab.details);
+          if (mounted &&
+              !compact &&
+              ref.read(workspaceMainTabProvider) != WorkspaceMainTab.details) {
+            _selectTab(WorkspaceMainTab.details);
           }
         });
       }
     });
-
-    // 窄屏二级频道页是推入的路由；连接结束后退回一级频道总览。
-    ref.listen<bool>(
-      sessionViewProvider.select(
-        (view) => view.connected || view.connecting || view.reconnecting,
-      ),
-      (previous, hasSession) {
-        if (hasSession || !mounted || !compact) {
-          return;
-        }
-        final navigator = Navigator.maybeOf(context);
-        if (navigator?.canPop() == true) {
-          unawaited(navigator!.maybePop());
-        }
-      },
-    );
 
     final mainPane = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -289,12 +297,15 @@ class _WorkspacePageState extends ConsumerState<WorkspacePage> {
                           )),
                           child: KeyedSubtree(
                             key: ValueKey((
-                              _tab,
-                              _tab == _MainTab.details ? detailsTarget : null,
+                              tab,
+                              tab == WorkspaceMainTab.details
+                                  ? detailsTarget
+                                  : null,
                             )),
                             child: _buildBody(
                               context,
                               l10n,
+                              tab: tab,
                               connected: connected,
                               connecting: connecting,
                               reconnecting: reconnecting,
@@ -441,7 +452,7 @@ class _WorkspacePageState extends ConsumerState<WorkspacePage> {
       children: [
         _ChannelHeader(
           channel: channel,
-          tab: _tab,
+          tab: tab,
           detailsGlyph: detailsGlyph,
           onTabSelected: _selectTab,
         ),
@@ -493,6 +504,7 @@ class _WorkspacePageState extends ConsumerState<WorkspacePage> {
   Widget _buildBody(
     BuildContext context,
     AppLocalizations l10n, {
+    required WorkspaceMainTab tab,
     required bool connected,
     required bool connecting,
     required bool reconnecting,
@@ -523,7 +535,8 @@ class _WorkspacePageState extends ConsumerState<WorkspacePage> {
     }
 
     if (channel == null) {
-      if (_tab == _MainTab.details && detailsTarget is MemberDetailsTarget) {
+      if (tab == WorkspaceMainTab.details &&
+          detailsTarget is MemberDetailsTarget) {
         return MemberDetailsPane(
           key: ValueKey((
             detailsTarget.client.id,
@@ -541,8 +554,8 @@ class _WorkspacePageState extends ConsumerState<WorkspacePage> {
       );
     }
 
-    switch (_tab) {
-      case _MainTab.details:
+    switch (tab) {
+      case WorkspaceMainTab.details:
         if (detailsTarget is MemberDetailsTarget) {
           return MemberDetailsPane(
             key: ValueKey((
@@ -559,14 +572,14 @@ class _WorkspacePageState extends ConsumerState<WorkspacePage> {
           key: ValueKey((channel.id, channel.iconId, channel.name)),
           channel: channel,
         );
-      case _MainTab.files:
+      case WorkspaceMainTab.files:
         return ChannelFilesPane(
           key: ValueKey((connectionEpoch, channel.id)),
           channelId: channel.id,
         );
-      case _MainTab.media:
+      case WorkspaceMainTab.media:
         return _ChannelMediaBody(channelId: channel.id);
-      case _MainTab.chat:
+      case WorkspaceMainTab.chat:
         return _ChannelChatBody(channel: channel);
     }
   }
@@ -838,6 +851,14 @@ class _ChannelChatBodyState extends ConsumerState<_ChannelChatBody> {
     }
 
     final controller = ref.read(sessionViewProvider.notifier);
+    final draftKey = (
+      serverId: activeServerId,
+      channelId: channel.id,
+      scope: chatScope,
+      recipientUid: chatScope == ChatScope.direct ? directRecipientUid : null,
+      recipientId: chatScope == ChatScope.direct ? directRecipientId : null,
+    );
+    final initialDraft = ref.read(workspaceChatDraftsProvider)[draftKey];
     return ChatPane(
       avatarBuilder: (message) =>
           message.scope == ChatScope.server &&
@@ -854,6 +875,9 @@ class _ChannelChatBodyState extends ConsumerState<_ChannelChatBody> {
       busy: busy,
       onScopeChanged: controller.selectChatScope,
       onSend: controller.prepareMessageSender(),
+      initialDraft: initialDraft,
+      onDraftChanged: (value) =>
+          ref.read(workspaceChatDraftsProvider.notifier).save(draftKey, value),
       onPickImage: controller.pickChatImage,
       onPasteImage: controller.pasteChatImage,
       onUploadImage: controller.uploadChatImage,
@@ -887,9 +911,9 @@ class _ChannelHeader extends StatelessWidget {
   });
 
   final ChannelView? channel;
-  final _MainTab tab;
+  final WorkspaceMainTab tab;
   final Glyph detailsGlyph;
-  final ValueChanged<_MainTab> onTabSelected;
+  final ValueChanged<WorkspaceMainTab> onTabSelected;
 
   @override
   Widget build(BuildContext context) {
@@ -935,25 +959,25 @@ class _ChannelHeader extends StatelessWidget {
                   const SizedBox(width: 12),
                   SizedBox(
                     width: 184,
-                    child: GlyphSegmentedControl<_MainTab>(
+                    child: GlyphSegmentedControl<WorkspaceMainTab>(
                       segments: [
                         GlyphSegment(
-                          value: _MainTab.chat,
+                          value: WorkspaceMainTab.chat,
                           glyph: AppGlyphs.chat,
                           label: l10n.chatTabMessages,
                         ),
                         GlyphSegment(
-                          value: _MainTab.media,
+                          value: WorkspaceMainTab.media,
                           glyph: AppGlyphs.photos,
                           label: l10n.chatTabMedia,
                         ),
                         GlyphSegment(
-                          value: _MainTab.files,
+                          value: WorkspaceMainTab.files,
                           glyph: AppGlyphs.folder,
                           label: l10n.chatTabFiles,
                         ),
                         GlyphSegment(
-                          value: _MainTab.details,
+                          value: WorkspaceMainTab.details,
                           glyph: detailsGlyph,
                           label: l10n.chatTabDetails,
                         ),

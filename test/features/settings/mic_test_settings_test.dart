@@ -57,6 +57,9 @@ class _MicTestCore extends Fake implements CoreSession {
   }
 
   @override
+  Future<void> setPowerMode({required CorePowerMode mode}) async {}
+
+  @override
   Future<void> setMicTest({required bool enabled, String? awayMessage}) async {
     micTestCalls.add((enabled: enabled, awayMessage: awayMessage));
     testing = enabled;

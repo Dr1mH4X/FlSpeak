@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart' show TextEditingValue;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flspeak_ffi/flspeak_ffi.dart';
 
@@ -189,3 +190,72 @@ final activeChannelIdProvider = Provider<int?>((ref) {
   );
   return roots.isEmpty ? null : roots.first.id;
 });
+
+/// 宽屏工作区主区域当前激活的页签；跨深休眠卸载与重建保持不变。
+enum WorkspaceMainTab { chat, media, files, details }
+
+final workspaceMainTabProvider =
+    NotifierProvider<WorkspaceMainTabController, WorkspaceMainTab>(
+      WorkspaceMainTabController.new,
+    );
+
+class WorkspaceMainTabController extends Notifier<WorkspaceMainTab> {
+  @override
+  WorkspaceMainTab build() {
+    ref.watch(
+      sessionViewProvider.select(
+        (view) => (view.activeServerId, view.connectionEpoch),
+      ),
+    );
+    return WorkspaceMainTab.chat;
+  }
+
+  void select(WorkspaceMainTab tab) {
+    state = tab;
+  }
+}
+
+/// 聊天草稿索引键：按服务器、频道、发送范围与私聊对象隔离，避免串稿。
+typedef WorkspaceChatDraftKey = ({
+  String? serverId,
+  int channelId,
+  ChatScope scope,
+  String? recipientUid,
+  int? recipientId,
+});
+
+/// 轻量聊天文本草稿仓库：深休眠卸载工作区子树期间保留未发送的文字输入。
+final workspaceChatDraftsProvider =
+    NotifierProvider<
+      WorkspaceChatDraftsController,
+      Map<WorkspaceChatDraftKey, TextEditingValue>
+    >(WorkspaceChatDraftsController.new);
+
+class WorkspaceChatDraftsController
+    extends Notifier<Map<WorkspaceChatDraftKey, TextEditingValue>> {
+  static const _maxEntries = 32;
+
+  @override
+  Map<WorkspaceChatDraftKey, TextEditingValue> build() {
+    ref.watch(sessionViewProvider.select((view) => view.activeServerId));
+    return const <WorkspaceChatDraftKey, TextEditingValue>{};
+  }
+
+  void save(WorkspaceChatDraftKey key, TextEditingValue value) {
+    if (value.text.isEmpty) {
+      if (!state.containsKey(key)) return;
+      final next = Map<WorkspaceChatDraftKey, TextEditingValue>.of(state)
+        ..remove(key);
+      state = Map.unmodifiable(next);
+      return;
+    }
+    if (state[key] == value) return;
+    final next = Map<WorkspaceChatDraftKey, TextEditingValue>.of(state);
+    next.remove(key);
+    next[key] = value;
+    while (next.length > _maxEntries) {
+      next.remove(next.keys.first);
+    }
+    state = Map.unmodifiable(next);
+  }
+}

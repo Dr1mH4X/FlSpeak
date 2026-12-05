@@ -49,9 +49,8 @@ Size windowControlsOverPage({
 
 /// `flspeak/window` 通道的 Dart 侧封装。
 ///
-/// 把主题底色同步给桌面原生窗口（macOS NSWindow / Windows HWND）：
-/// 标题栏与窗口边缘跟随当前主题底色。原生实现位于 macOS 与 Windows runner；
-/// 没有实现的平台静默忽略。
+/// 统一承接 Windows / macOS / Linux 桌面原生窗口的可见性、最小化、全屏、
+/// 窗口控制与主题底色同步；没有原生实现的平台静默忽略。
 class WindowChrome {
   const WindowChrome();
 
@@ -66,7 +65,36 @@ class WindowChrome {
   /// 原生窗口是否置顶。
   static final ValueNotifier<bool> isPinned = ValueNotifier<bool>(false);
 
+  /// 原生窗口是否处于最小化状态。
+  static final ValueNotifier<bool> isMinimized = ValueNotifier<bool>(false);
+
+  /// 原生窗口是否处于可见状态（`SW_HIDE` / `orderOut:` / GTK 撤回或隐藏时为 `false`）。
+  static final ValueNotifier<bool> isVisible = ValueNotifier<bool>(true);
+
   static bool _attached = false;
+  static int _minimizedSeq = 0;
+  static int _visibleSeq = 0;
+
+  @visibleForTesting
+  static void resetStateForTest() {
+    fullScreen.value = false;
+    isMaximized.value = false;
+    isPinned.value = false;
+    isMinimized.value = false;
+    isVisible.value = true;
+    _minimizedSeq = 0;
+    _visibleSeq = 0;
+  }
+
+  static void _setMinimizedFromEvent(bool value) {
+    _minimizedSeq++;
+    isMinimized.value = value;
+  }
+
+  static void _setVisibleFromEvent(bool value) {
+    _visibleSeq++;
+    isVisible.value = value;
+  }
 
   /// 挂上全屏及窗口事件并读一次初始状态。重复调用只挂一次。
   static void attach() {
@@ -78,25 +106,45 @@ class WindowChrome {
       switch (call.method) {
         case 'onFullScreenChanged':
           fullScreen.value = call.arguments == true;
+          if (fullScreen.value) {
+            _setMinimizedFromEvent(false);
+          }
           break;
         case 'onEvent':
           final name = call.arguments is Map
               ? (call.arguments as Map)['name']?.toString()
               : call.arguments?.toString();
           switch (name) {
+            case 'minimize':
+              _setMinimizedFromEvent(true);
+              break;
+            case 'restore':
+              _setMinimizedFromEvent(false);
+              break;
+            case 'hide':
+              _setVisibleFromEvent(false);
+              break;
+            case 'show':
+              _setVisibleFromEvent(true);
+              break;
             case 'maximize':
               isMaximized.value = true;
+              _setMinimizedFromEvent(false);
               break;
             case 'unmaximize':
               isMaximized.value = false;
+              _setMinimizedFromEvent(false);
               break;
             case 'enter-full-screen':
               fullScreen.value = true;
+              _setMinimizedFromEvent(false);
               break;
             case 'leave-full-screen':
               fullScreen.value = false;
               break;
             case 'activate':
+              _setVisibleFromEvent(true);
+              _setMinimizedFromEvent(false);
               unawaited(focus());
               break;
           }
@@ -106,18 +154,32 @@ class WindowChrome {
     unawaited(_syncState());
   }
 
-  static Future<void> _syncState() async {
+  static Future<bool> _queryBool(
+    String method, {
+    required bool fallback,
+  }) async {
     try {
-      fullScreen.value =
-          await _channel.invokeMethod<bool>('isFullScreen') ?? false;
-      isMaximized.value =
-          await _channel.invokeMethod<bool>('isMaximized') ?? false;
-      isPinned.value =
-          await _channel.invokeMethod<bool>('isAlwaysOnTop') ?? false;
+      return await _channel.invokeMethod<bool>(method) ?? fallback;
     } on PlatformException {
-      // 原生侧拒绝时保持窗口默认状态。
+      return fallback;
     } on MissingPluginException {
-      // 非桌面平台没有原生实现。
+      return fallback;
+    }
+  }
+
+  static Future<void> _syncState() async {
+    final minimizedSeq = _minimizedSeq;
+    final visibleSeq = _visibleSeq;
+    fullScreen.value = await _queryBool('isFullScreen', fallback: false);
+    isMaximized.value = await _queryBool('isMaximized', fallback: false);
+    isPinned.value = await _queryBool('isAlwaysOnTop', fallback: false);
+    final minimized = await _queryBool('isMinimized', fallback: false);
+    if (_minimizedSeq == minimizedSeq) {
+      isMinimized.value = minimized;
+    }
+    final visible = await _queryBool('isVisible', fallback: true);
+    if (_visibleSeq == visibleSeq) {
+      isVisible.value = visible;
     }
   }
 

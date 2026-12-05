@@ -96,6 +96,7 @@ class WindowController {
   EventEmitter emit_event_;
 
   WindowState last_state_ = WindowState::kNormal;
+  bool has_shown_once_ = false;
   bool is_prevent_close_ = false;
   POINT minimum_size_{0, 0};
 

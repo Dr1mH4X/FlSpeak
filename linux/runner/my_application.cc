@@ -44,6 +44,18 @@ struct _MyApplication {
   GtkApplication parent_instance;
   char** dart_entrypoint_arguments;
 
+  // 窗口状态与可见性通道（最小化、隐藏/撤回与恢复）。
+  GtkWindow* main_window;
+  FlMethodChannel* window_channel;
+  FlMethodCodec* window_codec;
+  gboolean window_shown_once;
+  gboolean window_minimized;
+  gboolean window_withdrawn;
+  gboolean window_reported_minimized;
+  gboolean window_reported_visible;
+  gboolean window_maximized;
+  gboolean window_fullscreen;
+
   // 全局多动作热键：纯 X11 使用 XInput2（被动只观察）；Wayland / XWayland
   // 使用 org.freedesktop.portal.GlobalShortcuts。
   FlMethodChannel* hotkey_channel;
@@ -1313,6 +1325,138 @@ static void hotkey_method_call_cb(FlMethodChannel*, FlMethodCall* call,
   }
 }
 
+static void emit_window_event(MyApplication* self, const gchar* name) {
+  if (self->window_channel == nullptr || name == nullptr) {
+    return;
+  }
+  g_autoptr(FlValue) args = fl_value_new_map();
+  fl_value_set_string_take(args, "name", fl_value_new_string(name));
+  fl_method_channel_invoke_method(self->window_channel, "onEvent", args,
+                                  nullptr, nullptr, nullptr);
+}
+
+static gboolean compute_linux_window_visible(MyApplication* self) {
+  if (!self->window_shown_once) {
+    return TRUE;
+  }
+  if (self->main_window == nullptr) {
+    return FALSE;
+  }
+  GtkWidget* widget = GTK_WIDGET(self->main_window);
+  if (!gtk_widget_get_visible(widget) || !gtk_widget_get_mapped(widget)) {
+    return FALSE;
+  }
+  GdkWindow* gdk_window = gtk_widget_get_window(widget);
+  const gboolean withdrawn =
+      gdk_window != nullptr
+          ? (gdk_window_get_state(gdk_window) & GDK_WINDOW_STATE_WITHDRAWN) != 0
+          : self->window_withdrawn;
+  return !withdrawn;
+}
+
+static void sync_linux_window_visibility(MyApplication* self) {
+  const gboolean minimized = self->window_minimized;
+  if (minimized != self->window_reported_minimized) {
+    self->window_reported_minimized = minimized;
+    emit_window_event(self, minimized ? "minimize" : "restore");
+  }
+  if (!self->window_shown_once) {
+    return;
+  }
+  const gboolean visible = compute_linux_window_visible(self);
+  if (visible != self->window_reported_visible) {
+    self->window_reported_visible = visible;
+    emit_window_event(self, visible ? "show" : "hide");
+  }
+}
+
+static gboolean window_state_event_cb(GtkWidget*, GdkEventWindowState* event,
+                                      gpointer user_data) {
+  auto* self = MY_APPLICATION(user_data);
+  self->window_minimized =
+      (event->new_window_state & GDK_WINDOW_STATE_ICONIFIED) != 0;
+  self->window_withdrawn =
+      (event->new_window_state & GDK_WINDOW_STATE_WITHDRAWN) != 0;
+  const gboolean maximized =
+      (event->new_window_state & GDK_WINDOW_STATE_MAXIMIZED) != 0;
+  const gboolean fullscreen =
+      (event->new_window_state & GDK_WINDOW_STATE_FULLSCREEN) != 0;
+  if (maximized != self->window_maximized) {
+    self->window_maximized = maximized;
+    emit_window_event(self, maximized ? "maximize" : "unmaximize");
+  }
+  if (fullscreen != self->window_fullscreen) {
+    self->window_fullscreen = fullscreen;
+    emit_window_event(
+        self, fullscreen ? "enter-full-screen" : "leave-full-screen");
+  }
+  sync_linux_window_visibility(self);
+  return FALSE;
+}
+
+static void window_map_cb(GtkWidget* widget, gpointer user_data) {
+  auto* self = MY_APPLICATION(user_data);
+  self->window_shown_once = TRUE;
+  GdkWindow* gdk_window = gtk_widget_get_window(widget);
+  if (gdk_window != nullptr) {
+    const GdkWindowState state = gdk_window_get_state(gdk_window);
+    self->window_minimized = (state & GDK_WINDOW_STATE_ICONIFIED) != 0;
+    self->window_withdrawn = (state & GDK_WINDOW_STATE_WITHDRAWN) != 0;
+  }
+  sync_linux_window_visibility(self);
+}
+
+static void window_visibility_cb(GtkWidget*, gpointer user_data) {
+  auto* self = MY_APPLICATION(user_data);
+  sync_linux_window_visibility(self);
+}
+
+static void window_destroy_cb(GtkWidget*, gpointer user_data) {
+  auto* self = MY_APPLICATION(user_data);
+  self->main_window = nullptr;
+  sync_linux_window_visibility(self);
+}
+
+static void respond_window_bool(FlMethodCall* call, gboolean value) {
+  g_autoptr(FlValue) result = fl_value_new_bool(value);
+  g_autoptr(FlMethodResponse) response =
+      FL_METHOD_RESPONSE(fl_method_success_response_new(result));
+  if (!fl_method_call_respond(call, response, nullptr)) {
+    g_warning("flspeak/window: failed to respond to method call");
+  }
+}
+
+static void window_method_call_cb(FlMethodChannel*, FlMethodCall* call,
+                                  gpointer data) {
+  auto* self = MY_APPLICATION(data);
+  const gchar* name = fl_method_call_get_name(call);
+  if (strcmp(name, "isMinimized") == 0) {
+    respond_window_bool(call, self->window_minimized);
+    return;
+  }
+  if (strcmp(name, "isVisible") == 0) {
+    respond_window_bool(call, compute_linux_window_visible(self));
+    return;
+  }
+  if (strcmp(name, "isMaximized") == 0) {
+    respond_window_bool(call, self->window_maximized);
+    return;
+  }
+  if (strcmp(name, "isFullScreen") == 0) {
+    respond_window_bool(call, self->window_fullscreen);
+    return;
+  }
+  if (strcmp(name, "isAlwaysOnTop") == 0) {
+    respond_window_bool(call, FALSE);
+    return;
+  }
+  g_autoptr(FlMethodResponse) response =
+      FL_METHOD_RESPONSE(fl_method_not_implemented_response_new());
+  if (!fl_method_call_respond(call, response, nullptr)) {
+    g_warning("flspeak/window: failed to respond to method call");
+  }
+}
+
 // Called when first Flutter frame received.
 static void first_frame_cb(MyApplication*, FlView* view) {
   gtk_widget_show(gtk_widget_get_toplevel(GTK_WIDGET(view)));
@@ -1374,9 +1518,26 @@ static void my_application_activate(GApplication* application) {
 
   fl_register_plugins(FL_PLUGIN_REGISTRY(view));
 
+  self->main_window = window;
+  g_signal_connect(window, "window-state-event",
+                   G_CALLBACK(window_state_event_cb), self);
+  g_signal_connect(window, "map", G_CALLBACK(window_map_cb), self);
+  g_signal_connect(window, "show", G_CALLBACK(window_visibility_cb), self);
+  g_signal_connect(window, "hide", G_CALLBACK(window_visibility_cb), self);
+  g_signal_connect(window, "unmap", G_CALLBACK(window_visibility_cb), self);
+  g_signal_connect(window, "destroy", G_CALLBACK(window_destroy_cb), self);
+
   // 全局多动作热键通道：纯 X11 走 XInput2 被动观察；Wayland/XWayland 走
   // GlobalShortcuts Portal，不可用时退回应用内按键。
   FlEngine* engine = fl_view_get_engine(view);
+  self->window_codec = FL_METHOD_CODEC(fl_standard_method_codec_new());
+  self->window_channel = fl_method_channel_new(
+      fl_engine_get_binary_messenger(engine), "flspeak/window",
+      self->window_codec);
+  fl_method_channel_set_method_call_handler(self->window_channel,
+                                            window_method_call_cb, self,
+                                            nullptr);
+
   self->hotkey_codec = FL_METHOD_CODEC(fl_standard_method_codec_new());
   self->hotkey_channel = fl_method_channel_new(
       fl_engine_get_binary_messenger(engine), "flspeak/global_hotkey",
@@ -1422,6 +1583,9 @@ static void my_application_shutdown(GApplication* application) {
 // Implements GObject::dispose.
 static void my_application_dispose(GObject* object) {
   MyApplication* self = MY_APPLICATION(object);
+  self->main_window = nullptr;
+  g_clear_object(&self->window_channel);
+  g_clear_object(&self->window_codec);
   g_clear_object(&self->hotkey_channel);
   unregister_hotkey(self);
   g_clear_pointer(&self->hotkey_bindings, g_hash_table_unref);
@@ -1445,6 +1609,7 @@ static void my_application_class_init(MyApplicationClass* klass) {
 
 static void my_application_init(MyApplication* self) {
   self->hotkey_xi_opcode = -1;
+  self->window_reported_visible = TRUE;
 }
 
 MyApplication* my_application_new() {

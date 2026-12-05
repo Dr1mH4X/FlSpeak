@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/models.dart';
+import '../../../core/power_mode.dart';
 import '../../../core/providers.dart';
 import '../../../theme/app_theme.dart';
 import '../../../widgets/signal_ribbon.dart';
@@ -15,45 +16,37 @@ class MicTestMeter extends ConsumerStatefulWidget {
   ConsumerState<MicTestMeter> createState() => _MicTestMeterState();
 }
 
-class _MicTestMeterState extends ConsumerState<MicTestMeter>
-    with WidgetsBindingObserver {
+class _MicTestMeterState extends ConsumerState<MicTestMeter> {
   static const _historyLength = 16;
 
   bool _isForeground = true;
   bool _isTickerEnabled = true;
+  ProviderSubscription<bool>? _foregroundSub;
   ProviderSubscription<AsyncValue<VoiceLevels>>? _levelsSub;
 
   /// 最近约 320ms 的拾音电平，每个新读数左移一格。
   List<double> _history = List.filled(_historyLength, 0);
 
-  static bool _isLifecycleVisible(AppLifecycleState? state) => switch (state) {
-    AppLifecycleState.hidden ||
-    AppLifecycleState.paused ||
-    AppLifecycleState.detached => false,
-    AppLifecycleState.resumed || AppLifecycleState.inactive || null => true,
-  };
-
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addObserver(this);
-    _isForeground = _isLifecycleVisible(WidgetsBinding.instance.lifecycleState);
+    _isForeground = ref.read(isAppForegroundProvider);
+    _foregroundSub = ref.listenManual<bool>(isAppForegroundProvider, (
+      _,
+      isForeground,
+    ) {
+      if (_isForeground == isForeground) {
+        return;
+      }
+      _isForeground = isForeground;
+      _syncListening();
+    });
   }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     _isTickerEnabled = TickerMode.valuesOf(context).enabled;
-    _syncListening();
-  }
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    final isForeground = _isLifecycleVisible(state);
-    if (_isForeground == isForeground) {
-      return;
-    }
-    _isForeground = isForeground;
     _syncListening();
   }
 
@@ -82,7 +75,8 @@ class _MicTestMeterState extends ConsumerState<MicTestMeter>
 
   @override
   void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
+    _foregroundSub?.close();
+    _foregroundSub = null;
     _levelsSub?.close();
     _levelsSub = null;
     super.dispose();

@@ -18,6 +18,7 @@ import 'platform/android_app_lifecycle.dart';
 import 'platform/android_audio_permission.dart';
 import 'platform/android_session_service.dart';
 import 'platform/file_export.dart';
+import 'power_mode.dart';
 import 'preferences.dart';
 import 'stream_publisher.dart';
 import 'stream_viewer.dart';
@@ -227,6 +228,8 @@ class SessionController extends Notifier<SessionView> {
   AndroidSessionNotificationState? _lastAndroidNotificationState;
   int _androidSessionServiceOpGen = 0;
   Future<bool>? _inFlightAndroidSync;
+  AppPowerMode? _pendingPowerMode;
+  bool _syncingPowerMode = false;
 
   /// 最近一次已提示的语音错误；Voice 事件重复带同一句时不再刷新提示。
   String? _lastVoiceNotice;
@@ -243,6 +246,8 @@ class SessionController extends Notifier<SessionView> {
     _lastAndroidNotificationState = null;
     _androidSessionServiceOpGen = 0;
     _inFlightAndroidSync = null;
+    _pendingPowerMode = null;
+    _syncingPowerMode = false;
 
     final session = ref.watch(coreSessionProvider);
     final subscription = session.events().listen(_onEvent);
@@ -288,6 +293,12 @@ class SessionController extends Notifier<SessionView> {
       appLocalizationsProvider.select((l10n) => l10n.micTestAwayMessage),
       (_, message) => _syncMicTestAwayMessage(message),
     );
+
+    final initialPowerMode = ref.read(appPowerModeProvider);
+    ref.listen<AppPowerMode>(appPowerModeProvider, _handlePowerModeChanged);
+    if (initialPowerMode != AppPowerMode.foreground) {
+      _handlePowerModeChanged(AppPowerMode.foreground, initialPowerMode);
+    }
 
     // 初始档案在 spawn 时就广播过一次，广播通道不补发给订阅者；订阅后主动拉一遍，
     // 否则打开应用时已保存的服务器列表要等下一次增删才会出现。
@@ -886,6 +897,65 @@ class SessionController extends Notifier<SessionView> {
       await ref.read(coreSessionProvider).leaveStream(streamId: targetId);
     } on CoreError catch (error) {
       _notifyCoreError(error);
+    }
+  }
+
+  void _handlePowerModeChanged(AppPowerMode? previous, AppPowerMode next) {
+    if (!ref.mounted || previous == next) return;
+    if (next != AppPowerMode.foreground) {
+      _latestLevels = VoiceLevels.silent;
+      _levels.add(_latestLevels);
+    }
+    if (next == AppPowerMode.deepSleep) {
+      // 深休眠时仅释放观众侧远端解码会话；本机推流（streamPublisher）保持运行。
+      final viewerActive =
+          state.watchingStreamId != null ||
+          ref.read(streamViewerProvider).isActive;
+      if (viewerActive) {
+        unawaited(_releaseStreamViewerForDeepSleep());
+      }
+    }
+    _enqueuePowerModeSync(next);
+  }
+
+  Future<void> _releaseStreamViewerForDeepSleep() async {
+    final targetId =
+        state.watchingStreamId ?? ref.read(streamViewerProvider).streamId;
+    if (state.watchingStreamId != null) {
+      state = state.copyWith(watchingStreamId: null);
+    }
+    await ref.read(streamViewerProvider.notifier).closeSession();
+    if (targetId == null || !ref.mounted) return;
+    try {
+      await ref.read(coreSessionProvider).leaveStream(streamId: targetId);
+    } on CoreError {
+      // 后台休眠释放观看会话时，流已结束或连接变化无需打扰用户。
+    }
+  }
+
+  void _enqueuePowerModeSync(AppPowerMode mode) {
+    _pendingPowerMode = mode;
+    if (_syncingPowerMode) return;
+    _syncingPowerMode = true;
+    unawaited(_drainPowerModeSync());
+  }
+
+  Future<void> _drainPowerModeSync() async {
+    try {
+      while (ref.mounted) {
+        final target = _pendingPowerMode;
+        if (target == null) return;
+        _pendingPowerMode = null;
+        try {
+          await ref
+              .read(coreSessionProvider)
+              .setPowerMode(mode: target.toCorePowerMode());
+        } on CoreError {
+          // 后端已退出或通道关闭时不弹出前台提示。
+        }
+      }
+    } finally {
+      _syncingPowerMode = false;
     }
   }
 
@@ -1587,8 +1657,11 @@ class SessionController extends Notifier<SessionView> {
       case CoreEvent_SelfSpeaking(:final speaking):
         state = current.copyWith(selfSpeaking: speaking);
       case CoreEvent_Levels(:final mic, :final received):
-        // 断开后可能仍有在途的轻量指标，不能让它重新点亮电平条；测试麦克风例外。
-        if (!current.connected && !current.testingMic) return;
+        // 断开后或非前台休眠期间可能仍有在途的轻量指标，避免重新点亮电平条。
+        if ((!current.connected && !current.testingMic) ||
+            ref.read(appPowerModeProvider) != AppPowerMode.foreground) {
+          return;
+        }
         _latestLevels = VoiceLevels(mic: mic, received: received);
         _levels.add(_latestLevels);
       case CoreEvent_IdentityUpgrade(:final to):
@@ -1662,6 +1735,9 @@ class SessionController extends Notifier<SessionView> {
         :final sourceClientId,
         :final sdp,
       ):
+        if (ref.read(isAppDeepSleepProvider)) {
+          break;
+        }
         if (current.watchingStreamId == null ||
             current.watchingStreamId == streamId) {
           state = current.copyWith(watchingStreamId: streamId);

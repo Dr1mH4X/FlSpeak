@@ -23,8 +23,8 @@
 
 ## 后台与不可见状态休眠
 
-- **错误做法**：界面进入后台、窗口最小化、页签切出视觉树外或祖先 `TickerMode` 关闭时继续执行 `Timer.periodic` 网络探测或消费 50 Hz `voiceLevelsProvider` 电平流；仅依赖状态标志调用 `setState` 后等待下一次 `build()` 取消订阅（系统切入后台即停止调度帧，`build()` 在后台期间不会执行）；桌面端切到同屏其他窗口触发 `AppLifecycleState.inactive` 时误关闭实时显示；在仍有动画 ticker 运行时使用 `SchedulerBinding.scheduleTask(..., Priority.idle)` 投递空转回调导致每帧反复唤醒事件循环。
-- **正确做法**：高频流与周期定时器通过 `WidgetsBindingObserver` 与 `TickerMode.valuesOf(context).enabled` 实施双门控；网络采样与信号流监听（借助 `ref.listenManual` 与 `StreamProvider.autoDispose`）在 `didChangeAppLifecycleState` 与 `didChangeDependencies` 内同步取消与恢复，不等待延迟帧；生命周期在 `hidden`、`paused`、`detached` 休眠，而 `resumed` 与桌面双窗口失焦的 `inactive` 保持活跃；动画停稳后再收尾的操作等待 `AnimationStatus` 完成或路由/动画显式通知，不使用 `Priority.idle` 自旋轮询。
+- **错误做法**：界面进入后台、窗口最小化、隐藏至托盘、页签切出视觉树外或祖先 `TickerMode` 关闭时继续执行 `Timer.periodic` 网络探测或消费 50 Hz `voiceLevelsProvider` 电平流；仅依赖状态标志调用 `setState` 后等待下一次 `build()` 取消订阅（系统切入后台即停止调度帧，`build()` 在后台期间不会执行）；桌面端切到同屏其他窗口触发 `AppLifecycleState.inactive` 时误关闭实时显示；在仍有动画 ticker 运行时使用 `SchedulerBinding.scheduleTask(..., Priority.idle)` 投递空转回调导致每帧反复唤醒事件循环。
+- **正确做法**：高频流、周期定时器与动画驱动统一以 `appPowerModeProvider`（汇总 `AppLifecycleState`、桌面三端 `flspeak/window` 通道的 `WindowChrome.isMinimized` / `WindowChrome.isVisible` 与托盘隐藏位 `trayHidden`）和 `TickerMode.valuesOf(context).enabled` 实施门控，桌面端双窗口失焦（`AppLifecycleState.inactive`）保持活跃；表面不可见瞬间进入浅休眠（`ShallowSleep`），在应用根部关闭 `TickerMode`、经 `ref.listenManual` 同步取消电平流与网络轮询定时器，并经 `CoreSession.setPowerMode` 通知 Rust 停止 50 Hz 电平计算与说话光环广播；持续不可见满 10 秒进入深休眠（`DeepSleep`），卸载重型工作区子树（路由栈、活动页签与未发送聊天文本草稿保留在 Riverpod 状态）、清理 `PaintingBinding.instance.imageCache` 与成员头像请求缓存，并仅释放观众侧远端屏幕共享会话而保持本机推流、语音、全局快捷键与 Android 会话通知完整运行；动画停稳后再收尾的操作等待 `AnimationStatus` 完成或路由/动画显式通知，不使用 `Priority.idle` 自旋轮询。
 
 ## UI 线程计算与线性复杂度
 

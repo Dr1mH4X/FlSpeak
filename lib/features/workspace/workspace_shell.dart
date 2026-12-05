@@ -15,6 +15,7 @@ import 'package:go_router/go_router.dart';
 
 import '../../core/network_quality.dart';
 import '../../core/notices.dart';
+import '../../core/power_mode.dart';
 import '../../core/providers.dart';
 import '../../core/stream_viewer.dart';
 import '../../l10n/app_localizations.dart';
@@ -81,8 +82,38 @@ class _WorkspaceShellState extends ConsumerState<WorkspaceShell> {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = context.scheme;
     final l10n = AppLocalizations.of(context);
+
+    // 掉线重连期间每换一次尝试就在右上角刷新同一条提示；同一文案由
+    // NoticeCenter 去重，不会叠成多张卡片。
+    ref.listen<({bool reconnecting, int? attempt})>(
+      sessionViewProvider.select(
+        (view) =>
+            (reconnecting: view.reconnecting, attempt: view.reconnectAttempt),
+      ),
+      (previous, next) {
+        if (!next.reconnecting) {
+          return;
+        }
+        if (previous?.reconnecting == true &&
+            previous?.attempt == next.attempt) {
+          return;
+        }
+        ref
+            .read(noticeCenterProvider.notifier)
+            .show(l10n.workspaceRetrying, tone: NoticeTone.info);
+      },
+    );
+
+    if (ref.watch(isAppDeepSleepProvider)) {
+      return PopScope(
+        canPop: false,
+        onPopInvokedWithResult: _handleBackPop,
+        child: ColoredBox(color: context.pageColor),
+      );
+    }
+
+    final scheme = context.scheme;
     final (
       :activeServerId,
       :activeServerLabel,
@@ -109,27 +140,6 @@ class _WorkspaceShellState extends ConsumerState<WorkspaceShell> {
     final panelColor = context.isDark
         ? scheme.surfaceContainerLow
         : scheme.surfaceContainerLowest;
-
-    // 掉线重连期间每换一次尝试就在右上角刷新同一条提示；同一文案由
-    // NoticeCenter 去重，不会叠成多张卡片。
-    ref.listen<({bool reconnecting, int? attempt})>(
-      sessionViewProvider.select(
-        (view) =>
-            (reconnecting: view.reconnecting, attempt: view.reconnectAttempt),
-      ),
-      (previous, next) {
-        if (!next.reconnecting) {
-          return;
-        }
-        if (previous?.reconnecting == true &&
-            previous?.attempt == next.attempt) {
-          return;
-        }
-        ref
-            .read(noticeCenterProvider.notifier)
-            .show(l10n.workspaceRetrying, tone: NoticeTone.info);
-      },
-    );
 
     /// 宽屏断开后回到服务器列表；窄屏原地退化为空状态页并保留根底栏。
     Future<void> disconnect() async {

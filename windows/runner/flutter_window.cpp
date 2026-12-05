@@ -211,6 +211,10 @@ void FlutterWindow::HandleWindowCall(
     result->Error("bad_args", "setFullScreen: value");
   } else if (method == "isMaximized") {
     result->Success(flutter::EncodableValue(window_controller_.IsMaximized()));
+  } else if (method == "isMinimized") {
+    result->Success(flutter::EncodableValue(window_controller_.IsMinimized()));
+  } else if (method == "isVisible") {
+    result->Success(flutter::EncodableValue(window_controller_.IsVisible()));
   } else if (method == "maximize") {
     window_controller_.Maximize();
     result->Success(flutter::EncodableValue(true));

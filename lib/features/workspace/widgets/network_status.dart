@@ -13,6 +13,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flspeak_ffi/flspeak_ffi.dart';
 
 import '../../../core/network_quality.dart';
+import '../../../core/power_mode.dart';
 import '../../../core/providers.dart';
 import '../../../l10n/app_localizations.dart';
 import '../../../theme/app_theme.dart';
@@ -103,8 +104,7 @@ class NetworkTelemetryPanel extends ConsumerStatefulWidget {
       _NetworkTelemetryPanelState();
 }
 
-class _NetworkTelemetryPanelState extends ConsumerState<NetworkTelemetryPanel>
-    with WidgetsBindingObserver {
+class _NetworkTelemetryPanelState extends ConsumerState<NetworkTelemetryPanel> {
   static const _historyLength = 24;
   static const _sampleInterval = Duration(seconds: 1);
 
@@ -116,21 +116,24 @@ class _NetworkTelemetryPanelState extends ConsumerState<NetworkTelemetryPanel>
   NetworkTelemetry? _lastTelemetry;
   bool _isForeground = true;
   bool _isTickerEnabled = true;
+  ProviderSubscription<bool>? _foregroundSub;
 
   bool get _canPoll => mounted && _isForeground && _isTickerEnabled;
-
-  static bool _isLifecycleVisible(AppLifecycleState? state) => switch (state) {
-    AppLifecycleState.hidden ||
-    AppLifecycleState.paused ||
-    AppLifecycleState.detached => false,
-    AppLifecycleState.resumed || AppLifecycleState.inactive || null => true,
-  };
 
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addObserver(this);
-    _isForeground = _isLifecycleVisible(WidgetsBinding.instance.lifecycleState);
+    _isForeground = ref.read(isAppForegroundProvider);
+    _foregroundSub = ref.listenManual<bool>(isAppForegroundProvider, (
+      _,
+      isForeground,
+    ) {
+      if (_isForeground == isForeground) {
+        return;
+      }
+      _isForeground = isForeground;
+      _syncPolling(sampleImmediately: _isForeground);
+    });
     final telemetry = ref.read(sessionViewProvider).network;
     if (telemetry != null) {
       _lastTelemetry = telemetry;
@@ -153,16 +156,6 @@ class _NetworkTelemetryPanelState extends ConsumerState<NetworkTelemetryPanel>
     _syncPolling(sampleImmediately: _isTickerEnabled);
   }
 
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    final isForeground = _isLifecycleVisible(state);
-    if (_isForeground == isForeground) {
-      return;
-    }
-    _isForeground = isForeground;
-    _syncPolling(sampleImmediately: _isForeground);
-  }
-
   void _syncPolling({required bool sampleImmediately}) {
     if (!_canPoll) {
       _timer?.cancel();
@@ -181,7 +174,8 @@ class _NetworkTelemetryPanelState extends ConsumerState<NetworkTelemetryPanel>
 
   @override
   void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
+    _foregroundSub?.close();
+    _foregroundSub = null;
     _timer?.cancel();
     _timer = null;
     super.dispose();

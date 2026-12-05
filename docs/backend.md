@@ -13,7 +13,7 @@
 
 ## Actor 子状态与生命周期
 
-Actor 内部按子域把状态封装在各子模块的私有结构体里，只经窄方法读写：`actor::connect::ReconnectState`、`actor::directory::DirectoryState`、`actor::streams::StreamCoordinatorState`、`actor::transfers::MediaTransferState`。
+Actor 内部按子域把状态封装在各子模块的私有结构体里，只经窄方法读写：`actor::connect::ReconnectState`、`actor::directory::DirectoryState`、`actor::power::PowerSleepState`、`actor::streams::StreamCoordinatorState`、`actor::transfers::MediaTransferState`。
 
 - 断线与切频道的清理统一收口到各子状态的 `reset_on_disconnect()`；`DirectoryState` 与 `StreamCoordinatorState` 另提供 `reset_on_channel_change()`。
 - 断线、主动断开与新连接代次递增都要把旧子状态归零，迟到的回调不参与新会话的状态推导。
@@ -71,6 +71,13 @@ Connected ──非主动断开──> Reconnecting{attempt, delay}
 - 收到对端 `announce`、`query` 或 `announce_ack` 后，引擎清洗截断字段并写入对端缓存；非 `noreply` 公告与显式 `query` 按 `(peer, action)` 冷却与全局令牌桶限流，校验完整 TS3 转义线缆命令 `< 1024` 字节后单播回执 `announce_ack`。
 - 对声明 `"chat:slash_commands"` 的私信对象或同频道机器人，UI 投递 `FetchBotCommands`，引擎经带 TTL 的在途防重集合发送 `list_req`，收到 `list_ack` 后提取命令清单与可选 `command_prefix` 合并至 `ClientView`（含 `bot_command_prefix`）并推送 `CoreEvent::Snapshot`。
 
+## 低占用休眠与唤醒对齐
+
+- `SessionHandle::set_power_mode` 接收 `Foreground`、`ShallowSleep`、`DeepSleep` 三档功耗模式，由 `actor::power::PowerSleepState` 持有当前档位与脏标记；断线时 `reset_on_disconnect()` 清理会话级脏标记与说话快照，但保留窗口休眠档位。
+- **浅休眠（`ShallowSleep`）**：通过 `VoiceEngine::set_meter_active(false)` 与 `LevelPublisher::set_active(false)` 停止 50Hz 电平计算与 FFI 推送，并抑制 `Speaking` / `SelfSpeaking` 事件广播（内部仍持续记录最新说话快照）；语音收发、协议心跳、目录增量、聊天消息与屏幕共享信令保持实时运行。
+- **深休眠（`DeepSleep`）**：在浅休眠基础上暂停 30 秒周期目录轮询与开放协议跨频道探测（`ProbeNext` 与目录成员自动同步），将非强制 `Snapshot`、`ClientJoined` / `ClientLeft` / `ClientMoved` / `ClientUpdated`、`AvatarUpdated`、`Network`、`AccessChanged` 及非推流/非观看态的 `Streams` 变更折叠为脏标记；实时文本消息接收与落盘、语音控制状态、断线重连以及本机推流（`ActivePublish`）的全部观众信令始终直通不抑制；若本端被移入前端尚未缓存的新频道，立即补发一次快照保证系统通知栏频道名准确。
+- **唤醒对齐（回到 `Foreground`）**：立即恢复电平发布并按权威状态补发 `Speaking` 与 `SelfSpeaking`；从 `DeepSleep` 唤醒时按脏标记确定性补发缓存快照、流列表、网络遥测、权限变更与去重排序后的 `AvatarUpdated`，恢复被延后的开放协议探测，并在错过周期轮询时投递 `SessionSignal::WakeupDirectorySync` 执行服务端权威目录同步。
+
 ## 不变量
 
 - `tsclient-rs::Client` 的所有权永远只归属于当前 Session Actor，外部代码不持有引用，也不跨线程调用。
@@ -87,3 +94,4 @@ Connected ──非主动断开──> Reconnecting{attempt, delay}
 - [网络遥测卡片延伸与连接统计](../.agents/notes/implemented/feature/2026-11-07-network-telemetry-card.md)
 - [PluginCommand 开放身份互认与 Bot 斜杠命令协议](../.agents/notes/implemented/feature/2026-11-12-open-identity-and-bot-slash-commands.md)
 - [自头像离线快照](../.agents/notes/implemented/feature/2026-11-22-identity-avatar-snapshot.md)
+- [低占用后台分级休眠架构](../.agents/notes/implemented/architecture/2026-12-05-low-power-background-sleep.md)
