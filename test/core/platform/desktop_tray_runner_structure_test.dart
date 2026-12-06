@@ -169,16 +169,26 @@ void main() {
         reason: 'WindowController::Initialize must lazily defer GetTaskbarList() until SetSkipTaskbar()',
       );
 
-      // Native channels must be registered before SetChildContent / SetTitleBarStyle in OnCreate.
+      // Native channels must be registered before SetChildContent brings the
+      // Flutter view up and before SetTitleBarStyle in OnCreate.
       final onCreateMatch = RegExp(
         r'bool FlutterWindow::OnCreate\(\)\s*\{([\s\S]*?)\n\}',
       ).firstMatch(windowSource);
       expect(onCreateMatch, isNotNull);
       final onCreateBody = onCreateMatch!.group(1)!;
+      final setChildContentIdx = onCreateBody.indexOf('SetChildContent(');
+      expect(setChildContentIdx, greaterThan(0));
       final setTitleBarIdx = onCreateBody.indexOf(
         'window_style_.SetTitleBarStyle(',
       );
-      expect(setTitleBarIdx, greaterThan(0));
+      expect(setTitleBarIdx, greaterThan(setChildContentIdx));
+      final lastHandlerIdx = onCreateBody.lastIndexOf('SetMethodCallHandler(');
+      expect(lastHandlerIdx, greaterThanOrEqualTo(0));
+      expect(
+        lastHandlerIdx,
+        lessThan(setChildContentIdx),
+        reason: 'every channel handler must be installed before SetChildContent in OnCreate',
+      );
       for (final channelName in const <String>[
         '"flspeak/global_hotkey"',
         '"flspeak/window"',
@@ -188,9 +198,9 @@ void main() {
         expect(channelIdx, greaterThan(0));
         expect(
           channelIdx,
-          lessThan(setTitleBarIdx),
+          lessThan(setChildContentIdx),
           reason:
-              '$channelName must be registered before SetTitleBarStyle in OnCreate',
+              '$channelName must be registered before SetChildContent in OnCreate',
         );
       }
 
