@@ -1,81 +1,27 @@
 # 开发流程
 
-所有命令都在仓库根目录执行，除非写明工作目录。日常入口是仓库根的 `justfile`：`just`（或 `just --list`）列出全部任务，`just check` 是提交前的聚合验证，`just ci` 对齐 CI 的静态检查，`just codegen-check` 校验 FFI 生成物。本文保留原始命令，作为各任务的展开与平台细节。系统分层与模块职责见 [architecture.md](architecture.md)，编码反面见 [defensive-patterns/README.md](defensive-patterns/README.md)，测试约定见 [testing.md](testing.md)。
+日常验证与构建命令统一维护在根 [justfile](../justfile)（`just --list` 查看全部任务，`just check` 为全量本地门禁，`just ci` 对齐 CI 静态检查，`just codegen-check` 校验 FFI 生成物）。此处只记录 `justfile` 表达不了的平台与仓库约束。
 
-## Rust
+## 环境与平台细节
 
-`rust-toolchain.toml` 与 `rustfmt.toml` 位于 `plugins/flspeak_ffi/rust/`（native assets 钩子只在该目录查找工具链，rustfmt 配置也随 crate 对齐生成代码的导入排序），因此从该目录执行 `cargo`：
+- **Cargo 工作目录**：`rust-toolchain.toml` 与 `rustfmt.toml` 位于 `plugins/flspeak_ffi/rust/`（native assets 钩子只在该目录查找工具链），手跑 `cargo` 须在该目录执行以命中锁定工具链。
+- **Linux 构建依赖**：桌面端需要 `libsecret-1-dev`（图片上传凭据安全存储）、`libgtk-3-dev`、`libx11-dev`、`libxi-dev`；音频全量测试另需 `libasound2-dev` 与 `pkg-config`。
+- **跳过 native assets 编译**：`flutter build` 默认经 native assets 钩子编译 Rust；需跳过时在 `pubspec.yaml` 中将 `hooks.user_defines.flspeak_ffi.build_assets` 设为 `false`（`--dart-define` 无效）。
+- **`.cargo/config.toml`**：只保留确有需要的跨平台参数，严禁写入本机绝对路径；跨平台环境变量由 CI 或 `setup.dart` 注入。
 
-```sh
-cd plugins/flspeak_ffi/rust
-cargo fmt --all                                              # 格式化
-cargo clippy --workspace --all-targets --all-features -- -D warnings
-cargo test --workspace --all-features
-```
+## 仓库脚本与代码风格
 
-Opus 编解码使用 `rusty-opus`；Linux 上构建桌面端需要 `libsecret-1-dev`（用于图片上传配置的安全存储），运行音频全量测试需要 `libasound2-dev` 与 `pkg-config`。
-
-## FFI 绑定
-
-改了 `plugins/flspeak_ffi/rust/src/api/**` 或其中的类型，就要重跑生成：
-
-```sh
-cd plugins/flspeak_ffi
-flutter_rust_bridge_codegen generate      # 需要 flutter_rust_bridge_codegen 2.13.0
-```
-
-生成物：`plugins/flspeak_ffi/rust/src/frb_generated.rs`、`plugins/flspeak_ffi/lib/src/rust/**`。CI 会重跑并 `git diff` 校验一致性。配置在 `flutter_rust_bridge.yaml`（`type_64bit_int: true`：频道/客户端 ID 用 Dart `int`）。
-
-## Flutter
-
-```sh
-flutter pub get
-flutter gen-l10n                          # 改了 arb/ 之后（pub get 也会触发）
-dart format lib test setup.dart
-flutter analyze --no-fatal-infos
-flutter test                              # Dart 单测（位于 test/ 目录）
-```
-
-`plugins/flspeak_ffi` 单独分析：
-
-```sh
-cd plugins/flspeak_ffi && flutter analyze
-```
-
-`flutter build` 会通过 native assets 钩子自动编译 Rust（首次会下载 `rust-toolchain.toml` 里列的 10 个 target）。如需跳过编译，在 `pubspec.yaml` 中设置 `hooks.user_defines.flspeak_ffi.build_assets=false`（`--dart-define` 无效）。
-
-## 输出语言检查
-
-`just language-check` 扫描 Rust 字符串、Dart 日志与测试输出、`tool/` 与 workflow echo；`just language-test` 跑扫描器单测。判据见本文「语言约定」与 [testing.md](testing.md) 的测试输出语言。
-
-## 仓库脚本与构建配置
-
-`tool/` 下的维护脚本统一用 Dart 编写，通过 `dart run tool/<script>.dart` 执行，不引入未锁定的二进制依赖；每个脚本在同目录配一份单测（如 `bump_version.dart` 与 `bump_version_test.dart`），由 `just test` 覆盖。跨平台逻辑归 Dart 或 `setup.dart`，不放按操作系统分叉的 shell 脚本。
-
-`.cargo/config.toml` 只固化确有需要的跨平台构建参数，不写包含个人机器路径的配置；跨平台构建环境变量由 CI 或 `setup.dart` 统一注入。
-
-## 代码与语言约定
-
-注释只写「为什么」，不写「是什么」，且只在逻辑不清晰处添加。
-
-语言约定：
-
-- 代码标识符、日志消息、错误 `Display`、`tool/` 与 CI 输出使用英文 ASCII。注释可以用中文；测试输出语言见 [testing.md](testing.md)。
-- 用户可见文案全部走 `arb/`；Rust 不向 UI 传自由文本。跨 FFI 的提示使用稳定 notice code，由 Dart 映射为本地化文案。
-- 外部数据保持原语言：昵称、频道名、服务器消息与上游库错误原文不翻译。无法翻译的外部数据字面量在所在行或上一行标注 `// language-check: allow external-data`。
-- Rust：公共类型字段默认 `pub`，与 tsclient-rs 的风格保持一致；内部细节才收窄。
-- Dart：业务逻辑不进 UI 层，页面只做展示与转发。
-
-## git 约定
-
-提交格式遵循 [CONTRIBUTING.zh.md](../CONTRIBUTING.zh.md) 的 Conventional Commits 约定；破坏性改动用 `!` 加 `BREAKING CHANGE:` 页脚。发版日志按这些提交归纳，规则见 [release/AGENTS.md](release/AGENTS.md)。
+- **`tool/` 脚本**：维护脚本统一用 Dart 编写、不引入未锁定外部二进制依赖，并在同目录配 `*_test.dart` 单测；跨平台构建逻辑归 `setup.dart`，不写按 OS 分叉的 shell 脚本。
+- **输出语言与注释**：日志、错误 `Display`、测试输出、`tool/` 与 CI 输出用英文（`tool/check_language.dart` 校验，无法翻译的外部数据字面量用 `// language-check: allow external-data` 豁免）；注释可用中文，只解释「为什么」不复述代码。
+- **Rust 风格**：公共类型字段默认 `pub`（与 `tsclient-rs` 保持一致），仅内部细节收窄可见性。
+- **Git 提交**：遵循 [CONTRIBUTING.zh.md](../CONTRIBUTING.zh.md) 的 Conventional Commits；破坏性改动加 `!` 与 `BREAKING CHANGE:` 页脚。
 
 ## 本地改上游 tsclient-rs
 
 ```toml
-# 根 Cargo.toml 末尾临时加上，不要提交
+# 临时加到根 Cargo.toml 末尾，严禁提交
 [patch.crates-io]
 tsclient-rs = { path = "../tsclient-rs" }
 ```
 
-调试结束后恢复 `Cargo.toml` 中的版本号及对应 `Cargo.lock`，不提交本地路径。上游关系的其余约定见[与 tsclient-rs 的关系](architecture.md#与-tsclient-rs-的关系)。
+调试结束后恢复 `Cargo.toml` 与 `Cargo.lock`，不提交本地路径；上游协作策略见 [与 tsclient-rs 的关系](architecture.md#与-tsclient-rs-的关系)。

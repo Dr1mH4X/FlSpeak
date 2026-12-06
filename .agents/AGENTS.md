@@ -1,13 +1,6 @@
-# AGENTS.md — Agent 上下文与规范
+# AGENTS.md — Agent 上下文
 
-本目录保存面向编码代理（Coding Agent）的上下文配置、决策记录与专属技能。
+本目录仅面向编码代理，不放面向终端用户的文档（用户文档归 `docs/`）：
 
-## 子树分工
-
-- [notes/](notes/AGENTS.md)：不可变技术决策记录（ADR），按生命周期与类目分目录存放。
-- [skills/](skills/AGENTS.md)：Agent 自有复用工作流与自动化操作标准（`SKILL.md`）。
-
-## 写作规则
-
-- 本目录仅面向编码代理，禁止混入面向终端用户的操作文档（用户操作文档归 `docs/`）。
-- 技能与决策记录严格遵守一事一议原则，不直接修改代码或运行期逻辑。
+- [notes/](notes/AGENTS.md)：长效架构决策记录（ADR）。
+- [skills/](skills/AGENTS.md)：可复用工作流与判定标准。

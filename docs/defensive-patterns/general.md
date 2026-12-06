@@ -1,33 +1,16 @@
 # 通用编码反面准则
 
-本文定义仓库通用的错误处理、警告处置与时序反面模式。
+生产 Rust 禁止 `.unwrap()` 与 `std::thread::sleep`（`clippy.toml`），Dart 禁止 `Future.delayed`/`scheduleMicrotask`/`Future.microtask`/`Priority.idle`（`tool/check_repo_rules.dart`）。以下规则由人工与审查把关：
 
-## 错误类型
+## 错误传播
 
-- 错误做法：大量兼容、防御性、补丁式代码；对错误做表面消化后继续；吞异常、写兜底默认值掩盖失败。
-- 正确做法：错误按原样向调用方暴露；错误用 `thiserror`，每层一个错误类型，跨层用 `#[from]` 转换，不 `unwrap`；继续前进前先修复错误，不跳过失败。
+不吞异常、不用兜底默认值掩盖失败、不堆防御性补丁；错误按原样暴露，Rust 每层用 `thiserror` 定义错误类型并经 `#[from]` 跨层转换，先修复错误再继续。
 
-## 警告压制处置
+## 警告根治
 
-- 错误做法：任何形式的表面抑制或欺骗性消除——编译器属性（如 `#[allow(...)]`）、Dart 的 `// ignore:`、注释禁用、通过无意义的变量读取、日志打印、空操作绕过警告（如给未用变量加下划线）。
-- 正确做法：从根因分析警告成因，修正设计彻底消除：实现或删除冗余代码、修复类型问题、重构逻辑。
+禁止用 `#[allow(...)]`、`// ignore:` 或无意义的变量读取/日志打印掩盖警告；必须从设计或类型根因消除警告。
 
 ## 时序不承载正确性
 
-正确性必须来自具名调用点、显式状态流与静态生命周期，绝不能依赖异步回调或事件落在循环队列的哪个微小时间缝隙。用延迟、微任务等待某项工作完成，是在与系统的其余部分并发竞态。
-
-- **错误做法（Dart / Flutter）**：
-  - 使用 `Future.delayed(Duration(...))` 等待渲染树构建完成或状态刷新；
-  - 使用 `scheduleMicrotask` 或 `Future.microtask` 规避“在 build 期间更新状态”的告警，假装时序成立；
-  - 使用 `addPostFrameCallback` 掩盖组件生命周期与 Riverpod 状态通知的竞态；
-  - 依赖多个未受控异步 Future 的完成先后顺序。
-- **正确做法（Dart / Flutter）**：
-  - 由 `SessionController` / Riverpod 状态机显式驱动状态演进；
-  - 将操作放到用户交互的事件回调中执行，或通过监听器（`ref.listen`）在确定性生命周期点触发；
-  - 瞬时通知走 `NoticeCenter`，不在 widget 内部做定时重试或轮询检查。
-- **错误做法（Rust）**：
-  - 在非测试代码中用 `std::thread::sleep`、`tokio::time::sleep` 猜测并等待其他线程、网络或 Actor 准备就绪；
-  - 在音频线程回调中做延时或等待。
-- **正确做法（Rust）**：
-  - 线程同步与工作调度依赖 Actor MPSC 信道、显式状态机、无锁环形缓冲区或 `tokio::sync::oneshot` / `watch`；
-  - 等待一个状态转换必须显式监听该事件或通知，严禁无依据的定时轮询。
+- **Dart / Flutter**：不得用 `addPostFrameCallback` 掩盖生命周期或 Riverpod 通知竞态，也不依赖未受控异步 Future 的完成先后；通过状态机、事件回调或 `ref.listen` 在确定生命周期点驱动状态。
+- **Rust**：非测试代码不得用 `tokio::time::sleep` 猜测并等待线程、网络或 Actor 就绪，也不在音频回调中延时或等待；同步一律依赖 Actor MPSC、`oneshot`/`watch` 或无锁环形队列。
