@@ -63,13 +63,22 @@ void WindowController::PlaceView() const {
 }
 
 ITaskbarList3* WindowController::GetTaskbarList() {
-  if (taskbar_ == nullptr) {
-    ::CoCreateInstance(CLSID_TaskbarList, nullptr, CLSCTX_INPROC_SERVER,
-                       IID_PPV_ARGS(&taskbar_));
-    if (taskbar_ != nullptr) {
-      taskbar_->HrInit();
-    }
+  if (taskbar_ != nullptr) {
+    return taskbar_;
   }
+  // STA 下的 CoCreateInstance 会泵送 Win32 消息，期间排队的显示/关闭消息可能
+  // 重入 SetSkipTaskbar。重入时返回空指针挡下嵌套创建，待对象就绪后由外层按
+  // 最后一次请求统一写入，避免覆盖正在创建的对象并泄漏。
+  if (taskbar_creating_) {
+    return nullptr;
+  }
+  taskbar_creating_ = true;
+  ::CoCreateInstance(CLSID_TaskbarList, nullptr, CLSCTX_INPROC_SERVER,
+                     IID_PPV_ARGS(&taskbar_));
+  if (taskbar_ != nullptr) {
+    taskbar_->HrInit();
+  }
+  taskbar_creating_ = false;
   return taskbar_;
 }
 
@@ -320,11 +329,13 @@ void WindowController::SetSkipTaskbar(bool value) {
   if (hwnd_ == nullptr) {
     return;
   }
+  // 记录最后一次请求：创建对象期间重入的请求会覆盖它，写入时以最新的为准。
+  skip_taskbar_ = value;
   ITaskbarList3* taskbar = GetTaskbarList();
   if (taskbar == nullptr) {
     return;
   }
-  if (value) {
+  if (skip_taskbar_) {
     taskbar->DeleteTab(hwnd_);
   } else {
     taskbar->AddTab(hwnd_);

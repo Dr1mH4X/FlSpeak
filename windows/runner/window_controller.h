@@ -106,6 +106,8 @@ class WindowController {
   FullScreenSavedState fullscreen_saved_{};
 
   ITaskbarList3* taskbar_ = nullptr;
+  bool taskbar_creating_ = false;
+  bool skip_taskbar_ = false;
 };
 
 }  // namespace window
