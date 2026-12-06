@@ -403,6 +403,21 @@ export const translations = {
 
 export type TranslationKey = keyof typeof translations.zh;
 
+// 编译期保证 zh 与 en 的词条键集合完全一致。
+type _AssertSameKeys<
+  A extends Record<string, string>,
+  B extends Record<string, string>,
+> = Exclude<keyof A, keyof B> extends never
+  ? Exclude<keyof B, keyof A> extends never
+    ? true
+    : never
+  : never;
+const _translationKeysAligned: _AssertSameKeys<
+  typeof translations.zh,
+  typeof translations.en
+> = true;
+void _translationKeysAligned;
+
 export function formatTranslation(
   locale: Locale,
   key: TranslationKey,

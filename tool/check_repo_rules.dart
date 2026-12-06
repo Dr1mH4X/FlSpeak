@@ -1,0 +1,1649 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:path/path.dart' as p;
+
+/// 仓库结构、安全边界、界面约束、CI 版本一致性与文档完整性的静态检查门禁。
+void main(List<String> arguments) {
+  final root = Directory(arguments.isEmpty ? '.' : arguments.first);
+  final violations = scanRepository(root);
+  if (violations.isEmpty) {
+    stdout.writeln('repo rules check passed');
+    return;
+  }
+  for (final violation in violations) {
+    stderr.writeln(violation);
+  }
+  stderr.writeln('${violations.length} repo rule violation(s) found');
+  exitCode = 1;
+}
+
+class RuleViolation {
+  const RuleViolation(this.path, this.line, this.rule, this.detail);
+
+  final String path;
+  final int line;
+  final String rule;
+  final String detail;
+
+  @override
+  String toString() => '$path:$line: [$rule] $detail';
+}
+
+List<RuleViolation> scanRepository(Directory root) {
+  final violations = <RuleViolation>[
+    ...checkRustBoundaries(root),
+    ...checkForbiddenHostLiterals(root),
+    ...checkDartRules(root),
+    ...checkArbKeyParity(root),
+    ...checkPlatformSecurity(root),
+    ...checkCiVersionConsistency(root),
+    ...checkMarkdownIntegrity(root),
+  ];
+  final unique = <String, RuleViolation>{};
+  for (final v in violations) {
+    unique.putIfAbsent(v.toString(), () => v);
+  }
+  return unique.values.toList();
+}
+
+String _posix(String path) => path.replaceAll(r'\', '/');
+
+String _relPosix(String fullPath, String rootPath) =>
+    _posix(p.relative(fullPath, from: rootPath));
+
+// ── 1. Rust crate dependency & ownership boundaries ─────────────────────────
+
+List<RuleViolation> checkRustBoundaries(Directory root) {
+  final violations = <RuleViolation>[];
+
+  void forbidDeps(String relPath, Set<String> forbidden, String rule) {
+    final file = File(p.join(root.path, relPath));
+    if (!file.existsSync()) return;
+    final deps = _parseCargoDeps(file.readAsStringSync());
+    for (final entry in deps) {
+      if (forbidden.contains(entry.name)) {
+        violations.add(
+          RuleViolation(
+            relPath,
+            entry.line,
+            rule,
+            'forbidden crate dependency "${entry.name}"',
+          ),
+        );
+      }
+    }
+  }
+
+  forbidDeps('core/server/Cargo.toml', const {
+    'tokio',
+    'tsclient-rs',
+    'reqwest',
+    'hickory-resolver',
+    'proto',
+    'session',
+    'audio',
+  }, 'rust-server-pure');
+  forbidDeps('core/audio/Cargo.toml', const {
+    'server',
+    'proto',
+    'session',
+    'tsclient-rs',
+    'tokio',
+    'reqwest',
+  }, 'rust-audio-isolated');
+  forbidDeps('core/proto/Cargo.toml', const {
+    'session',
+    'audio',
+  }, 'rust-proto-direction');
+  forbidDeps('plugins/flspeak_ffi/rust/Cargo.toml', const {
+    'tsclient-rs',
+  }, 'rust-ffi-no-tsclient');
+
+  // FFI hand-written Rust must not reference tsclient_rs or call unwrap().
+  final ffiSrc = Directory(
+    p.join(root.path, 'plugins', 'flspeak_ffi', 'rust', 'src'),
+  );
+  if (ffiSrc.existsSync()) {
+    for (final file in _filesWithExtension(ffiSrc, '.rs')) {
+      final rel = _relPosix(file.path, root.path);
+      if (rel.endsWith('frb_generated.rs')) continue;
+      violations.addAll(scanRustFfiFile(rel, file.readAsStringSync()));
+    }
+  }
+
+  // core/audio must log only through its static-literal logging macros.
+  final audioSrc = Directory(p.join(root.path, 'core', 'audio', 'src'));
+  if (audioSrc.existsSync()) {
+    for (final file in _filesWithExtension(audioSrc, '.rs')) {
+      final rel = _relPosix(file.path, root.path);
+      if (rel == 'core/audio/src/logging.rs') continue;
+      final source = file.readAsStringSync();
+      final stripped = _stripComments(source, isDart: false);
+      for (final match in RegExp(r'\btracing::').allMatches(stripped)) {
+        violations.add(
+          RuleViolation(
+            rel,
+            _lineAt(source, match.start),
+            'rust-audio-static-logging',
+            'use core/audio log_*! static literal macros instead of tracing::',
+          ),
+        );
+      }
+    }
+  }
+
+  // core/session/src/logging.rs must stay non-blocking lossy and named backend.
+  final sessionLog = File(
+    p.join(root.path, 'core', 'session', 'src', 'logging.rs'),
+  );
+  if (sessionLog.existsSync()) {
+    const rel = 'core/session/src/logging.rs';
+    final source = _stripComments(sessionLog.readAsStringSync(), isDart: false);
+    if (!source.contains('.lossy(true)')) {
+      violations.add(
+        const RuleViolation(
+          rel,
+          1,
+          'rust-logging-lossy',
+          'NonBlockingBuilder must keep .lossy(true)',
+        ),
+      );
+    }
+    if (!source.contains('.filename_prefix("backend")')) {
+      violations.add(
+        const RuleViolation(
+          rel,
+          1,
+          'rust-logging-naming',
+          'backend log files must use filename_prefix("backend")',
+        ),
+      );
+    }
+  }
+
+  return violations;
+}
+
+List<RuleViolation> scanRustFfiFile(String rawRel, String source) {
+  final rel = _posix(rawRel);
+  final violations = <RuleViolation>[];
+  final prod = _stripRustTests(_stripComments(source, isDart: false));
+  for (final match in RegExp(r'\btsclient_rs\b').allMatches(prod)) {
+    violations.add(
+      RuleViolation(
+        rel,
+        _lineAt(source, match.start),
+        'rust-ffi-no-tsclient',
+        'FFI layer must not reference tsclient_rs directly',
+      ),
+    );
+  }
+  for (final match in RegExp(r'\.unwrap\s*\(').allMatches(prod)) {
+    violations.add(
+      RuleViolation(
+        rel,
+        _lineAt(source, match.start),
+        'rust-no-unwrap',
+        'production Rust code must not call .unwrap()',
+      ),
+    );
+  }
+  return violations;
+}
+
+class _CargoDep {
+  const _CargoDep(this.name, this.line);
+  final String name;
+  final int line;
+}
+
+List<_CargoDep> _parseCargoDeps(String toml) {
+  final deps = <_CargoDep>[];
+  var inDepsSection = false;
+  final lines = toml.split('\n');
+  for (var i = 0; i < lines.length; i++) {
+    final raw = lines[i].split('#').first.trim();
+    if (raw.isEmpty) continue;
+    if (raw.startsWith('[')) {
+      inDepsSection =
+          raw == '[dependencies]' ||
+          raw == '[dev-dependencies]' ||
+          raw == '[build-dependencies]' ||
+          raw.endsWith('.dependencies]') ||
+          raw.endsWith('.dev-dependencies]') ||
+          raw.endsWith('.build-dependencies]');
+      continue;
+    }
+    if (!inDepsSection) continue;
+    final eq = raw.indexOf('=');
+    if (eq <= 0) continue;
+    final key = raw.substring(0, eq).trim().split('.').first;
+    if (key.isNotEmpty) {
+      deps.add(_CargoDep(key, i + 1));
+    }
+  }
+  return deps;
+}
+
+// ── 2. Official host list single source of truth ────────────────────────────
+
+final _forbiddenHostLiteral = RegExp(
+  r'\b(?:my)?teamspeak(?:-systems)?\.com\b',
+  caseSensitive: false,
+);
+
+List<RuleViolation> checkForbiddenHostLiterals(Directory root) {
+  final violations = <RuleViolation>[];
+  final roots = <String>[
+    p.join(root.path, 'core'),
+    p.join(root.path, 'plugins', 'flspeak_ffi', 'rust', 'src'),
+    p.join(root.path, 'lib'),
+    p.join(root.path, 'test'),
+  ];
+  for (final dirPath in roots) {
+    final dir = Directory(dirPath);
+    if (!dir.existsSync()) continue;
+    for (final entity in dir.listSync(recursive: true)) {
+      if (entity is! File) continue;
+      final rel = _relPosix(entity.path, root.path);
+      if (rel == 'core/proto/src/lib.rs') continue;
+      if (rel.startsWith('lib/l10n/')) continue;
+      if (rel.endsWith('frb_generated.rs')) continue;
+      final ext = p.posix.extension(rel);
+      if (ext != '.rs' && ext != '.dart') continue;
+      violations.addAll(
+        scanForbiddenHostLiteralsInSource(
+          rel,
+          entity.readAsStringSync(),
+          isDart: ext == '.dart',
+        ),
+      );
+    }
+  }
+  return violations;
+}
+
+List<RuleViolation> scanForbiddenHostLiteralsInSource(
+  String rawRel,
+  String source, {
+  required bool isDart,
+}) {
+  final rel = _posix(rawRel);
+  final violations = <RuleViolation>[];
+  final stripped = _stripComments(source, isDart: isDart);
+  for (final lit in _stringLiterals(stripped, isDart: isDart)) {
+    final m = _forbiddenHostLiteral.firstMatch(lit.value);
+    if (m != null &&
+        !lit.value.startsWith('stun:') &&
+        !lit.value.startsWith('turn:')) {
+      violations.add(
+        RuleViolation(
+          rel,
+          _lineAt(source, lit.start),
+          'forbidden-hosts-single-source',
+          'official host "${m.group(0)}" must only be defined in core/proto FORBIDDEN_HOST_SUFFIXES',
+        ),
+      );
+    }
+  }
+  return violations;
+}
+
+// ── 3. Flutter / Dart UI, timing & logging rules ────────────────────────────
+
+List<RuleViolation> checkDartRules(Directory root) {
+  final violations = <RuleViolation>[];
+  final libDir = Directory(p.join(root.path, 'lib'));
+  if (!libDir.existsSync()) return violations;
+
+  for (final file in _filesWithExtension(libDir, '.dart')) {
+    final rel = _relPosix(file.path, root.path);
+    if (rel.startsWith('lib/l10n/')) continue;
+    violations.addAll(scanDartFile(rel, file.readAsStringSync()));
+  }
+  return violations;
+}
+
+List<RuleViolation> scanDartFile(String rawRel, String source) {
+  final rel = _posix(rawRel);
+  final violations = <RuleViolation>[];
+  final stripped = _stripComments(source, isDart: true);
+  final codeOnly = _maskStringLiterals(stripped, isDart: true);
+  final isVendoredScaffold = rel.startsWith('lib/widgets/scaffold/');
+
+  void checkPattern(
+    RegExp pattern,
+    String rule,
+    String detail, {
+    bool scanStrings = false,
+  }) {
+    final haystack = scanStrings ? stripped : codeOnly;
+    for (final match in pattern.allMatches(haystack)) {
+      violations.add(
+        RuleViolation(rel, _lineAt(source, match.start), rule, detail),
+      );
+    }
+  }
+
+  if (!isVendoredScaffold) {
+    checkPattern(
+      RegExp(r'\bTooltip\s*\(|\btooltip\s*:'),
+      'dart-no-tooltip',
+      'tooltips are forbidden in Flutter UI; provide semanticLabel or Semantics instead',
+    );
+  }
+
+  checkPattern(
+    RegExp(r'\bSnackBar\b|\bshowSnackBar\b'),
+    'dart-no-snackbar',
+    'use NoticeCenter / BannerHost instead of SnackBar',
+  );
+
+  checkPattern(
+    RegExp(r'''import\s+['"]package:flutter/material\.dart['"]'''),
+    'dart-no-flutter-material-import',
+    'import package:material_ui/material_ui.dart and lib/widgets/prism.dart instead of package:flutter/material.dart',
+    scanStrings: true,
+  );
+
+  final allowArcCorners =
+      rel == 'lib/widgets/window_header.dart' ||
+      rel == 'lib/widgets/prism.dart';
+  if (!allowArcCorners) {
+    checkPattern(
+      RegExp(r'\bClipRRect\s*\(|\bRoundedRectangleBorder\s*\('),
+      'dart-no-arc-corners',
+      'use continuous superellipse primitives (AppShape / RoundedSuperellipseBorder / ClipRSuperellipse)',
+    );
+    for (final offset in _findBoxDecorationWithBorderRadius(codeOnly)) {
+      violations.add(
+        RuleViolation(
+          rel,
+          _lineAt(source, offset),
+          'dart-no-arc-corners',
+          'use ShapeDecoration with RoundedSuperellipseBorder instead of BoxDecoration(borderRadius: ...)',
+        ),
+      );
+    }
+  }
+
+  checkPattern(
+    RegExp(
+      r'\bFuture\.delayed\s*\(|\bscheduleMicrotask\s*\(|\bFuture\.microtask\s*\(|\bPriority\.idle\b',
+    ),
+    'dart-no-timing-hacks',
+    'do not rely on Future.delayed, microtasks, or Priority.idle for ordering',
+  );
+
+  if (rel == 'lib/core/providers.dart') {
+    checkPattern(
+      RegExp(r'\b(?:logDebug|logInfo|logWarn|logError)\s*\('),
+      'dart-session-controller-no-logging',
+      'SessionController must not log backend domain state; Rust core/session is the single source of truth',
+    );
+  }
+
+  return violations;
+}
+
+List<int> _findBoxDecorationWithBorderRadius(String codeOnly) {
+  final hits = <int>[];
+  final boxDecPattern = RegExp(r'\bBoxDecoration\s*\(');
+  final borderRadiusPattern = RegExp(r'\bborderRadius\s*:');
+  for (final match in boxDecPattern.allMatches(codeOnly)) {
+    final openParen = match.end - 1;
+    var depth = 0;
+    var i = openParen;
+    var found = false;
+    while (i < codeOnly.length) {
+      final ch = codeOnly[i];
+      if (ch == '(') {
+        depth++;
+      } else if (ch == ')') {
+        depth--;
+        if (depth == 0) break;
+      } else if (depth == 1 && ch == 'b') {
+        final sub = borderRadiusPattern.matchAsPrefix(codeOnly, i);
+        if (sub != null &&
+            (i == 0 || !_isIdentChar(codeOnly.codeUnitAt(i - 1)))) {
+          found = true;
+          break;
+        }
+      }
+      i++;
+    }
+    if (found) hits.add(match.start);
+  }
+  return hits;
+}
+
+// ── 4. ARB localization key parity ──────────────────────────────────────────
+
+List<RuleViolation> checkArbKeyParity(Directory root) {
+  final enFile = File(p.join(root.path, 'arb', 'intl_en.arb'));
+  final zhFile = File(p.join(root.path, 'arb', 'intl_zh.arb'));
+  if (!enFile.existsSync() || !zhFile.existsSync()) return const [];
+  return scanArbPair(
+    'arb/intl_en.arb',
+    enFile.readAsStringSync(),
+    'arb/intl_zh.arb',
+    zhFile.readAsStringSync(),
+  );
+}
+
+const _glossaryAvoidedZhTerms = <String>[
+  '身份名',
+  '用户名',
+  '显示名',
+  '当前账号',
+  '当前用户',
+  '本地头像',
+  '资料头像',
+  '账号头像',
+  '快捷方式',
+  '系统快捷键',
+  '本地快捷键',
+  '静音麦克风',
+  '闭音',
+  '按键说话',
+  '自由麦',
+  '开放麦',
+  '挂机',
+  '账号',
+  '访客',
+];
+
+List<RuleViolation> scanArbPair(
+  String enPath,
+  String enJson,
+  String zhPath,
+  String zhJson,
+) {
+  final violations = <RuleViolation>[];
+  final enMap = jsonDecode(enJson) as Map<String, dynamic>;
+  final zhMap = jsonDecode(zhJson) as Map<String, dynamic>;
+
+  final enKeys = enMap.keys.where((k) => !k.startsWith('@')).toSet();
+  final zhKeys = zhMap.keys.where((k) => !k.startsWith('@')).toSet();
+
+  for (final missing in enKeys.difference(zhKeys).toList()..sort()) {
+    violations.add(
+      RuleViolation(
+        zhPath,
+        1,
+        'arb-key-parity',
+        'missing key "$missing" present in $enPath',
+      ),
+    );
+  }
+  for (final missing in zhKeys.difference(enKeys).toList()..sort()) {
+    violations.add(
+      RuleViolation(
+        enPath,
+        1,
+        'arb-key-parity',
+        'missing key "$missing" present in $zhPath',
+      ),
+    );
+  }
+
+  for (final key in zhKeys) {
+    final value = zhMap[key];
+    if (value is! String) continue;
+    for (final term in _glossaryAvoidedZhTerms) {
+      if (value.contains(term)) {
+        violations.add(
+          RuleViolation(
+            zhPath,
+            1,
+            'arb-glossary-avoided-term',
+            'key "$key" uses avoided glossary term (see GLOSSARY.md)',
+          ),
+        );
+      }
+    }
+  }
+
+  void checkOrphanMetadata(
+    String path,
+    Map<String, dynamic> map,
+    Set<String> keys,
+  ) {
+    for (final k in map.keys) {
+      if (!k.startsWith('@') || k.startsWith('@@')) continue;
+      final base = k.substring(1);
+      if (!keys.contains(base)) {
+        violations.add(
+          RuleViolation(
+            path,
+            1,
+            'arb-orphan-metadata',
+            'metadata key "$k" has no matching message key "$base"',
+          ),
+        );
+      }
+    }
+  }
+
+  checkOrphanMetadata(enPath, enMap, enKeys);
+  checkOrphanMetadata(zhPath, zhMap, zhKeys);
+  return violations;
+}
+
+// ── 5. Platform security, sandbox & permission guardrails ───────────────────
+
+List<RuleViolation> checkPlatformSecurity(Directory root) {
+  final violations = <RuleViolation>[];
+
+  // macOS entitlements must preserve App Sandbox and required keys without private exceptions.
+  const requiredEntitlements = <String>[
+    'com.apple.security.app-sandbox',
+    'com.apple.security.network.client',
+    'com.apple.security.network.server',
+    'com.apple.security.device.audio-input',
+    'com.apple.security.files.user-selected.read-write',
+  ];
+  for (final rel in const [
+    'macos/Runner/DebugProfile.entitlements',
+    'macos/Runner/Release.entitlements',
+  ]) {
+    final file = File(p.join(root.path, rel));
+    if (!file.existsSync()) continue;
+    final content = file.readAsStringSync();
+    for (final key in requiredEntitlements) {
+      if (!RegExp('<key>${RegExp.escape(key)}</key>\\s*<true/>')
+          .hasMatch(content)) {
+        violations.add(
+          RuleViolation(
+            rel,
+            1,
+            'macos-sandbox-entitlements',
+            'missing required entitlement "$key" set to <true/>',
+          ),
+        );
+      }
+    }
+    if (content.contains('temporary-exception')) {
+      violations.add(
+        RuleViolation(
+          rel,
+          1,
+          'macos-sandbox-entitlements',
+          'private temporary-exception entitlements are forbidden',
+        ),
+      );
+    }
+  }
+
+  // macOS must not use NSEvent.addGlobalMonitorForEvents (requires Accessibility permission).
+  final macosRunner = Directory(p.join(root.path, 'macos', 'Runner'));
+  if (macosRunner.existsSync()) {
+    for (final file in _filesWithExtension(macosRunner, '.swift')) {
+      final rel = _relPosix(file.path, root.path);
+      final source = file.readAsStringSync();
+      final stripped = _stripComments(source, isDart: false);
+      for (final match in RegExp(
+        r'\baddGlobalMonitorForEvents\b',
+      ).allMatches(stripped)) {
+        violations.add(
+          RuleViolation(
+            rel,
+            _lineAt(source, match.start),
+            'macos-no-global-monitor',
+            'use listen-only CGEventTap instead of NSEvent.addGlobalMonitorForEvents',
+          ),
+        );
+      }
+    }
+  }
+
+  // Android manifest must stay minimal and never request MANAGE_EXTERNAL_STORAGE.
+  final manifest = File(
+    p.join(root.path, 'android', 'app', 'src', 'main', 'AndroidManifest.xml'),
+  );
+  if (manifest.existsSync()) {
+    const rel = 'android/app/src/main/AndroidManifest.xml';
+    final content = manifest.readAsStringSync();
+    for (final perm in const [
+      'android.permission.INTERNET',
+      'android.permission.ACCESS_NETWORK_STATE',
+      'android.permission.RECORD_AUDIO',
+    ]) {
+      if (!content.contains(perm)) {
+        violations.add(
+          RuleViolation(
+            rel,
+            1,
+            'android-permissions-minimal',
+            'missing required permission "$perm"',
+          ),
+        );
+      }
+    }
+    if (content.contains('MANAGE_EXTERNAL_STORAGE')) {
+      violations.add(
+        const RuleViolation(
+          rel,
+          1,
+          'android-permissions-minimal',
+          'MANAGE_EXTERNAL_STORAGE is forbidden; use MediaStore API',
+        ),
+      );
+    }
+  }
+
+  // Android signing secrets must stay gitignored and never be tracked in git.
+  final gitignore = File(p.join(root.path, '.gitignore'));
+  if (gitignore.existsSync()) {
+    final content = gitignore.readAsStringSync();
+    if (!content.contains('.jks') || !content.contains('key.properties')) {
+      violations.add(
+        const RuleViolation(
+          '.gitignore',
+          1,
+          'android-signing-gitignore',
+          '.gitignore must exclude *.jks and key.properties',
+        ),
+      );
+    }
+  }
+  if (Directory(p.join(root.path, '.git')).existsSync()) {
+    final tracked = Process.runSync('git', [
+      'ls-files',
+      'android/key.properties',
+      'android/app/*.jks',
+    ], workingDirectory: root.path);
+    if (tracked.exitCode == 0) {
+      for (final raw in (tracked.stdout as String).split('\n')) {
+        final path = raw.trim();
+        if (path.isEmpty) continue;
+        violations.add(
+          RuleViolation(
+            path,
+            1,
+            'android-no-tracked-keystore',
+            'Android signing file "$path" must not be tracked in git',
+          ),
+        );
+      }
+    }
+  }
+
+  // Linux tray uses GDBus StatusNotifierItem without appindicator dependency.
+  final linuxDir = Directory(p.join(root.path, 'linux'));
+  if (linuxDir.existsSync()) {
+    final files = <File>[
+      File(p.join(linuxDir.path, 'CMakeLists.txt')),
+      ..._filesWithExtension(Directory(p.join(linuxDir.path, 'runner')), '.cc'),
+      ..._filesWithExtension(Directory(p.join(linuxDir.path, 'runner')), '.h'),
+      File(p.join(linuxDir.path, 'runner', 'CMakeLists.txt')),
+    ];
+    for (final file in files) {
+      if (!file.existsSync()) continue;
+      final rel = _relPosix(file.path, root.path);
+      final source = file.readAsStringSync();
+      for (final match in RegExp(
+        r'appindicator',
+        caseSensitive: false,
+      ).allMatches(source)) {
+        violations.add(
+          RuleViolation(
+            rel,
+            _lineAt(source, match.start),
+            'linux-no-appindicator',
+            'Linux tray must use GDBus StatusNotifierItem without appindicator',
+          ),
+        );
+      }
+    }
+  }
+
+  return violations;
+}
+
+// ── 6. CI & toolchain version consistency ───────────────────────────────────
+
+List<RuleViolation> checkCiVersionConsistency(Directory root) {
+  final violations = <RuleViolation>[];
+
+  // FLUTTER_VERSION must match across workflows.
+  const workflowFiles = <String>[
+    '.github/workflows/checks.yml',
+    '.github/workflows/tests.yml',
+    '.github/workflows/ci.yml',
+    '.github/workflows/release.yml',
+  ];
+  final flutterVersions = <String, String>{};
+  for (final rel in workflowFiles) {
+    final file = File(p.join(root.path, rel));
+    if (!file.existsSync()) continue;
+    final match = RegExp(r'''FLUTTER_VERSION:\s*['"]?([^\s'"]+)['"]?''')
+        .firstMatch(file.readAsStringSync());
+    if (match != null) {
+      flutterVersions[rel] = match.group(1)!;
+    }
+  }
+  if (flutterVersions.values.toSet().length > 1) {
+    final summary = flutterVersions.entries
+        .map((e) => '${e.key}=${e.value}')
+        .join(', ');
+    violations.add(
+      RuleViolation(
+        '.github/workflows/checks.yml',
+        1,
+        'ci-flutter-version-sync',
+        'FLUTTER_VERSION mismatch across workflows: $summary',
+      ),
+    );
+  }
+
+  // FRB_CODEGEN_VERSION must match pubspec.yaml and Cargo.toml.
+  final frbVersions = <String, String>{};
+  final checksFile = File(p.join(root.path, '.github/workflows/checks.yml'));
+  if (checksFile.existsSync()) {
+    final m = RegExp(r'''FRB_CODEGEN_VERSION:\s*['"]?([^\s'"]+)['"]?''')
+        .firstMatch(checksFile.readAsStringSync());
+    if (m != null) frbVersions['.github/workflows/checks.yml'] = m.group(1)!;
+  }
+  final ffiPubspec = File(
+    p.join(root.path, 'plugins/flspeak_ffi/pubspec.yaml'),
+  );
+  if (ffiPubspec.existsSync()) {
+    final m = RegExp(r'flutter_rust_bridge:\s*["\x27]?=?([^\s"\x27]+)["\x27]?')
+        .firstMatch(ffiPubspec.readAsStringSync());
+    if (m != null) {
+      frbVersions['plugins/flspeak_ffi/pubspec.yaml'] = m.group(1)!;
+    }
+  }
+  final ffiCargo = File(
+    p.join(root.path, 'plugins/flspeak_ffi/rust/Cargo.toml'),
+  );
+  if (ffiCargo.existsSync()) {
+    final m = RegExp(r'flutter_rust_bridge\s*=\s*"=?([^"]+)"')
+        .firstMatch(ffiCargo.readAsStringSync());
+    if (m != null) {
+      frbVersions['plugins/flspeak_ffi/rust/Cargo.toml'] = m.group(1)!;
+    }
+  }
+  if (frbVersions.values.toSet().length > 1) {
+    final summary = frbVersions.entries
+        .map((e) => '${e.key}=${e.value}')
+        .join(', ');
+    violations.add(
+      RuleViolation(
+        '.github/workflows/checks.yml',
+        1,
+        'ci-frb-version-sync',
+        'flutter_rust_bridge version mismatch: $summary',
+      ),
+    );
+  }
+
+  // rust-toolchain.toml and rustfmt.toml must reside in plugins/flspeak_ffi/rust/.
+  if (File(p.join(root.path, 'rust-toolchain.toml')).existsSync()) {
+    violations.add(
+      const RuleViolation(
+        'rust-toolchain.toml',
+        1,
+        'rust-toolchain-location',
+        'rust-toolchain.toml must live in plugins/flspeak_ffi/rust/ for native assets hook',
+      ),
+    );
+  }
+  for (final rel in const [
+    'plugins/flspeak_ffi/rust/rust-toolchain.toml',
+    'plugins/flspeak_ffi/rust/rustfmt.toml',
+  ]) {
+    if (!File(p.join(root.path, rel)).existsSync()) {
+      violations.add(
+        RuleViolation(
+          rel,
+          1,
+          'rust-toolchain-location',
+          'missing required Rust toolchain config $rel',
+        ),
+      );
+    }
+  }
+
+  return violations;
+}
+
+// ── 7. Markdown links, release logs, agent notes & skill schemas ────────────
+
+List<RuleViolation> checkMarkdownIntegrity(Directory root) {
+  final violations = <RuleViolation>[];
+  final mdFiles = _collectRepoMarkdownFiles(root);
+
+  for (final file in mdFiles) {
+    final rel = _relPosix(file.path, root.path);
+    if (rel.startsWith('.agents/notes/archived/')) continue;
+    final content = file.readAsStringSync();
+    violations.addAll(scanMarkdownLinks(root, rel, content));
+
+    final isAgentOrDoc =
+        rel == 'AGENTS.md' ||
+        rel.endsWith('/AGENTS.md') ||
+        rel.startsWith('docs/') ||
+        rel.startsWith('.agents/');
+    if (isAgentOrDoc) {
+      violations.addAll(scanDocHygiene(rel, content));
+    }
+
+    final base = p.posix.basename(rel);
+    if (rel.startsWith('docs/release/') && base.startsWith('v')) {
+      violations.addAll(scanReleaseLog(rel, content));
+    }
+
+    if (rel.startsWith('.agents/notes/') && base != 'AGENTS.md') {
+      violations.addAll(scanAgentNote(rel, content));
+    }
+
+    if (rel.startsWith('.agents/skills/') && base == 'SKILL.md') {
+      violations.addAll(scanSkillFile(rel, content));
+    }
+  }
+
+  return violations;
+}
+
+List<RuleViolation> scanMarkdownLinks(
+  Directory root,
+  String rawRel,
+  String content,
+) {
+  final rel = _posix(rawRel);
+  final violations = <RuleViolation>[];
+  final stripped = _stripMarkdownCode(content);
+  final linkPattern = RegExp(r'!?\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)');
+  for (final match in linkPattern.allMatches(stripped)) {
+    final rawHref = match.group(1)!.trim();
+    if (rawHref.startsWith('http://') ||
+        rawHref.startsWith('https://') ||
+        rawHref.startsWith('mailto:') ||
+        rawHref.startsWith('#')) {
+      continue;
+    }
+    final targetPath = rawHref.split('#').first;
+    if (targetPath.isEmpty) continue;
+    final resolvedPosix = p.posix.normalize(
+      p.posix.join(p.posix.dirname(rel), targetPath),
+    );
+    final resolved = p.joinAll([root.path, ...resolvedPosix.split('/')]);
+    if (!File(resolved).existsSync() && !Directory(resolved).existsSync()) {
+      violations.add(
+        RuleViolation(
+          rel,
+          _lineAt(content, match.start),
+          'md-relative-links',
+          'broken relative link "$rawHref"',
+        ),
+      );
+    }
+  }
+  return violations;
+}
+
+final _fileLineRef = RegExp(
+  r'\b[\w./-]+\.(?:rs|dart|swift|cc|cpp|h|ts|tsx|kt|kts):\d+\b',
+);
+final _cotLeakagePattern = RegExp(
+  r'\((?:decision|ruling|audit)\s*[0-9A-Z]|设计稿\s*§|plan\s*§|第\s*[0-9]+\s*稿|按审查意见',
+);
+
+List<RuleViolation> scanDocHygiene(String rawRel, String content) {
+  final rel = _posix(rawRel);
+  final violations = <RuleViolation>[];
+  final stripped = _stripMarkdownCode(content);
+
+  for (final match in _fileLineRef.allMatches(stripped)) {
+    violations.add(
+      RuleViolation(
+        rel,
+        _lineAt(content, match.start),
+        'md-no-file-line-refs',
+        'avoid file:line reference "${match.group(0)}"; use module path and symbol name',
+      ),
+    );
+  }
+
+  const cotSkill = '.agents/skills/fls-trim-cot-leakage/SKILL.md';
+  if (rel != cotSkill) {
+    for (final match in _cotLeakagePattern.allMatches(stripped)) {
+      violations.add(
+        RuleViolation(
+          rel,
+          _lineAt(content, match.start),
+          'md-no-cot-leakage',
+          'session/review leakage marker "${match.group(0)}"',
+        ),
+      );
+    }
+  }
+
+  return violations;
+}
+
+const _releaseHeadingOrder = <String>[
+  '## 新增',
+  '## 修复',
+  '## 优化',
+  '## 其他',
+  '## 升级注意',
+  '## 贡献者',
+];
+
+List<RuleViolation> scanReleaseLog(String rawRel, String content) {
+  final rel = _posix(rawRel);
+  final violations = <RuleViolation>[];
+  final lines = content.split('\n');
+  final base = p.posix.basename(rel);
+  final expectedVersion = base.substring(1, base.length - 3);
+  final headerPattern = RegExp(
+    '^# ${RegExp.escape(expectedVersion)} \\(\\d{4}-\\d{2}-\\d{2}\\): \\S',
+  );
+  if (lines.isEmpty || !headerPattern.hasMatch(lines.first)) {
+    violations.add(
+      RuleViolation(
+        rel,
+        1,
+        'release-log-format',
+        'line 1 must match "# $expectedVersion (YYYY-MM-DD): <summary>"',
+      ),
+    );
+  }
+
+  var lastIdx = -1;
+  final seen = <String>{};
+  for (var i = 0; i < lines.length; i++) {
+    final line = lines[i];
+    if (!line.startsWith('## ')) continue;
+    final idx = _releaseHeadingOrder.indexOf(line.trim());
+    if (idx < 0) {
+      violations.add(
+        RuleViolation(
+          rel,
+          i + 1,
+          'release-log-format',
+          'unknown release heading "$line"',
+        ),
+      );
+      continue;
+    }
+    if (!seen.add(line.trim()) || idx < lastIdx) {
+      violations.add(
+        RuleViolation(
+          rel,
+          i + 1,
+          'release-log-format',
+          'release heading "$line" is duplicated or out of order',
+        ),
+      );
+    }
+    lastIdx = idx;
+  }
+  return violations;
+}
+
+const _noteLifecycles = <String>{'proposed', 'implemented', 'rejected'};
+const _noteClasses = <String>{
+  'feature',
+  'bug-fix',
+  'simplification',
+  'architecture',
+  'process',
+  'testing',
+};
+
+List<RuleViolation> scanAgentNote(String rawRel, String content) {
+  final rel = _posix(rawRel);
+  final violations = <RuleViolation>[];
+  final parts = p.posix.split(rel);
+  // Expected: ['.agents', 'notes', lifecycle, class, filename]
+  if (parts.length != 5 ||
+      !_noteLifecycles.contains(parts[2]) ||
+      !_noteClasses.contains(parts[3]) ||
+      !RegExp(r'^\d{4}-\d{2}-\d{2}-.+\.md$').hasMatch(parts[4])) {
+    violations.add(
+      RuleViolation(
+        rel,
+        1,
+        'agent-note-format',
+        'path must match .agents/notes/{proposed,implemented,rejected}/{class}/yyyy-mm-dd-*.md',
+      ),
+    );
+    return violations;
+  }
+
+  final lifecycle = parts[2];
+  final lines = content.split('\n');
+  if (lines.length < 3 ||
+      !lines[0].startsWith('# Agent Note: ') ||
+      lines[1].trim().isNotEmpty) {
+    violations.add(
+      RuleViolation(
+        rel,
+        1,
+        'agent-note-format',
+        'note must start with "# Agent Note: <title>", blank line, "Status: <status>"',
+      ),
+    );
+  } else {
+    final statusLine = lines[2].trim();
+    final statusOk = lifecycle == 'rejected'
+        ? statusLine.startsWith('Status: rejected — ')
+        : statusLine == 'Status: $lifecycle';
+    if (!statusOk) {
+      violations.add(
+        RuleViolation(
+          rel,
+          3,
+          'agent-note-format',
+          'Status line "$statusLine" does not match lifecycle "$lifecycle"',
+        ),
+      );
+    }
+  }
+
+  final headings = lines
+      .where((l) => l.startsWith('## '))
+      .map((l) => l.trim())
+      .toList();
+  if (!headings.contains('## Problem')) {
+    violations.add(
+      RuleViolation(
+        rel,
+        1,
+        'agent-note-format',
+        'missing "## Problem" heading',
+      ),
+    );
+  }
+  if (!headings.contains('## Alternatives considered')) {
+    violations.add(
+      RuleViolation(
+        rel,
+        1,
+        'agent-note-format',
+        'missing "## Alternatives considered" heading',
+      ),
+    );
+  }
+  if (lifecycle == 'implemented') {
+    if (!headings.contains('## Decision')) {
+      violations.add(
+        RuleViolation(
+          rel,
+          1,
+          'agent-note-format',
+          'implemented note must contain "## Decision"',
+        ),
+      );
+    }
+    for (final forbidden in const [
+      '## Proposal',
+      '## Plan',
+      '## Acceptance criteria',
+    ]) {
+      if (headings.contains(forbidden)) {
+        violations.add(
+          RuleViolation(
+            rel,
+            1,
+            'agent-note-format',
+            'implemented note must not contain spec heading "$forbidden"',
+          ),
+        );
+      }
+    }
+  } else if (lifecycle == 'proposed') {
+    if (!headings.contains('## Proposal')) {
+      violations.add(
+        RuleViolation(
+          rel,
+          1,
+          'agent-note-format',
+          'proposed note must contain "## Proposal"',
+        ),
+      );
+    }
+  }
+
+  return violations;
+}
+
+const _skillHeadings = <String>[
+  '## Sources of truth',
+  '## 工作流步骤',
+  '## 验证命令',
+  '## 报告要求',
+];
+
+List<RuleViolation> scanSkillFile(String rawRel, String content) {
+  final rel = _posix(rawRel);
+  final violations = <RuleViolation>[];
+  final parts = p.posix.split(rel);
+  final expectedName = parts.length >= 4 ? parts[2] : '';
+
+  final fmMatch = RegExp(r'^---\n([\s\S]*?)\n---\n').firstMatch(content);
+  if (fmMatch == null) {
+    violations.add(
+      RuleViolation(rel, 1, 'skill-format', 'missing YAML frontmatter'),
+    );
+  } else {
+    final fm = fmMatch.group(1)!;
+    final nameMatch = RegExp(
+      r'^name:\s*(\S+)\s*$',
+      multiLine: true,
+    ).firstMatch(fm);
+    final descMatch = RegExp(
+      r'^description:\s*\S',
+      multiLine: true,
+    ).firstMatch(fm);
+    if (nameMatch == null ||
+        nameMatch.group(1) != expectedName ||
+        !RegExp(r'^fls-[a-z0-9-]+$').hasMatch(nameMatch.group(1)!)) {
+      violations.add(
+        RuleViolation(
+          rel,
+          1,
+          'skill-format',
+          'frontmatter name must match directory "$expectedName" with fls- ASCII prefix',
+        ),
+      );
+    }
+    if (descMatch == null) {
+      violations.add(
+        RuleViolation(
+          rel,
+          1,
+          'skill-format',
+          'frontmatter must include a non-empty description',
+        ),
+      );
+    }
+  }
+
+  final headings = content
+      .split('\n')
+      .where((l) => l.startsWith('## '))
+      .map((l) => l.trim())
+      .toList();
+  var cursor = -1;
+  for (final required in _skillHeadings) {
+    final idx = headings.indexOf(required);
+    if (idx < 0) {
+      violations.add(
+        RuleViolation(
+          rel,
+          1,
+          'skill-format',
+          'missing required heading "$required"',
+        ),
+      );
+    } else if (idx < cursor) {
+      violations.add(
+        RuleViolation(
+          rel,
+          1,
+          'skill-format',
+          'heading "$required" is out of required order',
+        ),
+      );
+    } else {
+      cursor = idx;
+    }
+  }
+
+  return violations;
+}
+
+// ── Shared lexing & filesystem helpers ──────────────────────────────────────
+
+Iterable<File> _filesWithExtension(Directory dir, String ext) sync* {
+  if (!dir.existsSync()) return;
+  for (final entity in dir.listSync(recursive: true)) {
+    if (entity is File && entity.path.endsWith(ext)) {
+      yield entity;
+    }
+  }
+}
+
+List<File> _collectRepoMarkdownFiles(Directory root) {
+  final files = <File>[];
+  void walk(Directory dir) {
+    if (!dir.existsSync()) return;
+    for (final entity in dir.listSync()) {
+      final name = p.basename(entity.path);
+      if (entity is Directory) {
+        if (const {
+          '.git',
+          '.dart_tool',
+          '.pi',
+          'build',
+          'dist',
+          'target',
+          'node_modules',
+          'ephemeral',
+        }.contains(name)) {
+          continue;
+        }
+        walk(entity);
+      } else if (entity is File && name.endsWith('.md')) {
+        files.add(entity);
+      }
+    }
+  }
+
+  walk(root);
+  files.sort((a, b) => a.path.compareTo(b.path));
+  return files;
+}
+
+int _lineAt(String source, int offset) =>
+    source.substring(0, offset).split('\n').length;
+
+bool _isIdentChar(int unit) =>
+    (unit >= 0x30 && unit <= 0x39) ||
+    (unit >= 0x41 && unit <= 0x5A) ||
+    (unit >= 0x61 && unit <= 0x7A) ||
+    unit == 0x5F ||
+    unit == 0x24;
+
+class _StringSpan {
+  const _StringSpan(this.start, this.end, this.value);
+  final int start;
+  final int end;
+  final String value;
+}
+
+/// 尝试在 [source] 的 [index] 处匹配字符串（含 Dart/Rust 原始字符串与三引号）。
+_StringSpan? _matchStringLiteral(
+  String source,
+  int index, {
+  required bool isDart,
+}) {
+  if (index >= source.length) return null;
+  if (isDart) {
+    final c = source[index];
+    final isRaw =
+        c == 'r' &&
+        (index == 0 || !_isIdentChar(source.codeUnitAt(index - 1))) &&
+        index + 1 < source.length &&
+        (source[index + 1] == "'" || source[index + 1] == '"');
+    final quotePos = isRaw ? index + 1 : index;
+    if (quotePos >= source.length) return null;
+    final q = source[quotePos];
+    if (q != "'" && q != '"') return null;
+    final triple = q * 3;
+    final isTriple = source.startsWith(triple, quotePos);
+    final delimLen = isTriple ? 3 : 1;
+    var i = quotePos + delimLen;
+    final buf = StringBuffer();
+    while (i < source.length) {
+      if (isTriple) {
+        if (source.startsWith(triple, i)) {
+          return _StringSpan(index, i + 3, buf.toString());
+        }
+        if (!isRaw && source[i] == r'\') {
+          if (i + 1 < source.length) buf.write(source[i + 1]);
+          i += 2;
+          continue;
+        }
+        buf.write(source[i]);
+        i++;
+      } else {
+        if (source[i] == q) {
+          return _StringSpan(index, i + 1, buf.toString());
+        }
+        if (!isRaw && source[i] == r'\') {
+          if (i + 1 < source.length) buf.write(source[i + 1]);
+          i += 2;
+          continue;
+        }
+        buf.write(source[i]);
+        i++;
+      }
+    }
+    return _StringSpan(index, source.length, buf.toString());
+  }
+
+  // Rust raw string: r"...", r#"..."#, br#"..."#, cr#"..."#
+  final c = source[index];
+  if ((c == 'r' || c == 'b' || c == 'c') &&
+      (index == 0 || !_isIdentChar(source.codeUnitAt(index - 1)))) {
+    var cursor = index;
+    if ((c == 'b' || c == 'c') &&
+        cursor + 1 < source.length &&
+        source[cursor + 1] == 'r') {
+      cursor += 2;
+    } else if (c == 'r') {
+      cursor += 1;
+    } else {
+      cursor = -1;
+    }
+    if (cursor > 0) {
+      var hashes = 0;
+      while (cursor < source.length && source[cursor] == '#') {
+        hashes++;
+        cursor++;
+      }
+      if (cursor < source.length && source[cursor] == '"') {
+        final contentStart = cursor + 1;
+        final closing = '"${'#' * hashes}';
+        final endIdx = source.indexOf(closing, contentStart);
+        if (endIdx < 0) {
+          return _StringSpan(
+            index,
+            source.length,
+            source.substring(contentStart),
+          );
+        }
+        return _StringSpan(
+          index,
+          endIdx + closing.length,
+          source.substring(contentStart, endIdx),
+        );
+      }
+    }
+  }
+
+  // Rust normal/byte/c string: "..."
+  if (c == '"') {
+    var i = index + 1;
+    final buf = StringBuffer();
+    while (i < source.length) {
+      final ch = source[i];
+      if (ch == r'\') {
+        if (i + 1 < source.length) buf.write(source[i + 1]);
+        i += 2;
+        continue;
+      }
+      if (ch == '"') {
+        return _StringSpan(index, i + 1, buf.toString());
+      }
+      buf.write(ch);
+      i++;
+    }
+    return _StringSpan(index, source.length, buf.toString());
+  }
+
+  return null;
+}
+
+/// 跳过 Rust 字符字面量（如 `'"'`、`'\\'`），避免误把 `'"'` 当作字符串起点。
+int? _matchRustCharLiteral(String source, int index) {
+  if (index >= source.length || source[index] != "'") return null;
+  if (index + 2 >= source.length) return null;
+  if (source[index + 1] == r'\') {
+    var i = index + 2;
+    while (i < source.length && source[i] != "'" && source[i] != '\n') {
+      i++;
+    }
+    if (i < source.length && source[i] == "'") return i + 1;
+    return null;
+  }
+  if (source[index + 1] != '\n' && source[index + 2] == "'") {
+    return index + 3;
+  }
+  return null;
+}
+
+Iterable<_StringSpan> _stringLiterals(
+  String source, {
+  required bool isDart,
+}) sync* {
+  var i = 0;
+  while (i < source.length) {
+    if (!isDart) {
+      final charEnd = _matchRustCharLiteral(source, i);
+      if (charEnd != null) {
+        i = charEnd;
+        continue;
+      }
+    }
+    final span = _matchStringLiteral(source, i, isDart: isDart);
+    if (span != null) {
+      yield span;
+      i = span.end;
+      continue;
+    }
+    i++;
+  }
+}
+
+/// 将字符串内容替换为空格（保留换行），用于只扫描代码标识的规则。
+String _maskStringLiterals(String source, {required bool isDart}) {
+  final out = StringBuffer();
+  var i = 0;
+  while (i < source.length) {
+    if (!isDart) {
+      final charEnd = _matchRustCharLiteral(source, i);
+      if (charEnd != null) {
+        for (var k = i; k < charEnd; k++) {
+          out.write(source[k] == '\n' ? '\n' : ' ');
+        }
+        i = charEnd;
+        continue;
+      }
+    }
+    final span = _matchStringLiteral(source, i, isDart: isDart);
+    if (span != null) {
+      for (var k = span.start; k < span.end; k++) {
+        out.write(source[k] == '\n' ? '\n' : ' ');
+      }
+      i = span.end;
+      continue;
+    }
+    out.write(source[i]);
+    i++;
+  }
+  return out.toString();
+}
+
+String _stripComments(String source, {required bool isDart}) {
+  final out = StringBuffer();
+  var i = 0;
+  while (i < source.length) {
+    if (!isDart) {
+      final charEnd = _matchRustCharLiteral(source, i);
+      if (charEnd != null) {
+        out.write(source.substring(i, charEnd));
+        i = charEnd;
+        continue;
+      }
+    }
+    final span = _matchStringLiteral(source, i, isDart: isDart);
+    if (span != null) {
+      out.write(source.substring(span.start, span.end));
+      i = span.end;
+      continue;
+    }
+    if (source.startsWith('//', i)) {
+      while (i < source.length && source[i] != '\n') {
+        out.write(' ');
+        i++;
+      }
+      continue;
+    }
+    if (source.startsWith('/*', i)) {
+      var depth = 1;
+      out.write('  ');
+      i += 2;
+      while (i < source.length && depth > 0) {
+        if (!isDart && source.startsWith('/*', i)) {
+          depth++;
+          out.write('  ');
+          i += 2;
+        } else if (source.startsWith('*/', i)) {
+          depth--;
+          out.write('  ');
+          i += 2;
+        } else {
+          out.write(source[i] == '\n' ? '\n' : ' ');
+          i++;
+        }
+      }
+      continue;
+    }
+    out.write(source[i]);
+    i++;
+  }
+  return out.toString();
+}
+
+final _rustCfgTestAttr = RegExp(r'#\[\s*cfg\s*\(([^)]*)\)\s*\]');
+
+bool _isCfgTestPredicate(String expr) {
+  if (RegExp(r'\bnot\s*\(\s*test\s*\)').hasMatch(expr)) return false;
+  return RegExp(r'\btest\b').hasMatch(expr);
+}
+
+/// 仅剥离单个 `#[cfg(test)]` 标注的 Rust 项（`use ...;` 或 `{ ... }` 块），保留换行与后续生产代码。
+String _stripRustTests(String source) {
+  final out = StringBuffer();
+  var i = 0;
+  while (i < source.length) {
+    final charEnd = _matchRustCharLiteral(source, i);
+    if (charEnd != null) {
+      out.write(source.substring(i, charEnd));
+      i = charEnd;
+      continue;
+    }
+    final span = _matchStringLiteral(source, i, isDart: false);
+    if (span != null) {
+      out.write(source.substring(span.start, span.end));
+      i = span.end;
+      continue;
+    }
+    if (source[i] == '#' && i + 1 < source.length && source[i + 1] == '[') {
+      final attrMatch = _rustCfgTestAttr.matchAsPrefix(source, i);
+      if (attrMatch != null && _isCfgTestPredicate(attrMatch.group(1)!)) {
+        final itemEnd = _scanRustAnnotatedItemEnd(source, attrMatch.end);
+        for (var k = i; k < itemEnd; k++) {
+          out.write(source[k] == '\n' ? '\n' : ' ');
+        }
+        i = itemEnd;
+        continue;
+      }
+    }
+    out.write(source[i]);
+    i++;
+  }
+  return out.toString();
+}
+
+int _scanRustAnnotatedItemEnd(String source, int start) {
+  var i = start;
+  // Skip whitespace and sibling attributes #[...] attached to the same item.
+  while (i < source.length) {
+    while (i < source.length &&
+        (source[i] == ' ' ||
+            source[i] == '\t' ||
+            source[i] == '\r' ||
+            source[i] == '\n')) {
+      i++;
+    }
+    if (i + 1 < source.length && source[i] == '#' && source[i + 1] == '[') {
+      var bracketDepth = 0;
+      i++; // point at '['
+      while (i < source.length) {
+        final span = _matchStringLiteral(source, i, isDart: false);
+        if (span != null) {
+          i = span.end;
+          continue;
+        }
+        if (source[i] == '[') {
+          bracketDepth++;
+        } else if (source[i] == ']') {
+          bracketDepth--;
+          if (bracketDepth == 0) {
+            i++;
+            break;
+          }
+        }
+        i++;
+      }
+      continue;
+    }
+    break;
+  }
+
+  // Advance through either a semicolon-terminated item or a braced block item.
+  var braceDepth = 0;
+  while (i < source.length) {
+    final charEnd = _matchRustCharLiteral(source, i);
+    if (charEnd != null) {
+      i = charEnd;
+      continue;
+    }
+    final span = _matchStringLiteral(source, i, isDart: false);
+    if (span != null) {
+      i = span.end;
+      continue;
+    }
+    final ch = source[i];
+    if (ch == ';' && braceDepth == 0) {
+      return i + 1;
+    }
+    if (ch == '{') {
+      braceDepth++;
+    } else if (ch == '}') {
+      braceDepth--;
+      if (braceDepth == 0) {
+        return i + 1;
+      }
+    }
+    i++;
+  }
+  return source.length;
+}
+
+String _stripMarkdownCode(String source) {
+  final out = StringBuffer();
+  var i = 0;
+  var inFence = false;
+  var inlineTicks = 0;
+  while (i < source.length) {
+    if (inlineTicks == 0 &&
+        (i == 0 || source[i - 1] == '\n') &&
+        source.startsWith('```', i)) {
+      inFence = !inFence;
+      while (i < source.length && source[i] != '\n') {
+        out.write(' ');
+        i++;
+      }
+      continue;
+    }
+    if (inFence) {
+      out.write(source[i] == '\n' ? '\n' : ' ');
+      i++;
+      continue;
+    }
+    if (source[i] == '`') {
+      var run = 0;
+      while (i + run < source.length && source[i + run] == '`') {
+        run++;
+      }
+      if (inlineTicks == 0) {
+        inlineTicks = run;
+      } else if (run == inlineTicks) {
+        inlineTicks = 0;
+      }
+      for (var k = 0; k < run; k++) {
+        out.write(' ');
+      }
+      i += run;
+      continue;
+    }
+    if (inlineTicks > 0) {
+      out.write(source[i] == '\n' ? '\n' : ' ');
+      i++;
+      continue;
+    }
+    out.write(source[i]);
+    i++;
+  }
+  return out.toString();
+}

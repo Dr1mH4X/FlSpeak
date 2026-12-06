@@ -138,9 +138,9 @@ class _PaneResizerState extends State<PaneResizer> {
         height: isHorizontal
             ? (dragging ? 48.0 : (_hovered ? 32.0 : 0.0))
             : (dragging ? 4.0 : 3.0),
-        decoration: BoxDecoration(
+        decoration: ShapeDecoration(
           color: scheme.primary.withValues(alpha: dragging ? 1.0 : 0.72),
-          borderRadius: Radii.pillAll,
+          shape: RoundedSuperellipseBorder(borderRadius: Radii.pillAll),
         ),
       ),
     );
