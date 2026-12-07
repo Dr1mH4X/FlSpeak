@@ -1895,4 +1895,61 @@ void main() {
       expect(container.read(sessionViewProvider).muted, isFalse);
     },
   );
+
+  testWidgets(
+    'NoticeBannerBridge translates NoticeCode values in both zh and en locales',
+    (tester) async {
+      Future<void> verifyLocale(String locale, List<String> expected) async {
+        final container = ProviderContainer(
+          overrides: [
+            coreSessionProvider.overrideWithValue(_PttCore()),
+            storePathProvider.overrideWithValue(
+              '/tmp/flspeak-test/preferences.json',
+            ),
+            sessionViewProvider.overrideWith(_PttSession.new),
+            preferencesStoreProvider.overrideWithValue(
+              PreferencesStore.inMemory(
+                preferences: SessionPreferences(
+                  nickname: 'Test',
+                  locale: locale,
+                ),
+              ),
+            ),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: const TsClientApp(),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        container.read(noticeCenterProvider.notifier)
+          ..showCode(NoticeCode.screenShareAudioEchoWarning)
+          ..showCode(NoticeCode.screenShareWindowAudioUnavailable)
+          ..showCode(NoticeCode.screenShareAudioEnded);
+        await tester.pumpAndSettle();
+
+        for (final message in expected) {
+          expect(find.text(message), findsOneWidget);
+        }
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pumpAndSettle();
+      }
+
+      await verifyLocale('zh', const [
+        '系统声音可能包含频道语音并产生回声。',
+        '无法采集该窗口声音，当前仅共享画面。',
+        '共享声音已中断，画面继续共享。',
+      ]);
+      await verifyLocale('en', const [
+        'System audio may include channel voice and cause echo.',
+        "Could not capture this window's audio; sharing video only.",
+        'Shared audio stopped; continuing with video only.',
+      ]);
+    },
+  );
 }

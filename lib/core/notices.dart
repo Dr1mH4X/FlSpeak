@@ -4,6 +4,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 /// 提示的语义。错误映射为 `BannerLevel.error`，操作结果映射为 `BannerLevel.info`。
 enum NoticeTone { error, info }
 
+/// 核心层使用的稳定提示码，由界面层按当前 locale 翻译成用户可见文案。
+enum NoticeCode {
+  screenShareAudioEchoWarning,
+  screenShareWindowAudioUnavailable,
+  screenShareAudioEnded,
+}
+
 /// 一条瞬时提示。`id` 每次展示都递增，让宿主桥接识别新提示并重新触发横幅。
 @immutable
 class AppNotice {
@@ -11,11 +18,13 @@ class AppNotice {
     required this.id,
     required this.message,
     required this.tone,
+    this.code,
   });
 
   final int id;
   final String message;
   final NoticeTone tone;
+  final NoticeCode? code;
 }
 
 /// 页面级瞬时提示的门面入口，按新到旧保留最近几条供横幅宿主消费。
@@ -50,7 +59,18 @@ class NoticeCenter extends Notifier<List<AppNotice>> {
     state = [
       AppNotice(id: _nextId++, message: text, tone: tone),
       for (final notice in state)
-        if (notice.message != text || notice.tone != tone) notice,
+        if (notice.code != null ||
+            notice.message != text ||
+            notice.tone != tone)
+          notice,
+    ].take(limit).toList();
+  }
+
+  void showCode(NoticeCode code, {NoticeTone tone = NoticeTone.info}) {
+    state = [
+      AppNotice(id: _nextId++, message: '', tone: tone, code: code),
+      for (final notice in state)
+        if (notice.code != code || notice.tone != tone) notice,
     ].take(limit).toList();
   }
 }

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flspeak_ffi/flspeak_ffi.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import 'platform/android_audio_routing.dart';
 import 'providers.dart';
 
 /// 设置页选择音频设备弹窗的返回值；`device == null` 代表跟随系统默认。
@@ -134,5 +135,13 @@ class AudioDevicesController extends AsyncNotifier<AudioDevicesView> {
         currentOutputId: nextOutputId,
       ),
     );
+    if (ref.read(androidAudioRoutingProvider).isSupported) {
+      ref
+          .read(sessionViewProvider.notifier)
+          .notifyAndroidAudioDevicesChanged(
+            inputDeviceId: nextInputId,
+            outputDeviceId: nextOutputId,
+          );
+    }
   });
 }

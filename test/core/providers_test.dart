@@ -9,6 +9,7 @@ import 'package:flspeak/core/audio_selection.dart';
 import 'package:flspeak/core/models.dart';
 import 'package:flspeak/core/notices.dart';
 import 'package:flspeak/core/platform/android_audio_permission.dart';
+import 'package:flspeak/core/platform/android_audio_routing.dart';
 import 'package:flspeak/core/platform/android_session_service.dart';
 import 'package:flspeak/core/preferences.dart';
 import 'package:flspeak/core/providers.dart';
@@ -2095,6 +2096,309 @@ void main() {
       expect(serviceGateway.hasListeners, isFalse);
     },
   );
+
+  test('Android audio routing syncs persisted devices on connect, tracks device switches, mute, reset events, reconnect, disconnect, and dispose', () async {
+    final events = StreamController<CoreEvent>.broadcast(sync: true);
+    final core = _AudioRoutingCore(
+      events,
+      currentInputId: 'aaudio:7',
+      currentOutputId: 'aaudio:2',
+    );
+    final routingPlatform = _FakeAndroidAudioRoutingPlatform();
+    final routingController = AndroidAudioRoutingController(
+      platform: routingPlatform,
+      isAndroidOverride: true,
+    );
+
+    final container = ProviderContainer(
+      overrides: [
+        coreSessionProvider.overrideWithValue(core),
+        androidAudioRoutingProvider.overrideWithValue(routingController),
+      ],
+    );
+    addTearDown(() async {
+      container.dispose();
+      await events.close();
+    });
+
+    final sessionSub = container.listen(sessionViewProvider, (_, _) {});
+    addTearDown(sessionSub.close);
+
+    // Connect refreshes persisted device IDs from Rust and syncs active route.
+    events.add(
+      const CoreEvent.state(
+        state: CoreSessionState.connected(clientId: 1, channelId: 10),
+      ),
+    );
+    await pumpEventQueue();
+
+    expect(core.listAudioDevicesCalls, 1);
+    expect(routingPlatform.syncedStates, const [
+      AndroidAudioRoutingState(
+        sessionActive: true,
+        outputDeviceId: 'aaudio:2',
+        inputDeviceId: 'aaudio:7',
+        micActive: true,
+      ),
+    ]);
+
+    // High-frequency unrelated events do not re-list devices or spam routing syncs.
+    events.add(CoreEvent.speaking(clientIds: Int32List.fromList([1])));
+    events.add(const CoreEvent.selfSpeaking(speaking: true));
+    await pumpEventQueue();
+    expect(core.listAudioDevicesCalls, 1);
+    expect(routingPlatform.syncedStates, hasLength(1));
+
+    // Switching output/input in Settings updates Android routing immediately.
+    final devicesSub = container.listen(audioDevicesProvider, (_, _) {});
+    addTearDown(devicesSub.close);
+    await container.read(audioDevicesProvider.future);
+    final devicesController = container.read(audioDevicesProvider.notifier);
+
+    await devicesController.selectOutput(
+      const AudioDeviceView(
+        id: 'aaudio:1',
+        name: 'Phone (Earpiece)',
+        isDefault: false,
+      ),
+    );
+    await pumpEventQueue();
+    expect(
+      routingPlatform.syncedStates.last,
+      const AndroidAudioRoutingState(
+        sessionActive: true,
+        outputDeviceId: 'aaudio:1',
+        inputDeviceId: 'aaudio:7',
+        micActive: true,
+      ),
+    );
+
+    await devicesController.selectInput(
+      const AudioDeviceView(
+        id: 'aaudio:9',
+        name: 'BT Headset (Headset)',
+        isDefault: false,
+      ),
+    );
+    await pumpEventQueue();
+    expect(
+      routingPlatform.syncedStates.last,
+      const AndroidAudioRoutingState(
+        sessionActive: true,
+        outputDeviceId: 'aaudio:1',
+        inputDeviceId: 'aaudio:9',
+        micActive: true,
+      ),
+    );
+
+    // Deafening while unmuted sets micActive to false; undeafening restores it.
+    events.add(
+      const CoreEvent.voice(
+        state: CoreVoiceState(
+          muted: false,
+          deafened: true,
+          away: false,
+          pttMode: false,
+          pttActive: false,
+          inputReady: true,
+          outputReady: true,
+        ),
+      ),
+    );
+    await pumpEventQueue();
+    expect(
+      routingPlatform.syncedStates.last,
+      const AndroidAudioRoutingState(
+        sessionActive: true,
+        outputDeviceId: 'aaudio:1',
+        inputDeviceId: 'aaudio:9',
+        micActive: false,
+      ),
+    );
+
+    events.add(
+      const CoreEvent.voice(
+        state: CoreVoiceState(
+          muted: false,
+          deafened: false,
+          away: false,
+          pttMode: false,
+          pttActive: false,
+          inputReady: true,
+          outputReady: true,
+        ),
+      ),
+    );
+    await pumpEventQueue();
+    expect(
+      routingPlatform.syncedStates.last,
+      const AndroidAudioRoutingState(
+        sessionActive: true,
+        outputDeviceId: 'aaudio:1',
+        inputDeviceId: 'aaudio:9',
+        micActive: true,
+      ),
+    );
+
+    // Muting / unmuting updates micActive immediately.
+    events.add(
+      const CoreEvent.voice(
+        state: CoreVoiceState(
+          muted: true,
+          deafened: false,
+          away: false,
+          pttMode: false,
+          pttActive: false,
+          inputReady: true,
+          outputReady: true,
+        ),
+      ),
+    );
+    await pumpEventQueue();
+    expect(
+      routingPlatform.syncedStates.last,
+      const AndroidAudioRoutingState(
+        sessionActive: true,
+        outputDeviceId: 'aaudio:1',
+        inputDeviceId: 'aaudio:9',
+        micActive: false,
+      ),
+    );
+
+    // Backend fallback reset re-queries listAudioDevices and re-syncs updated IDs.
+    core.currentOutputId = null;
+    final listCallsBeforeReset = core.listAudioDevicesCalls;
+    events.add(const CoreEvent.audioDevicesReset(input: false, output: true));
+    await pumpEventQueue();
+    expect(core.listAudioDevicesCalls, listCallsBeforeReset + 1);
+    expect(
+      routingPlatform.syncedStates.last,
+      const AndroidAudioRoutingState(
+        sessionActive: true,
+        outputDeviceId: null,
+        inputDeviceId: 'aaudio:9',
+        micActive: false,
+      ),
+    );
+
+    // Reconnecting keeps route active; disconnecting resets immediately.
+    events.add(
+      const CoreEvent.state(
+        state: CoreSessionState.reconnecting(attempt: 1, delayMs: 1000),
+      ),
+    );
+    await pumpEventQueue();
+    expect(routingPlatform.resetCalls, 0);
+
+    events.add(const CoreEvent.state(state: CoreSessionState.disconnected()));
+    await pumpEventQueue();
+    expect(routingPlatform.resetCalls, 1);
+
+    // Offline mic test activates routing with micActive: true even if muted, and resets on stop.
+    events.add(
+      const CoreEvent.voice(
+        state: CoreVoiceState(
+          muted: true,
+          deafened: false,
+          away: false,
+          pttMode: false,
+          pttActive: false,
+          testingMic: true,
+          inputReady: true,
+          outputReady: true,
+        ),
+      ),
+    );
+    await pumpEventQueue();
+    expect(
+      routingPlatform.syncedStates.last,
+      const AndroidAudioRoutingState(
+        sessionActive: true,
+        outputDeviceId: null,
+        inputDeviceId: 'aaudio:9',
+        micActive: true,
+      ),
+    );
+
+    events.add(
+      const CoreEvent.voice(
+        state: CoreVoiceState(
+          muted: true,
+          deafened: false,
+          away: false,
+          pttMode: false,
+          pttActive: false,
+          testingMic: false,
+          inputReady: true,
+          outputReady: true,
+        ),
+      ),
+    );
+    await pumpEventQueue();
+    expect(routingPlatform.resetCalls, 2);
+
+    // Reconnecting into active session and disposing container resets route immediately.
+    events.add(
+      const CoreEvent.state(
+        state: CoreSessionState.connected(clientId: 2, channelId: 10),
+      ),
+    );
+    await pumpEventQueue();
+    container.dispose();
+    await pumpEventQueue();
+    expect(routingPlatform.resetCalls, 3);
+  });
+
+  test('stale listAudioDevices response cannot re-apply Android route after disconnect', () async {
+    final events = StreamController<CoreEvent>.broadcast(sync: true);
+    final pendingDevices = Completer<AudioDevicesView>();
+    final core = _AudioRoutingCore(events, pendingListReply: pendingDevices);
+    final routingPlatform = _FakeAndroidAudioRoutingPlatform();
+    final routingController = AndroidAudioRoutingController(
+      platform: routingPlatform,
+      isAndroidOverride: true,
+    );
+
+    final container = ProviderContainer(
+      overrides: [
+        coreSessionProvider.overrideWithValue(core),
+        androidAudioRoutingProvider.overrideWithValue(routingController),
+      ],
+    );
+    addTearDown(() async {
+      container.dispose();
+      await events.close();
+    });
+
+    final sub = container.listen(sessionViewProvider, (_, _) {});
+    addTearDown(sub.close);
+
+    events.add(
+      const CoreEvent.state(
+        state: CoreSessionState.connected(clientId: 1, channelId: 10),
+      ),
+    );
+    await pumpEventQueue();
+    expect(routingPlatform.syncedStates, isEmpty);
+
+    // Disconnect before listAudioDevices completes.
+    events.add(const CoreEvent.state(state: CoreSessionState.disconnected()));
+    await pumpEventQueue();
+    expect(routingPlatform.resetCalls, 1);
+
+    // Late response must be discarded cleanly.
+    pendingDevices.complete(
+      const AudioDevicesView(
+        inputs: [],
+        outputs: [],
+        currentInputId: 'aaudio:7',
+        currentOutputId: 'aaudio:1',
+      ),
+    );
+    await pumpEventQueue();
+    expect(routingPlatform.syncedStates, isEmpty);
+    expect(routingPlatform.resetCalls, 1);
+  });
 }
 
 class _ChannelIconCore extends Fake implements CoreSession {
@@ -2256,4 +2560,79 @@ class _FakeAndroidSessionServiceGateway
       isSupported ? _actions.stream : const Stream.empty();
 
   Future<void> dispose() => _actions.close();
+}
+
+class _FakeAndroidAudioRoutingPlatform implements AndroidAudioRoutingPlatform {
+  final syncedStates = <AndroidAudioRoutingState>[];
+  int resetCalls = 0;
+
+  @override
+  Future<void> syncAudioRoute(AndroidAudioRoutingState state) async {
+    syncedStates.add(state);
+  }
+
+  @override
+  Future<void> resetAudioRoute() async {
+    resetCalls++;
+  }
+}
+
+class _AudioRoutingCore extends _PermissionCore {
+  _AudioRoutingCore(
+    super.eventsController, {
+    this.currentInputId,
+    this.currentOutputId,
+    this.pendingListReply,
+  });
+
+  String? currentInputId;
+  String? currentOutputId;
+  final Completer<AudioDevicesView>? pendingListReply;
+  int listAudioDevicesCalls = 0;
+
+  @override
+  Future<AudioDevicesView> listAudioDevices() {
+    listAudioDevicesCalls++;
+    final pending = pendingListReply;
+    if (pending != null && listAudioDevicesCalls == 1) {
+      return pending.future;
+    }
+    return Future<AudioDevicesView>.value(
+      AudioDevicesView(
+        inputs: const [
+          AudioDeviceView(
+            id: 'aaudio:7',
+            name: 'Built-in Mic (Microphone)',
+            isDefault: false,
+          ),
+          AudioDeviceView(
+            id: 'aaudio:9',
+            name: 'BT Headset (Headset)',
+            isDefault: false,
+          ),
+        ],
+        outputs: const [
+          AudioDeviceView(
+            id: 'aaudio:1',
+            name: 'Phone (Earpiece)',
+            isDefault: false,
+          ),
+          AudioDeviceView(
+            id: 'aaudio:2',
+            name: 'Phone (Speaker)',
+            isDefault: false,
+          ),
+        ],
+        currentInputId: currentInputId,
+        currentOutputId: currentOutputId,
+      ),
+    );
+  }
+
+  @override
+  Future<void> setAudioDevices({String? input, String? output}) async {
+    currentInputId = input;
+    currentOutputId = output;
+    await super.setAudioDevices(input: input, output: output);
+  }
 }

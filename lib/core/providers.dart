@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:ui';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter_webrtc/flutter_webrtc.dart' show SourceType;
 import 'package:path_provider/path_provider.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flspeak_ffi/flspeak_ffi.dart';
@@ -16,6 +17,7 @@ import 'models.dart';
 import 'notices.dart';
 import 'platform/android_app_lifecycle.dart';
 import 'platform/android_audio_permission.dart';
+import 'platform/android_audio_routing.dart';
 import 'platform/android_session_service.dart';
 import 'platform/file_export.dart';
 import 'power_mode.dart';
@@ -228,6 +230,11 @@ class SessionController extends Notifier<SessionView> {
   AndroidSessionNotificationState? _lastAndroidNotificationState;
   int _androidSessionServiceOpGen = 0;
   Future<bool>? _inFlightAndroidSync;
+  bool _androidAudioRouteActive = false;
+  String? _androidSelectedInputDeviceId;
+  String? _androidSelectedOutputDeviceId;
+  int _androidAudioRouteOpGen = 0;
+  int? _androidAudioRoutePendingRefreshGen;
   AppPowerMode? _pendingPowerMode;
   bool _syncingPowerMode = false;
 
@@ -246,6 +253,11 @@ class SessionController extends Notifier<SessionView> {
     _lastAndroidNotificationState = null;
     _androidSessionServiceOpGen = 0;
     _inFlightAndroidSync = null;
+    _androidAudioRouteActive = false;
+    _androidSelectedInputDeviceId = null;
+    _androidSelectedOutputDeviceId = null;
+    _androidAudioRouteOpGen = 0;
+    _androidAudioRoutePendingRefreshGen = null;
     _pendingPowerMode = null;
     _syncingPowerMode = false;
 
@@ -286,6 +298,16 @@ class SessionController extends Notifier<SessionView> {
       });
       ref.onDispose(() {
         _stopAndroidSessionServiceIfNeeded(androidSessionService);
+      });
+    }
+
+    final androidAudioRouting = ref.watch(androidAudioRoutingProvider);
+    if (androidAudioRouting.isSupported) {
+      listenSelf((_, next) {
+        _syncAndroidAudioRouting(androidAudioRouting, view: next);
+      });
+      ref.onDispose(() {
+        _resetAndroidAudioRoutingIfNeeded(androidAudioRouting);
       });
     }
 
@@ -459,6 +481,148 @@ class SessionController extends Notifier<SessionView> {
       case AndroidSessionServiceAction.disconnect:
         unawaited(disconnect());
     }
+  }
+
+  bool _shouldAndroidAudioRouteBeActive(SessionView currentView) =>
+      currentView.connected ||
+      currentView.testingMic ||
+      (currentView.reconnecting &&
+          (_androidSessionServiceActive || _androidAudioRouteActive));
+
+  bool _isAndroidMicActive(SessionView currentView) =>
+      (!currentView.muted && !currentView.deafened) || currentView.testingMic;
+
+  void _syncAndroidAudioRouting(
+    AndroidAudioRoutingController routing, {
+    SessionView? view,
+  }) {
+    if (!ref.mounted || !routing.isSupported) return;
+    final currentView = view ?? state;
+    if (!_shouldAndroidAudioRouteBeActive(currentView)) {
+      _resetAndroidAudioRoutingIfNeeded(routing);
+      return;
+    }
+
+    final becameActive = !_androidAudioRouteActive;
+    _androidAudioRouteActive = true;
+    if (becameActive) {
+      final generation = ++_androidAudioRouteOpGen;
+      _androidAudioRoutePendingRefreshGen = generation;
+      unawaited(
+        _refreshAndroidAudioDevicesAndSync(routing, generation: generation),
+      );
+      return;
+    }
+
+    if (_androidAudioRoutePendingRefreshGen == _androidAudioRouteOpGen) {
+      return;
+    }
+
+    unawaited(
+      routing.syncRoute(
+        sessionActive: true,
+        outputDeviceId: _androidSelectedOutputDeviceId,
+        inputDeviceId: _androidSelectedInputDeviceId,
+        micActive: _isAndroidMicActive(currentView),
+      ),
+    );
+  }
+
+  Future<void> _refreshAndroidAudioDevicesAndSync(
+    AndroidAudioRoutingController routing, {
+    required int generation,
+  }) async {
+    try {
+      final devices = await ref.read(coreSessionProvider).listAudioDevices();
+      if (!ref.mounted || generation != _androidAudioRouteOpGen) {
+        return;
+      }
+      _androidSelectedInputDeviceId = devices.currentInputId;
+      _androidSelectedOutputDeviceId = devices.currentOutputId;
+    } on CoreError {
+      if (!ref.mounted || generation != _androidAudioRouteOpGen) {
+        return;
+      }
+    } finally {
+      if (_androidAudioRoutePendingRefreshGen == generation) {
+        _androidAudioRoutePendingRefreshGen = null;
+      }
+    }
+
+    if (!ref.mounted || generation != _androidAudioRouteOpGen) {
+      return;
+    }
+    final currentView = state;
+    if (!_shouldAndroidAudioRouteBeActive(currentView)) {
+      _resetAndroidAudioRoutingIfNeeded(routing);
+      return;
+    }
+    await routing.syncRoute(
+      sessionActive: true,
+      outputDeviceId: _androidSelectedOutputDeviceId,
+      inputDeviceId: _androidSelectedInputDeviceId,
+      micActive: _isAndroidMicActive(currentView),
+    );
+  }
+
+  void _resetAndroidAudioRoutingIfNeeded(
+    AndroidAudioRoutingController routing,
+  ) {
+    final hadActiveRoute =
+        _androidAudioRouteActive || _androidAudioRoutePendingRefreshGen != null;
+    _androidAudioRouteOpGen++;
+    _androidAudioRoutePendingRefreshGen = null;
+    if (!hadActiveRoute) {
+      return;
+    }
+    _androidAudioRouteActive = false;
+    unawaited(routing.resetRoute());
+  }
+
+  /// 设置页切换音频设备后立即同步 Android 系统路由与 `AudioManager.mode`。
+  void notifyAndroidAudioDevicesChanged({
+    String? inputDeviceId,
+    String? outputDeviceId,
+  }) {
+    if (!ref.mounted) return;
+    _androidSelectedInputDeviceId = inputDeviceId;
+    _androidSelectedOutputDeviceId = outputDeviceId;
+    final routing = ref.read(androidAudioRoutingProvider);
+    if (!routing.isSupported) return;
+    _androidAudioRouteOpGen++;
+    _androidAudioRoutePendingRefreshGen = null;
+    final currentView = state;
+    if (!_shouldAndroidAudioRouteBeActive(currentView)) {
+      return;
+    }
+    _androidAudioRouteActive = true;
+    unawaited(
+      routing.syncRoute(
+        sessionActive: true,
+        outputDeviceId: _androidSelectedOutputDeviceId,
+        inputDeviceId: _androidSelectedInputDeviceId,
+        micActive: _isAndroidMicActive(currentView),
+      ),
+    );
+  }
+
+  void _handleAndroidAudioDevicesReset({
+    required bool input,
+    required bool output,
+  }) {
+    if (!input && !output) return;
+    if (input) _androidSelectedInputDeviceId = null;
+    if (output) _androidSelectedOutputDeviceId = null;
+    final routing = ref.read(androidAudioRoutingProvider);
+    if (!routing.isSupported || !_shouldAndroidAudioRouteBeActive(state)) {
+      return;
+    }
+    _androidAudioRouteActive = true;
+    final generation = ++_androidAudioRouteOpGen;
+    _androidAudioRoutePendingRefreshGen = generation;
+    unawaited(
+      _refreshAndroidAudioDevicesAndSync(routing, generation: generation),
+    );
   }
 
   Future<void> _loadServers(CoreSession session) async {
@@ -963,6 +1127,7 @@ class SessionController extends Notifier<SessionView> {
   Future<bool> startScreenShare({
     required String sourceId,
     required String sourceName,
+    SourceType sourceType = SourceType.Screen,
     ScreenShareResolutionPreset? resolution,
     ScreenShareFrameRatePreset? frameRate,
     bool audio = false,
@@ -974,6 +1139,7 @@ class SessionController extends Notifier<SessionView> {
           .startScreenShare(
             sourceId: sourceId,
             sourceName: sourceName,
+            sourceType: sourceType,
             resolution: resolution,
             frameRate: frameRate,
             audio: audio,
@@ -1652,6 +1818,7 @@ class SessionController extends Notifier<SessionView> {
           input: input,
           output: output,
         ));
+        _handleAndroidAudioDevicesReset(input: input, output: output);
       case CoreEvent_Speaking(:final clientIds):
         state = current.copyWith(speaking: clientIds.toSet());
       case CoreEvent_SelfSpeaking(:final speaking):

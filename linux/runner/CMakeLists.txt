@@ -9,6 +9,7 @@ project(runner LANGUAGES CXX)
 add_executable(${BINARY_NAME}
   "main.cc"
   "my_application.cc"
+  "screen_audio/screen_audio_capabilities.cc"
   "tray_manager.cc"
   "${FLUTTER_MANAGED_DIR}/generated_plugin_registrant.cc"
 )
@@ -28,5 +29,16 @@ target_link_libraries(${BINARY_NAME} PRIVATE PkgConfig::GTK)
 pkg_check_modules(X11 REQUIRED IMPORTED_TARGET x11)
 pkg_check_modules(XI REQUIRED IMPORTED_TARGET xi)
 target_link_libraries(${BINARY_NAME} PRIVATE PkgConfig::X11 PkgConfig::XI)
+target_compile_definitions(${BINARY_NAME} PRIVATE HAVE_X11=1)
+if(FLSPEAK_PIPEWIRE_FOUND)
+  target_compile_definitions(${BINARY_NAME} PRIVATE HAVE_LIBPIPEWIRE=1)
+  target_include_directories(${BINARY_NAME} SYSTEM PRIVATE
+    ${FLSPEAK_PIPEWIRE_INCLUDE_DIRS})
+  target_link_libraries(${BINARY_NAME} PRIVATE ${CMAKE_DL_LIBS})
+endif()
+if(TARGET PkgConfig::FLSPEAK_PULSE)
+  target_compile_definitions(${BINARY_NAME} PRIVATE HAVE_LIBPULSE=1)
+  target_link_libraries(${BINARY_NAME} PRIVATE PkgConfig::FLSPEAK_PULSE)
+endif()
 
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")

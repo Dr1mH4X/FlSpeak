@@ -5,14 +5,17 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
 import android.provider.Settings
+import com.cloudwebrtc.webrtc.audio.AudioSwitchManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
@@ -30,6 +33,7 @@ class MainActivity : FlutterActivity() {
     }
 
     private var dnsCallback: ConnectivityManager.NetworkCallback? = null
+    private var audioRouteController: AndroidAudioRouteController? = null
     private var pendingMicPermissionResult: MethodChannel.Result? = null
     private var pendingNotificationPermissionResult: MethodChannel.Result? = null
     private val pendingSessionSyncResults = mutableSetOf<MethodChannel.Result>()
@@ -38,17 +42,34 @@ class MainActivity : FlutterActivity() {
 
     private external fun nativeInitAndroidContext(context: Context)
 
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        volumeControlStream = AudioManager.STREAM_MUSIC
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         nativeInitAndroidContext(applicationContext)
+        // FlSpeak owns voice audio through Rust cpal/AAudio; disable flutter_webrtc's
+        // AudioSwitch so WebRTC never steals audio focus, enters MODE_IN_COMMUNICATION,
+        // or switches Bluetooth headsets into SCO mode.
+        AudioSwitchManager.setAudioSessionManagementEnabled(false)
         super.configureFlutterEngine(flutterEngine)
+        audioRouteController?.release()
+        audioRouteController =
+            AndroidAudioRouteController(this).also { controller ->
+                controller.applyMediaDefaults()
+            }
         registerFilesChannel(flutterEngine)
         registerNetworkDnsChannels(flutterEngine)
         registerAudioPermissionChannel(flutterEngine)
+        registerAudioRoutingChannel(flutterEngine)
         registerAppLifecycleChannel(flutterEngine)
         registerSessionServiceChannels(flutterEngine)
     }
 
     override fun onDestroy() {
+        audioRouteController?.release()
+        audioRouteController = null
         pendingMicPermissionResult?.success("denied")
         pendingMicPermissionResult = null
         pendingNotificationPermissionResult?.success(false)
@@ -139,6 +160,32 @@ class MainActivity : FlutterActivity() {
                                 false
                             }
                         result.success(launched)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+    }
+
+    private fun registerAudioRoutingChannel(flutterEngine: FlutterEngine) {
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "flspeak/audio_routing")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "syncAudioRoute" -> {
+                        val sessionActive = call.argument<Boolean>("sessionActive") ?: false
+                        val outputDeviceId = call.argument<String>("outputDeviceId")
+                        val inputDeviceId = call.argument<String>("inputDeviceId")
+                        val micActive = call.argument<Boolean>("micActive") ?: false
+                        audioRouteController?.syncRoute(
+                            sessionActive = sessionActive,
+                            outputDeviceId = outputDeviceId,
+                            inputDeviceId = inputDeviceId,
+                            micActive = micActive,
+                        )
+                        result.success(true)
+                    }
+                    "resetAudioRoute" -> {
+                        audioRouteController?.resetRoute()
+                        result.success(true)
                     }
                     else -> result.notImplemented()
                 }

@@ -2,12 +2,15 @@ import 'dart:async';
 
 import 'package:fake_async/fake_async.dart';
 import 'package:flspeak/core/notices.dart';
+import 'package:flspeak/core/platform/android_audio_permission.dart';
 import 'package:flspeak/core/platform/android_session_service.dart';
 import 'package:flspeak/core/preferences.dart';
 import 'package:flspeak/core/providers.dart';
 import 'package:flspeak/core/stream_publisher.dart';
 import 'package:flspeak/core/stream_viewer.dart';
 import 'package:flspeak_ffi/flspeak_ffi.dart';
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, debugDefaultTargetPlatformOverride;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
@@ -161,18 +164,27 @@ class _FakeTransceiver extends Fake implements RTCRtpTransceiver {
     required this.kind,
     required this.midValue,
     required this.directionValue,
+    this.senderValue,
+    this.streamIds = const [],
   });
 
   final RTCRtpMediaType kind;
   final String midValue;
   TransceiverDirection directionValue;
+  final _FakeRtpSender? senderValue;
+  final List<String> streamIds;
+  int setDirectionCalls = 0;
   List<RTCRtpCodecCapability>? preferredCodecs;
 
   @override
   String get mid => midValue;
 
   @override
+  RTCRtpSender get sender => senderValue ?? _FakeRtpSender();
+
+  @override
   Future<void> setDirection(TransceiverDirection direction) async {
+    setDirectionCalls++;
     directionValue = direction;
   }
 
@@ -254,6 +266,19 @@ class _FakeMediaStream extends Fake implements MediaStream {
 
   @override
   List<MediaStreamTrack> getTracks() => [..._videoTracks, ..._audioTracks];
+
+  @override
+  Future<void> addTrack(
+    MediaStreamTrack track, {
+    bool addToNative = true,
+  }) async {
+    if (track.kind == 'audio') {
+      _audioTracks.add(track);
+    } else {
+      _videoTracks.add(track);
+    }
+    callLog?.add('stream.addTrack:${track.id}:native=$addToNative');
+  }
 
   @override
   Future<void> dispose() async {
@@ -360,17 +385,31 @@ class _FakePeerConnection extends Fake implements RTCPeerConnection {
     RTCRtpMediaType? kind,
     RTCRtpTransceiverInit? init,
   }) async {
-    final resolvedKind = kind ?? RTCRtpMediaType.RTCRtpMediaTypeAudio;
+    final resolvedKind =
+        kind ??
+        (track?.kind == 'audio'
+            ? RTCRtpMediaType.RTCRtpMediaTypeAudio
+            : RTCRtpMediaType.RTCRtpMediaTypeVideo);
     final mid = '${transceiversList.length}';
     final label = resolvedKind == RTCRtpMediaType.RTCRtpMediaTypeAudio
         ? 'audio'
         : 'video';
     final direction = init?.direction ?? TransceiverDirection.SendOnly;
-    mediaSetupOrder.add('addTransceiver:$label:mid=$mid:${direction.name}');
+    final trackTag = track != null ? ':track=${track.id}' : '';
+    mediaSetupOrder.add(
+      'addTransceiver:$label:mid=$mid:${direction.name}$trackTag',
+    );
+    _FakeRtpSender? sender;
+    if (track != null) {
+      sender = _FakeRtpSender(track: track);
+      sendersList.add(sender);
+    }
     final transceiver = _FakeTransceiver(
       kind: resolvedKind,
       midValue: mid,
       directionValue: direction,
+      senderValue: sender,
+      streamIds: init?.streams?.map((s) => s.id).toList() ?? const [],
     );
     transceiversList.add(transceiver);
     return transceiver;
@@ -483,6 +522,31 @@ class _FakePublisherAndroidSessionService
   }
 }
 
+class _FakePublisherMicrophonePermission
+    implements MicrophonePermissionGateway {
+  _FakePublisherMicrophonePermission({
+    this.status = MicrophonePermissionStatus.granted,
+    this.callLog,
+  });
+
+  @override
+  bool get enforcesRuntimePermission => true;
+
+  MicrophonePermissionStatus status;
+  final List<String>? callLog;
+  int requestCalls = 0;
+
+  @override
+  Future<MicrophonePermissionStatus> request() async {
+    requestCalls++;
+    callLog?.add('requestMicrophonePermission');
+    return status;
+  }
+
+  @override
+  Future<bool> openSettings() async => true;
+}
+
 class _FakePublisherWebRtcBindings extends WebRtcBindings {
   _FakePublisherWebRtcBindings({
     List<DesktopCapturerSource>? sources,
@@ -491,6 +555,9 @@ class _FakePublisherWebRtcBindings extends WebRtcBindings {
     this.offerSdp,
     this.callLog,
     this.capturePermissionGranted = true,
+    this.capabilities = ScreenAudioCapabilities.unsupported,
+    this.hostScreenAudioTrack,
+    this.hostScreenAudioGate,
   }) : sources =
            sources ??
            [
@@ -525,14 +592,63 @@ class _FakePublisherWebRtcBindings extends WebRtcBindings {
   final String? offerSdp;
   final List<String>? callLog;
   bool capturePermissionGranted;
+  ScreenAudioCapabilities capabilities;
+  MediaStreamTrack? hostScreenAudioTrack;
+  Completer<MediaStreamTrack?>? hostScreenAudioGate;
   Exception? capturePermissionError;
   Exception? displayMediaError;
   bool throwOnModifiedSetLocalDescription = false;
   final List<_FakePeerConnection> createdPeers = [];
   final List<_FakeVideoRenderer> createdRenderers = [];
+  final List<({String sourceId, SourceType sourceType, String streamId})>
+  hostAudioStartCalls = [];
+  final List<String?> hostAudioStopCalls = [];
+  void Function(String trackId)? hostAudioEndedHandler;
   Map<String, dynamic>? lastDisplayMediaConstraints;
+  int capabilityRequests = 0;
   int capturePermissionRequests = 0;
   int displayMediaRequests = 0;
+
+  void emitHostAudioEnded(String trackId) {
+    hostAudioEndedHandler?.call(trackId);
+  }
+
+  @override
+  Future<ScreenAudioCapabilities> getScreenAudioCapabilities() async {
+    capabilityRequests++;
+    return capabilities;
+  }
+
+  @override
+  Future<MediaStreamTrack?> startHostScreenAudioCapture({
+    required String sourceId,
+    required SourceType sourceType,
+    required String streamId,
+  }) async {
+    hostAudioStartCalls.add((
+      sourceId: sourceId,
+      sourceType: sourceType,
+      streamId: streamId,
+    ));
+    callLog?.add(
+      'hostAudio.start:$sourceId:${sourceType == SourceType.Window ? 'window' : 'screen'}:$streamId',
+    );
+    if (hostScreenAudioGate != null) {
+      return hostScreenAudioGate!.future;
+    }
+    return hostScreenAudioTrack;
+  }
+
+  @override
+  Future<void> stopHostScreenAudioCapture({String? trackId}) async {
+    hostAudioStopCalls.add(trackId);
+    callLog?.add('hostAudio.stop:${trackId ?? ''}');
+  }
+
+  @override
+  void setHostScreenAudioEndedHandler(void Function(String trackId)? handler) {
+    hostAudioEndedHandler = handler;
+  }
 
   @override
   Future<List<DesktopCapturerSource>> getDesktopSources({
@@ -793,13 +909,17 @@ void main() {
       expect(bindings.createdPeers, hasLength(1));
       final peer101 = bindings.createdPeers.first;
 
-      // Verify strict MID order: video added first (MID 0), audio SendOnly transceiver second (MID 1).
+      // Verify strict MID order: video added first (MID 0, SendOnly), audio SendOnly transceiver second (MID 1).
       expect(peer101.mediaSetupOrder, [
-        'addTrack:video:mid=0',
+        'addTransceiver:video:mid=0:SendOnly:track=video-0',
         'addTransceiver:audio:mid=1:SendOnly',
         'createOffer',
         'setLocalDescription',
       ]);
+      expect(
+        peer101.transceiversList.every((t) => t.setDirectionCalls == 0),
+        isTrue,
+      );
 
       // flutter_webrtc's default SDP constraints add recvonly audio/video
       // sections; the TS6 client does not answer such a four-section offer.
@@ -2304,6 +2424,799 @@ void main() {
         await androidService.dispose();
         await events.close();
       }
+    });
+
+    test('Android screen share always stays video-only without requesting RECORD_AUDIO even when audio is requested', () async {
+      final callLog = <String>[];
+      final events = StreamController<CoreEvent>.broadcast(sync: true);
+      final core = _FakeCoreSession(events, callLog: callLog);
+      final videoTrack = _FakeMediaStreamTrack(
+        trackId: 'android-video-0',
+        trackKind: 'video',
+        callLog: callLog,
+      );
+      final bindings = _FakePublisherWebRtcBindings(
+        callLog: callLog,
+        capabilities: ScreenAudioCapabilities.unsupported,
+        displayStream: _FakeMediaStream(
+          'android-stream-video',
+          videoTracks: [videoTrack],
+          callLog: callLog,
+        ),
+      );
+      final androidService = _FakePublisherAndroidSessionService(
+        isSupported: true,
+        callLog: callLog,
+      );
+      final micPerm = _FakePublisherMicrophonePermission(
+        status: MicrophonePermissionStatus.granted,
+        callLog: callLog,
+      );
+
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(core),
+          webRtcBindingsProvider.overrideWithValue(bindings),
+          androidSessionServiceProvider.overrideWithValue(androidService),
+          microphonePermissionProvider.overrideWithValue(micPerm),
+        ],
+      );
+      final sub = container.listen(sessionViewProvider, (_, _) {});
+
+      events.add(
+        const CoreEvent.state(
+          state: CoreSessionState.connected(clientId: 1, channelId: 5),
+        ),
+      );
+      await _pumpEventQueue();
+      callLog.clear();
+
+      expect(
+        await container
+            .read(sessionViewProvider.notifier)
+            .startScreenShare(
+              sourceId: androidScreenShareSourceId,
+              sourceName: 'Device screen',
+              audio: true,
+            ),
+        isTrue,
+      );
+      expect(callLog, [
+        'requestCapturePermission',
+        'syncSession:true:false',
+        'getDisplayMedia',
+        'syncSession:true:true',
+        'core.startScreenShare',
+      ]);
+      expect(micPerm.requestCalls, 0);
+      expect(bindings.capabilityRequests, 0);
+      expect(bindings.hostAudioStartCalls, isEmpty);
+      expect(bindings.lastDisplayMediaConstraints, {
+        'video': {'frameRate': 30},
+        'audio': false,
+      });
+      expect(container.read(streamPublisherProvider).hasAudio, isFalse);
+      expect(core.startedShares.single.audio, isFalse);
+      expect(container.read(noticeCenterProvider), isEmpty);
+
+      events.add(
+        const CoreEvent.screenSharePublished(streamId: 'android-video-1'),
+      );
+      events.add(
+        const CoreEvent.streamViewerJoinRequested(
+          streamId: 'android-video-1',
+          viewerClid: 404,
+        ),
+      );
+      await _pumpEventQueue();
+
+      final peer = bindings.createdPeers.single;
+      expect(peer.mediaSetupOrder, [
+        'addTransceiver:video:mid=0:SendOnly:track=android-video-0',
+        'addTransceiver:audio:mid=1:SendOnly',
+        'createOffer',
+        'setLocalDescription',
+      ]);
+
+      sub.close();
+      container.dispose();
+      await androidService.dispose();
+      await events.close();
+    });
+
+    test('macOS screen share captures video via getDisplayMedia(audio:false) and attaches ScreenCaptureKit audio via host channel', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+
+      final callLog = <String>[];
+      final events = StreamController<CoreEvent>.broadcast();
+      final core = _FakeCoreSession(events, callLog: callLog);
+      final hostAudioTrack = _FakeMediaStreamTrack(
+        trackId: 'mac-sck-audio-1',
+        trackKind: 'audio',
+        callLog: callLog,
+      );
+      final videoTrack = _FakeMediaStreamTrack(
+        trackId: 'mac-sck-video-1',
+        trackKind: 'video',
+        callLog: callLog,
+      );
+      final bindings = _FakePublisherWebRtcBindings(
+        callLog: callLog,
+        capabilities: const ScreenAudioCapabilities(
+          screenAudioSupported: true,
+          screenAudioExcludesSelf: true,
+          windowAudioSupported: true,
+          windowAudioExcludesSelf: true,
+          backend: 'screencapturekit',
+        ),
+        displayStream: _FakeMediaStream(
+          'mac-display-stream',
+          videoTracks: [videoTrack],
+          callLog: callLog,
+        ),
+        hostScreenAudioTrack: hostAudioTrack,
+      );
+
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(core),
+          webRtcBindingsProvider.overrideWithValue(bindings),
+        ],
+      );
+      addTearDown(() async {
+        await events.close();
+        container.dispose();
+      });
+
+      container.read(sessionViewProvider);
+      events.add(
+        const CoreEvent.state(
+          state: CoreSessionState.connected(clientId: 1, channelId: 5),
+        ),
+      );
+      await _pumpEventQueue();
+
+      final publisher = container.read(streamPublisherProvider.notifier);
+      expect(
+        await publisher.startScreenShare(
+          sourceId: '69733248',
+          sourceName: 'Main Display',
+          sourceType: SourceType.Screen,
+          audio: true,
+        ),
+        isTrue,
+      );
+
+      expect(bindings.lastDisplayMediaConstraints, {
+        'video': {
+          'deviceId': {'exact': '69733248'},
+          'mandatory': {'frameRate': 30},
+        },
+        'audio': false,
+      });
+      expect(bindings.hostAudioStartCalls, [
+        (
+          sourceId: '69733248',
+          sourceType: SourceType.Screen,
+          streamId: 'mac-display-stream',
+        ),
+      ]);
+      expect(callLog, contains('stream.addTrack:mac-sck-audio-1:native=false'));
+      expect(container.read(streamPublisherProvider).hasAudio, isTrue);
+      expect(core.startedShares.single.audio, isTrue);
+      expect(container.read(noticeCenterProvider), isEmpty);
+
+      // Viewer gets MID 0 = video and MID 1 = macOS host audio track.
+      events.add(const CoreEvent.screenSharePublished(streamId: 'mac-pub-1'));
+      events.add(
+        const CoreEvent.streamViewerJoinRequested(
+          streamId: 'mac-pub-1',
+          viewerClid: 701,
+        ),
+      );
+      await _pumpEventQueue();
+
+      final peer1 = bindings.createdPeers.single;
+      expect(peer1.mediaSetupOrder, [
+        'addTransceiver:video:mid=0:SendOnly:track=mac-sck-video-1',
+        'addTransceiver:audio:mid=1:SendOnly:track=mac-sck-audio-1',
+        'createOffer',
+        'setLocalDescription',
+      ]);
+      expect(peer1.transceiversList[1].streamIds, ['mac-display-stream']);
+
+      // Mute toggles track.enabled without re-registering stream.
+      publisher.toggleAudioMute();
+      expect(hostAudioTrack.enabled, isFalse);
+      expect(container.read(streamPublisherProvider).isAudioMuted, isTrue);
+      expect(core.startedShares, hasLength(1));
+
+      // Unrelated trackId onAudioTrackEnded is ignored.
+      bindings.emitHostAudioEnded('other-track-id');
+      expect(container.read(streamPublisherProvider).isAudioEnded, isFalse);
+
+      // Matching onAudioTrackEnded ends audio only and keeps video running.
+      bindings.emitHostAudioEnded('mac-sck-audio-1');
+      expect(container.read(streamPublisherProvider).isSharing, isTrue);
+      expect(container.read(streamPublisherProvider).isAudioEnded, isTrue);
+      expect(videoTrack.isStopped, isFalse);
+      expect(core.stopShareCalls, 0);
+      expect(container.read(noticeCenterProvider).map((n) => n.code), [
+        NoticeCode.screenShareAudioEnded,
+      ]);
+
+      // Subsequent viewer gets trackless SendOnly audio transceiver.
+      events.add(
+        const CoreEvent.streamViewerJoinRequested(
+          streamId: 'mac-pub-1',
+          viewerClid: 702,
+        ),
+      );
+      await _pumpEventQueue();
+      expect(bindings.createdPeers.last.mediaSetupOrder, [
+        'addTransceiver:video:mid=0:SendOnly:track=mac-sck-video-1',
+        'addTransceiver:audio:mid=1:SendOnly',
+        'createOffer',
+        'setLocalDescription',
+      ]);
+
+      // Stopping share stops host ScreenCaptureKit audio capture and clears handler.
+      await publisher.stopScreenShare();
+      expect(bindings.hostAudioStopCalls, ['mac-sck-audio-1']);
+      expect(bindings.hostAudioEndedHandler, isNull);
+      expect(
+        peer1.mediaSetupOrder.indexOf('dispose'),
+        lessThan(peer1.mediaSetupOrder.indexOf('close')),
+      );
+    });
+
+    test('macOS window audio fallback emits unavailable notice and degrades to video-only when host returns null', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+
+      final events = StreamController<CoreEvent>.broadcast();
+      final core = _FakeCoreSession(events);
+      final bindings = _FakePublisherWebRtcBindings(
+        capabilities: const ScreenAudioCapabilities(
+          screenAudioSupported: true,
+          screenAudioExcludesSelf: true,
+          windowAudioSupported: true,
+          windowAudioExcludesSelf: true,
+          backend: 'screencapturekit',
+        ),
+        hostScreenAudioTrack: null,
+      );
+
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(core),
+          webRtcBindingsProvider.overrideWithValue(bindings),
+        ],
+      );
+      addTearDown(() async {
+        await events.close();
+        container.dispose();
+      });
+
+      container.read(sessionViewProvider);
+      events.add(
+        const CoreEvent.state(
+          state: CoreSessionState.connected(clientId: 1, channelId: 5),
+        ),
+      );
+      await _pumpEventQueue();
+
+      expect(
+        await container
+            .read(sessionViewProvider.notifier)
+            .startScreenShare(
+              sourceId: '4200',
+              sourceName: 'Music Player',
+              sourceType: SourceType.Window,
+              audio: true,
+            ),
+        isTrue,
+      );
+
+      expect(bindings.lastDisplayMediaConstraints?['audio'], isFalse);
+      expect(bindings.hostAudioStartCalls, [
+        (
+          sourceId: '4200',
+          sourceType: SourceType.Window,
+          streamId: 'local-display-stream',
+        ),
+      ]);
+      expect(container.read(streamPublisherProvider).hasAudio, isFalse);
+      expect(core.startedShares.single.audio, isFalse);
+      expect(container.read(noticeCenterProvider).map((n) => n.code), [
+        NoticeCode.screenShareWindowAudioUnavailable,
+      ]);
+    });
+
+    test('macOS stops host audio capture when core startScreenShare fails or share is cancelled mid-start', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+
+      // Case 1: core.startScreenShare throws after host audio capture started.
+      {
+        final events = StreamController<CoreEvent>.broadcast();
+        final core = _FakeCoreSession(events)
+          ..startScreenShareError = Exception('server rejected');
+        final hostAudioTrack = _FakeMediaStreamTrack(
+          trackId: 'mac-audio-err-1',
+          trackKind: 'audio',
+        );
+        final bindings = _FakePublisherWebRtcBindings(
+          capabilities: const ScreenAudioCapabilities(
+            screenAudioSupported: true,
+            screenAudioExcludesSelf: true,
+            windowAudioSupported: true,
+            windowAudioExcludesSelf: true,
+            backend: 'screencapturekit',
+          ),
+          hostScreenAudioTrack: hostAudioTrack,
+        );
+
+        final container = ProviderContainer(
+          overrides: [
+            coreSessionProvider.overrideWithValue(core),
+            webRtcBindingsProvider.overrideWithValue(bindings),
+          ],
+        );
+
+        await expectLater(
+          container
+              .read(streamPublisherProvider.notifier)
+              .startScreenShare(
+                sourceId: '69733248',
+                sourceName: 'Main Display',
+                audio: true,
+              ),
+          throwsA(isA<Exception>()),
+        );
+
+        expect(bindings.hostAudioStopCalls, ['mac-audio-err-1']);
+        expect(bindings.hostAudioEndedHandler, isNull);
+        expect(container.read(streamPublisherProvider).isActive, isFalse);
+
+        container.dispose();
+        await events.close();
+      }
+
+      // Case 2: stopScreenShare cancels while startHostScreenAudioCapture is awaiting.
+      {
+        final events = StreamController<CoreEvent>.broadcast();
+        final core = _FakeCoreSession(events);
+        final gate = Completer<MediaStreamTrack?>();
+        final lateAudioTrack = _FakeMediaStreamTrack(
+          trackId: 'mac-audio-late-1',
+          trackKind: 'audio',
+        );
+        final bindings = _FakePublisherWebRtcBindings(
+          capabilities: const ScreenAudioCapabilities(
+            screenAudioSupported: true,
+            screenAudioExcludesSelf: true,
+            windowAudioSupported: true,
+            windowAudioExcludesSelf: true,
+            backend: 'screencapturekit',
+          ),
+          hostScreenAudioGate: gate,
+        );
+
+        final container = ProviderContainer(
+          overrides: [
+            coreSessionProvider.overrideWithValue(core),
+            webRtcBindingsProvider.overrideWithValue(bindings),
+          ],
+        );
+
+        final startFuture = container
+            .read(streamPublisherProvider.notifier)
+            .startScreenShare(
+              sourceId: '69733248',
+              sourceName: 'Main Display',
+              audio: true,
+            );
+        await _pumpEventQueue();
+        expect(bindings.hostAudioStartCalls, hasLength(1));
+
+        await container
+            .read(streamPublisherProvider.notifier)
+            .stopScreenShare(notifyServer: false);
+
+        gate.complete(lateAudioTrack);
+        expect(await startFuture, isFalse);
+        expect(bindings.hostAudioStopCalls, ['mac-audio-late-1']);
+        expect(bindings.hostAudioEndedHandler, isNull);
+
+        container.dispose();
+        await events.close();
+      }
+    });
+
+    test('Desktop window audio passes sourceType=window with APM off and dispatches notice when unavailable without falling back to system audio', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+
+      const desktopCaps = ScreenAudioCapabilities(
+        screenAudioSupported: true,
+        screenAudioExcludesSelf: true,
+        windowAudioSupported: true,
+        windowAudioExcludesSelf: true,
+        backend: 'wasapi_process_loopback',
+      );
+
+      final events = StreamController<CoreEvent>.broadcast();
+      final core = _FakeCoreSession(events);
+      // Native returned video-only stream even though window audio was requested.
+      final bindings = _FakePublisherWebRtcBindings(capabilities: desktopCaps);
+
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(core),
+          webRtcBindingsProvider.overrideWithValue(bindings),
+        ],
+      );
+      addTearDown(() async {
+        await events.close();
+        container.dispose();
+      });
+
+      container.read(sessionViewProvider);
+      events.add(
+        const CoreEvent.state(
+          state: CoreSessionState.connected(clientId: 1, channelId: 5),
+        ),
+      );
+      await _pumpEventQueue();
+
+      expect(
+        await container
+            .read(sessionViewProvider.notifier)
+            .startScreenShare(
+              sourceId: 'window:42',
+              sourceName: 'Code Editor',
+              sourceType: SourceType.Window,
+              audio: true,
+            ),
+        isTrue,
+      );
+
+      expect(bindings.lastDisplayMediaConstraints?['audio'], {
+        'sourceType': 'window',
+        'echoCancellation': false,
+        'autoGainControl': false,
+        'noiseSuppression': false,
+        'highpassFilter': false,
+      });
+      expect(container.read(streamPublisherProvider).hasAudio, isFalse);
+      expect(core.startedShares.single.audio, isFalse);
+      expect(container.read(noticeCenterProvider).map((n) => n.code), [
+        NoticeCode.screenShareWindowAudioUnavailable,
+      ]);
+
+      // When host reports windowAudioSupported=false (e.g. Wayland/Win<19041),
+      // audio constraint must be false (never fallback to screen audio) + notice.
+      bindings.capabilities = const ScreenAudioCapabilities(
+        screenAudioSupported: true,
+        screenAudioExcludesSelf: true,
+        windowAudioSupported: false,
+        windowAudioExcludesSelf: false,
+        windowUnsupportedReason: 'wayland_portal',
+        backend: 'pipewire',
+      );
+      expect(
+        await container
+            .read(sessionViewProvider.notifier)
+            .startScreenShare(
+              sourceId: 'window:42',
+              sourceName: 'Code Editor',
+              sourceType: SourceType.Window,
+              audio: true,
+            ),
+        isTrue,
+      );
+      expect(bindings.lastDisplayMediaConstraints?['audio'], isFalse);
+      expect(
+        container.read(noticeCenterProvider).first.code,
+        NoticeCode.screenShareWindowAudioUnavailable,
+      );
+    });
+
+    test(
+      'Desktop screen audio without self-exclusion emits echo warning notice',
+      () async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+
+        final events = StreamController<CoreEvent>.broadcast();
+        final core = _FakeCoreSession(events);
+        final audioTrack = _FakeMediaStreamTrack(
+          trackId: 'pulse-audio-0',
+          trackKind: 'audio',
+        );
+        final videoTrack = _FakeMediaStreamTrack(
+          trackId: 'pulse-video-0',
+          trackKind: 'video',
+        );
+        final bindings = _FakePublisherWebRtcBindings(
+          capabilities: const ScreenAudioCapabilities(
+            screenAudioSupported: true,
+            screenAudioExcludesSelf: false,
+            windowAudioSupported: false,
+            windowAudioExcludesSelf: false,
+            windowUnsupportedReason: 'no_pipewire',
+            backend: 'pulseaudio',
+          ),
+          displayStream: _FakeMediaStream(
+            'pulse-stream',
+            videoTracks: [videoTrack],
+            audioTracks: [audioTrack],
+          ),
+        );
+
+        final container = ProviderContainer(
+          overrides: [
+            coreSessionProvider.overrideWithValue(core),
+            webRtcBindingsProvider.overrideWithValue(bindings),
+          ],
+        );
+        addTearDown(() async {
+          await events.close();
+          container.dispose();
+        });
+
+        container.read(sessionViewProvider);
+        events.add(
+          const CoreEvent.state(
+            state: CoreSessionState.connected(clientId: 1, channelId: 5),
+          ),
+        );
+        await _pumpEventQueue();
+
+        expect(
+          await container
+              .read(sessionViewProvider.notifier)
+              .startScreenShare(
+                sourceId: 'screen:0',
+                sourceName: 'Entire Screen',
+                sourceType: SourceType.Screen,
+                audio: true,
+              ),
+          isTrue,
+        );
+
+        expect(bindings.lastDisplayMediaConstraints?['audio'], {
+          'sourceType': 'screen',
+          'echoCancellation': false,
+          'autoGainControl': false,
+          'noiseSuppression': false,
+          'highpassFilter': false,
+        });
+        expect(container.read(streamPublisherProvider).hasAudio, isTrue);
+        expect(core.startedShares.single.audio, isTrue);
+        expect(container.read(noticeCenterProvider).map((n) => n.code), [
+          NoticeCode.screenShareAudioEchoWarning,
+        ]);
+      },
+    );
+
+    test('mid-stream audio mute toggles track.enabled without re-setupstream, and audioTrack.onEnded keeps video alive', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+
+      final events = StreamController<CoreEvent>.broadcast();
+      final core = _FakeCoreSession(events);
+      final audioTrack = _FakeMediaStreamTrack(
+        trackId: 'audio-live-1',
+        trackKind: 'audio',
+      );
+      final videoTrack = _FakeMediaStreamTrack(
+        trackId: 'video-live-1',
+        trackKind: 'video',
+      );
+      final bindings = _FakePublisherWebRtcBindings(
+        capabilities: const ScreenAudioCapabilities(
+          screenAudioSupported: true,
+          screenAudioExcludesSelf: true,
+          windowAudioSupported: true,
+          windowAudioExcludesSelf: true,
+          backend: 'wasapi_process_loopback',
+        ),
+        displayStream: _FakeMediaStream(
+          'av-stream',
+          videoTracks: [videoTrack],
+          audioTracks: [audioTrack],
+        ),
+      );
+
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(core),
+          webRtcBindingsProvider.overrideWithValue(bindings),
+        ],
+      );
+      addTearDown(() async {
+        await events.close();
+        container.dispose();
+      });
+
+      container.read(sessionViewProvider);
+      events.add(
+        const CoreEvent.state(
+          state: CoreSessionState.connected(clientId: 1, channelId: 5),
+        ),
+      );
+      await _pumpEventQueue();
+
+      final publisher = container.read(streamPublisherProvider.notifier);
+      expect(
+        await publisher.startScreenShare(
+          sourceId: 'screen:0',
+          sourceName: 'Entire Screen',
+          audio: true,
+        ),
+        isTrue,
+      );
+      expect(core.startedShares, hasLength(1));
+      expect(audioTrack.enabled, isTrue);
+
+      publisher.toggleAudioMute();
+      expect(container.read(streamPublisherProvider).isAudioMuted, isTrue);
+      expect(container.read(streamPublisherProvider).hasAudio, isTrue);
+      expect(audioTrack.enabled, isFalse);
+      expect(core.startedShares, hasLength(1));
+
+      publisher.setAudioMuted(false);
+      expect(container.read(streamPublisherProvider).isAudioMuted, isFalse);
+      expect(audioTrack.enabled, isTrue);
+      expect(core.startedShares, hasLength(1));
+
+      // Audio track ends mid-stream: video keeps sharing, notice emitted.
+      audioTrack.onEnded?.call();
+      await _pumpEventQueue();
+
+      final pubState = container.read(streamPublisherProvider);
+      expect(pubState.isSharing, isTrue);
+      expect(pubState.hasAudio, isTrue);
+      expect(pubState.isAudioEnded, isTrue);
+      expect(videoTrack.isStopped, isFalse);
+      expect(core.stopShareCalls, 0);
+      expect(container.read(noticeCenterProvider).map((n) => n.code), [
+        NoticeCode.screenShareAudioEnded,
+      ]);
+
+      // Mute toggle after audio ended is a no-op.
+      publisher.toggleAudioMute();
+      expect(container.read(streamPublisherProvider).isAudioMuted, isFalse);
+    });
+
+    test('fixes a=inactive -> a=sendonly on verbatim publisher offer without pruning codecs and keeps stereo Opus opt-in', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+
+      final inactiveRawOffer = _samplePublisherRawOfferSdp.replaceFirst(
+        'a=mid:1\r\na=sendonly\r\n',
+        'a=mid:1\r\na=inactive\r\n',
+      );
+      final events = StreamController<CoreEvent>.broadcast();
+      final core = _FakeCoreSession(events);
+      final localAudioTrack = _FakeMediaStreamTrack(
+        trackId: 'a-0',
+        trackKind: 'audio',
+      );
+      final bindings = _FakePublisherWebRtcBindings(
+        offerSdp: inactiveRawOffer,
+        capabilities: const ScreenAudioCapabilities(
+          screenAudioSupported: true,
+          screenAudioExcludesSelf: true,
+          windowAudioSupported: true,
+          windowAudioExcludesSelf: true,
+          backend: 'wasapi_process_loopback',
+        ),
+        displayStream: _FakeMediaStream(
+          'stereo-stream',
+          videoTracks: [
+            _FakeMediaStreamTrack(trackId: 'v-0', trackKind: 'video'),
+          ],
+          audioTracks: [localAudioTrack],
+        ),
+      );
+
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(core),
+          webRtcBindingsProvider.overrideWithValue(bindings),
+        ],
+      );
+      addTearDown(() async {
+        await events.close();
+        container.dispose();
+      });
+
+      container.read(sessionViewProvider);
+      events.add(
+        const CoreEvent.state(
+          state: CoreSessionState.connected(clientId: 1, channelId: 5),
+        ),
+      );
+      await _pumpEventQueue();
+
+      final publisher = container.read(streamPublisherProvider.notifier);
+      // Default enableStereoOpus=false fixes a=inactive -> a=sendonly without adding stereo fmtp.
+      expect(
+        await publisher.startScreenShare(
+          sourceId: 'screen:0',
+          sourceName: 'Entire Screen',
+          audio: false,
+        ),
+        isTrue,
+      );
+      events.add(const CoreEvent.screenSharePublished(streamId: 'pub-sdp-1'));
+      events.add(
+        const CoreEvent.streamViewerJoinRequested(
+          streamId: 'pub-sdp-1',
+          viewerClid: 501,
+        ),
+      );
+      await _pumpEventQueue();
+
+      expect(
+        inspectAudioDirectionInSdp(core.joinResponses.single.offerSdp),
+        'sendonly',
+      );
+      expect(core.joinResponses.single.offerSdp, isNot(contains('stereo=1')));
+
+      // Opt-in enableStereoOpus=true injects stereo=1;sprop-stereo=1 when audio is active.
+      core.joinResponses.clear();
+      expect(
+        await publisher.startScreenShare(
+          sourceId: 'screen:0',
+          sourceName: 'Entire Screen',
+          audio: true,
+          enableStereoOpus: true,
+        ),
+        isTrue,
+      );
+      events.add(const CoreEvent.screenSharePublished(streamId: 'pub-sdp-2'));
+      events.add(
+        const CoreEvent.streamViewerJoinRequested(
+          streamId: 'pub-sdp-2',
+          viewerClid: 502,
+        ),
+      );
+      await _pumpEventQueue();
+
+      expect(
+        inspectAudioDirectionInSdp(core.joinResponses.single.offerSdp),
+        'sendonly',
+      );
+      expect(
+        core.joinResponses.single.offerSdp,
+        contains('stereo=1;sprop-stereo=1'),
+      );
+
+      // Once local audio ends mid-stream, later viewers get trackless SendOnly
+      // without stereo Opus fmtp injection.
+      core.joinResponses.clear();
+      localAudioTrack.onEnded?.call();
+      await _pumpEventQueue();
+      expect(container.read(streamPublisherProvider).isAudioEnded, isTrue);
+
+      events.add(
+        const CoreEvent.streamViewerJoinRequested(
+          streamId: 'pub-sdp-2',
+          viewerClid: 503,
+        ),
+      );
+      await _pumpEventQueue();
+
+      expect(
+        inspectAudioDirectionInSdp(core.joinResponses.single.offerSdp),
+        'sendonly',
+      );
+      expect(core.joinResponses.single.offerSdp, isNot(contains('stereo=1')));
     });
   });
 }

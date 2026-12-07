@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart'
     hide
         ButtonStyle,
@@ -23,12 +22,13 @@ import '../../../theme/app_theme.dart';
 import '../../../widgets/common.dart';
 import '../../../widgets/prism.dart';
 
-/// User selection returned from [showScreenSharePickerDialog].
+/// User selection returned from [showScreenSharePickerAndStart].
 @immutable
 class ScreenSharePickerSelection {
   const ScreenSharePickerSelection({
     required this.sourceId,
     required this.sourceName,
+    this.sourceType = SourceType.Screen,
     required this.resolution,
     required this.frameRate,
     this.shareAudio = false,
@@ -36,14 +36,48 @@ class ScreenSharePickerSelection {
 
   final String sourceId;
   final String sourceName;
+  final SourceType sourceType;
   final ScreenShareResolutionPreset resolution;
   final ScreenShareFrameRatePreset frameRate;
   final bool shareAudio;
 }
 
+Future<ScreenAudioCapabilities> _loadCapabilitiesSafely(
+  StreamPublisherController publisher,
+) async {
+  try {
+    return await publisher.getScreenAudioCapabilities();
+  } catch (_) {
+    return ScreenAudioCapabilities.unsupported;
+  }
+}
+
+String _describeAudioOption(
+  AppLocalizations l10n,
+  ScreenAudioCapabilities capabilities,
+  SourceType sourceType,
+) {
+  if (sourceType == SourceType.Window) {
+    if (capabilities.windowAudioSupported) {
+      return l10n.streamPickerAudioScopeWindow;
+    }
+    if (capabilities.windowUnsupportedReason == 'wayland_portal') {
+      return l10n.streamPickerWindowAudioUnsupportedSession;
+    }
+    return l10n.streamPickerWindowAudioUnsupportedSystem;
+  }
+  if (!capabilities.screenAudioSupported) {
+    return l10n.streamPickerScreenAudioUnsupportedSystem;
+  }
+  if (!capabilities.screenAudioExcludesSelf) {
+    return l10n.streamPickerAudioScopeSystemWithEcho;
+  }
+  return l10n.streamPickerAudioScopeSystem;
+}
+
 /// Starts screen sharing for the current platform: Android routes directly
-/// through MediaProjection using saved capture preferences, while desktop opens
-/// the screen/window source picker modal first.
+/// through video-only MediaProjection using saved capture preferences, and
+/// desktop opens the screen/window source picker modal first.
 Future<bool> showScreenSharePickerAndStart(
   BuildContext context,
   WidgetRef ref,
@@ -56,6 +90,7 @@ Future<bool> showScreenSharePickerAndStart(
         .startScreenShare(
           sourceId: androidScreenShareSourceId,
           sourceName: l10n.streamAndroidDefaultSourceName,
+          sourceType: SourceType.Screen,
           resolution: prefs.screenShareResolution,
           frameRate: prefs.screenShareFrameRate,
           audio: false,
@@ -74,6 +109,7 @@ Future<bool> showScreenSharePickerAndStart(
       .startScreenShare(
         sourceId: selection.sourceId,
         sourceName: selection.sourceName,
+        sourceType: selection.sourceType,
         resolution: selection.resolution,
         frameRate: selection.frameRate,
         audio: selection.shareAudio,
@@ -89,8 +125,8 @@ Future<void> toggleScreenShare(BuildContext context, WidgetRef ref) async {
   }
 }
 
-/// Modal body for picking a screen or window to share along with resolution
-/// and frame rate presets.
+/// Modal body for picking a screen or window to share along with resolution,
+/// frame rate, and optional audio capture.
 class ScreenSharePickerSheet extends ConsumerStatefulWidget {
   const ScreenSharePickerSheet({super.key});
 
@@ -105,13 +141,11 @@ class _ScreenSharePickerSheetState
   List<DesktopCapturerSource> _sources = const [];
   String? _selectedSourceId;
   bool _loading = true;
+  bool _capabilitiesLoaded = false;
+  ScreenAudioCapabilities _capabilities = ScreenAudioCapabilities.unsupported;
+  bool _shareAudioPreference = true;
   late ScreenShareResolutionPreset _resolution;
   late ScreenShareFrameRatePreset _frameRate;
-
-  static bool get isAudioLoopbackSupported =>
-      !kIsWeb &&
-      (defaultTargetPlatform == TargetPlatform.windows ||
-          defaultTargetPlatform == TargetPlatform.linux);
 
   @override
   void initState() {
@@ -120,6 +154,18 @@ class _ScreenSharePickerSheetState
     _resolution = prefs.screenShareResolution;
     _frameRate = prefs.screenShareFrameRate;
     unawaited(_loadSources());
+    unawaited(_loadCapabilities());
+  }
+
+  Future<void> _loadCapabilities() async {
+    final capabilities = await _loadCapabilitiesSafely(
+      ref.read(streamPublisherProvider.notifier),
+    );
+    if (!mounted) return;
+    setState(() {
+      _capabilities = capabilities;
+      _capabilitiesLoaded = true;
+    });
   }
 
   Future<void> _loadSources() async {
@@ -192,13 +238,16 @@ class _ScreenSharePickerSheetState
   void _submit() {
     final source = _selectedSource;
     if (source == null) return;
+    final shareAudio =
+        _capabilities.supportsSourceType(source.type) && _shareAudioPreference;
     Navigator.of(context).pop(
       ScreenSharePickerSelection(
         sourceId: source.id,
         sourceName: source.name,
+        sourceType: source.type,
         resolution: _resolution,
         frameRate: _frameRate,
-        shareAudio: isAudioLoopbackSupported,
+        shareAudio: shareAudio,
       ),
     );
   }
@@ -209,6 +258,8 @@ class _ScreenSharePickerSheetState
     final scheme = context.scheme;
     final filtered = _filteredSources;
     final selected = _selectedSource;
+    final activeSourceType = selected?.type ?? _activeTab;
+    final audioSupported = _capabilities.supportsSourceType(activeSourceType);
 
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -296,88 +347,215 @@ class _ScreenSharePickerSheetState
                 ),
         ),
         const SizedBox(height: 14),
-        DecoratedBox(
-          decoration: ShapeDecoration(
-            color: surfaceColorFor(context.raisedSurfaceLevel, scheme),
-            shape: AppShape.lg,
+        _CaptureQualityCard(
+          resolution: _resolution,
+          frameRate: _frameRate,
+          onResolutionChanged: (preset) => setState(() => _resolution = preset),
+          onFrameRateChanged: (preset) => setState(() => _frameRate = preset),
+        ),
+        if (_capabilities.isAnyAudioSupported) ...[
+          const SizedBox(height: 10),
+          _AudioShareOptionCard(
+            enabled: audioSupported,
+            value: audioSupported && _shareAudioPreference,
+            description: _describeAudioOption(
+              l10n,
+              _capabilities,
+              activeSourceType,
+            ),
+            onChanged: audioSupported
+                ? (value) => setState(() => _shareAudioPreference = value)
+                : null,
           ),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-            child: Wrap(
-              spacing: 16,
-              runSpacing: 10,
-              alignment: WrapAlignment.spaceBetween,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      l10n.streamPickerResolution,
-                      style: context.texts.labelMedium?.copyWith(
-                        color: scheme.onSurfaceVariant,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    for (final preset in ScreenShareResolutionPreset.values)
-                      Padding(
-                        padding: const EdgeInsets.only(right: 6),
-                        child: Chip(
-                          key: ValueKey('screen-share-res-${preset.id}'),
-                          label: preset.id,
-                          selected: _resolution == preset,
-                          onPressed: () => setState(() => _resolution = preset),
-                        ),
-                      ),
-                  ],
-                ),
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      l10n.streamPickerFrameRate,
-                      style: context.texts.labelMedium?.copyWith(
-                        color: scheme.onSurfaceVariant,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    for (final preset in ScreenShareFrameRatePreset.values)
-                      Padding(
-                        padding: const EdgeInsets.only(right: 6),
-                        child: Chip(
-                          key: ValueKey('screen-share-fps-${preset.fps}'),
-                          label: '${preset.fps} FPS',
-                          selected: _frameRate == preset,
-                          onPressed: () => setState(() => _frameRate = preset),
-                        ),
-                      ),
-                  ],
-                ),
+        ],
+        const SizedBox(height: 16),
+        _PickerActionButtons(
+          onSubmit: selected == null || _loading || !_capabilitiesLoaded
+              ? null
+              : _submit,
+        ),
+        const SizedBox(height: 6),
+      ],
+    );
+  }
+}
+
+class _CaptureQualityCard extends StatelessWidget {
+  const _CaptureQualityCard({
+    required this.resolution,
+    required this.frameRate,
+    required this.onResolutionChanged,
+    required this.onFrameRateChanged,
+  });
+
+  final ScreenShareResolutionPreset resolution;
+  final ScreenShareFrameRatePreset frameRate;
+  final ValueChanged<ScreenShareResolutionPreset> onResolutionChanged;
+  final ValueChanged<ScreenShareFrameRatePreset> onFrameRateChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
+    final scheme = context.scheme;
+
+    Widget buildPresetGroup({
+      required String label,
+      required List<Widget> chips,
+    }) {
+      return Wrap(
+        spacing: 6,
+        runSpacing: 6,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(right: 2),
+            child: Text(
+              label,
+              style: context.texts.labelMedium?.copyWith(
+                color: scheme.onSurfaceVariant,
+              ),
+            ),
+          ),
+          ...chips,
+        ],
+      );
+    }
+
+    return DecoratedBox(
+      decoration: ShapeDecoration(
+        color: surfaceColorFor(context.raisedSurfaceLevel, scheme),
+        shape: AppShape.lg,
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        child: Wrap(
+          spacing: 16,
+          runSpacing: 10,
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            buildPresetGroup(
+              label: l10n.streamPickerResolution,
+              chips: [
+                for (final preset in ScreenShareResolutionPreset.values)
+                  Chip(
+                    key: ValueKey('screen-share-res-${preset.id}'),
+                    label: preset.id,
+                    selected: resolution == preset,
+                    onPressed: () => onResolutionChanged(preset),
+                  ),
               ],
             ),
-          ),
-        ),
-        const SizedBox(height: 16),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.end,
-          children: [
-            TextButton(
-              onPressed: () => Navigator.of(context).maybePop(),
-              child: Text(MaterialLocalizations.of(context).cancelButtonLabel),
-            ),
-            const SizedBox(width: 8),
-            FilledButton.icon(
-              key: const ValueKey('screen-share-confirm-start'),
-              onPressed: selected == null || _loading ? null : _submit,
-              icon: const Icon(
-                Icons.screen_share_rounded,
-                size: IconSizes.state,
-              ),
-              label: Text(l10n.streamPickerStart),
+            buildPresetGroup(
+              label: l10n.streamPickerFrameRate,
+              chips: [
+                for (final preset in ScreenShareFrameRatePreset.values)
+                  Chip(
+                    key: ValueKey('screen-share-fps-${preset.fps}'),
+                    label: '${preset.fps} FPS',
+                    selected: frameRate == preset,
+                    onPressed: () => onFrameRateChanged(preset),
+                  ),
+              ],
             ),
           ],
         ),
-        const SizedBox(height: 6),
+      ),
+    );
+  }
+}
+
+class _AudioShareOptionCard extends StatelessWidget {
+  const _AudioShareOptionCard({
+    required this.enabled,
+    required this.value,
+    required this.description,
+    required this.onChanged,
+  });
+
+  final bool enabled;
+  final bool value;
+  final String description;
+  final ValueChanged<bool>? onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
+    final scheme = context.scheme;
+
+    return DecoratedBox(
+      key: const ValueKey('screen-share-audio-section'),
+      decoration: ShapeDecoration(
+        color: surfaceColorFor(context.raisedSurfaceLevel, scheme),
+        shape: AppShape.lg,
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        child: Row(
+          children: [
+            Expanded(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    l10n.streamPickerShareAudio,
+                    style: context.texts.bodyMedium?.copyWith(
+                      fontWeight: FontWeight.w500,
+                      color: enabled
+                          ? scheme.onSurface
+                          : scheme.onSurface.withValues(alpha: 0.38),
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    description,
+                    key: const ValueKey('screen-share-audio-description'),
+                    style: context.texts.bodySmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 12),
+            Switch(
+              key: const ValueKey('screen-share-audio-toggle'),
+              value: value,
+              onChanged: onChanged,
+              semanticLabel: l10n.streamPickerShareAudio,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _PickerActionButtons extends StatelessWidget {
+  const _PickerActionButtons({required this.onSubmit});
+
+  final VoidCallback? onSubmit;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
+    return Wrap(
+      alignment: WrapAlignment.end,
+      spacing: 8,
+      runSpacing: 8,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        TextButton(
+          onPressed: () => Navigator.of(context).maybePop(),
+          child: Text(l10n.commonCancel),
+        ),
+        FilledButton.icon(
+          key: const ValueKey('screen-share-confirm-start'),
+          onPressed: onSubmit,
+          icon: const Icon(Icons.screen_share_rounded, size: IconSizes.state),
+          label: Text(l10n.streamPickerStart),
+        ),
       ],
     );
   }

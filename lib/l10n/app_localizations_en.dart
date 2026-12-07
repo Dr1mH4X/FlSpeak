@@ -940,6 +940,18 @@ class AppLocalizationsEn extends AppLocalizations {
   String get noticeActorStartFailed => 'The session engine failed to start.';
 
   @override
+  String get noticeScreenShareAudioEchoWarning =>
+      'System audio may include channel voice and cause echo.';
+
+  @override
+  String get noticeScreenShareWindowAudioUnavailable =>
+      'Could not capture this window\'s audio; sharing video only.';
+
+  @override
+  String get noticeScreenShareAudioEnded =>
+      'Shared audio stopped; continuing with video only.';
+
+  @override
   String get noticeUnknown => 'The operation failed.';
 
   @override
@@ -1088,6 +1100,15 @@ class AppLocalizationsEn extends AppLocalizations {
   String get streamUnmute => 'Unmute stream';
 
   @override
+  String get streamVolume => 'Stream volume';
+
+  @override
+  String get streamPublisherMuteAudio => 'Mute shared audio';
+
+  @override
+  String get streamPublisherUnmuteAudio => 'Unmute shared audio';
+
+  @override
   String get streamExpand => 'Expand stream';
 
   @override
@@ -1167,6 +1188,31 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get streamPickerFrameRate => 'Frame rate';
+
+  @override
+  String get streamPickerShareAudio => 'Share audio';
+
+  @override
+  String get streamPickerAudioScopeWindow => 'Only this window\'s audio';
+
+  @override
+  String get streamPickerAudioScopeSystem => 'System audio';
+
+  @override
+  String get streamPickerAudioScopeSystemWithEcho =>
+      'System audio (may include channel voice)';
+
+  @override
+  String get streamPickerWindowAudioUnsupportedSession =>
+      'Current desktop session does not support window audio';
+
+  @override
+  String get streamPickerWindowAudioUnsupportedSystem =>
+      'Current system does not support window audio';
+
+  @override
+  String get streamPickerScreenAudioUnsupportedSystem =>
+      'Current system does not support system audio';
 
   @override
   String get streamPickerStart => 'Start sharing';

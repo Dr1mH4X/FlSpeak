@@ -54,6 +54,12 @@ add_subdirectory(${FLUTTER_MANAGED_DIR})
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(GTK REQUIRED IMPORTED_TARGET gtk+-3.0)
 
+# Optional screen-share audio loopback dependencies shared between runner and
+# flutter_webrtc_plugin so capability probing matches compiled backends.
+pkg_check_modules(FLSPEAK_PIPEWIRE libpipewire-0.3)
+pkg_check_modules(FLSPEAK_PULSE IMPORTED_TARGET libpulse)
+pkg_check_modules(FLSPEAK_X11 IMPORTED_TARGET x11)
+
 # Application build; see runner/CMakeLists.txt.
 add_subdirectory("runner")
 
@@ -75,6 +81,31 @@ set_target_properties(${BINARY_NAME}
 include(flutter/generated_plugins.cmake)
 
 if(TARGET flutter_webrtc_plugin)
+  get_target_property(_flspeak_webrtc_sources flutter_webrtc_plugin SOURCES)
+  list(FILTER _flspeak_webrtc_sources EXCLUDE REGEX
+    "(^|/)(pulse_loopback_capturer|loopback_capturer_factory|flutter_screen_capture)\\.cc$")
+  set_target_properties(flutter_webrtc_plugin PROPERTIES
+    SOURCES "${_flspeak_webrtc_sources}")
+  target_sources(flutter_webrtc_plugin PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/runner/screen_audio/pipewire_loopback_capturer.cc"
+    "${CMAKE_CURRENT_SOURCE_DIR}/runner/screen_audio/pulse_loopback_capturer.cc"
+    "${CMAKE_CURRENT_SOURCE_DIR}/runner/screen_audio/loopback_capturer_factory.cc"
+    "${CMAKE_CURRENT_SOURCE_DIR}/runner/screen_audio/flutter_screen_capture_override.cc"
+  )
+  if(FLSPEAK_PIPEWIRE_FOUND)
+    target_compile_definitions(flutter_webrtc_plugin PRIVATE HAVE_LIBPIPEWIRE=1)
+    target_include_directories(flutter_webrtc_plugin SYSTEM PRIVATE
+      ${FLSPEAK_PIPEWIRE_INCLUDE_DIRS})
+    target_link_libraries(flutter_webrtc_plugin PRIVATE ${CMAKE_DL_LIBS})
+  endif()
+  if(TARGET PkgConfig::FLSPEAK_PULSE)
+    target_compile_definitions(flutter_webrtc_plugin PRIVATE HAVE_LIBPULSE=1)
+    target_link_libraries(flutter_webrtc_plugin PRIVATE PkgConfig::FLSPEAK_PULSE)
+  endif()
+  if(TARGET PkgConfig::FLSPEAK_X11)
+    target_compile_definitions(flutter_webrtc_plugin PRIVATE HAVE_X11=1)
+    target_link_libraries(flutter_webrtc_plugin PRIVATE PkgConfig::FLSPEAK_X11)
+  endif()
   # Use SHELL: so CMake keeps this -include alongside flutter_webrtc's -include cstdint.
   target_compile_options(flutter_webrtc_plugin PRIVATE
     "SHELL:-include \"${CMAKE_CURRENT_SOURCE_DIR}/runner/webrtc_desktop_capture_override.h\""

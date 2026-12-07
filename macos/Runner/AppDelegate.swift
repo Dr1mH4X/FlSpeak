@@ -26,6 +26,7 @@ class AppDelegate: FlutterAppDelegate {
   override func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
     if let window = flSpeakMainWindow {
       if window.explicitQuitFromDart {
+        window.teardownScreenShareAudio()
         window.teardownTray()
         return .terminateNow
       }
@@ -35,6 +36,7 @@ class AppDelegate: FlutterAppDelegate {
   }
 
   override func applicationWillTerminate(_ notification: Notification) {
+    flSpeakMainWindow?.teardownScreenShareAudio()
     flSpeakMainWindow?.teardownTray()
     super.applicationWillTerminate(notification)
   }

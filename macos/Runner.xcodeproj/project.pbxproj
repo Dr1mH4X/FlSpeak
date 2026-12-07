@@ -27,6 +27,14 @@
 		33CC10F62044A3C60003C045 /* MainMenu.xib in Resources */ = {isa = PBXBuildFile; fileRef = 33CC10F42044A3C60003C045 /* MainMenu.xib */; };
 		33CC11132044BFA00003C045 /* MainFlutterWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33CC11122044BFA00003C045 /* MainFlutterWindow.swift */; };
 		78A318202AECB46A00862997 /* FlutterGeneratedPluginSwiftPackage in Frameworks */ = {isa = PBXBuildFile; productRef = 78A3181F2AECB46A00862997 /* FlutterGeneratedPluginSwiftPackage */; };
+		F15E00022E00000100000001 /* ScreenShareAudioDevice.m in Sources */ = {isa = PBXBuildFile; fileRef = F15E00012E00000100000003 /* ScreenShareAudioDevice.m */; };
+		F15E00022E00000100000002 /* ScreenShareAudioCapturer.m in Sources */ = {isa = PBXBuildFile; fileRef = F15E00012E00000100000005 /* ScreenShareAudioCapturer.m */; };
+		F15E00022E00000100000003 /* ScreenShareAudioPlugin.m in Sources */ = {isa = PBXBuildFile; fileRef = F15E00012E00000100000007 /* ScreenShareAudioPlugin.m */; };
+		F15E00022E00000100000004 /* AudioToolbox.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F15E00012E00000100000008 /* AudioToolbox.framework */; };
+		F15E00022E00000100000005 /* AVFoundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F15E00012E00000100000009 /* AVFoundation.framework */; };
+		F15E00022E00000100000006 /* CoreAudio.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F15E00012E0000010000000A /* CoreAudio.framework */; };
+		F15E00022E00000100000007 /* CoreMedia.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F15E00012E0000010000000B /* CoreMedia.framework */; };
+		F15E00022E00000100000008 /* ScreenCaptureKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F15E00012E0000010000000C /* ScreenCaptureKit.framework */; settings = {ATTRIBUTES = (Weak, ); }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -70,6 +78,18 @@
 		78E0A7A72DC9AD7400C4905E /* FlutterGeneratedPluginSwiftPackage */ = {isa = PBXFileReference; lastKnownFileType = wrapper; name = FlutterGeneratedPluginSwiftPackage; path = ephemeral/Packages/FlutterGeneratedPluginSwiftPackage; sourceTree = "<group>"; };
 		7AFA3C8E1D35360C0083082E /* Release.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Release.xcconfig; sourceTree = "<group>"; };
 		9740EEB21CF90195004384FC /* Debug.xcconfig */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.xcconfig; path = Debug.xcconfig; sourceTree = "<group>"; };
+		F15E00012E00000100000001 /* Runner-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "Runner-Bridging-Header.h"; sourceTree = "<group>"; };
+		F15E00012E00000100000002 /* ScreenShareAudioDevice.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ScreenShareAudioDevice.h; sourceTree = "<group>"; };
+		F15E00012E00000100000003 /* ScreenShareAudioDevice.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = ScreenShareAudioDevice.m; sourceTree = "<group>"; };
+		F15E00012E00000100000004 /* ScreenShareAudioCapturer.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ScreenShareAudioCapturer.h; sourceTree = "<group>"; };
+		F15E00012E00000100000005 /* ScreenShareAudioCapturer.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = ScreenShareAudioCapturer.m; sourceTree = "<group>"; };
+		F15E00012E00000100000006 /* ScreenShareAudioPlugin.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ScreenShareAudioPlugin.h; sourceTree = "<group>"; };
+		F15E00012E00000100000007 /* ScreenShareAudioPlugin.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = ScreenShareAudioPlugin.m; sourceTree = "<group>"; };
+		F15E00012E00000100000008 /* AudioToolbox.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = AudioToolbox.framework; path = System/Library/Frameworks/AudioToolbox.framework; sourceTree = SDKROOT; };
+		F15E00012E00000100000009 /* AVFoundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = AVFoundation.framework; path = System/Library/Frameworks/AVFoundation.framework; sourceTree = SDKROOT; };
+		F15E00012E0000010000000A /* CoreAudio.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreAudio.framework; path = System/Library/Frameworks/CoreAudio.framework; sourceTree = SDKROOT; };
+		F15E00012E0000010000000B /* CoreMedia.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreMedia.framework; path = System/Library/Frameworks/CoreMedia.framework; sourceTree = SDKROOT; };
+		F15E00012E0000010000000C /* ScreenCaptureKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = ScreenCaptureKit.framework; path = System/Library/Frameworks/ScreenCaptureKit.framework; sourceTree = SDKROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -78,6 +98,11 @@
 			buildActionMask = 2147483647;
 			files = (
 				78A318202AECB46A00862997 /* FlutterGeneratedPluginSwiftPackage in Frameworks */,
+				F15E00022E00000100000004 /* AudioToolbox.framework in Frameworks */,
+				F15E00022E00000100000005 /* AVFoundation.framework in Frameworks */,
+				F15E00022E00000100000006 /* CoreAudio.framework in Frameworks */,
+				F15E00022E00000100000007 /* CoreMedia.framework in Frameworks */,
+				F15E00022E00000100000008 /* ScreenCaptureKit.framework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -141,6 +166,13 @@
 			children = (
 				33CC10F02044A3C60003C045 /* AppDelegate.swift */,
 				33CC11122044BFA00003C045 /* MainFlutterWindow.swift */,
+				F15E00012E00000100000001 /* Runner-Bridging-Header.h */,
+				F15E00012E00000100000002 /* ScreenShareAudioDevice.h */,
+				F15E00012E00000100000003 /* ScreenShareAudioDevice.m */,
+				F15E00012E00000100000004 /* ScreenShareAudioCapturer.h */,
+				F15E00012E00000100000005 /* ScreenShareAudioCapturer.m */,
+				F15E00012E00000100000006 /* ScreenShareAudioPlugin.h */,
+				F15E00012E00000100000007 /* ScreenShareAudioPlugin.m */,
 				33E51913231747F40026EE4D /* DebugProfile.entitlements */,
 				33E51914231749380026EE4D /* Release.entitlements */,
 				33CC11242044D66E0003C045 /* Resources */,
@@ -152,6 +184,11 @@
 		D73912EC22F37F3D000D13A0 /* Frameworks */ = {
 			isa = PBXGroup;
 			children = (
+				F15E00012E00000100000008 /* AudioToolbox.framework */,
+				F15E00012E00000100000009 /* AVFoundation.framework */,
+				F15E00012E0000010000000A /* CoreAudio.framework */,
+				F15E00012E0000010000000B /* CoreMedia.framework */,
+				F15E00012E0000010000000C /* ScreenCaptureKit.framework */,
 			);
 			name = Frameworks;
 			sourceTree = "<group>";
@@ -292,6 +329,9 @@
 				33CC11132044BFA00003C045 /* MainFlutterWindow.swift in Sources */,
 				33CC10F12044A3C60003C045 /* AppDelegate.swift in Sources */,
 				335BBD1B22A9A15E00E9071D /* GeneratedPluginRegistrant.swift in Sources */,
+				F15E00022E00000100000001 /* ScreenShareAudioDevice.m in Sources */,
+				F15E00022E00000100000002 /* ScreenShareAudioCapturer.m in Sources */,
+				F15E00022E00000100000003 /* ScreenShareAudioPlugin.m in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -382,6 +422,7 @@
 					"@executable_path/../Frameworks",
 				);
 				PROVISIONING_PROFILE_SPECIFIER = "";
+				SWIFT_OBJC_BRIDGING_HEADER = "Runner/Runner-Bridging-Header.h";
 				SWIFT_VERSION = 5.0;
 			};
 			name = Profile;
@@ -514,6 +555,7 @@
 					"@executable_path/../Frameworks",
 				);
 				PROVISIONING_PROFILE_SPECIFIER = "";
+				SWIFT_OBJC_BRIDGING_HEADER = "Runner/Runner-Bridging-Header.h";
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
 				SWIFT_VERSION = 5.0;
 			};
@@ -534,6 +576,7 @@
 					"@executable_path/../Frameworks",
 				);
 				PROVISIONING_PROFILE_SPECIFIER = "";
+				SWIFT_OBJC_BRIDGING_HEADER = "Runner/Runner-Bridging-Header.h";
 				SWIFT_VERSION = 5.0;
 			};
 			name = Release;

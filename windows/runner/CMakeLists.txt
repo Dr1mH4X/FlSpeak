@@ -11,6 +11,7 @@ add_executable(${BINARY_NAME} WIN32
   "keyboard_hook.cpp"
   "main.cpp"
   "running_instance.cpp"
+  "screen_audio/screen_audio_capabilities.cc"
   "tray_manager.cpp"
   "utils.cpp"
   "win32_window.cpp"
