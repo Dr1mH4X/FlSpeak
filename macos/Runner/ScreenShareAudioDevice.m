@@ -17,10 +17,23 @@ static const NSTimeInterval kScreenAudioIOBufferDuration = 0.01;
 enum {
   kScreenAudioChannels = 2,
   kScreenAudioFramesPer10Ms = 480,
+  kScreenAudioStartCushionFrames = 960,    // 20 ms initial jitter cushion on record start
   kScreenAudioRingCapacityFrames = 9600,   // 200 ms capacity
   kScreenAudioRingMaxQueuedFrames = 4800,  // 100 ms latency cap
   kScreenAudioStackPcmFrames = 2048,
 };
+
+static inline int16_t LerpInt16(int16_t a, int16_t b, double frac) {
+  double value = (double)a + ((double)b - (double)a) * frac;
+  long rounded = lrint(value);
+  if (rounded > INT16_MAX) {
+    return INT16_MAX;
+  }
+  if (rounded < INT16_MIN) {
+    return INT16_MIN;
+  }
+  return (int16_t)rounded;
+}
 
 static inline int16_t FloatSampleToInt16(float sample) {
   if (!(sample >= -1.0f && sample <= 1.0f)) {
@@ -86,6 +99,10 @@ static inline void ZeroAudioBufferList(AudioBufferList *ioData,
   NSUInteger _ringReadFrame;
   NSUInteger _ringWriteFrame;
   NSUInteger _ringAvailableFrames;
+  double _resampleSourceRate;
+  double _resamplePos;
+  int16_t _resamplePrevLeft;
+  int16_t _resamplePrevRight;
 
   pthread_t _recordThread;
   BOOL _recordThreadValid;
@@ -135,11 +152,65 @@ static void *RecordThreadMain(void *context) {
     pthread_setname_np("FlSpeak.ScreenShareAudioRecord");
 
     const UInt32 framesPerTick = kScreenAudioFramesPer10Ms;
-    const UInt32 channels = (UInt32)kScreenAudioChannels;
-    const UInt32 bytesPerTick = framesPerTick * channels * (UInt32)sizeof(int16_t);
     const uint64_t intervalNs = 10ULL * 1000ULL * 1000ULL;
 
-    int16_t pcmBuffer[kScreenAudioFramesPer10Ms * kScreenAudioChannels];
+    // Use the renderBlock path (ioData == NULL) rather than passing a pre-filled
+    // AudioBufferList: WebRTC's ObjCAudioDeviceModule::OnDeliverRecordedData sizes
+    // the io_data fast-path ArrayView by num_frames instead of num_frames * channels,
+    // which drops the second half of every stereo 10 ms buffer (2x speed + periodic
+    // starvation). The renderBlock path sizes record_buffer_ to num_frames * channels
+    // and delivers the full stereo frame.
+    RTCAudioDeviceRenderRecordedDataBlock renderBlock =
+        ^OSStatus(AudioUnitRenderActionFlags *actionFlags,
+                  const AudioTimeStamp *timestamp,
+                  NSInteger inputBusNumber,
+                  UInt32 frameCount,
+                  AudioBufferList *inputData,
+                  void *renderContext) {
+          (void)actionFlags;
+          (void)timestamp;
+          (void)inputBusNumber;
+          if (inputData == NULL || inputData->mNumberBuffers < 1 ||
+              inputData->mBuffers[0].mData == NULL || renderContext == NULL ||
+              frameCount == 0 || frameCount > kScreenAudioFramesPer10Ms) {
+            return kAudio_ParamError;
+          }
+
+          ScreenShareAudioDevice *renderDevice =
+              (__bridge ScreenShareAudioDevice *)renderContext;
+          AudioBuffer *buffer = &inputData->mBuffers[0];
+          if (buffer->mNumberChannels == (UInt32)kScreenAudioChannels) {
+            const UInt32 expectedBytes =
+                frameCount * (UInt32)kScreenAudioChannels * (UInt32)sizeof(int16_t);
+            if (buffer->mDataByteSize < expectedBytes) {
+              return kAudio_ParamError;
+            }
+            [renderDevice popCapturedAudioFrames:frameCount
+                                      intoBuffer:(int16_t *)buffer->mData];
+            buffer->mDataByteSize = expectedBytes;
+            return noErr;
+          }
+
+          if (buffer->mNumberChannels == 1) {
+            const UInt32 expectedBytes = frameCount * (UInt32)sizeof(int16_t);
+            if (buffer->mDataByteSize < expectedBytes) {
+              return kAudio_ParamError;
+            }
+            int16_t stereoScratch[kScreenAudioFramesPer10Ms * kScreenAudioChannels];
+            [renderDevice popCapturedAudioFrames:frameCount intoBuffer:stereoScratch];
+            int16_t *dst = (int16_t *)buffer->mData;
+            for (UInt32 i = 0; i < frameCount; ++i) {
+              int32_t mixed =
+                  ((int32_t)stereoScratch[i * 2] + (int32_t)stereoScratch[i * 2 + 1]) / 2;
+              dst[i] = (int16_t)mixed;
+            }
+            buffer->mDataByteSize = expectedBytes;
+            return noErr;
+          }
+
+          return kAudio_ParamError;
+        };
+
     Float64 sampleTime = 0.0;
     uint64_t nextTickNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
 
@@ -169,8 +240,6 @@ static void *RecordThreadMain(void *context) {
         break;
       }
 
-      [device popCapturedAudioFrames:framesPerTick intoBuffer:pcmBuffer];
-
       RTCAudioDeviceDeliverRecordedDataBlock deliverBlock = device->_deliverRecordedData;
       if (deliverBlock != nil) {
         AudioUnitRenderActionFlags flags = 0;
@@ -181,13 +250,8 @@ static void *RecordThreadMain(void *context) {
         timestamp.mSampleTime = sampleTime;
         sampleTime += (Float64)framesPerTick;
 
-        AudioBufferList abl;
-        abl.mNumberBuffers = 1;
-        abl.mBuffers[0].mNumberChannels = channels;
-        abl.mBuffers[0].mDataByteSize = bytesPerTick;
-        abl.mBuffers[0].mData = pcmBuffer;
-
-        deliverBlock(&flags, &timestamp, 1, framesPerTick, &abl, NULL, NULL);
+        deliverBlock(
+            &flags, &timestamp, 1, framesPerTick, NULL, (__bridge void *)device, renderBlock);
       }
     }
   }
@@ -597,6 +661,8 @@ static void *RecordThreadMain(void *context) {
     }];
   }
 
+  [self trimCaptureBufferToMaxFrames:kScreenAudioStartCushionFrames];
+
   pthread_mutex_lock(&_recordThreadMutex);
   _recordThreadRunning = YES;
   pthread_attr_t attr;
@@ -668,6 +734,20 @@ static void *RecordThreadMain(void *context) {
   _ringReadFrame = 0;
   _ringWriteFrame = 0;
   _ringAvailableFrames = 0;
+  _resampleSourceRate = 0.0;
+  _resamplePos = 0.0;
+  _resamplePrevLeft = 0;
+  _resamplePrevRight = 0;
+  os_unfair_lock_unlock(&_ringLock);
+}
+
+- (void)trimCaptureBufferToMaxFrames:(NSUInteger)maxFrames {
+  os_unfair_lock_lock(&_ringLock);
+  if (_ringAvailableFrames > maxFrames) {
+    NSUInteger dropFrames = _ringAvailableFrames - maxFrames;
+    _ringReadFrame = (_ringReadFrame + dropFrames) % kScreenAudioRingCapacityFrames;
+    _ringAvailableFrames -= dropFrames;
+  }
   os_unfair_lock_unlock(&_ringLock);
 }
 
@@ -742,7 +822,8 @@ static void *RecordThreadMain(void *context) {
 
 - (void)handleAudioSampleBuffer:(CMSampleBufferRef)sampleBuffer
                    sessionToken:(NSUInteger)sessionToken {
-  if (sampleBuffer == NULL || !CMSampleBufferDataIsReady(sampleBuffer)) {
+  if (sampleBuffer == NULL || !CMSampleBufferIsValid(sampleBuffer) ||
+      !CMSampleBufferDataIsReady(sampleBuffer)) {
     return;
   }
   if (atomic_load(&_captureSessionToken) != sessionToken) {
@@ -776,7 +857,7 @@ static void *RecordThreadMain(void *context) {
     return;
   }
 
-  uint8_t stackAblStorage[256];
+  _Alignas(AudioBufferList) uint8_t stackAblStorage[256];
   AudioBufferList *heapAbl = NULL;
   AudioBufferList *abl = NULL;
   if (ablSizeNeeded <= sizeof(stackAblStorage)) {
@@ -934,35 +1015,70 @@ static void *RecordThreadMain(void *context) {
     if (fabs(asbd->mSampleRate - kScreenAudioSampleRate) < 1.0) {
       [self pushCapturedAudioPCM:stereoPcm frameCount:convertedFrames];
     } else {
-      // Linear resample to 48 kHz if ScreenCaptureKit delivers a different rate.
-      double ratio = kScreenAudioSampleRate / asbd->mSampleRate;
-      NSUInteger outFrames = (NSUInteger)llround((double)convertedFrames * ratio);
-      if (outFrames > 0) {
+      // Phase-continuous linear resample to 48 kHz if ScreenCaptureKit delivers a different rate.
+      double step = asbd->mSampleRate / kScreenAudioSampleRate;
+      NSUInteger maxOutFrames =
+          (NSUInteger)ceil(((double)convertedFrames + 2.0) / step) + 2;
+      if (maxOutFrames > 0) {
         int16_t *resampled =
-            (int16_t *)malloc(outFrames * (NSUInteger)kScreenAudioChannels * sizeof(int16_t));
+            (int16_t *)malloc(maxOutFrames * (NSUInteger)kScreenAudioChannels * sizeof(int16_t));
         if (resampled != NULL) {
-          for (NSUInteger i = 0; i < outFrames; ++i) {
-            double srcPos = (double)i / ratio;
-            NSUInteger idx0 = (NSUInteger)srcPos;
-            if (idx0 >= convertedFrames) {
-              idx0 = convertedFrames - 1;
-            }
-            NSUInteger idx1 = (idx0 + 1 < convertedFrames) ? (idx0 + 1) : idx0;
-            double frac = srcPos - (double)idx0;
-            if (frac < 0.0) {
-              frac = 0.0;
-            } else if (frac > 1.0) {
-              frac = 1.0;
-            }
-            double l = (double)stereoPcm[idx0 * 2] * (1.0 - frac) +
-                       (double)stereoPcm[idx1 * 2] * frac;
-            double r = (double)stereoPcm[idx0 * 2 + 1] * (1.0 - frac) +
-                       (double)stereoPcm[idx1 * 2 + 1] * frac;
-            resampled[i * 2] = (int16_t)lrint(l);
-            resampled[i * 2 + 1] = (int16_t)lrint(r);
+          os_unfair_lock_lock(&_ringLock);
+          double prevRate = _resampleSourceRate;
+          double resamplePos = _resamplePos;
+          int16_t prevLeft = _resamplePrevLeft;
+          int16_t prevRight = _resamplePrevRight;
+          os_unfair_lock_unlock(&_ringLock);
+
+          if (fabs(prevRate - asbd->mSampleRate) >= 1.0) {
+            resamplePos = 0.0;
+            prevLeft = stereoPcm[0];
+            prevRight = stereoPcm[1];
           }
+
+          NSUInteger outFrames = 0;
+          double limit = (double)convertedFrames - 1.0;
+          while (resamplePos < limit && outFrames < maxOutFrames) {
+            int64_t i0 = (int64_t)floor(resamplePos);
+            int64_t i1 = i0 + 1;
+            double frac = resamplePos - (double)i0;
+
+            int16_t l0 = prevLeft;
+            int16_t r0 = prevRight;
+            if (i0 >= 0) {
+              NSUInteger u0 = (NSUInteger)i0;
+              l0 = stereoPcm[u0 * 2];
+              r0 = stereoPcm[u0 * 2 + 1];
+            }
+            NSUInteger u1 = (NSUInteger)i1;
+            int16_t l1 = stereoPcm[u1 * 2];
+            int16_t r1 = stereoPcm[u1 * 2 + 1];
+
+            resampled[outFrames * 2] = LerpInt16(l0, l1, frac);
+            resampled[outFrames * 2 + 1] = LerpInt16(r0, r1, frac);
+            outFrames++;
+            resamplePos += step;
+          }
+
+          prevLeft = stereoPcm[(convertedFrames - 1) * 2];
+          prevRight = stereoPcm[(convertedFrames - 1) * 2 + 1];
+          resamplePos -= (double)convertedFrames;
+          if (resamplePos < -1.0) {
+            resamplePos = -1.0;
+          }
+
           if (atomic_load(&_captureSessionToken) == sessionToken) {
-            [self pushCapturedAudioPCM:resampled frameCount:outFrames];
+            os_unfair_lock_lock(&_ringLock);
+            if (atomic_load(&_captureSessionToken) == sessionToken) {
+              _resampleSourceRate = asbd->mSampleRate;
+              _resamplePos = resamplePos;
+              _resamplePrevLeft = prevLeft;
+              _resamplePrevRight = prevRight;
+            }
+            os_unfair_lock_unlock(&_ringLock);
+            if (outFrames > 0) {
+              [self pushCapturedAudioPCM:resampled frameCount:outFrames];
+            }
           }
           free(resampled);
         }
