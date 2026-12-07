@@ -130,7 +130,8 @@ jobs:
         if: matrix.platform == 'macos'
         run: |
           mkdir -p dist
-          ditto -c -k --sequesterRsrc --keepParent build/macos/Build/Products/Debug/FlSpeak.app dist/flspeak-macos-${{ runner.arch }}-debug.zip
+          arch=$(printf '%s' "${{ runner.arch }}" | tr '[:upper:]' '[:lower:]')
+          ditto -c -k --sequesterRsrc --keepParent build/macos/Build/Products/Debug/FlSpeak.app "dist/flspeak-macos-${arch}-debug.zip"
 
       - name: Archive Windows bundle
         if: matrix.platform == 'windows'
@@ -142,8 +143,8 @@ jobs:
       - name: Upload desktop bundle
         uses: actions/upload-artifact@v7
         with:
-          name: flspeak-${{ matrix.platform }}-${{ runner.arch }}-debug
           path: dist/*
+          archive: false
           if-no-files-found: error
           retention-days: 14
 
@@ -246,7 +247,7 @@ jobs:
       - name: Upload Android APK
         uses: actions/upload-artifact@v7
         with:
-          name: flspeak-android-debug
           path: dist/*.apk
+          archive: false
           if-no-files-found: error
           retention-days: 14
