@@ -545,12 +545,18 @@ String normalizeSdpForTs6(
   return '$trimmed$fallbackAudioSection$lineSeparator';
 }
 
-/// Optionally adds stereo Opus parameters (`stereo=1;sprop-stereo=1`) to Opus
-/// `a=fmtp` lines inside the `m=audio` section of [sdp].
+/// Adds RFC 7587 stereo Opus parameters to Opus `a=fmtp` lines inside the
+/// `m=audio` section of [sdp].
 ///
-/// Kept opt-in until live TeamSpeak 6 interoperability confirms stereo fmtp
-/// acceptance and command-line size budget.
-String enableStereoOpusInSdp(String sdp, {int? maxAverageBitrate}) {
+/// Publisher Offers pass `includeSpropStereo: true` (the default) to declare
+/// `stereo=1;sprop-stereo=1`, while `recvonly` viewer Answers pass
+/// `includeSpropStereo: false` to advertise receiver stereo support (`stereo=1`)
+/// so the remote sender enables two-channel Opus encoding.
+String enableStereoOpusInSdp(
+  String sdp, {
+  bool includeSpropStereo = true,
+  int? maxAverageBitrate,
+}) {
   if (sdp.isEmpty) return sdp;
   final lineSeparator = sdp.contains('\r\n') ? '\r\n' : '\n';
   final lines = sdp.split(RegExp(r'\r?\n'));
@@ -570,6 +576,11 @@ String enableStereoOpusInSdp(String sdp, {int? maxAverageBitrate}) {
   }
   if (audioStart == -1) return sdp;
 
+  final audioHeaderParts = lines[audioStart].trim().split(RegExp(r'\s+'));
+  final listedAudioPts = audioHeaderParts.length > 3
+      ? audioHeaderParts.sublist(3).toSet()
+      : null;
+
   final opusRtpmapRegex = RegExp(
     r'^a=rtpmap:(\d+)\s+opus/',
     caseSensitive: false,
@@ -578,12 +589,15 @@ String enableStereoOpusInSdp(String sdp, {int? maxAverageBitrate}) {
   for (var i = audioStart + 1; i < audioEnd; i++) {
     final match = opusRtpmapRegex.firstMatch(lines[i].trim());
     if (match != null) {
-      opusPts.add(match.group(1)!);
+      final pt = match.group(1)!;
+      if (listedAudioPts == null || listedAudioPts.contains(pt)) {
+        opusPts.add(pt);
+      }
     }
   }
   if (opusPts.isEmpty) return sdp;
 
-  final fmtpRegex = RegExp(r'^a=fmtp:(\d+)\s+(.*)$', caseSensitive: false);
+  final fmtpRegex = RegExp(r'^a=fmtp:(\d+)(?:\s+(.*))?$', caseSensitive: false);
   final fmtpUpdated = <String>{};
   final updatedLines = <String>[];
 
@@ -593,19 +607,34 @@ String enableStereoOpusInSdp(String sdp, {int? maxAverageBitrate}) {
         .map((part) => part.trim())
         .where((part) => part.isNotEmpty)
         .toList();
-    bool hasKey(String key) => parts.any(
-      (part) => part.toLowerCase().startsWith('${key.toLowerCase()}='),
-    );
-    if (!hasKey('stereo')) {
-      parts.add('stereo=1');
+
+    void upsertParam(String key, String value) {
+      final prefix = '${key.toLowerCase()}=';
+      var replaced = false;
+      for (var i = 0; i < parts.length;) {
+        if (parts[i].toLowerCase().startsWith(prefix)) {
+          if (!replaced) {
+            parts[i] = '$key=$value';
+            replaced = true;
+            i++;
+          } else {
+            parts.removeAt(i);
+          }
+        } else {
+          i++;
+        }
+      }
+      if (!replaced) {
+        parts.add('$key=$value');
+      }
     }
-    if (!hasKey('sprop-stereo')) {
-      parts.add('sprop-stereo=1');
+
+    upsertParam('stereo', '1');
+    if (includeSpropStereo) {
+      upsertParam('sprop-stereo', '1');
     }
-    if (maxAverageBitrate != null &&
-        maxAverageBitrate > 0 &&
-        !hasKey('maxaveragebitrate')) {
-      parts.add('maxaveragebitrate=$maxAverageBitrate');
+    if (maxAverageBitrate != null && maxAverageBitrate > 0) {
+      upsertParam('maxaveragebitrate', '$maxAverageBitrate');
     }
     return parts.join(';');
   }
@@ -617,7 +646,7 @@ String enableStereoOpusInSdp(String sdp, {int? maxAverageBitrate}) {
       if (match != null && opusPts.contains(match.group(1))) {
         final pt = match.group(1)!;
         fmtpUpdated.add(pt);
-        updatedLines.add('a=fmtp:$pt ${mergeOpusParams(match.group(2)!)}');
+        updatedLines.add('a=fmtp:$pt ${mergeOpusParams(match.group(2) ?? '')}');
         continue;
       }
     }
@@ -1198,6 +1227,12 @@ class StreamViewerController extends Notifier<StreamViewerState> {
                   ? 'H264'
                   : 'VP8',
             );
+      if (offerLayout.hasAudio && expectedAnswerAudioDirection == 'recvonly') {
+        appliedAnswerSdp = enableStereoOpusInSdp(
+          appliedAnswerSdp,
+          includeSpropStereo: false,
+        );
+      }
       try {
         await peer.setLocalDescription(
           RTCSessionDescription(appliedAnswerSdp, rawAnswer.type ?? 'answer'),

@@ -3092,7 +3092,7 @@ void main() {
       expect(container.read(streamPublisherProvider).isAudioMuted, isFalse);
     });
 
-    test('fixes a=inactive -> a=sendonly on verbatim publisher offer without pruning codecs and keeps stereo Opus opt-in', () async {
+    test('fixes a=inactive -> a=sendonly on verbatim publisher offer and enables stereo Opus by default when audio is active', () async {
       debugDefaultTargetPlatformOverride = TargetPlatform.windows;
       addTearDown(() => debugDefaultTargetPlatformOverride = null);
 
@@ -3144,7 +3144,7 @@ void main() {
       await _pumpEventQueue();
 
       final publisher = container.read(streamPublisherProvider.notifier);
-      // Default enableStereoOpus=false fixes a=inactive -> a=sendonly without adding stereo fmtp.
+      // Video-only share fixes a=inactive -> a=sendonly without adding stereo fmtp.
       expect(
         await publisher.startScreenShare(
           sourceId: 'screen:0',
@@ -3168,14 +3168,13 @@ void main() {
       );
       expect(core.joinResponses.single.offerSdp, isNot(contains('stereo=1')));
 
-      // Opt-in enableStereoOpus=true injects stereo=1;sprop-stereo=1 when audio is active.
+      // Default enableStereoOpus=true injects stereo=1;sprop-stereo=1 when audio is active.
       core.joinResponses.clear();
       expect(
         await publisher.startScreenShare(
           sourceId: 'screen:0',
           sourceName: 'Entire Screen',
           audio: true,
-          enableStereoOpus: true,
         ),
         isTrue,
       );
@@ -3194,19 +3193,54 @@ void main() {
       );
       expect(
         core.joinResponses.single.offerSdp,
-        contains('stereo=1;sprop-stereo=1'),
+        contains('a=fmtp:111 stereo=1;sprop-stereo=1\r\n'),
       );
 
-      // Once local audio ends mid-stream, later viewers get trackless SendOnly
-      // without stereo Opus fmtp injection.
+      // Explicit enableStereoOpus=false opts out of stereo fmtp injection.
       core.joinResponses.clear();
+      expect(
+        await publisher.startScreenShare(
+          sourceId: 'screen:0',
+          sourceName: 'Entire Screen',
+          audio: true,
+          enableStereoOpus: false,
+        ),
+        isTrue,
+      );
+      events.add(const CoreEvent.screenSharePublished(streamId: 'pub-sdp-3'));
+      events.add(
+        const CoreEvent.streamViewerJoinRequested(
+          streamId: 'pub-sdp-3',
+          viewerClid: 504,
+        ),
+      );
+      await _pumpEventQueue();
+
+      expect(
+        inspectAudioDirectionInSdp(core.joinResponses.single.offerSdp),
+        'sendonly',
+      );
+      expect(core.joinResponses.single.offerSdp, isNot(contains('stereo=1')));
+
+      // Restart with default stereo enabled, then end local audio mid-stream:
+      // later viewers get trackless SendOnly without stereo Opus fmtp injection.
+      core.joinResponses.clear();
+      expect(
+        await publisher.startScreenShare(
+          sourceId: 'screen:0',
+          sourceName: 'Entire Screen',
+          audio: true,
+        ),
+        isTrue,
+      );
+      events.add(const CoreEvent.screenSharePublished(streamId: 'pub-sdp-4'));
       localAudioTrack.onEnded?.call();
       await _pumpEventQueue();
       expect(container.read(streamPublisherProvider).isAudioEnded, isTrue);
 
       events.add(
         const CoreEvent.streamViewerJoinRequested(
-          streamId: 'pub-sdp-2',
+          streamId: 'pub-sdp-4',
           viewerClid: 503,
         ),
       );
@@ -3217,6 +3251,152 @@ void main() {
         'sendonly',
       );
       expect(core.joinResponses.single.offerSdp, isNot(contains('stereo=1')));
+    });
+
+    test('prunes over-limit multi-NIC publisher offer while preserving stereo Opus fmtp and falls back if rejected', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+
+      final extraVideoPts = <String>[];
+      final extraVideoAttrs = StringBuffer();
+      for (var pt = 112; pt <= 165; pt++) {
+        extraVideoPts.add('$pt');
+        extraVideoAttrs
+          ..write('a=rtpmap:$pt VP9/90000\r\n')
+          ..write('a=rtcp-fb:$pt goog-remb\r\n')
+          ..write('a=rtcp-fb:$pt transport-cc\r\n')
+          ..write('a=rtcp-fb:$pt ccm fir\r\n')
+          ..write('a=rtcp-fb:$pt nack\r\n')
+          ..write('a=rtcp-fb:$pt nack pli\r\n');
+      }
+      final candidateLines = StringBuffer();
+      for (var i = 0; i < 8; i++) {
+        candidateLines.write(
+          'a=candidate:${2000000000 + i} 1 udp 2122260223 192.168.${i + 1}.15 '
+          '${51000 + i} typ host generation 0 ufrag efgh network-id ${i + 1} network-cost 10\r\n',
+        );
+      }
+      final oversizedStereoRawOffer =
+          'v=0\r\n'
+          'o=- 10 2 IN IP4 127.0.0.1\r\n'
+          's=-\r\n'
+          't=0 0\r\n'
+          'a=group:BUNDLE 0 1\r\n'
+          'm=video 9 UDP/TLS/RTP/SAVPF 96 97 102 103 ${extraVideoPts.join(' ')}\r\n'
+          'c=IN IP4 0.0.0.0\r\n'
+          'a=mid:0\r\n'
+          'a=sendonly\r\n'
+          'a=rtpmap:96 VP8/90000\r\n'
+          'a=rtcp-fb:96 nack\r\n'
+          'a=rtpmap:97 rtx/90000\r\n'
+          'a=fmtp:97 apt=96\r\n'
+          'a=rtpmap:102 H264/90000\r\n'
+          'a=fmtp:102 profile-level-id=42e01f\r\n'
+          'a=rtpmap:103 rtx/90000\r\n'
+          'a=fmtp:103 apt=102\r\n'
+          '$extraVideoAttrs'
+          '$candidateLines'
+          'm=audio 9 UDP/TLS/RTP/SAVPF 111 9 0 8\r\n'
+          'c=IN IP4 0.0.0.0\r\n'
+          'a=mid:1\r\n'
+          'a=sendonly\r\n'
+          'a=rtpmap:111 opus/48000/2\r\n'
+          'a=fmtp:111 minptime=10;useinbandfec=1\r\n'
+          'a=rtpmap:9 G722/8000\r\n'
+          'a=rtpmap:0 PCMU/8000\r\n'
+          'a=rtpmap:8 PCMA/8000\r\n'
+          '$candidateLines';
+
+      expect(streamOfferFitsCommand(sdp: oversizedStereoRawOffer), isFalse);
+
+      final events = StreamController<CoreEvent>.broadcast();
+      final core = _FakeCoreSession(events);
+      final bindings = _FakePublisherWebRtcBindings(
+        offerSdp: oversizedStereoRawOffer,
+        capabilities: const ScreenAudioCapabilities(
+          screenAudioSupported: true,
+          screenAudioExcludesSelf: true,
+          windowAudioSupported: true,
+          windowAudioExcludesSelf: true,
+          backend: 'wasapi_process_loopback',
+        ),
+        displayStream: _FakeMediaStream(
+          'oversized-stereo-stream',
+          videoTracks: [
+            _FakeMediaStreamTrack(trackId: 'v-0', trackKind: 'video'),
+          ],
+          audioTracks: [
+            _FakeMediaStreamTrack(trackId: 'a-0', trackKind: 'audio'),
+          ],
+        ),
+      );
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(core),
+          webRtcBindingsProvider.overrideWithValue(bindings),
+        ],
+      );
+      addTearDown(() async {
+        await events.close();
+        container.dispose();
+      });
+
+      container.read(sessionViewProvider);
+      events.add(
+        const CoreEvent.state(
+          state: CoreSessionState.connected(clientId: 1, channelId: 5),
+        ),
+      );
+      await _pumpEventQueue();
+
+      final publisher = container.read(streamPublisherProvider.notifier);
+      expect(
+        await publisher.startScreenShare(
+          sourceId: 'screen:0',
+          sourceName: 'Entire Screen',
+          audio: true,
+        ),
+        isTrue,
+      );
+      events.add(const CoreEvent.screenSharePublished(streamId: 'pub-pruned'));
+      events.add(
+        const CoreEvent.streamViewerJoinRequested(
+          streamId: 'pub-pruned',
+          viewerClid: 601,
+        ),
+      );
+      await _pumpEventQueue();
+
+      final prunedSentOffer = core.joinResponses.single.offerSdp;
+      expect(streamOfferFitsCommand(sdp: prunedSentOffer), isTrue);
+      expect(
+        prunedSentOffer,
+        contains(
+          'a=fmtp:111 minptime=10;useinbandfec=1;stereo=1;sprop-stereo=1\r\n',
+        ),
+      );
+      expect(prunedSentOffer, isNot(contains('VP9')));
+      expect(prunedSentOffer, isNot(contains('G722')));
+      expect(
+        bindings.createdPeers.single.localDescription?.sdp,
+        prunedSentOffer,
+      );
+
+      // If setLocalDescription rejects the rewritten stereo/pruned offer, fall back
+      // to rawOffer and send the exact locally applied SDP.
+      core.joinResponses.clear();
+      bindings.throwOnModifiedSetLocalDescription = true;
+      events.add(
+        const CoreEvent.streamViewerJoinRequested(
+          streamId: 'pub-pruned',
+          viewerClid: 602,
+        ),
+      );
+      await _pumpEventQueue();
+
+      final fallbackPeer = bindings.createdPeers.last;
+      expect(fallbackPeer.localDescription?.sdp, oversizedStereoRawOffer);
+      expect(core.joinResponses.single.offerSdp, oversizedStereoRawOffer);
     });
   });
 }

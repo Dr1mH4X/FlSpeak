@@ -218,11 +218,13 @@ class _FakePeerConnection extends Fake implements RTCPeerConnection {
     required this.configuration,
     required this.answerSdp,
     this.remoteDescriptionGate,
+    this.throwOnModifiedSetLocalDescription = false,
   });
 
   final Map<String, dynamic> configuration;
   final String answerSdp;
   final Completer<void>? remoteDescriptionGate;
+  final bool throwOnModifiedSetLocalDescription;
 
   final List<_FakeTransceiver> addedTransceivers = [];
   final List<String> callOrder = [];
@@ -287,6 +289,9 @@ class _FakePeerConnection extends Fake implements RTCPeerConnection {
 
   @override
   Future<void> setLocalDescription(RTCSessionDescription description) async {
+    if (throwOnModifiedSetLocalDescription && description.sdp != answerSdp) {
+      throw Exception('INVALID_MODIFICATION: modified local answer');
+    }
     localDescription = description;
     callOrder.add('setLocalDescription');
   }
@@ -305,9 +310,15 @@ class _FakePeerConnection extends Fake implements RTCPeerConnection {
 }
 
 class _FakeWebRtcBindings extends WebRtcBindings {
-  _FakeWebRtcBindings({this.remoteDescriptionGate});
+  _FakeWebRtcBindings({
+    this.remoteDescriptionGate,
+    this.answerSdp,
+    this.throwOnModifiedSetLocalDescription = false,
+  });
 
   final Completer<void>? remoteDescriptionGate;
+  final String? answerSdp;
+  final bool throwOnModifiedSetLocalDescription;
   final List<_FakePeerConnection> createdPeers = [];
   final List<_FakeVideoRenderer> createdRenderers = [];
   final List<({double volume, String? trackId})> volumeUpdates = [];
@@ -326,8 +337,9 @@ class _FakeWebRtcBindings extends WebRtcBindings {
     lifecycleEvents.add('createPeer');
     final peer = _FakePeerConnection(
       configuration: configuration,
-      answerSdp: _sampleNonVp8FirstAnswerSdp,
+      answerSdp: answerSdp ?? _sampleNonVp8FirstAnswerSdp,
       remoteDescriptionGate: remoteDescriptionGate,
+      throwOnModifiedSetLocalDescription: throwOnModifiedSetLocalDescription,
     );
     createdPeers.add(peer);
     return peer;
@@ -1789,16 +1801,20 @@ void main() {
       });
     });
 
-    test('enableStereoOpusInSdp appends or inserts stereo parameters on Opus only', () {
+    test('enableStereoOpusInSdp appends, upgrades, or inserts stereo parameters on Opus idempotently', () {
       const withFmtp =
           'v=0\r\n'
-          'm=video 9 UDP/TLS/RTP/SAVPF 96\r\n'
+          'm=video 9 UDP/TLS/RTP/SAVPF 96 111\r\n'
           'a=rtpmap:96 VP8/90000\r\n'
+          'a=rtpmap:111 H264/90000\r\n'
+          'a=fmtp:111 profile-level-id=42e01f\r\n'
           'm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n'
           'a=mid:1\r\n'
           'a=sendonly\r\n'
           'a=rtpmap:111 opus/48000/2\r\n'
-          'a=fmtp:111 minptime=10;useinbandfec=1\r\n';
+          'a=fmtp:111 minptime=10;useinbandfec=1\r\n'
+          'a=rtpmap:112 opus/48000/2\r\n'
+          'a=fmtp:112 minptime=10\r\n';
       final updated = enableStereoOpusInSdp(
         withFmtp,
         maxAverageBitrate: 128000,
@@ -1809,12 +1825,59 @@ void main() {
           'a=fmtp:111 minptime=10;useinbandfec=1;stereo=1;sprop-stereo=1;maxaveragebitrate=128000\r\n',
         ),
       );
+      // Must not touch m=video fmtp with same payload type or unlisted audio PT.
+      expect(updated, contains('a=fmtp:111 profile-level-id=42e01f\r\n'));
+      expect(updated, contains('a=fmtp:112 minptime=10\r\n'));
       // Idempotent when called again.
       expect(
         enableStereoOpusInSdp(updated, maxAverageBitrate: 128000),
         updated,
       );
 
+      // Viewer Answer mode (includeSpropStereo: false) injects stereo=1 only.
+      final viewerUpdated = enableStereoOpusInSdp(
+        withFmtp,
+        includeSpropStereo: false,
+      );
+      expect(
+        viewerUpdated,
+        contains('a=fmtp:111 minptime=10;useinbandfec=1;stereo=1\r\n'),
+      );
+      expect(viewerUpdated, isNot(contains('sprop-stereo')));
+      expect(
+        enableStereoOpusInSdp(viewerUpdated, includeSpropStereo: false),
+        viewerUpdated,
+      );
+
+      // Existing stereo=0 / duplicate keys are upgraded cleanly in place.
+      const withMonoFlags =
+          'v=0\r\n'
+          'm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n'
+          'a=rtpmap:111 opus/48000/2\r\n'
+          'a=fmtp:111 minptime=10;stereo=0;sprop-stereo=0;stereo=0;useinbandfec=1\r\n';
+      final upgradedOffer = enableStereoOpusInSdp(withMonoFlags);
+      expect(
+        upgradedOffer,
+        contains(
+          'a=fmtp:111 minptime=10;stereo=1;sprop-stereo=1;useinbandfec=1\r\n',
+        ),
+      );
+      expect(enableStereoOpusInSdp(upgradedOffer), upgradedOffer);
+
+      final upgradedAnswer = enableStereoOpusInSdp(
+        'v=0\r\n'
+        'm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n'
+        'a=rtpmap:111 opus/48000/2\r\n'
+        'a=fmtp:111 minptime=10;stereo=0;useinbandfec=1\r\n',
+        includeSpropStereo: false,
+      );
+      expect(
+        upgradedAnswer,
+        contains('a=fmtp:111 minptime=10;stereo=1;useinbandfec=1\r\n'),
+      );
+      expect(upgradedAnswer, isNot(contains('sprop-stereo')));
+
+      // Missing or bare a=fmtp line inserts valid syntax.
       const withoutFmtp =
           'v=0\r\n'
           'm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n'
@@ -1828,6 +1891,193 @@ void main() {
           'a=rtpmap:111 opus/48000/2\r\na=fmtp:111 stereo=1;sprop-stereo=1\r\n',
         ),
       );
+      expect(enableStereoOpusInSdp(inserted), inserted);
+
+      final insertedViewer = enableStereoOpusInSdp(
+        withoutFmtp,
+        includeSpropStereo: false,
+      );
+      expect(
+        insertedViewer,
+        contains('a=rtpmap:111 opus/48000/2\r\na=fmtp:111 stereo=1\r\n'),
+      );
+      expect(
+        enableStereoOpusInSdp(insertedViewer, includeSpropStereo: false),
+        insertedViewer,
+      );
+
+      const bareFmtp =
+          'v=0\r\n'
+          'm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n'
+          'a=rtpmap:111 opus/48000/2\r\n'
+          'a=fmtp:111\r\n';
+      expect(
+        enableStereoOpusInSdp(bareFmtp, includeSpropStereo: false),
+        contains('a=fmtp:111 stereo=1\r\n'),
+      );
+    });
+
+    test('over-limit multi-NIC stereo Offer prunes below 9150-byte budget while preserving Opus stereo fmtp', () {
+      final candidateLines = StringBuffer();
+      for (var i = 0; i < 12; i++) {
+        candidateLines.write(
+          'a=candidate:${1000000000 + i} 1 udp 2122260223 192.168.${i + 1}.42 '
+          '${50000 + i} typ host generation 0 ufrag abcd network-id ${i + 1} network-cost 10\r\n',
+        );
+      }
+      final multiNicOffer = _realLibwebrtcOfferSdp
+          .replaceFirst('m=audio ', '${candidateLines}m=audio ')
+          .replaceFirst(
+            'a=fmtp:111 minptime=10;useinbandfec=1\r\n',
+            'a=fmtp:111 minptime=10;useinbandfec=1\r\n$candidateLines',
+          );
+
+      final stereoOffer = enableStereoOpusInSdp(
+        ensureAudioDirectionInSdp(multiNicOffer, 'sendonly'),
+      );
+      expect(
+        streamOfferFitsCommand(sdp: stereoOffer),
+        isFalse,
+        reason:
+            'Multi-NIC unpruned Offer should exceed 9150-byte command limit',
+      );
+
+      final pruned = normalizeSdpForTs6(
+        stereoOffer,
+        preferredVideoCodec: 'VP8',
+        fallbackAudioDirection: 'sendonly',
+      );
+      expect(
+        streamOfferFitsCommand(sdp: pruned),
+        isTrue,
+        reason: 'Pruned stereo Offer must fit safely under 9150-byte limit',
+      );
+      expect(tsEscapedLen(text: pruned), lessThan(9000));
+      _expectSelfConsistentSdp(pruned);
+      expect(
+        pruned,
+        contains(
+          'a=fmtp:111 minptime=10;useinbandfec=1;stereo=1;sprop-stereo=1\r\n',
+        ),
+      );
+      expect(pruned, isNot(contains(';;')));
+    });
+
+    test('handleOffer injects stereo=1 only on recvonly audio Answers and falls back to raw Answer if rejected', () async {
+      final events = StreamController<CoreEvent>.broadcast();
+      final core = _FakeCoreSession(events);
+      const answerWithFmtp =
+          'v=0\r\n'
+          'o=- 3 4 IN IP4 127.0.0.1\r\n'
+          's=-\r\n'
+          't=0 0\r\n'
+          'a=group:BUNDLE 0 1\r\n'
+          'm=video 9 UDP/TLS/RTP/SAVPF 102 103 96 97\r\n'
+          'c=IN IP4 0.0.0.0\r\n'
+          'a=mid:0\r\n'
+          'a=recvonly\r\n'
+          'a=rtpmap:102 H264/90000\r\n'
+          'a=rtpmap:103 rtx/90000\r\n'
+          'a=fmtp:103 apt=102\r\n'
+          'a=rtpmap:96 VP8/90000\r\n'
+          'a=rtpmap:97 rtx/90000\r\n'
+          'a=fmtp:97 apt=96\r\n'
+          'm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n'
+          'c=IN IP4 0.0.0.0\r\n'
+          'a=mid:1\r\n'
+          'a=recvonly\r\n'
+          'a=rtpmap:111 opus/48000/2\r\n'
+          'a=fmtp:111 minptime=10;useinbandfec=1\r\n';
+      final bindings = _FakeWebRtcBindings(answerSdp: answerWithFmtp);
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(core),
+          webRtcBindingsProvider.overrideWithValue(bindings),
+        ],
+      );
+      addTearDown(() async {
+        await events.close();
+        container.dispose();
+      });
+
+      final viewer = container.read(streamViewerProvider.notifier);
+
+      // 1. Active sendonly audio Offer -> Answer gets stereo=1 (and not sprop-stereo).
+      await viewer.handleOffer(
+        streamId: 'stream-stereo-recvonly',
+        sourceClientId: 7,
+        sdp: _sampleOfferSdp,
+      );
+      final activePeer = bindings.createdPeers.last;
+      expect(
+        activePeer.localDescription?.sdp,
+        contains('a=fmtp:111 minptime=10;useinbandfec=1;stereo=1\r\n'),
+      );
+      expect(activePeer.localDescription?.sdp, isNot(contains('sprop-stereo')));
+      expect(core.sentAnswers.last.sdp, activePeer.localDescription?.sdp);
+
+      // 2. Inactive audio Offer -> Answer stays a=inactive without stereo=1.
+      final inactiveOffer = _sampleOfferSdp.replaceFirst(
+        'a=mid:1\r\na=sendonly\r\n',
+        'a=mid:1\r\na=inactive\r\n',
+      );
+      await viewer.handleOffer(
+        streamId: 'stream-stereo-inactive',
+        sourceClientId: 7,
+        sdp: inactiveOffer,
+      );
+      final inactivePeer = bindings.createdPeers.last;
+      expect(
+        inspectAudioDirectionInSdp(inactivePeer.localDescription!.sdp!),
+        'inactive',
+      );
+      expect(inactivePeer.localDescription?.sdp, isNot(contains('stereo=1')));
+      expect(core.sentAnswers.last.sdp, isNot(contains('stereo=1')));
+
+      // 3. Video-only Offer (no m=audio) -> no stereo=1 injected.
+      const videoOnlyOffer =
+          'v=0\r\n'
+          'o=- 1 2 IN IP4 127.0.0.1\r\n'
+          's=-\r\n'
+          't=0 0\r\n'
+          'a=group:BUNDLE 0\r\n'
+          'm=video 9 UDP/TLS/RTP/SAVPF 96\r\n'
+          'c=IN IP4 0.0.0.0\r\n'
+          'a=mid:0\r\n'
+          'a=sendonly\r\n'
+          'a=rtpmap:96 VP8/90000\r\n';
+      await viewer.handleOffer(
+        streamId: 'stream-stereo-video-only',
+        sourceClientId: 7,
+        sdp: videoOnlyOffer,
+      );
+      expect(core.sentAnswers.last.sdp, isNot(contains('stereo=1')));
+
+      // 4. If setLocalDescription rejects the rewritten stereo Answer, viewer
+      // falls back to the raw Answer and sends the exact locally applied SDP.
+      final fallbackCore = _FakeCoreSession(events);
+      final fallbackBindings = _FakeWebRtcBindings(
+        answerSdp: answerWithFmtp,
+        throwOnModifiedSetLocalDescription: true,
+      );
+      final fallbackContainer = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(fallbackCore),
+          webRtcBindingsProvider.overrideWithValue(fallbackBindings),
+        ],
+      );
+      addTearDown(fallbackContainer.dispose);
+
+      await fallbackContainer
+          .read(streamViewerProvider.notifier)
+          .handleOffer(
+            streamId: 'stream-stereo-fallback',
+            sourceClientId: 9,
+            sdp: _sampleOfferSdp,
+          );
+      final fallbackPeer = fallbackBindings.createdPeers.single;
+      expect(fallbackPeer.localDescription?.sdp, answerWithFmtp);
+      expect(fallbackCore.sentAnswers.single.sdp, answerWithFmtp);
     });
 
     test('handleOffer ensures WebRTC initialization before renderer.initialize and createPeer', () async {

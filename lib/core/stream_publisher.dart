@@ -182,7 +182,7 @@ class StreamPublisherController extends Notifier<StreamPublisherState> {
   int _generation = 0;
   int _peerGenerationCounter = 0;
   bool _stopping = false;
-  bool _enableStereoOpus = false;
+  bool _enableStereoOpus = true;
   bool _androidMediaProjectionUpgraded = false;
   Future<bool> Function(bool active)? _androidMediaProjectionHandler;
 
@@ -229,7 +229,7 @@ class StreamPublisherController extends Notifier<StreamPublisherState> {
     bool audio = false,
     int? maxViewers,
     Future<bool> Function(bool active)? onAndroidMediaProjectionChanged,
-    bool enableStereoOpus = false,
+    bool enableStereoOpus = true,
   }) async {
     await _disposeAllResources();
     final currentGeneration = ++_generation;
@@ -803,8 +803,8 @@ class StreamPublisherController extends Notifier<StreamPublisherState> {
 
       final rawSdp = rawOffer.sdp ?? '';
       // Keep libwebrtc's own offer intact when it fits the command budget,
-      // only fixing trackless a=inactive -> a=sendonly (required by TS6) and
-      // applying opt-in stereo Opus parameters when enabled.
+      // fixing trackless a=inactive -> a=sendonly (required by TS6) and
+      // enabling stereo Opus parameters when audio is active.
       var candidateSdp = ensureAudioDirectionInSdp(rawSdp, 'sendonly');
       if (_enableStereoOpus && state.hasAudio && !state.isAudioEnded) {
         candidateSdp = enableStereoOpusInSdp(candidateSdp);
