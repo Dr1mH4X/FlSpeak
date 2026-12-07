@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flspeak/core/power_mode.dart';
 import 'package:flspeak/core/providers.dart';
 import 'package:flspeak/core/stream_viewer.dart';
 import 'package:flspeak_ffi/flspeak_ffi.dart';
@@ -2261,6 +2262,175 @@ void main() {
       ]);
       expect(container.read(streamViewerProvider).hasVideo, isTrue);
       expect(container.read(streamViewerProvider).isConnecting, isFalse);
+    });
+
+    test('suspends video rendering in deepSleep while keeping peer and audio active, then reattaches on wakeup', () async {
+      final events = StreamController<CoreEvent>.broadcast();
+      final fakeSession = _FakeCoreSession(events);
+      final fakeBindings = _FakeWebRtcBindings();
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(fakeSession),
+          webRtcBindingsProvider.overrideWithValue(fakeBindings),
+          deepSleepDelayProvider.overrideWithValue(Duration.zero),
+        ],
+      );
+      addTearDown(() async {
+        await events.close();
+        container.dispose();
+      });
+
+      await container.read(streamViewerProvider.notifier).setVolume(0.8);
+      await container
+          .read(streamViewerProvider.notifier)
+          .handleOffer(
+            streamId: 'stream-bg-audio',
+            sourceClientId: 42,
+            sdp: _sampleOfferSdp,
+          );
+
+      final peer = fakeBindings.createdPeers.single;
+      final renderer = fakeBindings.createdRenderers.single;
+      final audioTrack = _FakeMediaStreamTrack(
+        trackId: 'bg-audio-track',
+        trackKind: 'audio',
+      );
+      final videoTrack = _FakeMediaStreamTrack(
+        trackId: 'bg-video-track',
+        trackKind: 'video',
+      );
+      final remoteStream = _FakeMediaStream(
+        'remote-bg-stream',
+        audioTracks: [audioTrack],
+        videoTracks: [videoTrack],
+      );
+      peer.onAddStream?.call(remoteStream);
+      await _pumpEventQueue();
+
+      expect(renderer.srcObject, same(remoteStream));
+      expect(audioTrack.enabled, isTrue);
+      expect(audioTrack.isStopped, isFalse);
+
+      // Enter deep sleep: video renderer detaches, peer & audio stay alive.
+      container
+          .read(appPowerModeProvider.notifier)
+          .updateWindowState(minimized: true);
+      await _pumpEventQueue();
+      expect(container.read(appPowerModeProvider), AppPowerMode.deepSleep);
+      expect(
+        container
+            .read(streamViewerProvider.notifier)
+            .isBackgroundVideoSuspended,
+        isTrue,
+      );
+      expect(renderer.srcObject, isNull);
+      expect(peer.closed, isFalse);
+      expect(renderer.isDisposed, isFalse);
+      expect(audioTrack.enabled, isTrue);
+      expect(audioTrack.isStopped, isFalse);
+      expect(container.read(streamViewerProvider).isActive, isTrue);
+      expect(container.read(streamViewerProvider).hasVideo, isTrue);
+
+      // Wake up to foreground: video renderer reattaches to the same remote stream.
+      container
+          .read(appPowerModeProvider.notifier)
+          .updateWindowState(minimized: false);
+      await _pumpEventQueue();
+      expect(container.read(appPowerModeProvider), AppPowerMode.foreground);
+      expect(
+        container
+            .read(streamViewerProvider.notifier)
+            .isBackgroundVideoSuspended,
+        isFalse,
+      );
+      expect(renderer.srcObject, same(remoteStream));
+      expect(audioTrack.enabled, isTrue);
+
+      // Stream ending during deep sleep still tears down cleanly.
+      container
+          .read(appPowerModeProvider.notifier)
+          .updateWindowState(minimized: true);
+      await _pumpEventQueue();
+      expect(renderer.srcObject, isNull);
+      await container
+          .read(streamViewerProvider.notifier)
+          .handleStreamEnded(
+            streamId: 'stream-bg-audio',
+            reason: StreamEndReason.sourceStopped,
+          );
+      expect(peer.closed, isTrue);
+      expect(renderer.isDisposed, isTrue);
+      expect(audioTrack.isStopped, isTrue);
+      expect(container.read(streamViewerProvider).isActive, isFalse);
+    });
+
+    test('defers renderer attachment when offer and media arrive while already in deepSleep', () async {
+      final events = StreamController<CoreEvent>.broadcast();
+      final fakeSession = _FakeCoreSession(events);
+      final fakeBindings = _FakeWebRtcBindings();
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(fakeSession),
+          webRtcBindingsProvider.overrideWithValue(fakeBindings),
+          deepSleepDelayProvider.overrideWithValue(Duration.zero),
+        ],
+      );
+      addTearDown(() async {
+        await events.close();
+        container.dispose();
+      });
+
+      container
+          .read(appPowerModeProvider.notifier)
+          .updateWindowState(minimized: true);
+      expect(container.read(appPowerModeProvider), AppPowerMode.deepSleep);
+
+      await container.read(streamViewerProvider.notifier).setVolume(0.6);
+      await container
+          .read(streamViewerProvider.notifier)
+          .handleOffer(
+            streamId: 'stream-started-in-sleep',
+            sourceClientId: 77,
+            sdp: _sampleOfferSdp,
+          );
+
+      final peer = fakeBindings.createdPeers.single;
+      final renderer = fakeBindings.createdRenderers.single;
+      final audioTrack = _FakeMediaStreamTrack(
+        trackId: 'sleep-audio-1',
+        trackKind: 'audio',
+      );
+      final videoTrack = _FakeMediaStreamTrack(
+        trackId: 'sleep-video-1',
+        trackKind: 'video',
+      );
+      final remoteStream = _FakeMediaStream(
+        'remote-sleep-stream',
+        audioTracks: [audioTrack],
+        videoTracks: [videoTrack],
+      );
+      peer.onAddStream?.call(remoteStream);
+      await _pumpEventQueue();
+
+      expect(fakeSession.sentAnswers, hasLength(1));
+      expect(renderer.srcObject, isNull);
+      expect(renderer.srcObjectAssignments, isEmpty);
+      expect(audioTrack.enabled, isTrue);
+      expect(fakeBindings.volumeUpdates.last, (
+        volume: 0.6,
+        trackId: 'sleep-audio-1',
+      ));
+      expect(container.read(streamViewerProvider).hasVideo, isTrue);
+      expect(container.read(streamViewerProvider).isConnecting, isFalse);
+
+      container
+          .read(appPowerModeProvider.notifier)
+          .updateWindowState(minimized: false);
+      await _pumpEventQueue();
+      expect(renderer.srcObject, same(remoteStream));
+      expect(renderer.srcObjectAssignments, [
+        (streamId: 'remote-sleep-stream', videoTracks: 1),
+      ]);
     });
   });
 }

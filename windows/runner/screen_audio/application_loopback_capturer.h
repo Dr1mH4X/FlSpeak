@@ -4,7 +4,9 @@
 #ifdef _WIN32
 
 #include <atomic>
+#include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -91,24 +93,44 @@ class ApplicationLoopbackCapturer : public LoopbackCapturer {
   typedef int16_t (*SampleExtractor)(const BYTE*);
 
   static int16_t ExtractFloat32(const BYTE* ptr) {
-    float v = *reinterpret_cast<const float*>(ptr);
-    if (v > 1.0f) v = 1.0f;
-    if (v < -1.0f) v = -1.0f;
-    return static_cast<int16_t>(v * 32767.0f);
+    float v = 0.0f;
+    std::memcpy(&v, ptr, sizeof(v));
+    if (!(v >= -1.0f && v <= 1.0f)) {
+      if (v > 1.0f) {
+        v = 1.0f;
+      } else if (v < -1.0f) {
+        v = -1.0f;
+      } else {
+        // NaN
+        return 0;
+      }
+    }
+    const long scaled = std::lrintf(v * 32767.0f);
+    if (scaled > 32767L) return 32767;
+    if (scaled < -32768L) return -32768;
+    return static_cast<int16_t>(scaled);
   }
 
   static int16_t ExtractInt32(const BYTE* ptr) {
-    return static_cast<int16_t>((*reinterpret_cast<const INT32*>(ptr)) >> 16);
+    INT32 v = 0;
+    std::memcpy(&v, ptr, sizeof(v));
+    return static_cast<int16_t>(v >> 16);
   }
 
   static int16_t ExtractInt24(const BYTE* ptr) {
-    INT32 s = static_cast<INT32>(ptr[0] | (ptr[1] << 8) | (ptr[2] << 16));
-    if (s & 0x00800000) s |= static_cast<INT32>(0xFF000000);
-    return static_cast<int16_t>(s >> 8);
+    uint32_t u = static_cast<uint32_t>(ptr[0]) |
+                 (static_cast<uint32_t>(ptr[1]) << 8) |
+                 (static_cast<uint32_t>(ptr[2]) << 16);
+    if ((u & 0x00800000U) != 0U) {
+      u |= 0xFF000000U;
+    }
+    return static_cast<int16_t>(static_cast<int32_t>(u) >> 8);
   }
 
   static int16_t ExtractInt16(const BYTE* ptr) {
-    return *reinterpret_cast<const int16_t*>(ptr);
+    int16_t v = 0;
+    std::memcpy(&v, ptr, sizeof(v));
+    return v;
   }
 };
 

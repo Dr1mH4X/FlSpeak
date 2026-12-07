@@ -886,276 +886,354 @@ void main() {
     );
   });
 
-  group(
-    'SessionController low-power integration and asymmetric screen share',
-    () {
-      test('serializes latest-wins CoreSession.setPowerMode and drops stale sleep levels until wakeup', () {
-        fakeAsync((async) {
-          final events = StreamController<CoreEvent>.broadcast();
-          addTearDown(events.close);
-          final core = _PowerCoreSession(events);
-          final container = ProviderContainer(
-            overrides: [
-              coreSessionProvider.overrideWithValue(core),
-              preferencesStoreProvider.overrideWithValue(
-                PreferencesStore.inMemory(),
-              ),
-            ],
-          );
-          addTearDown(container.dispose);
-
-          final session = container.read(sessionViewProvider.notifier);
-          final receivedLevels = <VoiceLevels>[];
-          final levelSub = session.levels.listen(receivedLevels.add);
-          addTearDown(levelSub.cancel);
-
-          events.add(
-            const CoreEvent.state(
-              state: CoreSessionState.connected(clientId: 1, channelId: 5),
+  group('SessionController low-power integration and screen share background keepalive', () {
+    test('serializes latest-wins CoreSession.setPowerMode and drops stale sleep levels until wakeup', () {
+      fakeAsync((async) {
+        final events = StreamController<CoreEvent>.broadcast();
+        addTearDown(events.close);
+        final core = _PowerCoreSession(events);
+        final container = ProviderContainer(
+          overrides: [
+            coreSessionProvider.overrideWithValue(core),
+            preferencesStoreProvider.overrideWithValue(
+              PreferencesStore.inMemory(),
             ),
-          );
-          async.flushMicrotasks();
+          ],
+        );
+        addTearDown(container.dispose);
 
-          // Hold the first setPowerMode RPC in-flight to prove latest-wins serialization.
-          final gate = Completer<void>();
-          core.powerModeGate = gate;
+        final session = container.read(sessionViewProvider.notifier);
+        final receivedLevels = <VoiceLevels>[];
+        final levelSub = session.levels.listen(receivedLevels.add);
+        addTearDown(levelSub.cancel);
 
-          final power = container.read(appPowerModeProvider.notifier);
-          power.updateWindowState(minimized: true);
-          async.flushMicrotasks();
-          expect(core.powerModes, [CorePowerMode.shallowSleep]);
-          expect(receivedLevels.last, VoiceLevels.silent);
+        events.add(
+          const CoreEvent.state(
+            state: CoreSessionState.connected(clientId: 1, channelId: 5),
+          ),
+        );
+        async.flushMicrotasks();
 
-          // Stray in-flight level event while sleeping must be ignored.
-          final countBeforeStray = receivedLevels.length;
-          events.add(const CoreEvent.levels(mic: 0.9, received: 0.7));
-          async.flushMicrotasks();
-          expect(receivedLevels.length, countBeforeStray);
+        // Hold the first setPowerMode RPC in-flight to prove latest-wins serialization.
+        final gate = Completer<void>();
+        core.powerModeGate = gate;
 
-          // Transition rapidly to deepSleep then back to foreground while first RPC is still pending.
-          async.elapse(defaultDeepSleepDelay);
-          expect(container.read(appPowerModeProvider), AppPowerMode.deepSleep);
-          power.updateWindowState(minimized: false);
-          expect(container.read(appPowerModeProvider), AppPowerMode.foreground);
-          async.flushMicrotasks();
-          expect(core.powerModes, [CorePowerMode.shallowSleep]);
+        final power = container.read(appPowerModeProvider.notifier);
+        power.updateWindowState(minimized: true);
+        async.flushMicrotasks();
+        expect(core.powerModes, [CorePowerMode.shallowSleep]);
+        expect(receivedLevels.last, VoiceLevels.silent);
 
-          // Completing the first RPC drains only the latest foreground mode, never out of order.
-          gate.complete();
-          async.flushMicrotasks();
-          expect(core.powerModes, [
-            CorePowerMode.shallowSleep,
-            CorePowerMode.foreground,
-          ]);
+        // Stray in-flight level event while sleeping must be ignored.
+        final countBeforeStray = receivedLevels.length;
+        events.add(const CoreEvent.levels(mic: 0.9, received: 0.7));
+        async.flushMicrotasks();
+        expect(receivedLevels.length, countBeforeStray);
 
-          // After waking, fresh levels flow normally again.
-          events.add(const CoreEvent.levels(mic: 0.6, received: 0.3));
-          async.flushMicrotasks();
-          expect(receivedLevels.last.mic, closeTo(0.6, 1e-6));
-          expect(receivedLevels.last.received, closeTo(0.3, 1e-6));
-        });
+        // Transition rapidly to deepSleep then back to foreground while first RPC is still pending.
+        async.elapse(defaultDeepSleepDelay);
+        expect(container.read(appPowerModeProvider), AppPowerMode.deepSleep);
+        power.updateWindowState(minimized: false);
+        expect(container.read(appPowerModeProvider), AppPowerMode.foreground);
+        async.flushMicrotasks();
+        expect(core.powerModes, [CorePowerMode.shallowSleep]);
+
+        // Completing the first RPC drains only the latest foreground mode, never out of order.
+        gate.complete();
+        async.flushMicrotasks();
+        expect(core.powerModes, [
+          CorePowerMode.shallowSleep,
+          CorePowerMode.foreground,
+        ]);
+
+        // After waking, fresh levels flow normally again.
+        events.add(const CoreEvent.levels(mic: 0.6, received: 0.3));
+        async.flushMicrotasks();
+        expect(receivedLevels.last.mic, closeTo(0.6, 1e-6));
+        expect(receivedLevels.last.received, closeTo(0.3, 1e-6));
       });
+    });
 
-      test('asymmetric screen share: deep sleep releases streamViewer while keeping streamPublisher live', () {
-        fakeAsync((async) {
-          final events = StreamController<CoreEvent>.broadcast();
-          addTearDown(events.close);
-          final core = _PowerCoreSession(events);
-          final webrtc = _FakeWebRtcBindings();
-          final container = ProviderContainer(
-            overrides: [
-              coreSessionProvider.overrideWithValue(core),
-              webRtcBindingsProvider.overrideWithValue(webrtc),
-              preferencesStoreProvider.overrideWithValue(
-                PreferencesStore.inMemory(),
-              ),
-            ],
-          );
-          addTearDown(container.dispose);
-
-          final session = container.read(sessionViewProvider.notifier);
-          events.add(
-            const CoreEvent.state(
-              state: CoreSessionState.connected(clientId: 1, channelId: 5),
+    test('deep sleep keeps both streamPublisher and streamViewer connected, suspends viewer video rendering, and keeps audio live', () {
+      fakeAsync((async) {
+        final events = StreamController<CoreEvent>.broadcast();
+        addTearDown(events.close);
+        final core = _PowerCoreSession(events);
+        final webrtc = _FakeWebRtcBindings();
+        final container = ProviderContainer(
+          overrides: [
+            coreSessionProvider.overrideWithValue(core),
+            webRtcBindingsProvider.overrideWithValue(webrtc),
+            preferencesStoreProvider.overrideWithValue(
+              PreferencesStore.inMemory(),
             ),
-          );
-          async.flushMicrotasks();
+          ],
+        );
+        addTearDown(container.dispose);
 
-          // 1. Start local screen share publishing (primary background gaming flow).
-          unawaited(
-            session.startScreenShare(
-              sourceId: 'screen-0',
-              sourceName: 'Game Monitor',
-            ),
-          );
-          async.flushMicrotasks();
-          events.add(const CoreEvent.screenSharePublished(streamId: 'pub-1'));
-          async.flushMicrotasks();
-          expect(container.read(streamPublisherProvider).isSharing, isTrue);
+        final session = container.read(sessionViewProvider.notifier);
+        events.add(
+          const CoreEvent.state(
+            state: CoreSessionState.connected(clientId: 1, channelId: 5),
+          ),
+        );
+        async.flushMicrotasks();
 
-          // 2. Simultaneously watch a remote peer's screen share.
-          const remoteStream = StreamView(
-            id: 'watch-1',
-            clientId: 2,
-            name: 'Teammate Screen',
-            hasAudio: false,
-          );
-          unawaited(session.watchStream(remoteStream));
-          async.flushMicrotasks();
-          expect(
-            container.read(sessionViewProvider).watchingStreamId,
-            'watch-1',
-          );
-          expect(container.read(streamViewerProvider).isActive, isTrue);
+        // 1. Start local screen share publishing (primary background gaming flow).
+        unawaited(
+          session.startScreenShare(
+            sourceId: 'screen-0',
+            sourceName: 'Game Monitor',
+          ),
+        );
+        async.flushMicrotasks();
+        events.add(const CoreEvent.screenSharePublished(streamId: 'pub-1'));
+        async.flushMicrotasks();
+        expect(container.read(streamPublisherProvider).isSharing, isTrue);
 
-          // 3. Shallow sleep (<10s): BOTH publisher and viewer remain active.
-          final power = container.read(appPowerModeProvider.notifier);
-          power.updateWindowState(minimized: true);
-          async.elapse(const Duration(seconds: 5));
-          expect(
-            container.read(appPowerModeProvider),
-            AppPowerMode.shallowSleep,
-          );
-          expect(container.read(streamPublisherProvider).isSharing, isTrue);
-          expect(container.read(streamViewerProvider).isActive, isTrue);
-          expect(core.leftStreams, isEmpty);
-          expect(core.stopShareCalls, 0);
+        // 2. Simultaneously watch a remote peer's screen share with audio + video.
+        const remoteStream = StreamView(
+          id: 'watch-1',
+          clientId: 2,
+          name: 'Teammate Screen',
+          hasAudio: true,
+        );
+        unawaited(session.watchStream(remoteStream));
+        async.flushMicrotasks();
+        events.add(
+          const CoreEvent.streamOffer(
+            streamId: 'watch-1',
+            sourceClientId: 2,
+            sdp: 'v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=mid:0\r\na=sendonly\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=mid:1\r\na=sendonly\r\n',
+          ),
+        );
+        async.flushMicrotasks();
 
-          // 4. Deep sleep (>=10s): ONLY viewer is released; publisher keeps running!
-          async.elapse(const Duration(seconds: 5));
-          async.flushMicrotasks();
-          expect(container.read(appPowerModeProvider), AppPowerMode.deepSleep);
-          expect(container.read(sessionViewProvider).watchingStreamId, isNull);
-          expect(container.read(streamViewerProvider).isActive, isFalse);
-          expect(core.leftStreams, ['watch-1']);
+        final viewerPeer = webrtc.createdPeers.last;
+        final viewerRenderer = webrtc.createdRenderers.last;
+        final remoteVideoTrack = _FakeTrack(
+          trackId: 'remote-video-1',
+          trackKind: 'video',
+        );
+        final remoteAudioTrack = _FakeTrack(
+          trackId: 'remote-audio-1',
+          trackKind: 'audio',
+        );
+        final remoteMediaStream = _FakeMediaStream('remote-watch-1', [
+          remoteVideoTrack,
+          remoteAudioTrack,
+        ]);
+        viewerPeer.onAddStream?.call(remoteMediaStream);
+        async.flushMicrotasks();
 
-          // Publisher MUST remain completely active and accept new viewers during deep sleep!
-          expect(container.read(streamPublisherProvider).isSharing, isTrue);
-          expect(core.stopShareCalls, 0);
-          events.add(
-            const CoreEvent.streamViewerJoinRequested(
-              streamId: 'pub-1',
-              viewerClid: 77,
-            ),
-          );
-          async.flushMicrotasks();
-          expect(
-            core.joinResponses.any((r) => r.viewerClid == 77 && r.accept),
-            isTrue,
-          );
+        expect(container.read(sessionViewProvider).watchingStreamId, 'watch-1');
+        expect(container.read(streamViewerProvider).isActive, isTrue);
+        expect(container.read(streamViewerProvider).hasVideo, isTrue);
+        expect(viewerRenderer.srcObject, same(remoteMediaStream));
+        expect(remoteAudioTrack.enabled, isTrue);
+        expect(remoteAudioTrack.stopped, isFalse);
 
-          // Stray remote offer arriving while in deep sleep must not reopen viewer.
-          events.add(
-            const CoreEvent.streamOffer(
-              streamId: 'watch-1',
-              sourceClientId: 2,
-              sdp: 'v=0\r\nm=video 9\r\n',
-            ),
-          );
-          async.flushMicrotasks();
-          expect(container.read(streamViewerProvider).isActive, isFalse);
-          expect(container.read(sessionViewProvider).watchingStreamId, isNull);
-        });
+        // 3. Shallow sleep (<10s): BOTH publisher and viewer remain active with video attached.
+        final power = container.read(appPowerModeProvider.notifier);
+        power.updateWindowState(minimized: true);
+        async.elapse(const Duration(seconds: 5));
+        expect(container.read(appPowerModeProvider), AppPowerMode.shallowSleep);
+        expect(container.read(streamPublisherProvider).isSharing, isTrue);
+        expect(container.read(streamViewerProvider).isActive, isTrue);
+        expect(viewerRenderer.srcObject, same(remoteMediaStream));
+        expect(remoteAudioTrack.enabled, isTrue);
+        expect(core.leftStreams, isEmpty);
+        expect(core.stopShareCalls, 0);
+
+        // 4. Deep sleep (>=10s): BOTH publisher and viewer stay connected!
+        // Viewer detaches video rendering to save resources while audio stays live.
+        async.elapse(const Duration(seconds: 5));
+        async.flushMicrotasks();
+        expect(container.read(appPowerModeProvider), AppPowerMode.deepSleep);
+        expect(container.read(sessionViewProvider).watchingStreamId, 'watch-1');
+        expect(container.read(streamViewerProvider).isActive, isTrue);
+        expect(
+          container
+              .read(streamViewerProvider.notifier)
+              .isBackgroundVideoSuspended,
+          isTrue,
+        );
+        expect(viewerPeer.closed, isFalse);
+        expect(viewerRenderer.disposed, isFalse);
+        expect(viewerRenderer.srcObject, isNull);
+        expect(remoteAudioTrack.enabled, isTrue);
+        expect(remoteAudioTrack.stopped, isFalse);
+        expect(core.leftStreams, isEmpty);
+
+        // Publisher MUST remain completely active and accept new viewers during deep sleep!
+        expect(container.read(streamPublisherProvider).isSharing, isTrue);
+        expect(core.stopShareCalls, 0);
+        events.add(
+          const CoreEvent.streamViewerJoinRequested(
+            streamId: 'pub-1',
+            viewerClid: 77,
+          ),
+        );
+        async.flushMicrotasks();
+        expect(
+          core.joinResponses.any((r) => r.viewerClid == 77 && r.accept),
+          isTrue,
+        );
+
+        // 5. Wake to foreground -> video rendering resumes on the same viewer connection.
+        power.updateWindowState(minimized: false);
+        async.flushMicrotasks();
+        expect(container.read(appPowerModeProvider), AppPowerMode.foreground);
+        expect(
+          container
+              .read(streamViewerProvider.notifier)
+              .isBackgroundVideoSuspended,
+          isFalse,
+        );
+        expect(viewerRenderer.srcObject, same(remoteMediaStream));
+        expect(remoteAudioTrack.enabled, isTrue);
+        expect(viewerPeer.closed, isFalse);
+
+        // 6. An offer arriving while already in deep sleep still connects for audio and
+        // defers video rendering until returning to foreground.
+        power.updateWindowState(minimized: true);
+        async.elapse(defaultDeepSleepDelay);
+        async.flushMicrotasks();
+        expect(container.read(appPowerModeProvider), AppPowerMode.deepSleep);
+
+        events.add(
+          const CoreEvent.streamOffer(
+            streamId: 'watch-1',
+            sourceClientId: 2,
+            sdp: 'v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=mid:0\r\na=sendonly\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=mid:1\r\na=sendonly\r\n',
+          ),
+        );
+        async.flushMicrotasks();
+        final reopenedPeer = webrtc.createdPeers.last;
+        final reopenedRenderer = webrtc.createdRenderers.last;
+        final bgAudioTrack = _FakeTrack(
+          trackId: 'bg-audio-1',
+          trackKind: 'audio',
+        );
+        final bgVideoTrack = _FakeTrack(
+          trackId: 'bg-video-1',
+          trackKind: 'video',
+        );
+        final bgStream = _FakeMediaStream('remote-watch-bg', [
+          bgVideoTrack,
+          bgAudioTrack,
+        ]);
+        reopenedPeer.onAddStream?.call(bgStream);
+        async.flushMicrotasks();
+
+        expect(container.read(streamViewerProvider).isActive, isTrue);
+        expect(container.read(streamViewerProvider).hasVideo, isTrue);
+        expect(reopenedRenderer.srcObject, isNull);
+        expect(bgAudioTrack.enabled, isTrue);
+
+        power.updateWindowState(minimized: false);
+        async.flushMicrotasks();
+        expect(reopenedRenderer.srcObject, same(bgStream));
       });
+    });
 
-      test('chat messages, unread badges, and Android foreground notification stay live in deep sleep', () {
-        fakeAsync((async) {
-          final events = StreamController<CoreEvent>.broadcast();
-          addTearDown(events.close);
-          final core = _PowerCoreSession(events);
-          final androidService = _FakeAndroidSessionService();
-          addTearDown(androidService.dispose);
-          final container = ProviderContainer(
-            overrides: [
-              coreSessionProvider.overrideWithValue(core),
-              androidSessionServiceProvider.overrideWithValue(androidService),
-              preferencesStoreProvider.overrideWithValue(
-                PreferencesStore.inMemory(
-                  preferences: const SessionPreferences(
-                    nickname: 'Self',
-                    locale: 'en',
-                  ),
-                ),
-              ),
-            ],
-          );
-          addTearDown(container.dispose);
-
-          container.read(sessionViewProvider);
-          events.add(
-            const CoreEvent.state(
-              state: CoreSessionState.connected(clientId: 1, channelId: 5),
-            ),
-          );
-          events.add(
-            const CoreEvent.snapshot(
-              channels: [
-                ChannelView(id: 5, parentId: 0, name: 'Lobby', description: ''),
-              ],
-              clients: [
-                ClientView(
-                  id: 1,
+    test('chat messages, unread badges, and Android foreground notification stay live in deep sleep', () {
+      fakeAsync((async) {
+        final events = StreamController<CoreEvent>.broadcast();
+        addTearDown(events.close);
+        final core = _PowerCoreSession(events);
+        final androidService = _FakeAndroidSessionService();
+        addTearDown(androidService.dispose);
+        final container = ProviderContainer(
+          overrides: [
+            coreSessionProvider.overrideWithValue(core),
+            androidSessionServiceProvider.overrideWithValue(androidService),
+            preferencesStoreProvider.overrideWithValue(
+              PreferencesStore.inMemory(
+                preferences: const SessionPreferences(
                   nickname: 'Self',
-                  uid: 'self-uid',
-                  channelId: 5,
-                  inputMuted: false,
-                  outputMuted: false,
-                  away: false,
-                  awayMessage: '',
-                  isStreaming: false,
+                  locale: 'en',
                 ),
-              ],
-            ),
-          );
-          async.flushMicrotasks();
-
-          final power = container.read(appPowerModeProvider.notifier);
-          power.updateLifecycleState(AppLifecycleState.paused);
-          async.elapse(defaultDeepSleepDelay);
-          async.flushMicrotasks();
-          expect(container.read(appPowerModeProvider), AppPowerMode.deepSleep);
-
-          // Incoming channel message while in deep sleep updates messages + unreadScopes.
-          events.add(
-            const CoreEvent.textMessage(
-              from: 'Alice',
-              fromUid: 'alice-uid',
-              fromId: 2,
-              message: 'Ready up!',
-              targetMode: 2,
-              targetId: 5,
-              peerUid: '',
-              fromSelf: false,
-              at: 1700000000000,
-            ),
-          );
-          // Voice mute change while in deep sleep keeps Android foreground notification accurate.
-          events.add(
-            const CoreEvent.voice(
-              state: CoreVoiceState(
-                muted: true,
-                deafened: false,
-                away: false,
-                pttMode: false,
-                pttActive: false,
-                inputReady: true,
-                outputReady: true,
-                testingMic: false,
               ),
             ),
-          );
-          async.flushMicrotasks();
+          ],
+        );
+        addTearDown(container.dispose);
 
-          final view = container.read(sessionViewProvider);
-          expect(view.messages.any((m) => m.text == 'Ready up!'), isTrue);
-          expect(view.unreadScopes, contains(ChatScope.channel));
-          expect(androidService.stopCalls, 0);
-          expect(androidService.syncedStates.last.isMuted, isTrue);
-          expect(androidService.syncedStates.last.title, contains('Lobby'));
-        });
+        container.read(sessionViewProvider);
+        events.add(
+          const CoreEvent.state(
+            state: CoreSessionState.connected(clientId: 1, channelId: 5),
+          ),
+        );
+        events.add(
+          const CoreEvent.snapshot(
+            channels: [
+              ChannelView(id: 5, parentId: 0, name: 'Lobby', description: ''),
+            ],
+            clients: [
+              ClientView(
+                id: 1,
+                nickname: 'Self',
+                uid: 'self-uid',
+                channelId: 5,
+                inputMuted: false,
+                outputMuted: false,
+                away: false,
+                awayMessage: '',
+                isStreaming: false,
+              ),
+            ],
+          ),
+        );
+        async.flushMicrotasks();
+
+        final power = container.read(appPowerModeProvider.notifier);
+        power.updateLifecycleState(AppLifecycleState.paused);
+        async.elapse(defaultDeepSleepDelay);
+        async.flushMicrotasks();
+        expect(container.read(appPowerModeProvider), AppPowerMode.deepSleep);
+
+        // Incoming channel message while in deep sleep updates messages + unreadScopes.
+        events.add(
+          const CoreEvent.textMessage(
+            from: 'Alice',
+            fromUid: 'alice-uid',
+            fromId: 2,
+            message: 'Ready up!',
+            targetMode: 2,
+            targetId: 5,
+            peerUid: '',
+            fromSelf: false,
+            at: 1700000000000,
+          ),
+        );
+        // Voice mute change while in deep sleep keeps Android foreground notification accurate.
+        events.add(
+          const CoreEvent.voice(
+            state: CoreVoiceState(
+              muted: true,
+              deafened: false,
+              away: false,
+              pttMode: false,
+              pttActive: false,
+              inputReady: true,
+              outputReady: true,
+              testingMic: false,
+            ),
+          ),
+        );
+        async.flushMicrotasks();
+
+        final view = container.read(sessionViewProvider);
+        expect(view.messages.any((m) => m.text == 'Ready up!'), isTrue);
+        expect(view.unreadScopes, contains(ChatScope.channel));
+        expect(androidService.stopCalls, 0);
+        expect(androidService.syncedStates.last.isMuted, isTrue);
+        expect(androidService.syncedStates.last.title, contains('Lobby'));
       });
-    },
-  );
+    });
+  });
 
   group('Deep sleep UI pruning, cache eviction, context preservation, and hotkeys', () {
     testWidgets(

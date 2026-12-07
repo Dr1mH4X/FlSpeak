@@ -46,6 +46,13 @@ typedef struct AUDIOCLIENT_ACTIVATION_PARAMS {
 
 #endif  // AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK
 
+#ifndef AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
+#define AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM 0x80000000U
+#endif
+#ifndef AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY
+#define AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY 0x08000000U
+#endif
+
 namespace flutter_webrtc_plugin {
 
 namespace {
@@ -60,6 +67,235 @@ constexpr int kTargetBitsPerSample = 16;
 constexpr size_t kTargetPrebufFrames = 3 * kTargetFramesPer10ms;   // 30 ms
 constexpr size_t kMaxBufferedFrames = 9 * kTargetFramesPer10ms;    // 90 ms
 constexpr size_t kRingCapacityFrames = 25 * kTargetFramesPer10ms;  // 250 ms
+
+// Standard WAVEFORMATEXTENSIBLE speaker-position bitmask constants.
+constexpr DWORD kSpeakerFrontLeft = 0x00000001U;
+constexpr DWORD kSpeakerFrontRight = 0x00000002U;
+constexpr DWORD kSpeakerFrontCenter = 0x00000004U;
+constexpr DWORD kSpeakerLowFrequency = 0x00000008U;
+constexpr DWORD kSpeakerBackLeft = 0x00000010U;
+constexpr DWORD kSpeakerBackRight = 0x00000020U;
+constexpr DWORD kSpeakerFrontLeftOfCenter = 0x00000040U;
+constexpr DWORD kSpeakerFrontRightOfCenter = 0x00000080U;
+constexpr DWORD kSpeakerBackCenter = 0x00000100U;
+constexpr DWORD kSpeakerSideLeft = 0x00000200U;
+constexpr DWORD kSpeakerSideRight = 0x00000400U;
+constexpr DWORD kSpeakerTopCenter = 0x00000800U;
+constexpr DWORD kSpeakerTopFrontLeft = 0x00001000U;
+constexpr DWORD kSpeakerTopFrontCenter = 0x00002000U;
+constexpr DWORD kSpeakerTopFrontRight = 0x00004000U;
+constexpr DWORD kSpeakerTopBackLeft = 0x00008000U;
+constexpr DWORD kSpeakerTopBackCenter = 0x00010000U;
+constexpr DWORD kSpeakerTopBackRight = 0x00020000U;
+constexpr DWORD kSpeakerStereo = kSpeakerFrontLeft | kSpeakerFrontRight;
+
+// KSDATAFORMAT_SUBTYPE_IEEE_FLOAT = {00000003-0000-0010-8000-00aa00389b71}
+const GUID kSubtypeFloat = {
+    0x00000003,
+    0x0000,
+    0x0010,
+    {0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}};
+
+struct ChannelMixWeights {
+  int32_t left_q10;
+  int32_t right_q10;
+};
+
+bool IsFloatFormat(const WAVEFORMATEX* fmt) {
+  if (!fmt) return false;
+  if (fmt->wFormatTag == WAVE_FORMAT_IEEE_FLOAT) {
+    return true;
+  }
+  if (fmt->wFormatTag == WAVE_FORMAT_EXTENSIBLE &&
+      fmt->cbSize >= (sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX))) {
+    const auto* ext = reinterpret_cast<const WAVEFORMATEXTENSIBLE*>(fmt);
+    return ext->SubFormat == kSubtypeFloat;
+  }
+  return false;
+}
+
+DWORD ExtractChannelMask(const WAVEFORMATEX* fmt) {
+  if (!fmt) return 0;
+  if (fmt->wFormatTag == WAVE_FORMAT_EXTENSIBLE &&
+      fmt->cbSize >= (sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX))) {
+    const auto* ext = reinterpret_cast<const WAVEFORMATEXTENSIBLE*>(fmt);
+    return ext->dwChannelMask;
+  }
+  return 0;
+}
+
+WAVEFORMATEX* AllocateStereoFloat32Format() {
+  auto* ext = static_cast<WAVEFORMATEXTENSIBLE*>(
+      CoTaskMemAlloc(sizeof(WAVEFORMATEXTENSIBLE)));
+  if (!ext) return nullptr;
+  std::memset(ext, 0, sizeof(WAVEFORMATEXTENSIBLE));
+
+  constexpr WORD kBits = 32;
+  constexpr WORD kChannels = static_cast<WORD>(kTargetChannels);
+  constexpr WORD kBlockAlign = static_cast<WORD>(kChannels * (kBits / 8));
+
+  ext->Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
+  ext->Format.nChannels = kChannels;
+  ext->Format.nSamplesPerSec = static_cast<DWORD>(kTargetSampleRate);
+  ext->Format.wBitsPerSample = kBits;
+  ext->Format.nBlockAlign = kBlockAlign;
+  ext->Format.nAvgBytesPerSec =
+      static_cast<DWORD>(kTargetSampleRate) * kBlockAlign;
+  ext->Format.cbSize =
+      static_cast<WORD>(sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX));
+  ext->Samples.wValidBitsPerSample = kBits;
+  ext->dwChannelMask = kSpeakerStereo;
+  ext->SubFormat = kSubtypeFloat;
+  return &ext->Format;
+}
+
+WAVEFORMATEX* AllocateStereoPcm16Format() {
+  auto* fmt =
+      static_cast<WAVEFORMATEX*>(CoTaskMemAlloc(sizeof(WAVEFORMATEX)));
+  if (!fmt) return nullptr;
+  std::memset(fmt, 0, sizeof(WAVEFORMATEX));
+
+  constexpr WORD kBits = static_cast<WORD>(kTargetBitsPerSample);
+  constexpr WORD kChannels = static_cast<WORD>(kTargetChannels);
+  constexpr WORD kBlockAlign = static_cast<WORD>(kChannels * (kBits / 8));
+
+  fmt->wFormatTag = WAVE_FORMAT_PCM;
+  fmt->nChannels = kChannels;
+  fmt->nSamplesPerSec = static_cast<DWORD>(kTargetSampleRate);
+  fmt->wBitsPerSample = kBits;
+  fmt->nBlockAlign = kBlockAlign;
+  fmt->nAvgBytesPerSec = static_cast<DWORD>(kTargetSampleRate) * kBlockAlign;
+  fmt->cbSize = 0;
+  return fmt;
+}
+
+WAVEFORMATEX* QueryDefaultRenderMixFormat() {
+  IMMDeviceEnumerator* enumerator = nullptr;
+  IMMDevice* device = nullptr;
+  IAudioClient* rc = nullptr;
+  WAVEFORMATEX* fmt = nullptr;
+
+  HRESULT hr = CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr,
+                                CLSCTX_ALL, IID_PPV_ARGS(&enumerator));
+  if (SUCCEEDED(hr)) {
+    hr = enumerator->GetDefaultAudioEndpoint(eRender, eConsole, &device);
+  }
+  if (SUCCEEDED(hr)) {
+    hr = device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr,
+                          reinterpret_cast<void**>(&rc));
+  }
+  if (SUCCEEDED(hr)) {
+    hr = rc->GetMixFormat(&fmt);
+  }
+  if (rc) rc->Release();
+  if (device) device->Release();
+  if (enumerator) enumerator->Release();
+  if (FAILED(hr) || !fmt) {
+    if (fmt) CoTaskMemFree(fmt);
+    return nullptr;
+  }
+  return fmt;
+}
+
+ChannelMixWeights WeightsForSpeakerBit(DWORD speaker_bit) {
+  switch (speaker_bit) {
+    case kSpeakerFrontLeft:
+      return {1024, 0};
+    case kSpeakerFrontRight:
+      return {0, 1024};
+    case kSpeakerFrontCenter:
+      return {724, 724};  // ~0.707 (-3 dB)
+    case kSpeakerLowFrequency:
+      return {0, 0};
+    case kSpeakerBackLeft:
+    case kSpeakerFrontLeftOfCenter:
+    case kSpeakerSideLeft:
+      return {724, 0};
+    case kSpeakerBackRight:
+    case kSpeakerFrontRightOfCenter:
+    case kSpeakerSideRight:
+      return {0, 724};
+    case kSpeakerBackCenter:
+      return {512, 512};
+    case kSpeakerTopFrontLeft:
+    case kSpeakerTopBackLeft:
+      return {512, 0};
+    case kSpeakerTopFrontRight:
+    case kSpeakerTopBackRight:
+      return {0, 512};
+    case kSpeakerTopCenter:
+    case kSpeakerTopFrontCenter:
+    case kSpeakerTopBackCenter:
+      return {362, 362};
+    default:
+      return {0, 0};
+  }
+}
+
+std::vector<ChannelMixWeights> BuildDownmixTable(size_t in_channels,
+                                                 DWORD channel_mask) {
+  std::vector<ChannelMixWeights> weights;
+  weights.reserve(in_channels);
+
+  if (channel_mask != 0) {
+    DWORD remaining = channel_mask;
+    bool any_nonzero = false;
+    for (int bit = 0; bit < 32 && weights.size() < in_channels; ++bit) {
+      const DWORD mask = static_cast<DWORD>(1U) << bit;
+      if ((remaining & mask) != 0) {
+        const ChannelMixWeights w = WeightsForSpeakerBit(mask);
+        if (w.left_q10 != 0 || w.right_q10 != 0) {
+          any_nonzero = true;
+        }
+        weights.push_back(w);
+        remaining &= ~mask;
+      }
+    }
+    if (any_nonzero) {
+      while (weights.size() < in_channels) {
+        weights.push_back({0, 0});
+      }
+      return weights;
+    }
+    weights.clear();
+  }
+
+  // Fallback standard channel order when dwChannelMask is 0.
+  for (size_t c = 0; c < in_channels; ++c) {
+    if (in_channels == 1) {
+      weights.push_back({1024, 1024});
+    } else if (c == 0) {
+      weights.push_back({1024, 0});  // FL
+    } else if (c == 1) {
+      weights.push_back({0, 1024});  // FR
+    } else if (in_channels == 4) {
+      // Quad: FL, FR, BL, BR
+      weights.push_back(c == 2 ? ChannelMixWeights{724, 0}
+                               : ChannelMixWeights{0, 724});
+    } else if (in_channels >= 6) {
+      // 5.1 / 7.1: FL, FR, FC, LFE, BL, BR [, SL, SR]
+      switch (c) {
+        case 2:
+          weights.push_back({724, 724});  // FC
+          break;
+        case 4:
+        case 6:
+          weights.push_back({724, 0});  // BL, SL
+          break;
+        case 5:
+        case 7:
+          weights.push_back({0, 724});  // BR, SR
+          break;
+        default:
+          weights.push_back({0, 0});  // LFE or unknown extra
+          break;
+      }
+    } else {
+      weights.push_back({0, 0});
+    }
+  }
+  return weights;
+}
 
 inline int16_t ClampToInt16(int32_t sample) {
   if (sample > 32767) return 32767;
@@ -86,6 +322,13 @@ class ActivationCompletionHandler
   UniqueHandle event_{CreateEvent(nullptr, FALSE, FALSE, nullptr)};
   IAudioClient* client_ = nullptr;
   HRESULT activation_result_ = E_FAIL;
+
+  ~ActivationCompletionHandler() {
+    if (client_) {
+      client_->Release();
+      client_ = nullptr;
+    }
+  }
 
   // IActivateAudioInterfaceCompletionHandler
   HRESULT STDMETHODCALLTYPE ActivateCompleted(
@@ -132,6 +375,62 @@ class ActivationCompletionHandler
  private:
   volatile ULONG ref_ = 1;
 };
+
+IAudioClient* ActivateProcessLoopbackClient(DWORD target_pid,
+                                            PROCESS_LOOPBACK_MODE mode) {
+  auto* handler = new ActivationCompletionHandler();
+
+  AUDIOCLIENT_ACTIVATION_PARAMS ap = {};
+  ap.ActivationType = AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK;
+  ap.ProcessLoopbackParams.TargetProcessId = target_pid;
+  ap.ProcessLoopbackParams.ProcessLoopbackMode = mode;
+
+  PROPVARIANT pv;
+  PropVariantInit(&pv);
+  pv.vt = VT_BLOB;
+  pv.blob.cbSize = sizeof(ap);
+  pv.blob.pBlobData = reinterpret_cast<BYTE*>(&ap);
+
+  IActivateAudioInterfaceAsyncOperation* async_op = nullptr;
+  HRESULT hr = ActivateAudioInterfaceAsync(
+      VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, __uuidof(IAudioClient), &pv,
+      handler, &async_op);
+  if (FAILED(hr)) {
+    std::cerr << "[LoopbackCapturer] ActivateAudioInterfaceAsync failed: 0x"
+              << std::hex << hr << std::dec << "\n";
+    handler->Release();
+    return nullptr;
+  }
+
+  if (!handler->event_) {
+    std::cerr
+        << "[LoopbackCapturer] CreateEvent failed for activation handler.\n";
+    if (async_op) async_op->Release();
+    handler->Release();
+    return nullptr;
+  }
+
+  const DWORD wait_res = WaitForSingleObject(handler->event_.get(), 5000);
+  if (async_op) async_op->Release();
+
+  if (wait_res != WAIT_OBJECT_0 || FAILED(handler->activation_result_) ||
+      !handler->client_) {
+    std::cerr << "[LoopbackCapturer] Activation completed with error: wait="
+              << wait_res << " hr=0x" << std::hex << handler->activation_result_
+              << std::dec << "\n";
+    if (wait_res == WAIT_OBJECT_0 && handler->client_) {
+      handler->client_->Release();
+      handler->client_ = nullptr;
+    }
+    handler->Release();
+    return nullptr;
+  }
+
+  IAudioClient* client = handler->client_;
+  handler->client_ = nullptr;
+  handler->Release();
+  return client;
+}
 
 }  // namespace
 
@@ -250,6 +549,14 @@ bool ApplicationLoopbackCapturer::Start(scoped_refptr<RTCAudioSource> source) {
 
   running_ = true;
 
+  std::cerr << "[LoopbackCapturer] Started (rate=" << mix_format_->nSamplesPerSec
+            << " ch=" << mix_format_->nChannels
+            << " bits=" << mix_format_->wBitsPerSample
+            << " float=" << (IsFloatFormat(mix_format_) ? 1 : 0)
+            << " blockAlign=" << mix_format_->nBlockAlign << " mask=0x"
+            << std::hex << ExtractChannelMask(mix_format_) << std::dec
+            << " event=" << (use_event_callback_ ? 1 : 0) << ").\n";
+
   {
     std::lock_guard<std::mutex> lock(ring_mutex_);
     ring_capacity_frames_ = kRingCapacityFrames;
@@ -289,6 +596,12 @@ void ApplicationLoopbackCapturer::Stop() {
 
 // ---------------------------------------------------------------------------
 // TryInitApplicationLoopback (Win10 Build 19041+)
+//
+// VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK does not belong to any hardware render
+// endpoint and does not implement GetMixFormat(). Request an explicit 48 kHz
+// 2-channel stereo format (FL|FR) with AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM so
+// Windows' audio engine cleanly downmixes/resamples multi-channel, Spatial
+// Audio, or non-48 kHz streams into canonical stereo before capture.
 // ---------------------------------------------------------------------------
 IAudioClient* ApplicationLoopbackCapturer::TryInitApplicationLoopback() {
   struct Result {
@@ -305,128 +618,57 @@ IAudioClient* ApplicationLoopbackCapturer::TryInitApplicationLoopback() {
       return;
     }
 
-    auto* handler = new ActivationCompletionHandler();
+    const DWORD pid = (target_pid_ != 0) ? target_pid_ : GetCurrentProcessId();
+    const PROCESS_LOOPBACK_MODE mode =
+        (target_pid_ != 0)
+            ? PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE
+            : PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE;
 
-    AUDIOCLIENT_ACTIVATION_PARAMS ap = {};
-    ap.ActivationType = AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK;
-    if (target_pid_ != 0) {
-      ap.ProcessLoopbackParams.TargetProcessId = target_pid_;
-      ap.ProcessLoopbackParams.ProcessLoopbackMode =
-          PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE;
-    } else {
-      ap.ProcessLoopbackParams.TargetProcessId = GetCurrentProcessId();
-      ap.ProcessLoopbackParams.ProcessLoopbackMode =
-          PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE;
-    }
+    constexpr DWORD kBaseFlags =
+        AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_EVENTCALLBACK;
+    constexpr DWORD kAutoConvertFlags =
+        kBaseFlags | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM |
+        AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
 
-    PROPVARIANT pv;
-    PropVariantInit(&pv);
-    pv.vt = VT_BLOB;
-    pv.blob.cbSize = sizeof(ap);
-    pv.blob.pBlobData = reinterpret_cast<BYTE*>(&ap);
+    struct InitAttempt {
+      const char* label;
+      WAVEFORMATEX* (*alloc_format)();
+      DWORD flags;
+    };
+    const InitAttempt attempts[] = {
+        {"stereo_f32_autoconvert", AllocateStereoFloat32Format,
+         kAutoConvertFlags},
+        {"stereo_f32", AllocateStereoFloat32Format, kBaseFlags},
+        {"stereo_s16_autoconvert", AllocateStereoPcm16Format,
+         kAutoConvertFlags},
+        {"endpoint_mix_format", QueryDefaultRenderMixFormat, kBaseFlags},
+    };
 
-    IActivateAudioInterfaceAsyncOperation* async_op = nullptr;
-    HRESULT hr = ActivateAudioInterfaceAsync(
-        VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, __uuidof(IAudioClient), &pv,
-        handler, &async_op);
+    for (const auto& attempt : attempts) {
+      WAVEFORMATEX* fmt = attempt.alloc_format();
+      if (!fmt) continue;
 
-    if (FAILED(hr)) {
-      std::cerr << "[LoopbackCapturer] ActivateAudioInterfaceAsync failed: 0x"
-                << std::hex << hr << std::dec << "\n";
-      handler->Release();
-      RoUninitialize();
-      return;
-    }
-
-    if (!handler->event_) {
-      std::cerr
-          << "[LoopbackCapturer] CreateEvent failed for activation handler.\n";
-      if (async_op) async_op->Release();
-      handler->Release();
-      RoUninitialize();
-      return;
-    }
-
-    WaitForSingleObject(handler->event_.get(), 5000);
-    if (async_op) async_op->Release();
-
-    if (FAILED(handler->activation_result_) || !handler->client_) {
-      std::cerr << "[LoopbackCapturer] Activation completed with error: 0x"
-                << std::hex << handler->activation_result_ << std::dec << "\n";
-      handler->Release();
-      RoUninitialize();
-      return;
-    }
-
-    IAudioClient* client = handler->client_;
-    handler->Release();
-
-    // GetMixFormat is not supported on the virtual process-loopback client;
-    // query the default render endpoint format instead.
-    WAVEFORMATEX* fmt = nullptr;
-    {
-      IMMDeviceEnumerator* enumerator = nullptr;
-      IMMDevice* device = nullptr;
-      IAudioClient* rc = nullptr;
-      HRESULT fmt_hr = CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr,
-                                        CLSCTX_ALL, IID_PPV_ARGS(&enumerator));
-      if (SUCCEEDED(fmt_hr)) {
-        fmt_hr = enumerator->GetDefaultAudioEndpoint(eRender, eConsole, &device);
+      IAudioClient* client = ActivateProcessLoopbackClient(pid, mode);
+      if (!client) {
+        CoTaskMemFree(fmt);
+        break;
       }
-      if (SUCCEEDED(fmt_hr)) {
-        fmt_hr = device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr,
-                                  reinterpret_cast<void**>(&rc));
-      }
-      if (SUCCEEDED(fmt_hr)) {
-        fmt_hr = rc->GetMixFormat(&fmt);
-      }
-      if (rc) rc->Release();
-      if (device) device->Release();
-      if (enumerator) enumerator->Release();
-      if (FAILED(fmt_hr) || !fmt) {
-        std::cerr << "[LoopbackCapturer] GetMixFormat (render endpoint) "
-                     "failed: 0x"
-                  << std::hex << fmt_hr << std::dec << "\n";
-        client->Release();
-        RoUninitialize();
-        return;
-      }
-    }
 
-    REFERENCE_TIME buffer_duration = 0;
-    {
-      IAudioClient3* client3 = nullptr;
-      if (SUCCEEDED(client->QueryInterface(IID_PPV_ARGS(&client3)))) {
-        UINT32 default_period = 0;
-        UINT32 fundamental_period = 0;
-        UINT32 min_period = 0;
-        UINT32 max_period = 0;
-        if (SUCCEEDED(client3->GetSharedModeEnginePeriod(
-                fmt, &default_period, &fundamental_period, &min_period,
-                &max_period)) &&
-            fmt->nSamplesPerSec > 0) {
-          buffer_duration = static_cast<REFERENCE_TIME>(
-              10000000LL * min_period / fmt->nSamplesPerSec);
-        }
-        client3->Release();
+      const HRESULT hr = client->Initialize(
+          AUDCLNT_SHAREMODE_SHARED, attempt.flags, 0, 0, fmt, nullptr);
+      if (SUCCEEDED(hr)) {
+        result.client = client;
+        result.fmt = fmt;
+        break;
       }
-    }
 
-    hr = client->Initialize(
-        AUDCLNT_SHAREMODE_SHARED,
-        AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
-        buffer_duration, 0, fmt, nullptr);
-    if (FAILED(hr)) {
-      std::cerr << "[LoopbackCapturer] IAudioClient::Initialize failed: 0x"
-                << std::hex << hr << std::dec << "\n";
+      std::cerr << "[LoopbackCapturer] Process loopback Initialize("
+                << attempt.label << ") failed: 0x" << std::hex << hr << std::dec
+                << "\n";
       CoTaskMemFree(fmt);
       client->Release();
-      RoUninitialize();
-      return;
     }
 
-    result.client = client;
-    result.fmt = fmt;
     RoUninitialize();
   });
 
@@ -539,17 +781,8 @@ void ApplicationLoopbackCapturer::CaptureThread() {
   const size_t in_channels = mix_format_->nChannels;
   const int in_sample_rate = static_cast<int>(mix_format_->nSamplesPerSec);
   const int bits = mix_format_->wBitsPerSample;
-
-  bool is_float = (mix_format_->wFormatTag == WAVE_FORMAT_IEEE_FLOAT);
-  if (mix_format_->wFormatTag == WAVE_FORMAT_EXTENSIBLE) {
-    auto* ext = reinterpret_cast<WAVEFORMATEXTENSIBLE*>(mix_format_);
-    static const GUID kSubtypeFloat = {
-        0x00000003,
-        0x0000,
-        0x0010,
-        {0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}};
-    is_float = (ext->SubFormat == kSubtypeFloat);
-  }
+  const bool is_float = IsFloatFormat(mix_format_);
+  const DWORD channel_mask = ExtractChannelMask(mix_format_);
 
   SampleExtractor extractor = ExtractInt16;
   if (is_float && bits == 32) {
@@ -561,6 +794,22 @@ void ApplicationLoopbackCapturer::CaptureThread() {
   }
 
   const size_t bytes_per_sample = static_cast<size_t>(bits / 8);
+  const size_t min_frame_bytes = in_channels * bytes_per_sample;
+  const size_t frame_stride =
+      (mix_format_->nBlockAlign >= min_frame_bytes)
+          ? static_cast<size_t>(mix_format_->nBlockAlign)
+          : min_frame_bytes;
+  const size_t channel_stride =
+      (in_channels > 0 && (frame_stride % in_channels) == 0)
+          ? (frame_stride / in_channels)
+          : bytes_per_sample;
+  const bool direct_stereo =
+      (in_channels == 2 &&
+       (channel_mask == 0 || channel_mask == kSpeakerStereo));
+  const std::vector<ChannelMixWeights> downmix_table =
+      (in_channels > 1 && !direct_stereo)
+          ? BuildDownmixTable(in_channels, channel_mask)
+          : std::vector<ChannelMixWeights>();
   const bool needs_resample =
       (in_sample_rate > 0 && in_sample_rate != kTargetSampleRate);
   const double resample_step =
@@ -602,31 +851,35 @@ void ApplicationLoopbackCapturer::CaptureThread() {
         in_stereo.resize(static_cast<size_t>(num_frames) * kTargetChannels);
         if (silent) {
           std::fill(in_stereo.begin(), in_stereo.end(), int16_t{0});
+        } else if (direct_stereo) {
+          for (size_t f = 0; f < num_frames; ++f) {
+            const BYTE* frame_ptr = data + (f * frame_stride);
+            in_stereo[f * kTargetChannels] = extractor(frame_ptr);
+            in_stereo[f * kTargetChannels + 1] =
+                extractor(frame_ptr + channel_stride);
+          }
+        } else if (in_channels == 1) {
+          for (size_t f = 0; f < num_frames; ++f) {
+            const BYTE* frame_ptr = data + (f * frame_stride);
+            const int16_t sample = extractor(frame_ptr);
+            in_stereo[f * kTargetChannels] = sample;
+            in_stereo[f * kTargetChannels + 1] = sample;
+          }
         } else {
           for (size_t f = 0; f < num_frames; ++f) {
-            const BYTE* frame_ptr =
-                data + (f * in_channels * bytes_per_sample);
-            int16_t left = extractor(frame_ptr);
-            int16_t right =
-                (in_channels > 1)
-                    ? extractor(frame_ptr + bytes_per_sample)
-                    : left;
-            if (in_channels >= 6) {
-              // Standard 5.1/7.1 channel order: FL, FR, FC, LFE, BL, BR.
-              const int32_t center =
-                  extractor(frame_ptr + 2 * bytes_per_sample);
-              const int32_t back_left =
-                  extractor(frame_ptr + 4 * bytes_per_sample);
-              const int32_t back_right =
-                  extractor(frame_ptr + 5 * bytes_per_sample);
-              const int32_t c_mix = (center * 707) / 1000;
-              left = ClampToInt16(static_cast<int32_t>(left) + c_mix +
-                                  (back_left / 2));
-              right = ClampToInt16(static_cast<int32_t>(right) + c_mix +
-                                   (back_right / 2));
+            const BYTE* frame_ptr = data + (f * frame_stride);
+            int32_t acc_left = 0;
+            int32_t acc_right = 0;
+            for (size_t c = 0; c < in_channels; ++c) {
+              const auto& w = downmix_table[c];
+              if (w.left_q10 == 0 && w.right_q10 == 0) continue;
+              const int32_t sample =
+                  extractor(frame_ptr + (c * channel_stride));
+              acc_left += (sample * w.left_q10) / 1024;
+              acc_right += (sample * w.right_q10) / 1024;
             }
-            in_stereo[f * kTargetChannels] = left;
-            in_stereo[f * kTargetChannels + 1] = right;
+            in_stereo[f * kTargetChannels] = ClampToInt16(acc_left);
+            in_stereo[f * kTargetChannels + 1] = ClampToInt16(acc_right);
           }
         }
 

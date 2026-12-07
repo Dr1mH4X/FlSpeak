@@ -395,6 +395,10 @@ impl StreamCoordinatorState {
             .is_some_and(|session| session.publish.is_some() || session.starting_publish.is_some())
     }
 
+    pub(super) fn had_active_watch(&self) -> bool {
+        self.last_streams_state.1.is_some()
+    }
+
     pub(super) fn last_streams_state(&self) -> (Vec<StreamView>, Option<String>) {
         self.last_streams_state.clone()
     }
@@ -710,8 +714,10 @@ impl Actor {
             }
             None => (Vec::new(), None),
         };
+        let was_watching = self.streams.had_active_watch();
         if let Some((streams, watching)) = self.streams.update_streams_view(next) {
             if !self.power.is_deep_sleep()
+                || was_watching
                 || watching.is_some()
                 || self.streams.has_active_publish()
             {
@@ -3887,6 +3893,100 @@ mod tests {
                 }
             }
             assert!(saw_pub_stream);
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn deep_sleep_keeps_active_watch_live_and_emits_watch_end_cleanly() {
+        run_local(async {
+            let mut actor = audio_actor();
+            let client = make_client();
+            client.mark_connected();
+            actor.client = Some(Arc::clone(&client));
+            actor.self_client_id = Some(1);
+            actor.self_channel_id = 5;
+            actor.init_stream_session(&client);
+            let mut rx = actor.events.subscribe();
+            actor.record_client_channel(2, 5);
+            actor.record_client_channel(3, 5);
+
+            let (_done_tx, done_rx) = watch::channel(false);
+            {
+                let session = actor.streams.session.as_mut().unwrap();
+                session
+                    .test_infos
+                    .insert("watch-live".into(), stream_info("watch-live", 2, "Movie"));
+                session.watch = Some(ActiveWatch {
+                    id: 1,
+                    stream_id: "watch-live".into(),
+                    source_clid: 2,
+                    phase: WatchPhase::Joining {
+                        abort: AbortSignal::new(),
+                        done: done_rx,
+                        settled_view: Rc::new(RefCell::new(None)),
+                    },
+                });
+            }
+            actor.sync_streams_view();
+            while rx.try_recv().is_ok() {}
+
+            actor.set_power_mode(PowerMode::DeepSleep);
+
+            // 观看态在深休眠期间继续实时派发流列表变更，不折叠隐藏。
+            actor
+                .streams
+                .session
+                .as_mut()
+                .unwrap()
+                .test_infos
+                .insert("peer-2".into(), stream_info("peer-2", 3, "Extra"));
+            actor.sync_streams_view();
+            let mut saw_live_watch_streams = false;
+            while let Ok(event) = rx.try_recv() {
+                if matches!(
+                    event,
+                    SessionEvent::Streams {
+                        ref streams,
+                        watching: Some(ref id),
+                    } if id == "watch-live" && streams.iter().any(|s| s.id == "peer-2")
+                ) {
+                    saw_live_watch_streams = true;
+                }
+            }
+            assert!(saw_live_watch_streams);
+
+            // 深休眠期间被观看流结束时，同步直通 StreamEnded 与退看后的 Streams 视图。
+            actor
+                .streams
+                .session
+                .as_mut()
+                .unwrap()
+                .test_infos
+                .remove("watch-live");
+            actor
+                .streams
+                .end_active_watch_best_effort(StreamEndReason::SourceStopped, &actor.events);
+            actor.sync_streams_view();
+            let mut saw_ended = false;
+            let mut saw_cleared_watch = false;
+            while let Ok(event) = rx.try_recv() {
+                match event {
+                    SessionEvent::StreamEnded {
+                        stream_id,
+                        reason: StreamEndReason::SourceStopped,
+                    } if stream_id == "watch-live" => saw_ended = true,
+                    SessionEvent::Streams {
+                        streams,
+                        watching: None,
+                    } if !streams.iter().any(|s| s.id == "watch-live") => {
+                        saw_cleared_watch = true;
+                    }
+                    _ => {}
+                }
+            }
+            assert!(saw_ended);
+            assert!(saw_cleared_watch);
         })
         .await;
     }

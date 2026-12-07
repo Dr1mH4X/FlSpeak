@@ -7,6 +7,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 import 'platform/desktop_window.dart';
 import 'platform/screen_audio_channel.dart';
+import 'power_mode.dart';
 import 'preferences.dart';
 import 'providers.dart';
 
@@ -987,11 +988,14 @@ final streamViewerProvider =
 class StreamViewerController extends Notifier<StreamViewerState> {
   RTCPeerConnection? _peer;
   RTCVideoRenderer? _renderer;
+  MediaStream? _remoteVideoStream;
   MediaStream? _fallbackStream;
   final List<RTCIceCandidate> _pendingLocalCandidates = [];
   final List<RTCIceCandidate> _pendingRemoteCandidates = [];
   final List<MediaStreamTrack> _remoteAudioTracks = [];
   Timer? _negotiationTimer;
+  bool _rendererInitialized = false;
+  bool _backgroundVideoSuspended = false;
   bool _remoteDescriptionSet = false;
   bool _answerSent = false;
   bool _windowWasFullScreenBeforeStream = false;
@@ -999,8 +1003,17 @@ class StreamViewerController extends Notifier<StreamViewerState> {
   double _lastNonZeroVolume = 1.0;
   int _generation = 0;
 
+  @visibleForTesting
+  bool get isBackgroundVideoSuspended => _backgroundVideoSuspended;
+
   @override
   StreamViewerState build() {
+    _backgroundVideoSuspended =
+        ref.read(appPowerModeProvider) == AppPowerMode.deepSleep;
+    ref.listen<AppPowerMode>(appPowerModeProvider, (previous, next) {
+      setBackgroundVideoSuspended(next == AppPowerMode.deepSleep);
+    });
+
     void handleWindowFullScreenChanged() {
       if (_changingWindowFullScreen || !ref.mounted) return;
       if (!WindowChrome.fullScreen.value && state.isFullScreen) {
@@ -1015,6 +1028,33 @@ class StreamViewerController extends Notifier<StreamViewerState> {
       unawaited(_disposeResources(updateState: false));
     });
     return const StreamViewerState();
+  }
+
+  /// Suspends or resumes native video frame rendering while keeping the WebRTC
+  /// connection and remote audio playback alive during background deep sleep.
+  void setBackgroundVideoSuspended(bool suspended) {
+    if (_backgroundVideoSuspended == suspended) return;
+    _backgroundVideoSuspended = suspended;
+    final renderer = _renderer;
+    if (renderer == null || !_rendererInitialized || kIsWeb) return;
+    if (suspended) {
+      if (renderer.srcObject != null) {
+        try {
+          renderer.srcObject = null;
+        } catch (_) {
+          // Ignore if native renderer was already detached or disposed.
+        }
+      }
+      return;
+    }
+    final stream = _remoteVideoStream;
+    if (stream != null && renderer.srcObject?.id != stream.id) {
+      try {
+        renderer.srcObject = stream;
+      } catch (_) {
+        // Ignore if native renderer cannot reattach during teardown.
+      }
+    }
   }
 
   /// Prepares the viewer state when the user clicks to watch a stream (`JoinStream`).
@@ -1104,6 +1144,7 @@ class StreamViewerController extends Notifier<StreamViewerState> {
 
       await renderer.initialize();
       if (!_isCurrentGeneration(currentGeneration)) return;
+      _rendererInitialized = true;
 
       final peer = await bindings.createPeer({
         'iceServers': defaultStreamIceServers,
@@ -1565,7 +1606,10 @@ class StreamViewerController extends Notifier<StreamViewerState> {
     if (renderer == null) return;
     _clearNegotiationTimer();
     if (!hasVideo) return;
-    if (renderer.srcObject?.id != stream.id || !state.hasVideo) {
+    _remoteVideoStream = stream;
+    if ((!_backgroundVideoSuspended || kIsWeb) &&
+        _rendererInitialized &&
+        (renderer.srcObject?.id != stream.id || !state.hasVideo)) {
       renderer.srcObject = stream;
     }
     state = state.copyWith(
@@ -1606,6 +1650,7 @@ class StreamViewerController extends Notifier<StreamViewerState> {
   Future<void> _disposeResources({bool updateState = true}) async {
     _generation++;
     _clearNegotiationTimer();
+    _rendererInitialized = false;
     _remoteDescriptionSet = false;
     _answerSent = false;
     final remoteAudioTracks = List<MediaStreamTrack>.of(_remoteAudioTracks);
@@ -1618,6 +1663,7 @@ class StreamViewerController extends Notifier<StreamViewerState> {
     final fallbackStream = _fallbackStream;
     _peer = null;
     _renderer = null;
+    _remoteVideoStream = null;
     _fallbackStream = null;
 
     // Synchronously detach the renderer from state before disposing it so

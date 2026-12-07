@@ -281,5 +281,53 @@ void main() {
         isFalse,
       );
     });
+
+    test('Windows WASAPI process loopback requests explicit 48 kHz stereo format with auto-convert and channel-mask downmix', () {
+      final header = File(
+        'windows/runner/screen_audio/application_loopback_capturer.h',
+      ).readAsStringSync();
+      final source = File(
+        'windows/runner/screen_audio/application_loopback_capturer.cc',
+      ).readAsStringSync();
+
+      expect(
+        source.contains('AllocateStereoFloat32Format'),
+        isTrue,
+        reason:
+            'VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK should prefer explicit '
+            '48 kHz 2-channel stereo WAVEFORMATEXTENSIBLE rather than copying '
+            'an arbitrary default render endpoint GetMixFormat',
+      );
+      expect(
+        source.contains('AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM'),
+        isTrue,
+        reason:
+            'Process loopback initialization should enable WASAPI PCM '
+            'auto-conversion for multi-channel/spatial/non-48 kHz mixes',
+      );
+      expect(
+        source.contains('kSpeakerStereo') &&
+            source.contains('kSpeakerSideLeft') &&
+            source.contains('kSpeakerSideRight'),
+        isTrue,
+        reason:
+            'Stereo speaker mask and 7.1 side-channel downmix weights must be '
+            'explicitly handled',
+      );
+      expect(
+        source.contains('mix_format_->nBlockAlign'),
+        isTrue,
+        reason:
+            'CaptureThread must stride frames using nBlockAlign instead of '
+            'assuming packed channels * bytes_per_sample',
+      );
+      expect(
+        header.contains('std::memcpy(&v, ptr, sizeof(v))') &&
+            header.contains('!(v >= -1.0f && v <= 1.0f)'),
+        isTrue,
+        reason:
+            'ExtractFloat32 must safely copy unaligned samples and guard NaN',
+      );
+    });
   });
 }

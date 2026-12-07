@@ -14,7 +14,7 @@ TeamSpeak 6 屏幕共享经由独立 WebRTC 连接传输音视频，而频道语
 
 | 平台与运行时 | 后端标识 | 整屏声音 | 整屏自排除 | 窗口声音 | 窗口自排除 | 边界说明与用户提示 |
 |---|---|---|---|---|---|---|
-| Windows 10 19041+ | `wasapi_process_loopback` | 支持 | 支持 | 支持 | 支持 | 整屏排除自身 PID；窗口按 `GetWindowThreadProcessId` 捕获目标进程树，对 UWP `ApplicationFrameHost.exe` 穿透解析子 `Windows.UI.Core.CoreWindow` 真实 PID |
+| Windows 10 19041+ | `wasapi_process_loopback` | 支持 | 支持 | 支持 | 支持 | 整屏排除自身 PID；窗口按 `GetWindowThreadProcessId` 捕获目标进程树，对 UWP `ApplicationFrameHost.exe` 穿透解析子 `Windows.UI.Core.CoreWindow` 真实 PID；优先以显式 48 kHz 立体声 `WAVEFORMATEXTENSIBLE`（`FL\|FR`）+ `AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM` 初始化，回退路径按 `nBlockAlign` 与 `dwChannelMask` 完成多声道下混 |
 | macOS 13+ | `screencapturekit` | 支持 | 支持 | 支持 | 支持 | 整屏排除自身应用并开启 `excludesCurrentProcessAudio`；窗口按 `SCWindow.windowID` 匹配后使用应用级 `SCContentFilter` 仅采集目标应用并排除自身进程 |
 | Linux PipeWire（X11） | `pipewire` | 支持 | 支持 | 支持 | 支持 | 运行时 `dlopen("libpipewire-0.3.so.0")`；整屏动态链接除自身进程树外的音频输出节点；窗口经 `_NET_WM_PID` 与 `/proc` 后代进程树仅链接目标应用节点 |
 | Linux PipeWire（Wayland） | `pipewire` | 支持 | 支持 | 不支持 | 不支持 | 整屏按自身进程树排除；Wayland 门户不暴露窗口 PID，窗口音频标记 `wayland_portal` 并禁用开关 |

@@ -1070,31 +1070,7 @@ class SessionController extends Notifier<SessionView> {
       _latestLevels = VoiceLevels.silent;
       _levels.add(_latestLevels);
     }
-    if (next == AppPowerMode.deepSleep) {
-      // 深休眠时仅释放观众侧远端解码会话；本机推流（streamPublisher）保持运行。
-      final viewerActive =
-          state.watchingStreamId != null ||
-          ref.read(streamViewerProvider).isActive;
-      if (viewerActive) {
-        unawaited(_releaseStreamViewerForDeepSleep());
-      }
-    }
     _enqueuePowerModeSync(next);
-  }
-
-  Future<void> _releaseStreamViewerForDeepSleep() async {
-    final targetId =
-        state.watchingStreamId ?? ref.read(streamViewerProvider).streamId;
-    if (state.watchingStreamId != null) {
-      state = state.copyWith(watchingStreamId: null);
-    }
-    await ref.read(streamViewerProvider.notifier).closeSession();
-    if (targetId == null || !ref.mounted) return;
-    try {
-      await ref.read(coreSessionProvider).leaveStream(streamId: targetId);
-    } on CoreError {
-      // 后台休眠释放观看会话时，流已结束或连接变化无需打扰用户。
-    }
   }
 
   void _enqueuePowerModeSync(AppPowerMode mode) {
@@ -1902,9 +1878,6 @@ class SessionController extends Notifier<SessionView> {
         :final sourceClientId,
         :final sdp,
       ):
-        if (ref.read(isAppDeepSleepProvider)) {
-          break;
-        }
         if (current.watchingStreamId == null ||
             current.watchingStreamId == streamId) {
           state = current.copyWith(watchingStreamId: streamId);
