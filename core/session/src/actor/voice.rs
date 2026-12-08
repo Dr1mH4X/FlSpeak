@@ -545,13 +545,26 @@ impl Actor {
                 away_message: Some(&flags.away_message),
             },
         );
-        self.emit_ui_directory_event(SessionEvent::ClientUpdated {
-            id: self_id,
-            input_muted: Some(flags.input_muted),
-            output_muted: Some(flags.output_muted),
-            away: Some(flags.away),
-            away_message: Some(flags.away_message),
-        });
+        let mut row = self
+            .directory
+            .known_client_row(self_id)
+            .unwrap_or_else(|| ClientView {
+                id: self_id,
+                nickname: self
+                    .reconnect
+                    .last_nickname()
+                    .map(str::to_string)
+                    .unwrap_or_default(),
+                uid: self.self_uid.clone().unwrap_or_default(),
+                channel_id: self.self_channel_id,
+                ..ClientView::default()
+            });
+        row.input_muted = Some(flags.input_muted);
+        row.output_muted = Some(flags.output_muted);
+        row.away = Some(flags.away);
+        row.away_message = Some(flags.away_message);
+        self.enrich_client(&mut row);
+        self.emit_ui_directory_event(SessionEvent::ClientUpdated(row));
     }
 
     fn schedule_voice_report_signal(&self, delay: Duration, seq: u64) {
@@ -2052,18 +2065,7 @@ mod tests {
             nickname: format!("User-{id}"),
             uid: uid.into(),
             channel_id,
-            input_muted: None,
-            output_muted: None,
-            away: None,
-            away_message: None,
-            is_streaming: false,
-            client_type: ClientType::Standard,
-            app_name: None,
-            app_version: None,
-            capabilities: Vec::new(),
-            bot_commands: Vec::new(),
-            bot_commands_loaded: false,
-            bot_command_prefix: None,
+            ..ClientView::default()
         }
     }
 
@@ -2225,12 +2227,9 @@ mod tests {
     ) -> Vec<(Option<bool>, Option<String>)> {
         std::iter::from_fn(|| events.try_recv().ok())
             .filter_map(|event| match event {
-                SessionEvent::ClientUpdated {
-                    id: 1,
-                    away,
-                    away_message,
-                    ..
-                } => Some((away, away_message)),
+                SessionEvent::ClientUpdated(client) if client.id == 1 => {
+                    Some((client.away, client.away_message))
+                }
                 _ => None,
             })
             .collect()
@@ -2456,15 +2455,21 @@ mod tests {
                 actor
                     .handle_signal(SessionSignal::ClientUpdated {
                         epoch: actor.connection_epoch,
-                        id: 1,
-                        uid: "self-uid".into(),
-                        channel_id: 5,
-                        input_muted: None,
-                        output_muted: None,
-                        away: Some(false),
-                        away_message: None,
-                        server_groups: Vec::new(),
-                        avatar_hash: None,
+                        event: Box::new(tsclient_rs::ClientUpdatedEvent {
+                            id: 1,
+                            changes: tsclient_rs::ClientChanges {
+                                away: tsclient_rs::Patch::Set(false),
+                                ..Default::default()
+                            },
+                            current: Some(ClientInfo {
+                                uid: Some("self-uid".into()),
+                                away: Some(false),
+                                ..client_info(1, 5, "User-1")
+                            }),
+                            invoker_id: 0,
+                            invoker_name: String::new(),
+                            invoker_uid: String::new(),
+                        }),
                     })
                     .await;
                 assert!(self_updates(&mut events).contains(&(Some(false), Some(String::new()))));

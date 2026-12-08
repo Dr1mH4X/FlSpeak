@@ -41,16 +41,7 @@ pub(super) fn client_info(id: i32, channel_id: u64, nickname: &str) -> ClientInf
     ClientInfo {
         id,
         nickname: nickname.to_string(),
-        uid: String::new(),
         channel_id,
-        r#type: 0,
-        server_groups: Vec::new(),
-        away: None,
-        away_message: None,
-        input_muted: None,
-        output_muted: None,
-        channel_commander: None,
-        is_streaming: None,
-        avatar_hash: None,
+        ..ClientInfo::default()
     }
 }

@@ -27,17 +27,39 @@ class MemberStatusFlags extends StatelessWidget {
       null || '' => l10n.memberAway,
       final message => l10n.memberAwayWith(message),
     };
+    final noInputHardware = client.hasInputHardware == false;
+    final noOutputHardware = client.hasOutputHardware == false;
+    final outputMuted = client.outputMuted ?? false;
+    final outputOnlyMuted = client.outputOnlyMuted ?? false;
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        // 服务器回显的设备状态：快照没带标志（null）时不显示。
-        if (client.inputMuted ?? false)
+        // 服务器回显的设备与硬件状态：无硬件优先于静音，未带标志（null）时不显示。
+        if (noInputHardware)
+          _StatusFlagIcon(
+            label: l10n.memberNoMicHardware,
+            icon: Icons.mic_external_off_rounded,
+            color: foregroundColor ?? scheme.onSurfaceVariant,
+          )
+        else if (client.inputMuted ?? false)
           _StatusFlagIcon(
             label: l10n.memberMicMuted,
             icon: Icons.mic_off_rounded,
             color: foregroundColor ?? scheme.error,
           ),
-        if (client.outputMuted ?? false)
+        if (noOutputHardware)
+          _StatusFlagIcon(
+            label: l10n.memberNoSpeakerHardware,
+            icon: Icons.volume_off_outlined,
+            color: foregroundColor ?? scheme.onSurfaceVariant,
+          )
+        else if (outputOnlyMuted)
+          _StatusFlagIcon(
+            label: l10n.memberOutputOnlyMuted,
+            icon: Icons.headset_off_rounded,
+            color: foregroundColor ?? scheme.error,
+          )
+        else if (outputMuted)
           _StatusFlagIcon(
             label: l10n.memberSpeakerMuted,
             icon: Icons.volume_off_rounded,

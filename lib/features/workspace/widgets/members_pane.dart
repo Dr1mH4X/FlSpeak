@@ -32,9 +32,9 @@ class MembersPane extends ConsumerWidget {
         : ref.watch(
             sessionViewProvider.select((state) => state.activeServerId),
           );
-    final members = clients
-        .where((client) => client.channelId == channelId)
-        .toList(growable: false);
+    final members = sortClients(
+      clients.where((client) => client.channelId == channelId),
+    );
     return Padding(
       padding: const EdgeInsets.fromLTRB(0, 16, 16, 16),
       child: SizedBox(

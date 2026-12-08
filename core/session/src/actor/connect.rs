@@ -1,6 +1,7 @@
 use super::*;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
+const WELCOME_VIEW_TIMEOUT: Duration = Duration::from_secs(5);
 const DISCONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// 连续握手超时达到这个次数就尝试提升身份等级。
 const IDENTITY_TIMEOUTS_BEFORE_UPGRADE: u32 = 3;
@@ -432,13 +433,41 @@ impl Actor {
                     client_id,
                     channel_id,
                 });
-                self.subscribe_all_channels().await;
                 if let Some(client) = self.client.clone() {
-                    self.wait_for_welcome_directory(&client).await;
-                    if let Some(snapshot) = client.directory_snapshot()
-                        && let Some(me) = snapshot.clients.iter().find(|c| c.id == client_id)
+                    match tokio::time::timeout(WELCOME_VIEW_TIMEOUT, client.wait_view_ready(None))
+                        .await
                     {
-                        self.directory.set_self_server_groups(&me.server_groups);
+                        Ok(Ok(())) => {}
+                        Ok(Err(err)) => {
+                            self.emit(SessionEvent::Log {
+                                level: "warn".into(),
+                                message: format!(
+                                    "view failed to become ready after connect: {err}"
+                                ),
+                            });
+                        }
+                        Err(_) => {
+                            self.emit(SessionEvent::Log {
+                                level: "warn".into(),
+                                message: format!(
+                                    "timed out waiting {}s for initial channel view",
+                                    WELCOME_VIEW_TIMEOUT.as_secs()
+                                ),
+                            });
+                        }
+                    }
+                    if let Some(me) = client.self_client() {
+                        if let Some(ref groups) = me.server_groups {
+                            self.directory.set_self_server_groups(groups);
+                        }
+                        if let Some(ref uid) = me.uid
+                            && !uid.is_empty()
+                        {
+                            self.self_uid = Some(uid.clone());
+                        }
+                    }
+                    if client.status() == tsclient_rs::ClientStatus::Connected {
+                        self.subscribe_all_channels().await;
                     }
                 }
                 if let Err(err) = self.refresh_snapshot(true).await {
@@ -555,6 +584,36 @@ impl Actor {
             Err(_) => Err(SessionError::Timeout),
         }
     }
+    pub(super) async fn on_removed_from_server(
+        &mut self,
+        kind: crate::KickKind,
+        invoker_name: String,
+        reason: String,
+        ban_duration_ms: Option<u64>,
+        detail: String,
+    ) {
+        if self.client.is_none() {
+            return;
+        }
+        crate::log_warn!(message = detail; "removed from server");
+        self.reconnect.disable_auto_reconnect();
+        self.invalidate_handlers();
+        self.client = None;
+        self.sync_voice_gate();
+        self.active_server_id = None;
+        self.self_client_id = None;
+        self.self_channel_id = 0;
+        self.current_codec = VOICE_CODEC;
+        self.stop_voice();
+        self.set_state(SessionState::Disconnected);
+        self.emit(SessionEvent::Kicked {
+            kind,
+            invoker_name,
+            reason,
+            ban_duration_ms,
+        });
+    }
+
     pub(super) async fn on_connection_lost(
         &mut self,
         notice: &'static str,
@@ -792,11 +851,11 @@ fn register_handlers(
         if live.load(Ordering::Relaxed) != epoch {
             return;
         }
-        if let ProtocolEvent::ClientEnter(info) = event {
-            let avatar_hash = info.avatar_hash.clone();
+        if let ProtocolEvent::ClientEnter(ev) = event {
+            let avatar_hash = ev.client.avatar_hash.clone();
             let _ = channel.send(SessionSignal::ClientJoined {
                 epoch,
-                client: ClientView::from(info),
+                client: ClientView::from(ev.client),
                 avatar_hash,
             });
         }
@@ -819,8 +878,8 @@ fn register_handlers(
         if live.load(Ordering::Relaxed) != epoch {
             return;
         }
-        if let ProtocolEvent::ClientLeave(info) = event {
-            let _ = left.send(SessionSignal::ClientLeft { epoch, id: info.id });
+        if let ProtocolEvent::ClientLeave(ev) = event {
+            let _ = left.send(SessionSignal::ClientLeft { epoch, id: ev.id });
         }
     }));
 
@@ -830,19 +889,8 @@ fn register_handlers(
         if live.load(Ordering::Relaxed) != epoch {
             return;
         }
-        if let ProtocolEvent::ClientUpdated(info) = event {
-            let _ = updated.send(SessionSignal::ClientUpdated {
-                epoch,
-                id: info.id,
-                uid: info.uid,
-                channel_id: info.channel_id,
-                input_muted: info.input_muted,
-                output_muted: info.output_muted,
-                away: info.away,
-                away_message: info.away_message,
-                server_groups: info.server_groups,
-                avatar_hash: info.avatar_hash,
-            });
+        if let ProtocolEvent::ClientUpdated(ev) = event {
+            let _ = updated.send(SessionSignal::ClientUpdated { epoch, event: ev });
         }
     }));
 
@@ -863,12 +911,43 @@ fn register_handlers(
 
     let channel = signals.clone();
     let live = Arc::clone(&current);
-    client.on_directory_snapshot(Arc::new(move |event: ProtocolEvent| {
+    client.on_view_ready(Arc::new(move |event: ProtocolEvent| {
         if live.load(Ordering::Relaxed) != epoch {
             return;
         }
-        if let ProtocolEvent::DirectorySnapshot(snapshot) = event {
-            let _ = channel.send(SessionSignal::Snapshot { epoch, snapshot });
+        if let ProtocolEvent::ViewReady(ev) = event {
+            let _ = channel.send(SessionSignal::ViewUpdated {
+                epoch,
+                revision: ev.revision,
+            });
+        }
+    }));
+
+    let channel = signals.clone();
+    let live = Arc::clone(&current);
+    client.on_view_changed(Arc::new(move |event: ProtocolEvent| {
+        if live.load(Ordering::Relaxed) != epoch {
+            return;
+        }
+        if let ProtocolEvent::ViewChanged(ev) = event {
+            let _ = channel.send(SessionSignal::ViewUpdated {
+                epoch,
+                revision: ev.revision,
+            });
+        }
+    }));
+
+    let channel = signals.clone();
+    let live = Arc::clone(&current);
+    client.on_channel_unsubscribed(Arc::new(move |event: ProtocolEvent| {
+        if live.load(Ordering::Relaxed) != epoch {
+            return;
+        }
+        if let ProtocolEvent::ChannelUnsubscribed(ev) = event {
+            let _ = channel.send(SessionSignal::ChannelUnsubscribed {
+                epoch,
+                channel_id: ev.channel_id,
+            });
         }
     }));
 
@@ -893,10 +972,22 @@ fn register_handlers(
             return;
         }
         if let ProtocolEvent::Disconnected(err) = event {
+            let removed = match &err {
+                Some(tsclient_rs::Error::Removed(removed)) => Some(removed.clone()),
+                _ => None,
+            };
+            let banned_connect = err.as_ref().is_some_and(|e| {
+                e.is_server_error_code(tsclient_rs::ErrorCode::ConnectFailedBanned)
+            });
             let message = err
                 .map(|err| err.to_string())
                 .unwrap_or_else(|| "connection closed".to_string());
-            let _ = channel.send(SessionSignal::Disconnected { epoch, message });
+            let _ = channel.send(SessionSignal::Disconnected {
+                epoch,
+                message,
+                removed,
+                banned_connect,
+            });
         }
     }));
 
@@ -906,11 +997,8 @@ fn register_handlers(
         if live.load(Ordering::Relaxed) != epoch {
             return;
         }
-        if let ProtocolEvent::Kicked(reason) = event {
-            let _ = channel.send(SessionSignal::Kicked {
-                epoch,
-                message: format!("removed by the server: {reason}"),
-            });
+        if let ProtocolEvent::Kicked(ev) = event {
+            let _ = channel.send(SessionSignal::Kicked { epoch, event: ev });
         }
     }));
 

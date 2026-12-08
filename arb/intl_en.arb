@@ -135,6 +135,9 @@
   "voiceUndeafen": "Undeafen",
   "memberMicMuted": "Microphone muted",
   "memberSpeakerMuted": "Speaker muted",
+  "memberNoMicHardware": "No microphone",
+  "memberNoSpeakerHardware": "No speaker",
+  "memberOutputOnlyMuted": "Sound muted",
   "memberAway": "Away",
   "memberAwayWith": "Away: {message}",
   "memberSpeaking": "Speaking",
@@ -423,6 +426,65 @@
   "noticePttHotkeyPortalPermissionDenied": "Global shortcut unauthorized; reset in System Settings",
   "noticeConnectionLost": "Connection lost.",
   "noticeKicked": "You were removed from the server.",
+  "noticeKickedChannel": "You were kicked from the channel.",
+  "noticeKickedChannelWithReason": "You were kicked from the channel: {reason}",
+  "@noticeKickedChannelWithReason": {
+    "placeholders": {
+      "reason": {
+        "type": "String"
+      }
+    }
+  },
+  "noticeKickedServerWithReason": "You were kicked from the server: {reason}",
+  "@noticeKickedServerWithReason": {
+    "placeholders": {
+      "reason": {
+        "type": "String"
+      }
+    }
+  },
+  "noticeBanned": "You were banned from the server.",
+  "noticeBannedWithReason": "You were banned from the server: {reason}",
+  "@noticeBannedWithReason": {
+    "placeholders": {
+      "reason": {
+        "type": "String"
+      }
+    }
+  },
+  "noticeBanPermanent": "permanent",
+  "noticeBanDurationSeconds": "{count} s",
+  "@noticeBanDurationSeconds": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "noticeBanDurationMinutes": "{count} min",
+  "@noticeBanDurationMinutes": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "noticeBanDurationHours": "{count} h",
+  "@noticeBanDurationHours": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "noticeBanDurationDays": "{count} d",
+  "@noticeBanDurationDays": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "noticeConnectFailed": "Could not connect to the server.",
   "noticeConnectTimeout": "The connection timed out.",
   "noticeConnectDenied": "The server refused the connection.",

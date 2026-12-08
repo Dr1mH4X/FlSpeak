@@ -122,12 +122,11 @@ impl Actor {
         self.directory
             .find_non_empty_client_uid(self_id)
             .or_else(|| {
-                let snapshot = self.client.as_ref()?.directory_snapshot()?;
-                snapshot
-                    .clients
-                    .into_iter()
-                    .find(|client| client.id == self_id && !client.uid.is_empty())
-                    .map(|client| client.uid)
+                self.client
+                    .as_ref()?
+                    .client(self_id)?
+                    .uid
+                    .filter(|uid| !uid.is_empty())
             })
             .unwrap_or_default()
     }
@@ -196,12 +195,12 @@ impl Actor {
         self.directory
             .find_client_uid_by_u64(message.target_id)
             .or_else(|| {
-                let snapshot = self.client.as_ref()?.directory_snapshot()?;
-                snapshot
-                    .clients
-                    .into_iter()
-                    .find(|client| client.id as u64 == message.target_id)
-                    .map(|client| client.uid)
+                let clid = i32::try_from(message.target_id).ok()?;
+                self.client
+                    .as_ref()?
+                    .client(clid)?
+                    .uid
+                    .filter(|uid| !uid.is_empty())
             })
             .unwrap_or_default()
     }
@@ -281,36 +280,17 @@ mod tests {
                     nickname: "Self".into(),
                     uid: "self".into(),
                     channel_id: 5,
-                    input_muted: None,
-                    output_muted: None,
-                    away: None,
-                    away_message: None,
-                    is_streaming: false,
                     client_type: ClientType::FlSpeak,
                     app_name: Some("FlSpeak".into()),
                     app_version: Some("0.1.12".into()),
-                    capabilities: Vec::new(),
-                    bot_commands: Vec::new(),
-                    bot_commands_loaded: false,
-                    bot_command_prefix: None,
+                    ..ClientView::default()
                 },
                 ClientView {
                     id: 9,
                     nickname: "Peer".into(),
                     uid: "peer".into(),
                     channel_id: 5,
-                    input_muted: None,
-                    output_muted: None,
-                    away: None,
-                    away_message: None,
-                    is_streaming: false,
-                    client_type: ClientType::Standard,
-                    app_name: None,
-                    app_version: None,
-                    capabilities: Vec::new(),
-                    bot_commands: Vec::new(),
-                    bot_commands_loaded: false,
-                    bot_command_prefix: None,
+                    ..ClientView::default()
                 },
             ],
         );
@@ -534,18 +514,7 @@ mod tests {
             nickname: "Peer".into(),
             uid: "peer-uid".into(),
             channel_id: 42,
-            input_muted: None,
-            output_muted: None,
-            away: None,
-            away_message: None,
-            is_streaming: false,
-            client_type: ClientType::Standard,
-            app_name: None,
-            app_version: None,
-            capabilities: Vec::new(),
-            bot_commands: Vec::new(),
-            bot_commands_loaded: false,
-            bot_command_prefix: None,
+            ..ClientView::default()
         });
 
         let mut own_channel = TextMessageView {

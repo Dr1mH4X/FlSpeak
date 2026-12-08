@@ -130,20 +130,47 @@ pub struct BotCommandView {
     pub desc: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KickKind {
+    Channel,
+    Server,
+    Ban,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ClientView {
     pub id: i32,
     pub nickname: String,
     pub uid: String,
     pub channel_id: u64,
+    /// 说话权重，用于频道内成员排序。
+    pub talk_power: i32,
     /// 麦克风静音（服务器回显的 `client_input_muted`）；快照没带该标志时为空。
     pub input_muted: Option<bool>,
     /// 扬声器静音（服务器回显的 `client_output_muted`）。
     pub output_muted: Option<bool>,
+    /// 仅禁听（服务器回显的 `client_outputonly_muted`）。
+    pub output_only_muted: Option<bool>,
+    /// 麦克风硬件可用状态（服务器回显的 `client_input_hardware`）。
+    pub has_input_hardware: Option<bool>,
+    /// 扬声器硬件可用状态（服务器回显的 `client_output_hardware`）。
+    pub has_output_hardware: Option<bool>,
     /// 离开状态（服务器回显的 `client_away`）。
     pub away: Option<bool>,
     /// 离开时留下的说明文字。
     pub away_message: Option<String>,
+    /// 是否为优先发言人（`client_is_priority_speaker`）。
+    pub is_priority_speaker: Option<bool>,
+    /// 是否正在录制（`client_is_recording`）。
+    pub is_recording: Option<bool>,
+    /// 客户端自定义图标 ID（`client_icon_id`）。
+    pub icon_id: Option<u32>,
+    /// 当前所在频道的频道组 ID（`client_channel_group_id`）。
+    pub channel_group_id: Option<u64>,
+    /// 客户端所属服务器组 ID 列表（`client_servergroups`）。
+    pub server_groups: Vec<u64>,
+    /// 客户端国家/地区代码（`client_country`）。
+    pub country: Option<String>,
     /// 该成员当前是否在开播屏幕共享（服务端 `client_is_streaming`）。
     pub is_streaming: bool,
     pub client_type: ClientType,
@@ -229,14 +256,14 @@ pub enum SessionEvent {
         id: i32,
     },
     ClientMoved(ClientView),
-    /// 某个客户端（含自己）的服务器标志变了；`notifyclientupdated` 只带
-    /// 变化字段，`None` 表示「本次没提」，不是「清除」。
-    ClientUpdated {
-        id: i32,
-        input_muted: Option<bool>,
-        output_muted: Option<bool>,
-        away: Option<bool>,
-        away_message: Option<String>,
+    /// 某个客户端（含自己）的合并后完整成员视图更新。
+    ClientUpdated(ClientView),
+    /// 本端被踢出频道、踢出服务器或被封禁。
+    Kicked {
+        kind: KickKind,
+        invoker_name: String,
+        reason: String,
+        ban_duration_ms: Option<u64>,
     },
     Voice(VoiceStateView),
     /// 指定的输入或输出音频设备失效，已回退到系统默认设备。
@@ -397,6 +424,10 @@ pub enum SessionCommand {
     ChannelDescription {
         channel_id: u64,
         reply: oneshot::Sender<Result<String, SessionError>>,
+    },
+    SubscribeChannel {
+        channel_id: u64,
+        reply: oneshot::Sender<Result<(), SessionError>>,
     },
     ListClients {
         reply: oneshot::Sender<Result<Vec<ClientView>, SessionError>>,
@@ -895,6 +926,12 @@ impl SessionHandle {
     pub async fn channel_description(&self, channel_id: u64) -> Result<String, SessionError> {
         let (reply, rx) = oneshot::channel();
         self.send(SessionCommand::ChannelDescription { channel_id, reply })?;
+        rx.await.map_err(|_| SessionError::Closed)?
+    }
+
+    pub async fn subscribe_channel(&self, channel_id: u64) -> Result<(), SessionError> {
+        let (reply, rx) = oneshot::channel();
+        self.send(SessionCommand::SubscribeChannel { channel_id, reply })?;
         rx.await.map_err(|_| SessionError::Closed)?
     }
 

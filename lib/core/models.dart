@@ -67,6 +67,21 @@ class ChatMessage {
   );
 }
 
+/// 统一频道成员排序：`talkPower` 降序 → `nickname` 不区分大小写升序 → `id` 升序。
+int compareClients(ClientView a, ClientView b) {
+  final byPower = b.talkPower.compareTo(a.talkPower);
+  if (byPower != 0) return byPower;
+  final byName = a.nickname.toLowerCase().compareTo(b.nickname.toLowerCase());
+  if (byName != 0) return byName;
+  return a.id.compareTo(b.id);
+}
+
+List<ClientView> sortClients(Iterable<ClientView> clients) {
+  final sorted = clients.toList();
+  sorted.sort(compareClients);
+  return sorted;
+}
+
 const Object _unset = Object();
 
 /// `CoreEvent` 流收敛出的界面状态。页面只读这个快照。
@@ -268,7 +283,7 @@ class SessionView {
   List<ChannelView> orderedChildrenOf(int parentId) => childrenOf(parentId);
 
   List<ClientView> clientsIn(int channelId) =>
-      clients.where((client) => client.channelId == channelId).toList();
+      sortClients(clients.where((client) => client.channelId == channelId));
 
   int totalIn(int channelId) {
     var count = clientsIn(channelId).length;
@@ -484,6 +499,53 @@ String describeBackendNotice(String code, AppLocalizations l10n) =>
       'session.actor_start_failed' => l10n.noticeActorStartFailed,
       _ => l10n.noticeUnknown,
     };
+
+/// 格式化封禁时长为简洁的本地化文本（0 表示永久封禁）。
+String formatBanDuration(int banDurationMs, AppLocalizations l10n) {
+  if (banDurationMs <= 0) {
+    return l10n.noticeBanPermanent;
+  }
+  final totalSeconds = (banDurationMs / 1000).ceil();
+  if (totalSeconds >= 86400 && totalSeconds % 86400 == 0) {
+    return l10n.noticeBanDurationDays(totalSeconds ~/ 86400);
+  }
+  if (totalSeconds >= 3600 && totalSeconds % 3600 == 0) {
+    return l10n.noticeBanDurationHours(totalSeconds ~/ 3600);
+  }
+  if (totalSeconds >= 60 && totalSeconds % 60 == 0) {
+    return l10n.noticeBanDurationMinutes(totalSeconds ~/ 60);
+  }
+  return l10n.noticeBanDurationSeconds(totalSeconds);
+}
+
+/// 把结构化的频道踢/服务器踢/封禁事件映射为当前 locale 的提示文案。
+String describeKickedNotice({
+  required CoreKickKind kind,
+  required String invokerName,
+  required String reason,
+  required int? banDurationMs,
+  required AppLocalizations l10n,
+}) {
+  final parts = <String>[
+    if (kind == CoreKickKind.ban && banDurationMs != null)
+      formatBanDuration(banDurationMs, l10n),
+    if (invokerName.trim().isNotEmpty) invokerName.trim(),
+    if (reason.trim().isNotEmpty) reason.trim(),
+  ];
+  final detail = parts.join(' · ');
+  return switch (kind) {
+    CoreKickKind.channel =>
+      detail.isEmpty
+          ? l10n.noticeKickedChannel
+          : l10n.noticeKickedChannelWithReason(detail),
+    CoreKickKind.server =>
+      detail.isEmpty
+          ? l10n.noticeKicked
+          : l10n.noticeKickedServerWithReason(detail),
+    CoreKickKind.ban =>
+      detail.isEmpty ? l10n.noticeBanned : l10n.noticeBannedWithReason(detail),
+  };
+}
 
 class FileTransfer {
   const FileTransfer({

@@ -781,12 +781,12 @@ impl Actor {
     pub(super) fn sync_avatar_hashes_from_clients(&mut self, clients: &[ClientInfo]) {
         let mut by_uid: HashMap<&str, Option<String>> = HashMap::new();
         for client in clients {
-            if client.uid.is_empty() {
+            let Some(uid) = client.uid.as_deref().filter(|uid| !uid.is_empty()) else {
                 continue;
-            }
+            };
             let next = client.avatar_hash.as_ref().filter(|s| !s.is_empty());
             by_uid
-                .entry(client.uid.as_str())
+                .entry(uid)
                 .and_modify(|current| {
                     if current.is_none()
                         && let Some(hash) = next
@@ -1558,7 +1558,7 @@ mod tests {
         actor.directory.set_snapshot_for_test(
             Vec::new(),
             vec![ClientView::from(ClientInfo {
-                uid: uid.to_string(),
+                uid: Some(uid.to_string()),
                 ..client_info(1, 5, "Self")
             })],
         );
@@ -1910,22 +1910,21 @@ mod tests {
                 let ts3_uid = base64::engine::general_purpose::STANDARD.encode([1u8; 20]);
                 let ts6_uid = base64::engine::general_purpose::STANDARD.encode([2u8; 32]);
 
-                actor.handle_directory_snapshot(tsclient_rs::DirectorySnapshot {
-                    channels: Vec::new(),
-                    clients: vec![
+                actor.handle_view_snapshot(
+                    Vec::new(),
+                    vec![
                         ClientInfo {
-                            uid: ts3_uid.clone(),
+                            uid: Some(ts3_uid.clone()),
                             avatar_hash: None,
                             ..client_info(2, 5, "NoAvatar3")
                         },
                         ClientInfo {
-                            uid: ts6_uid.clone(),
+                            uid: Some(ts6_uid.clone()),
                             avatar_hash: None,
                             ..client_info(3, 5, "NoAvatar6")
                         },
                     ],
-                    truncated: false,
-                });
+                );
 
                 for uid in [ts3_uid, ts6_uid] {
                     let (reply, rx) = oneshot::channel();
@@ -1953,15 +1952,14 @@ mod tests {
                 let ts6_uid = base64::engine::general_purpose::STANDARD.encode([7u8; 32]);
                 let fallback_uid = base64::engine::general_purpose::STANDARD.encode([8u8; 20]);
 
-                actor.handle_directory_snapshot(tsclient_rs::DirectorySnapshot {
-                    channels: Vec::new(),
-                    clients: vec![ClientInfo {
-                        uid: ts6_uid.clone(),
+                actor.handle_view_snapshot(
+                    Vec::new(),
+                    vec![ClientInfo {
+                        uid: Some(ts6_uid.clone()),
                         avatar_hash: Some("hash_v1".into()),
                         ..client_info(2, 5, "Ts6Peer")
                     }],
-                    truncated: false,
-                });
+                );
 
                 // 未命中时并发请求合并为一次远程下载，并带 32 字节 UID 路径
                 let (reply_a, rx_a) = oneshot::channel();
@@ -2057,30 +2055,56 @@ mod tests {
                     };
 
                 // 1. 首次快照建立已知 hash，不误触发 AvatarUpdated
-                actor.handle_directory_snapshot(tsclient_rs::DirectorySnapshot {
-                    channels: Vec::new(),
-                    clients: vec![ClientInfo {
-                        uid: uid.clone(),
+                actor.handle_view_snapshot(
+                    Vec::new(),
+                    vec![ClientInfo {
+                        uid: Some(uid.clone()),
                         avatar_hash: Some("h1".into()),
                         ..client_info(2, 5, "Alice")
                     }],
-                    truncated: false,
-                });
+                );
                 assert!(drain_avatar_updates(&mut events).is_empty());
 
-                // 2. 仅昵称变化（hash 仍是 h1）不清理缓存、不触发事件
+                // 2. 仅昵称变化（Patch::Unchanged 以及同值 Patch::Set("h1")）均不清理缓存、不触发事件
                 actor
                     .handle_signal(SessionSignal::ClientUpdated {
                         epoch: actor.connection_epoch,
-                        id: 2,
-                        uid: uid.clone(),
-                        channel_id: 5,
-                        input_muted: None,
-                        output_muted: None,
-                        away: None,
-                        away_message: None,
-                        server_groups: Vec::new(),
-                        avatar_hash: Some("h1".into()),
+                        event: Box::new(tsclient_rs::ClientUpdatedEvent {
+                            id: 2,
+                            changes: tsclient_rs::ClientChanges {
+                                nickname: Some("Alice2".into()),
+                                avatar_hash: tsclient_rs::Patch::Unchanged,
+                                ..Default::default()
+                            },
+                            current: Some(ClientInfo {
+                                uid: Some(uid.clone()),
+                                avatar_hash: Some("h1".into()),
+                                ..client_info(2, 5, "Alice2")
+                            }),
+                            invoker_id: 0,
+                            invoker_name: String::new(),
+                            invoker_uid: String::new(),
+                        }),
+                    })
+                    .await;
+                actor
+                    .handle_signal(SessionSignal::ClientUpdated {
+                        epoch: actor.connection_epoch,
+                        event: Box::new(tsclient_rs::ClientUpdatedEvent {
+                            id: 2,
+                            changes: tsclient_rs::ClientChanges {
+                                avatar_hash: tsclient_rs::Patch::Set("h1".into()),
+                                ..Default::default()
+                            },
+                            current: Some(ClientInfo {
+                                uid: Some(uid.clone()),
+                                avatar_hash: Some("h1".into()),
+                                ..client_info(2, 5, "Alice2")
+                            }),
+                            invoker_id: 0,
+                            invoker_name: String::new(),
+                            invoker_uid: String::new(),
+                        }),
                     })
                     .await;
                 assert!(drain_avatar_updates(&mut events).is_empty());
@@ -2098,15 +2122,21 @@ mod tests {
                 actor
                     .handle_signal(SessionSignal::ClientUpdated {
                         epoch: actor.connection_epoch,
-                        id: 2,
-                        uid: uid.clone(),
-                        channel_id: 5,
-                        input_muted: None,
-                        output_muted: None,
-                        away: None,
-                        away_message: None,
-                        server_groups: Vec::new(),
-                        avatar_hash: Some("h2".into()),
+                        event: Box::new(tsclient_rs::ClientUpdatedEvent {
+                            id: 2,
+                            changes: tsclient_rs::ClientChanges {
+                                avatar_hash: tsclient_rs::Patch::Set("h2".into()),
+                                ..Default::default()
+                            },
+                            current: Some(ClientInfo {
+                                uid: Some(uid.clone()),
+                                avatar_hash: Some("h2".into()),
+                                ..client_info(2, 5, "Alice2")
+                            }),
+                            invoker_id: 0,
+                            invoker_name: String::new(),
+                            invoker_uid: String::new(),
+                        }),
                     })
                     .await;
                 actor.media.avatar_disk.flush().await;
@@ -2121,7 +2151,7 @@ mod tests {
                     None
                 );
 
-                // 4. 写入新 h2 后通过 ClientUpdated 清空为 None：清理 h2 磁盘缓存并广播 AvatarUpdated
+                // 4. 写入新 h2 后通过 ClientUpdated(Patch::Clear) 清空为 None：清理 h2 磁盘缓存并广播 AvatarUpdated
                 crate::media::save_avatar(
                     &actor.store_path,
                     "a.example:9987",
@@ -2133,15 +2163,21 @@ mod tests {
                 actor
                     .handle_signal(SessionSignal::ClientUpdated {
                         epoch: actor.connection_epoch,
-                        id: 2,
-                        uid: uid.clone(),
-                        channel_id: 5,
-                        input_muted: None,
-                        output_muted: None,
-                        away: None,
-                        away_message: None,
-                        server_groups: Vec::new(),
-                        avatar_hash: None,
+                        event: Box::new(tsclient_rs::ClientUpdatedEvent {
+                            id: 2,
+                            changes: tsclient_rs::ClientChanges {
+                                avatar_hash: tsclient_rs::Patch::Clear,
+                                ..Default::default()
+                            },
+                            current: Some(ClientInfo {
+                                uid: Some(uid.clone()),
+                                avatar_hash: None,
+                                ..client_info(2, 5, "Alice2")
+                            }),
+                            invoker_id: 0,
+                            invoker_name: String::new(),
+                            invoker_uid: String::new(),
+                        }),
                     })
                     .await;
                 actor.media.avatar_disk.flush().await;
@@ -2161,7 +2197,7 @@ mod tests {
                     .handle_signal(SessionSignal::ClientJoined {
                         epoch: actor.connection_epoch,
                         client: ClientView::from(ClientInfo {
-                            uid: uid.clone(),
+                            uid: Some(uid.clone()),
                             avatar_hash: Some("h3".into()),
                             ..client_info(9, 5, "Alice")
                         }),
@@ -2722,15 +2758,21 @@ mod tests {
                 actor
                     .handle_signal(SessionSignal::ClientUpdated {
                         epoch: actor.connection_epoch,
-                        id: 4,
-                        uid: uid_not_found.clone(),
-                        channel_id: 5,
-                        input_muted: None,
-                        output_muted: None,
-                        away: None,
-                        away_message: None,
-                        server_groups: Vec::new(),
-                        avatar_hash: Some("fresh_hash".into()),
+                        event: Box::new(tsclient_rs::ClientUpdatedEvent {
+                            id: 4,
+                            changes: tsclient_rs::ClientChanges {
+                                avatar_hash: tsclient_rs::Patch::Set("fresh_hash".into()),
+                                ..Default::default()
+                            },
+                            current: Some(ClientInfo {
+                                uid: Some(uid_not_found.clone()),
+                                avatar_hash: Some("fresh_hash".into()),
+                                ..client_info(4, 5, "Peer4")
+                            }),
+                            invoker_id: 0,
+                            invoker_name: String::new(),
+                            invoker_uid: String::new(),
+                        }),
                     })
                     .await;
                 assert!(!actor.media.avatar_negative_cache.contains(&uid_not_found));
@@ -2998,15 +3040,21 @@ mod tests {
                 actor
                     .handle_signal(SessionSignal::ClientUpdated {
                         epoch: actor.connection_epoch,
-                        id: 4,
-                        uid: uid_cooldown.clone(),
-                        channel_id: 5,
-                        input_muted: None,
-                        output_muted: None,
-                        away: None,
-                        away_message: None,
-                        server_groups: Vec::new(),
-                        avatar_hash: Some("fresh_after_cooldown".into()),
+                        event: Box::new(tsclient_rs::ClientUpdatedEvent {
+                            id: 4,
+                            changes: tsclient_rs::ClientChanges {
+                                avatar_hash: tsclient_rs::Patch::Set("fresh_after_cooldown".into()),
+                                ..Default::default()
+                            },
+                            current: Some(ClientInfo {
+                                uid: Some(uid_cooldown.clone()),
+                                avatar_hash: Some("fresh_after_cooldown".into()),
+                                ..client_info(4, 5, "Peer4")
+                            }),
+                            invoker_id: 0,
+                            invoker_name: String::new(),
+                            invoker_uid: String::new(),
+                        }),
                     })
                     .await;
                 assert!(!actor.media.avatar_cooldowns.contains_key(&uid_cooldown));

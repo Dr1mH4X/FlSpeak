@@ -185,6 +185,137 @@ pub(super) fn merge_channels(
     (order_channels(merged_channels), merged_codecs)
 }
 
+/// 统一频道成员排序：`talk_power` 降序 → `nickname` 不区分大小写升序 → `id` 升序。
+pub(super) fn cmp_clients(a: &ClientView, b: &ClientView) -> std::cmp::Ordering {
+    b.talk_power
+        .cmp(&a.talk_power)
+        .then_with(|| a.nickname.to_lowercase().cmp(&b.nickname.to_lowercase()))
+        .then_with(|| a.id.cmp(&b.id))
+}
+
+pub(super) fn sort_clients(clients: &mut [ClientView]) {
+    clients.sort_by(cmp_clients);
+}
+
+pub(super) fn apply_changes_to_client_view(
+    row: &mut ClientView,
+    changes: &tsclient_rs::ClientChanges,
+    is_self: bool,
+) {
+    use tsclient_rs::Patch;
+
+    if let Some(ref nickname) = changes.nickname {
+        row.nickname = nickname.clone();
+    }
+    match &changes.uid {
+        Patch::Set(uid) => row.uid = uid.clone(),
+        Patch::Clear => row.uid.clear(),
+        Patch::Unchanged => {}
+    }
+    if let Some(cid) = changes.channel_id
+        && cid != 0
+        && (!is_self || row.channel_id == 0)
+    {
+        row.channel_id = cid;
+    }
+    match changes.talk_power {
+        Patch::Set(power) => row.talk_power = power,
+        Patch::Clear => row.talk_power = 0,
+        Patch::Unchanged => {}
+    }
+    changes.input_muted.apply_to(&mut row.input_muted);
+    changes.output_muted.apply_to(&mut row.output_muted);
+    changes
+        .output_only_muted
+        .apply_to(&mut row.output_only_muted);
+    changes.input_hardware.apply_to(&mut row.has_input_hardware);
+    changes
+        .output_hardware
+        .apply_to(&mut row.has_output_hardware);
+    changes.away.apply_to(&mut row.away);
+    changes.away_message.apply_to(&mut row.away_message);
+    changes
+        .is_priority_speaker
+        .apply_to(&mut row.is_priority_speaker);
+    changes.is_recording.apply_to(&mut row.is_recording);
+    changes.icon_id.apply_to(&mut row.icon_id);
+    changes.channel_group_id.apply_to(&mut row.channel_group_id);
+    match &changes.server_groups {
+        Patch::Set(groups) => row.server_groups = groups.clone(),
+        Patch::Clear => row.server_groups.clear(),
+        Patch::Unchanged => {}
+    }
+    changes.country.apply_to(&mut row.country);
+    match changes.is_streaming {
+        Patch::Set(streaming) => row.is_streaming = streaming,
+        Patch::Clear => row.is_streaming = false,
+        Patch::Unchanged => {}
+    }
+}
+
+pub(super) fn merge_client_from_current(
+    mut row: ClientView,
+    prev: &ClientView,
+    changes: &tsclient_rs::ClientChanges,
+    is_self: bool,
+) -> ClientView {
+    if row.nickname.is_empty() && !prev.nickname.is_empty() {
+        row.nickname = prev.nickname.clone();
+    }
+    if row.uid.is_empty() && !prev.uid.is_empty() {
+        row.uid = prev.uid.clone();
+    }
+    if (row.channel_id == 0 || is_self) && prev.channel_id != 0 {
+        row.channel_id = prev.channel_id;
+    }
+    if changes.talk_power.is_unchanged() && row.talk_power == 0 {
+        row.talk_power = prev.talk_power;
+    }
+    if changes.input_muted.is_unchanged() {
+        row.input_muted = row.input_muted.or(prev.input_muted);
+    }
+    if changes.output_muted.is_unchanged() {
+        row.output_muted = row.output_muted.or(prev.output_muted);
+    }
+    if changes.output_only_muted.is_unchanged() {
+        row.output_only_muted = row.output_only_muted.or(prev.output_only_muted);
+    }
+    if changes.input_hardware.is_unchanged() {
+        row.has_input_hardware = row.has_input_hardware.or(prev.has_input_hardware);
+    }
+    if changes.output_hardware.is_unchanged() {
+        row.has_output_hardware = row.has_output_hardware.or(prev.has_output_hardware);
+    }
+    if changes.away.is_unchanged() {
+        row.away = row.away.or(prev.away);
+    }
+    if changes.away_message.is_unchanged() && row.away != Some(false) {
+        row.away_message = row.away_message.or_else(|| prev.away_message.clone());
+    }
+    if changes.is_priority_speaker.is_unchanged() {
+        row.is_priority_speaker = row.is_priority_speaker.or(prev.is_priority_speaker);
+    }
+    if changes.is_recording.is_unchanged() {
+        row.is_recording = row.is_recording.or(prev.is_recording);
+    }
+    if changes.icon_id.is_unchanged() {
+        row.icon_id = row.icon_id.or(prev.icon_id);
+    }
+    if changes.channel_group_id.is_unchanged() {
+        row.channel_group_id = row.channel_group_id.or(prev.channel_group_id);
+    }
+    if changes.server_groups.is_unchanged() && row.server_groups.is_empty() {
+        row.server_groups = prev.server_groups.clone();
+    }
+    if changes.country.is_unchanged() {
+        row.country = row.country.or_else(|| prev.country.clone());
+    }
+    if changes.is_streaming.is_unchanged() {
+        row.is_streaming = row.is_streaming || prev.is_streaming;
+    }
+    row
+}
+
 pub(super) fn merge_clients(
     incoming_clients: Vec<ClientView>,
     previous_clients: &[ClientView],
@@ -212,10 +343,21 @@ pub(super) fn merge_clients(
             }
             client.input_muted = client.input_muted.or(prev.input_muted);
             client.output_muted = client.output_muted.or(prev.output_muted);
+            client.output_only_muted = client.output_only_muted.or(prev.output_only_muted);
+            client.has_input_hardware = client.has_input_hardware.or(prev.has_input_hardware);
+            client.has_output_hardware = client.has_output_hardware.or(prev.has_output_hardware);
             client.away = client.away.or(prev.away);
             if client.away != Some(false) {
                 client.away_message = client.away_message.or_else(|| prev.away_message.clone());
             }
+            client.is_priority_speaker = client.is_priority_speaker.or(prev.is_priority_speaker);
+            client.is_recording = client.is_recording.or(prev.is_recording);
+            client.icon_id = client.icon_id.or(prev.icon_id);
+            client.channel_group_id = client.channel_group_id.or(prev.channel_group_id);
+            if client.server_groups.is_empty() && !prev.server_groups.is_empty() {
+                client.server_groups = prev.server_groups.clone();
+            }
+            client.country = client.country.or_else(|| prev.country.clone());
         }
         merged.push(client);
     }
@@ -302,39 +444,46 @@ pub(super) fn channel_view(
     }
 }
 
-/// clientlist 与欢迎目录快照按 id 合并：clientlist 的标志更新，目录的
-/// 频道更准（clientlist 在部分 TS6 服务器上缺 `cid`）。两边都有的成员
-/// 用 clientlist 行、频道取目录；只在目录里的成员原样保留。
+/// clientlist 与 ViewStore 名册按 id 合并：clientlist 补全未订阅频道的在线成员，
+/// ViewStore 补齐精确频道、`is_streaming` 与缺失字段；只在 ViewStore 里的成员原样保留。
 pub(super) fn merged_clients(
     listed: Vec<ClientInfo>,
     directory: Vec<ClientInfo>,
 ) -> Vec<ClientView> {
-    let mut directory_channels: HashMap<i32, u64> = HashMap::new();
-    let mut directory_streaming: HashMap<i32, bool> = HashMap::new();
-    for info in &directory {
-        if info.channel_id != 0 {
-            directory_channels.insert(info.id, info.channel_id);
+    let mut directory_by_id: HashMap<i32, ClientInfo> =
+        directory.into_iter().map(|info| (info.id, info)).collect();
+    let mut rows: Vec<ClientView> = Vec::with_capacity(listed.len() + directory_by_id.len());
+    for mut info in listed {
+        if let Some(dir) = directory_by_id.remove(&info.id) {
+            if info.nickname.is_empty() && !dir.nickname.is_empty() {
+                info.nickname = dir.nickname;
+            }
+            if info.channel_id == 0 && dir.channel_id != 0 {
+                info.channel_id = dir.channel_id;
+            }
+            info.uid = info.uid.filter(|uid| !uid.is_empty()).or(dir.uid);
+            info.talk_power = info.talk_power.or(dir.talk_power);
+            info.input_muted = info.input_muted.or(dir.input_muted);
+            info.output_muted = info.output_muted.or(dir.output_muted);
+            info.output_only_muted = info.output_only_muted.or(dir.output_only_muted);
+            info.input_hardware = info.input_hardware.or(dir.input_hardware);
+            info.output_hardware = info.output_hardware.or(dir.output_hardware);
+            info.away = info.away.or(dir.away);
+            if info.away != Some(false) {
+                info.away_message = info.away_message.or(dir.away_message);
+            }
+            info.is_priority_speaker = info.is_priority_speaker.or(dir.is_priority_speaker);
+            info.is_recording = info.is_recording.or(dir.is_recording);
+            info.icon_id = info.icon_id.or(dir.icon_id);
+            info.channel_group_id = info.channel_group_id.or(dir.channel_group_id);
+            info.server_groups = info.server_groups.or(dir.server_groups);
+            info.country = info.country.or(dir.country);
+            info.is_streaming = dir.is_streaming.or(info.is_streaming);
         }
-        if let Some(streaming) = info.is_streaming {
-            directory_streaming.insert(info.id, streaming);
-        }
+        rows.push(ClientView::from(info));
     }
-    let mut rows: Vec<ClientView> = listed.into_iter().map(ClientView::from).collect();
-    for row in &mut rows {
-        if row.channel_id == 0
-            && let Some(channel_id) = directory_channels.remove(&row.id)
-        {
-            row.channel_id = channel_id;
-        }
-        if let Some(&streaming) = directory_streaming.get(&row.id) {
-            row.is_streaming = streaming;
-        }
-    }
-    let mut seen: HashSet<i32> = rows.iter().map(|row| row.id).collect();
-    for info in directory {
-        if seen.insert(info.id) {
-            rows.push(ClientView::from(info));
-        }
+    for (_, info) in directory_by_id {
+        rows.push(ClientView::from(info));
     }
     rows
 }
@@ -368,12 +517,22 @@ impl From<ClientInfo> for ClientView {
         Self {
             id: info.id,
             nickname: info.nickname,
-            uid: info.uid,
+            uid: info.uid.unwrap_or_default(),
             channel_id: info.channel_id,
+            talk_power: info.talk_power.unwrap_or(0),
             input_muted: info.input_muted,
             output_muted: info.output_muted,
+            output_only_muted: info.output_only_muted,
+            has_input_hardware: info.input_hardware,
+            has_output_hardware: info.output_hardware,
             away: info.away,
             away_message: info.away_message,
+            is_priority_speaker: info.is_priority_speaker,
+            is_recording: info.is_recording,
+            icon_id: info.icon_id,
+            channel_group_id: info.channel_group_id,
+            server_groups: info.server_groups.unwrap_or_default(),
+            country: info.country,
             is_streaming: info.is_streaming.unwrap_or(false),
             client_type: ClientType::Standard,
             app_name: None,
@@ -557,5 +716,90 @@ mod tests {
             .map(|c| c.id)
             .collect();
         assert_eq!(malformed_ids, vec![3, 1, 2, 7, 4, 5, 6]);
+    }
+
+    #[test]
+    fn sort_clients_orders_by_talk_power_desc_then_nickname_ci_then_id() {
+        let mut clients = vec![
+            ClientView {
+                id: 5,
+                nickname: "charlie".into(),
+                talk_power: 0,
+                ..ClientView::default()
+            },
+            ClientView {
+                id: 4,
+                nickname: "Bob".into(),
+                talk_power: 75,
+                ..ClientView::default()
+            },
+            ClientView {
+                id: 3,
+                nickname: "alice".into(),
+                talk_power: 75,
+                ..ClientView::default()
+            },
+            ClientView {
+                id: 2,
+                nickname: "Alpha".into(),
+                talk_power: 0,
+                ..ClientView::default()
+            },
+            ClientView {
+                id: 1,
+                nickname: "alpha".into(),
+                talk_power: 0,
+                ..ClientView::default()
+            },
+            ClientView {
+                id: 6,
+                nickname: "Admin".into(),
+                talk_power: 100,
+                ..ClientView::default()
+            },
+        ];
+        sort_clients(&mut clients);
+        let ids: Vec<i32> = clients.into_iter().map(|c| c.id).collect();
+        assert_eq!(ids, vec![6, 3, 4, 1, 2, 5]);
+    }
+
+    #[test]
+    fn apply_changes_updates_and_clears_extended_fields_via_tristate_patch() {
+        let mut row = ClientView {
+            id: 9,
+            nickname: "OldName".into(),
+            uid: "uid-9".into(),
+            channel_id: 5,
+            talk_power: 10,
+            away: Some(true),
+            away_message: Some("lunch".into()),
+            has_input_hardware: Some(true),
+            has_output_hardware: Some(true),
+            output_only_muted: Some(false),
+            country: Some("US".into()),
+            server_groups: vec![6, 8],
+            ..ClientView::default()
+        };
+        let changes = tsclient_rs::ClientChanges {
+            nickname: Some("NewName".into()),
+            talk_power: tsclient_rs::Patch::Set(75),
+            input_hardware: tsclient_rs::Patch::Set(false),
+            output_only_muted: tsclient_rs::Patch::Set(true),
+            away: tsclient_rs::Patch::Set(false),
+            away_message: tsclient_rs::Patch::Clear,
+            country: tsclient_rs::Patch::Clear,
+            server_groups: tsclient_rs::Patch::Set(vec![6]),
+            ..Default::default()
+        };
+        apply_changes_to_client_view(&mut row, &changes, false);
+        assert_eq!(row.nickname, "NewName");
+        assert_eq!(row.talk_power, 75);
+        assert_eq!(row.has_input_hardware, Some(false));
+        assert_eq!(row.has_output_hardware, Some(true));
+        assert_eq!(row.output_only_muted, Some(true));
+        assert_eq!(row.away, Some(false));
+        assert_eq!(row.away_message, None);
+        assert_eq!(row.country, None);
+        assert_eq!(row.server_groups, vec![6]);
     }
 }

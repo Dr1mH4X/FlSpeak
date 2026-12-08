@@ -690,8 +690,7 @@ impl Actor {
             .or_else(|| {
                 self.client
                     .as_ref()
-                    .and_then(|client| client.directory_snapshot())
-                    .and_then(|snapshot| snapshot.clients.into_iter().find(|c| c.id == clid))
+                    .and_then(|client| client.client(clid))
                     .map(|info| info.channel_id)
                     .filter(|channel| *channel != 0)
             })
@@ -2378,7 +2377,7 @@ mod tests {
     use crate::actor::test_support::*;
     use std::future::Future;
     use tsclient_rs::stream::{StreamAccessibility, StreamSource, StreamsUnsupportedError};
-    use tsclient_rs::{ClientInfo, ClientOptions, DirectorySnapshot};
+    use tsclient_rs::{ClientInfo, ClientOptions};
 
     async fn run_local<F: Future>(fut: F) -> F::Output {
         tokio::task::LocalSet::new().run_until(fut).await
@@ -2444,17 +2443,16 @@ mod tests {
             assert!(drain_stream_events(&mut events).is_empty());
 
             // 晚于 500ms 才到齐的 channellistfinished 目录快照补齐了开播者频道与标志。
-            actor.handle_directory_snapshot(DirectorySnapshot {
-                channels: Vec::new(),
-                clients: vec![
+            actor.handle_view_snapshot(
+                Vec::new(),
+                vec![
                     client_info(1, 0, "Self"),
                     ClientInfo {
                         is_streaming: Some(true),
                         ..client_info(2, 5, "Streamer")
                     },
                 ],
-                truncated: false,
-            });
+            );
 
             let mut saw_snapshot_flag = false;
             let mut stream_updates = Vec::new();
@@ -2502,17 +2500,16 @@ mod tests {
             let mut events = actor.events.subscribe();
 
             // 晚于 500ms 的目录快照先到达，随后 requeststreaminfo 返回 StreamsEvent::Started。
-            actor.handle_directory_snapshot(DirectorySnapshot {
-                channels: Vec::new(),
-                clients: vec![
+            actor.handle_view_snapshot(
+                Vec::new(),
+                vec![
                     client_info(1, 0, "Self"),
                     ClientInfo {
                         is_streaming: Some(true),
                         ..client_info(2, 5, "Streamer")
                     },
                 ],
-                truncated: false,
-            });
+            );
             assert!(drain_stream_events(&mut events).is_empty());
 
             actor.push_test_stream_event(StreamsEvent::Started(stream_info("s1", 2, "Screen")));
@@ -2540,9 +2537,9 @@ mod tests {
             actor.directory.set_subscribed_all_channels(true);
             actor.init_stream_session(&client);
 
-            actor.handle_directory_snapshot(DirectorySnapshot {
-                channels: Vec::new(),
-                clients: vec![
+            actor.handle_view_snapshot(
+                Vec::new(),
+                vec![
                     client_info(1, 0, "Self"),
                     ClientInfo {
                         is_streaming: Some(true),
@@ -2553,8 +2550,7 @@ mod tests {
                         ..client_info(12, 9, "Ch9Streamer")
                     },
                 ],
-                truncated: false,
-            });
+            );
             actor.push_test_stream_event(StreamsEvent::Started(stream_info("s-ch8", 9, "Ch8")));
             actor.push_test_stream_event(StreamsEvent::Started(stream_info("s-ch9", 12, "Ch9")));
 
@@ -2721,17 +2717,16 @@ mod tests {
                 .expect_err("unsupported server should reject join_stream");
             assert!(matches!(err, SessionError::Stream(_)));
 
-            actor.handle_directory_snapshot(DirectorySnapshot {
-                channels: Vec::new(),
-                clients: vec![
+            actor.handle_view_snapshot(
+                Vec::new(),
+                vec![
                     client_info(1, 0, "Self"),
                     ClientInfo {
                         is_streaming: Some(true),
                         ..client_info(2, 5, "Streamer")
                     },
                 ],
-                truncated: false,
-            });
+            );
             actor.push_test_stream_event(StreamsEvent::Started(stream_info("s1", 2, "Screen")));
             assert_eq!(actor.streams.last_streams_state.0.len(), 1);
 
@@ -2816,17 +2811,16 @@ mod tests {
             actor.self_client_id = Some(1);
             actor.self_channel_id = 5;
             actor.init_stream_session(&client);
-            actor.handle_directory_snapshot(DirectorySnapshot {
-                channels: Vec::new(),
-                clients: vec![
+            actor.handle_view_snapshot(
+                Vec::new(),
+                vec![
                     client_info(1, 5, "Self"),
                     ClientInfo {
                         is_streaming: Some(true),
                         ..client_info(2, 5, "Streamer")
                     },
                 ],
-                truncated: false,
-            });
+            );
             if let Some(session) = &mut actor.streams.session {
                 session
                     .test_infos
@@ -2997,22 +2991,27 @@ mod tests {
             assert_eq!(actor.streams.last_streams_state.0.len(), 1);
             assert_eq!(actor.streams.last_streams_state.0[0].id, "s3");
 
-            // ClientUpdated 携带频道变更时应同步 client_channels、补查并刷新流视图。
+            // ClientUpdated 不再篡改流频道归属或重复触发补查；频道变动由 ClientMoved 独占驱动。
             actor
                 .handle_signal(SessionSignal::ClientUpdated {
                     epoch,
-                    id: 2,
-                    uid: String::new(),
-                    channel_id: 5,
-                    input_muted: None,
-                    output_muted: None,
-                    away: None,
-                    away_message: None,
-                    server_groups: Vec::new(),
-                    avatar_hash: None,
+                    event: Box::new(tsclient_rs::ClientUpdatedEvent {
+                        id: 2,
+                        changes: tsclient_rs::ClientChanges {
+                            input_muted: tsclient_rs::Patch::Set(true),
+                            ..Default::default()
+                        },
+                        current: Some(ClientInfo {
+                            input_muted: Some(true),
+                            ..client_info(2, 9, "Peer2")
+                        }),
+                        invoker_id: 0,
+                        invoker_name: String::new(),
+                        invoker_uid: String::new(),
+                    }),
                 })
                 .await;
-            assert_eq!(actor.streams.client_channels.get(&2), Some(&5));
+            assert_eq!(actor.streams.client_channels.get(&2), Some(&9));
             assert_eq!(
                 actor
                     .streams
@@ -3022,21 +3021,15 @@ mod tests {
                     .test_refreshed_clids
                     .borrow()
                     .as_slice(),
-                &[2, 2]
+                &[2]
             );
 
+            // 客户端 3 移出当前频道后流列表清空。
             actor
-                .handle_signal(SessionSignal::ClientUpdated {
+                .handle_signal(SessionSignal::ClientMoved {
                     epoch,
                     id: 3,
-                    uid: String::new(),
                     channel_id: 8,
-                    input_muted: None,
-                    output_muted: None,
-                    away: None,
-                    away_message: None,
-                    server_groups: Vec::new(),
-                    avatar_hash: None,
                 })
                 .await;
             assert_eq!(actor.streams.client_channels.get(&3), Some(&8));

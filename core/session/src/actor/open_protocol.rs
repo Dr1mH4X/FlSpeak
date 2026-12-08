@@ -93,11 +93,9 @@ impl Actor {
             .or_else(|| {
                 self.client
                     .as_ref()?
-                    .directory_snapshot()?
-                    .clients
-                    .into_iter()
-                    .find(|client| client.id == invoker_id && !client.uid.is_empty())
-                    .map(|client| client.uid)
+                    .client(invoker_id)?
+                    .uid
+                    .filter(|uid| !uid.is_empty())
             })
             .unwrap_or_default()
     }
@@ -371,13 +369,13 @@ mod tests {
                 ClientView::from(ClientInfo {
                     id: 7,
                     nickname: "Self".into(),
-                    uid: "self-uid".into(),
+                    uid: Some("self-uid".into()),
                     ..client_info(7, 5, "Self")
                 }),
                 ClientView::from(ClientInfo {
                     id: 12,
                     nickname: "MusicBot".into(),
-                    uid: "bot-uid".into(),
+                    uid: Some("bot-uid".into()),
                     ..client_info(12, 5, "MusicBot")
                 }),
             ],
@@ -439,7 +437,7 @@ mod tests {
             vec![ClientView::from(ClientInfo {
                 id: 12,
                 nickname: "MusicBot".into(),
-                uid: "bot-uid".into(),
+                uid: Some("bot-uid".into()),
                 ..client_info(12, 5, "MusicBot")
             })],
         );
@@ -490,7 +488,7 @@ mod tests {
             vec![ClientView::from(ClientInfo {
                 id: 12,
                 nickname: "MusicBot".into(),
-                uid: "bot-uid".into(),
+                uid: Some("bot-uid".into()),
                 ..client_info(12, 5, "MusicBot")
             })],
         );
@@ -616,7 +614,7 @@ mod tests {
                     vec![ClientView::from(ClientInfo {
                         id: 12,
                         nickname: "MusicBot".into(),
-                        uid: "bot-uid".into(),
+                        uid: Some("bot-uid".into()),
                         ..client_info(12, 5, "MusicBot")
                     })],
                 );

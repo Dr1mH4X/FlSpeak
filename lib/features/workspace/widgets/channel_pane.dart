@@ -211,7 +211,7 @@ class _ChannelTreeState extends ConsumerState<_ChannelTree> {
       }
     }
     final clientsByChannel = <int, List<ClientView>>{};
-    for (final client in clients) {
+    for (final client in sortClients(clients)) {
       (clientsByChannel[client.channelId] ??= <ClientView>[]).add(client);
     }
 

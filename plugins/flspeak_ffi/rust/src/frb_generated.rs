@@ -40,7 +40,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -847917750;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -1174304608;
 
 // Section: executor
 
@@ -3112,6 +3112,66 @@ fn wire__crate__api__session__CoreSession_stop_screen_share_impl(
         },
     )
 }
+fn wire__crate__api__session__CoreSession_subscribe_channel_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "CoreSession_subscribe_channel",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_that = <RustOpaqueMoi<
+                flutter_rust_bridge::for_generated::RustAutoOpaqueInner<CoreSession>,
+            >>::sse_decode(&mut deserializer);
+            let api_channel_id = <u64>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| async move {
+                transform_result_sse::<_, crate::api::session::CoreError>(
+                    (move || async move {
+                        let mut api_that_guard = None;
+                        let decode_indices_ =
+                            flutter_rust_bridge::for_generated::lockable_compute_decode_order(
+                                vec![flutter_rust_bridge::for_generated::LockableOrderInfo::new(
+                                    &api_that, 0, false,
+                                )],
+                            );
+                        for i in decode_indices_ {
+                            match i {
+                                0 => {
+                                    api_that_guard =
+                                        Some(api_that.lockable_decode_async_ref().await)
+                                }
+                                _ => unreachable!(),
+                            }
+                        }
+                        let api_that_guard = api_that_guard.unwrap();
+                        let output_ok = crate::api::session::CoreSession::subscribe_channel(
+                            &*api_that_guard,
+                            api_channel_id,
+                        )
+                        .await?;
+                        std::result::Result::Ok(output_ok)
+                    })()
+                    .await,
+                )
+            }
+        },
+    )
+}
 fn wire__crate__api__session__CoreSession_update_server_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -4170,10 +4230,20 @@ impl SseDecode for crate::api::session::ClientView {
         let mut var_nickname = <String>::sse_decode(deserializer);
         let mut var_uid = <String>::sse_decode(deserializer);
         let mut var_channelId = <u64>::sse_decode(deserializer);
+        let mut var_talkPower = <i32>::sse_decode(deserializer);
         let mut var_inputMuted = <Option<bool>>::sse_decode(deserializer);
         let mut var_outputMuted = <Option<bool>>::sse_decode(deserializer);
+        let mut var_outputOnlyMuted = <Option<bool>>::sse_decode(deserializer);
+        let mut var_hasInputHardware = <Option<bool>>::sse_decode(deserializer);
+        let mut var_hasOutputHardware = <Option<bool>>::sse_decode(deserializer);
         let mut var_away = <Option<bool>>::sse_decode(deserializer);
         let mut var_awayMessage = <Option<String>>::sse_decode(deserializer);
+        let mut var_isPrioritySpeaker = <Option<bool>>::sse_decode(deserializer);
+        let mut var_isRecording = <Option<bool>>::sse_decode(deserializer);
+        let mut var_iconId = <Option<u32>>::sse_decode(deserializer);
+        let mut var_channelGroupId = <Option<u64>>::sse_decode(deserializer);
+        let mut var_serverGroups = <Vec<u64>>::sse_decode(deserializer);
+        let mut var_country = <Option<String>>::sse_decode(deserializer);
         let mut var_isStreaming = <bool>::sse_decode(deserializer);
         let mut var_clientType = <crate::api::session::ClientType>::sse_decode(deserializer);
         let mut var_appName = <Option<String>>::sse_decode(deserializer);
@@ -4188,10 +4258,20 @@ impl SseDecode for crate::api::session::ClientView {
             nickname: var_nickname,
             uid: var_uid,
             channel_id: var_channelId,
+            talk_power: var_talkPower,
             input_muted: var_inputMuted,
             output_muted: var_outputMuted,
+            output_only_muted: var_outputOnlyMuted,
+            has_input_hardware: var_hasInputHardware,
+            has_output_hardware: var_hasOutputHardware,
             away: var_away,
             away_message: var_awayMessage,
+            is_priority_speaker: var_isPrioritySpeaker,
+            is_recording: var_isRecording,
+            icon_id: var_iconId,
+            channel_group_id: var_channelGroupId,
+            server_groups: var_serverGroups,
+            country: var_country,
             is_streaming: var_isStreaming,
             client_type: var_clientType,
             app_name: var_appName,
@@ -4369,24 +4449,26 @@ impl SseDecode for crate::api::session::CoreEvent {
                 return crate::api::session::CoreEvent::ClientMoved { client: var_client };
             }
             13 => {
-                let mut var_id = <i32>::sse_decode(deserializer);
-                let mut var_inputMuted = <Option<bool>>::sse_decode(deserializer);
-                let mut var_outputMuted = <Option<bool>>::sse_decode(deserializer);
-                let mut var_away = <Option<bool>>::sse_decode(deserializer);
-                let mut var_awayMessage = <Option<String>>::sse_decode(deserializer);
-                return crate::api::session::CoreEvent::ClientUpdated {
-                    id: var_id,
-                    input_muted: var_inputMuted,
-                    output_muted: var_outputMuted,
-                    away: var_away,
-                    away_message: var_awayMessage,
-                };
+                let mut var_client = <crate::api::session::ClientView>::sse_decode(deserializer);
+                return crate::api::session::CoreEvent::ClientUpdated { client: var_client };
             }
             14 => {
+                let mut var_kind = <crate::api::session::CoreKickKind>::sse_decode(deserializer);
+                let mut var_invokerName = <String>::sse_decode(deserializer);
+                let mut var_reason = <String>::sse_decode(deserializer);
+                let mut var_banDurationMs = <Option<u64>>::sse_decode(deserializer);
+                return crate::api::session::CoreEvent::Kicked {
+                    kind: var_kind,
+                    invoker_name: var_invokerName,
+                    reason: var_reason,
+                    ban_duration_ms: var_banDurationMs,
+                };
+            }
+            15 => {
                 let mut var_state = <crate::api::session::CoreVoiceState>::sse_decode(deserializer);
                 return crate::api::session::CoreEvent::Voice { state: var_state };
             }
-            15 => {
+            16 => {
                 let mut var_input = <bool>::sse_decode(deserializer);
                 let mut var_output = <bool>::sse_decode(deserializer);
                 return crate::api::session::CoreEvent::AudioDevicesReset {
@@ -4394,19 +4476,19 @@ impl SseDecode for crate::api::session::CoreEvent {
                     output: var_output,
                 };
             }
-            16 => {
+            17 => {
                 let mut var_clientIds = <Vec<i32>>::sse_decode(deserializer);
                 return crate::api::session::CoreEvent::Speaking {
                     client_ids: var_clientIds,
                 };
             }
-            17 => {
+            18 => {
                 let mut var_speaking = <bool>::sse_decode(deserializer);
                 return crate::api::session::CoreEvent::SelfSpeaking {
                     speaking: var_speaking,
                 };
             }
-            18 => {
+            19 => {
                 let mut var_mic = <f64>::sse_decode(deserializer);
                 let mut var_received = <f64>::sse_decode(deserializer);
                 return crate::api::session::CoreEvent::Levels {
@@ -4414,7 +4496,7 @@ impl SseDecode for crate::api::session::CoreEvent {
                     received: var_received,
                 };
             }
-            19 => {
+            20 => {
                 let mut var_from = <i32>::sse_decode(deserializer);
                 let mut var_to = <i32>::sse_decode(deserializer);
                 return crate::api::session::CoreEvent::IdentityUpgrade {
@@ -4422,11 +4504,11 @@ impl SseDecode for crate::api::session::CoreEvent {
                     to: var_to,
                 };
             }
-            20 => {
+            21 => {
                 let mut var_level = <i32>::sse_decode(deserializer);
                 return crate::api::session::CoreEvent::IdentityUpgraded { level: var_level };
             }
-            21 => {
+            22 => {
                 let mut var_id = <u64>::sse_decode(deserializer);
                 let mut var_direction =
                     <crate::api::session::CoreTransferDirection>::sse_decode(deserializer);
@@ -4439,7 +4521,7 @@ impl SseDecode for crate::api::session::CoreEvent {
                     total: var_total,
                 };
             }
-            22 => {
+            23 => {
                 let mut var_id = <u64>::sse_decode(deserializer);
                 let mut var_transferred = <u64>::sse_decode(deserializer);
                 let mut var_total = <u64>::sse_decode(deserializer);
@@ -4449,7 +4531,7 @@ impl SseDecode for crate::api::session::CoreEvent {
                     total: var_total,
                 };
             }
-            23 => {
+            24 => {
                 let mut var_id = <u64>::sse_decode(deserializer);
                 let mut var_error = <Option<String>>::sse_decode(deserializer);
                 return crate::api::session::CoreEvent::TransferFinished {
@@ -4457,7 +4539,7 @@ impl SseDecode for crate::api::session::CoreEvent {
                     error: var_error,
                 };
             }
-            24 => {
+            25 => {
                 let mut var_streams =
                     <Vec<crate::api::session::StreamView>>::sse_decode(deserializer);
                 let mut var_watching = <Option<String>>::sse_decode(deserializer);
@@ -4466,7 +4548,7 @@ impl SseDecode for crate::api::session::CoreEvent {
                     watching: var_watching,
                 };
             }
-            25 => {
+            26 => {
                 let mut var_streamId = <String>::sse_decode(deserializer);
                 let mut var_sourceClientId = <i32>::sse_decode(deserializer);
                 let mut var_sdp = <String>::sse_decode(deserializer);
@@ -4476,7 +4558,7 @@ impl SseDecode for crate::api::session::CoreEvent {
                     sdp: var_sdp,
                 };
             }
-            26 => {
+            27 => {
                 let mut var_streamId = <String>::sse_decode(deserializer);
                 let mut var_sourceClientId = <i32>::sse_decode(deserializer);
                 let mut var_sdp = <String>::sse_decode(deserializer);
@@ -4490,7 +4572,7 @@ impl SseDecode for crate::api::session::CoreEvent {
                     m_line: var_mLine,
                 };
             }
-            27 => {
+            28 => {
                 let mut var_streamId = <String>::sse_decode(deserializer);
                 let mut var_reason =
                     <crate::api::session::StreamEndReason>::sse_decode(deserializer);
@@ -4499,16 +4581,16 @@ impl SseDecode for crate::api::session::CoreEvent {
                     reason: var_reason,
                 };
             }
-            28 => {
+            29 => {
                 let mut var_streamId = <String>::sse_decode(deserializer);
                 return crate::api::session::CoreEvent::ScreenSharePublished {
                     stream_id: var_streamId,
                 };
             }
-            29 => {
+            30 => {
                 return crate::api::session::CoreEvent::ScreenShareStopped;
             }
-            30 => {
+            31 => {
                 let mut var_streamId = <String>::sse_decode(deserializer);
                 let mut var_viewerClid = <i32>::sse_decode(deserializer);
                 return crate::api::session::CoreEvent::StreamViewerJoinRequested {
@@ -4516,7 +4598,7 @@ impl SseDecode for crate::api::session::CoreEvent {
                     viewer_clid: var_viewerClid,
                 };
             }
-            31 => {
+            32 => {
                 let mut var_streamId = <String>::sse_decode(deserializer);
                 let mut var_viewerClid = <i32>::sse_decode(deserializer);
                 let mut var_signal =
@@ -4527,7 +4609,7 @@ impl SseDecode for crate::api::session::CoreEvent {
                     signal: var_signal,
                 };
             }
-            32 => {
+            33 => {
                 let mut var_streamId = <String>::sse_decode(deserializer);
                 let mut var_viewerClid = <i32>::sse_decode(deserializer);
                 return crate::api::session::CoreEvent::StreamViewerLeft {
@@ -4535,7 +4617,7 @@ impl SseDecode for crate::api::session::CoreEvent {
                     viewer_clid: var_viewerClid,
                 };
             }
-            33 => {
+            34 => {
                 let mut var_level = <String>::sse_decode(deserializer);
                 let mut var_message = <String>::sse_decode(deserializer);
                 return crate::api::session::CoreEvent::Log {
@@ -4543,13 +4625,13 @@ impl SseDecode for crate::api::session::CoreEvent {
                     message: var_message,
                 };
             }
-            34 => {
+            35 => {
                 let mut var_message = <String>::sse_decode(deserializer);
                 return crate::api::session::CoreEvent::Denied {
                     message: var_message,
                 };
             }
-            35 => {
+            36 => {
                 let mut var_message = <String>::sse_decode(deserializer);
                 return crate::api::session::CoreEvent::Failed {
                     message: var_message,
@@ -4559,6 +4641,19 @@ impl SseDecode for crate::api::session::CoreEvent {
                 unimplemented!("");
             }
         }
+    }
+}
+
+impl SseDecode for crate::api::session::CoreKickKind {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut inner = <i32>::sse_decode(deserializer);
+        return match inner {
+            0 => crate::api::session::CoreKickKind::Channel,
+            1 => crate::api::session::CoreKickKind::Server,
+            2 => crate::api::session::CoreKickKind::Ban,
+            _ => unreachable!("Invalid variant for CoreKickKind: {}", inner),
+        };
     }
 }
 
@@ -4708,6 +4803,18 @@ impl SseDecode for crate::api::session::KickTarget {
             1 => crate::api::session::KickTarget::Server,
             _ => unreachable!("Invalid variant for KickTarget: {}", inner),
         };
+    }
+}
+
+impl SseDecode for Vec<u64> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(<u64>::sse_decode(deserializer));
+        }
+        return ans_;
     }
 }
 
@@ -5426,40 +5533,46 @@ fn pde_ffi_dispatcher_primary_impl(
             rust_vec_len,
             data_len,
         ),
-        52 => wire__crate__api__session__CoreSession_update_server_impl(
+        52 => wire__crate__api__session__CoreSession_subscribe_channel_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        53 => wire__crate__api__session__CoreSession_upload_avatar_impl(
+        53 => wire__crate__api__session__CoreSession_update_server_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        54 => wire__crate__api__session__CoreSession_upload_file_impl(
+        54 => wire__crate__api__session__CoreSession_upload_avatar_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        56 => wire__crate__api__update__check_for_updates_impl(port, ptr, rust_vec_len, data_len),
-        57 => {
+        55 => wire__crate__api__session__CoreSession_upload_file_impl(
+            port,
+            ptr,
+            rust_vec_len,
+            data_len,
+        ),
+        57 => wire__crate__api__update__check_for_updates_impl(port, ptr, rust_vec_len, data_len),
+        58 => {
             wire__crate__api__session__client_type_default_impl(port, ptr, rust_vec_len, data_len)
         }
-        59 => wire__crate__api__session__fetch_image_impl(port, ptr, rust_vec_len, data_len),
-        60 => wire__crate__api__update__force_check_for_updates_impl(
+        60 => wire__crate__api__session__fetch_image_impl(port, ptr, rust_vec_len, data_len),
+        61 => wire__crate__api__update__force_check_for_updates_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        63 => wire__crate__api__session__init_logging_impl(port, ptr, rust_vec_len, data_len),
-        68 => wire__crate__api__session__set_log_level_impl(port, ptr, rust_vec_len, data_len),
-        69 => wire__crate__api__session__shutdown_logging_impl(port, ptr, rust_vec_len, data_len),
-        74 => wire__crate__api__session__upload_image_impl(port, ptr, rust_vec_len, data_len),
-        75 => {
+        64 => wire__crate__api__session__init_logging_impl(port, ptr, rust_vec_len, data_len),
+        69 => wire__crate__api__session__set_log_level_impl(port, ptr, rust_vec_len, data_len),
+        70 => wire__crate__api__session__shutdown_logging_impl(port, ptr, rust_vec_len, data_len),
+        75 => wire__crate__api__session__upload_image_impl(port, ptr, rust_vec_len, data_len),
+        76 => {
             wire__crate__api__session__validate_image_host_impl(port, ptr, rust_vec_len, data_len)
         }
         _ => unreachable!(),
@@ -5475,24 +5588,24 @@ fn pde_ffi_dispatcher_sync_impl(
     // Codec=Pde (Serialization + dispatch), see doc to use other codecs
     match func_id {
         25 => wire__crate__api__session__CoreSession_new_impl(ptr, rust_vec_len, data_len),
-        55 => wire__crate__api__update__app_version_impl(ptr, rust_vec_len, data_len),
-        58 => {
+        56 => wire__crate__api__update__app_version_impl(ptr, rust_vec_len, data_len),
+        59 => {
             wire__crate__api__session__default_max_stream_viewers_impl(ptr, rust_vec_len, data_len)
         }
-        61 => wire__crate__api__session__get_settings_json_impl(ptr, rust_vec_len, data_len),
-        62 => wire__crate__api__session__history_limit_impl(ptr, rust_vec_len, data_len),
-        64 => wire__crate__api__session__init_settings_impl(ptr, rust_vec_len, data_len),
-        65 => wire__crate__api__session__max_avatar_bytes_impl(ptr, rust_vec_len, data_len),
-        66 => wire__crate__api__session__max_chat_image_bytes_impl(ptr, rust_vec_len, data_len),
-        67 => wire__crate__api__session__set_android_dns_servers_impl(ptr, rust_vec_len, data_len),
-        70 => {
+        62 => wire__crate__api__session__get_settings_json_impl(ptr, rust_vec_len, data_len),
+        63 => wire__crate__api__session__history_limit_impl(ptr, rust_vec_len, data_len),
+        65 => wire__crate__api__session__init_settings_impl(ptr, rust_vec_len, data_len),
+        66 => wire__crate__api__session__max_avatar_bytes_impl(ptr, rust_vec_len, data_len),
+        67 => wire__crate__api__session__max_chat_image_bytes_impl(ptr, rust_vec_len, data_len),
+        68 => wire__crate__api__session__set_android_dns_servers_impl(ptr, rust_vec_len, data_len),
+        71 => {
             wire__crate__api__session__stream_offer_fits_command_impl(ptr, rust_vec_len, data_len)
         }
-        71 => wire__crate__api__session__ts_escaped_len_impl(ptr, rust_vec_len, data_len),
-        72 => {
+        72 => wire__crate__api__session__ts_escaped_len_impl(ptr, rust_vec_len, data_len),
+        73 => {
             wire__crate__api__session__update_audio_settings_json_impl(ptr, rust_vec_len, data_len)
         }
-        73 => wire__crate__api__session__update_ui_settings_json_impl(ptr, rust_vec_len, data_len),
+        74 => wire__crate__api__session__update_ui_settings_json_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -5690,10 +5803,20 @@ impl flutter_rust_bridge::IntoDart for crate::api::session::ClientView {
             self.nickname.into_into_dart().into_dart(),
             self.uid.into_into_dart().into_dart(),
             self.channel_id.into_into_dart().into_dart(),
+            self.talk_power.into_into_dart().into_dart(),
             self.input_muted.into_into_dart().into_dart(),
             self.output_muted.into_into_dart().into_dart(),
+            self.output_only_muted.into_into_dart().into_dart(),
+            self.has_input_hardware.into_into_dart().into_dart(),
+            self.has_output_hardware.into_into_dart().into_dart(),
             self.away.into_into_dart().into_dart(),
             self.away_message.into_into_dart().into_dart(),
+            self.is_priority_speaker.into_into_dart().into_dart(),
+            self.is_recording.into_into_dart().into_dart(),
+            self.icon_id.into_into_dart().into_dart(),
+            self.channel_group_id.into_into_dart().into_dart(),
+            self.server_groups.into_into_dart().into_dart(),
+            self.country.into_into_dart().into_dart(),
             self.is_streaming.into_into_dart().into_dart(),
             self.client_type.into_into_dart().into_dart(),
             self.app_name.into_into_dart().into_dart(),
@@ -5833,50 +5956,51 @@ impl flutter_rust_bridge::IntoDart for crate::api::session::CoreEvent {
             crate::api::session::CoreEvent::ClientMoved { client } => {
                 [12.into_dart(), client.into_into_dart().into_dart()].into_dart()
             }
-            crate::api::session::CoreEvent::ClientUpdated {
-                id,
-                input_muted,
-                output_muted,
-                away,
-                away_message,
+            crate::api::session::CoreEvent::ClientUpdated { client } => {
+                [13.into_dart(), client.into_into_dart().into_dart()].into_dart()
+            }
+            crate::api::session::CoreEvent::Kicked {
+                kind,
+                invoker_name,
+                reason,
+                ban_duration_ms,
             } => [
-                13.into_dart(),
-                id.into_into_dart().into_dart(),
-                input_muted.into_into_dart().into_dart(),
-                output_muted.into_into_dart().into_dart(),
-                away.into_into_dart().into_dart(),
-                away_message.into_into_dart().into_dart(),
+                14.into_dart(),
+                kind.into_into_dart().into_dart(),
+                invoker_name.into_into_dart().into_dart(),
+                reason.into_into_dart().into_dart(),
+                ban_duration_ms.into_into_dart().into_dart(),
             ]
             .into_dart(),
             crate::api::session::CoreEvent::Voice { state } => {
-                [14.into_dart(), state.into_into_dart().into_dart()].into_dart()
+                [15.into_dart(), state.into_into_dart().into_dart()].into_dart()
             }
             crate::api::session::CoreEvent::AudioDevicesReset { input, output } => [
-                15.into_dart(),
+                16.into_dart(),
                 input.into_into_dart().into_dart(),
                 output.into_into_dart().into_dart(),
             ]
             .into_dart(),
             crate::api::session::CoreEvent::Speaking { client_ids } => {
-                [16.into_dart(), client_ids.into_into_dart().into_dart()].into_dart()
+                [17.into_dart(), client_ids.into_into_dart().into_dart()].into_dart()
             }
             crate::api::session::CoreEvent::SelfSpeaking { speaking } => {
-                [17.into_dart(), speaking.into_into_dart().into_dart()].into_dart()
+                [18.into_dart(), speaking.into_into_dart().into_dart()].into_dart()
             }
             crate::api::session::CoreEvent::Levels { mic, received } => [
-                18.into_dart(),
+                19.into_dart(),
                 mic.into_into_dart().into_dart(),
                 received.into_into_dart().into_dart(),
             ]
             .into_dart(),
             crate::api::session::CoreEvent::IdentityUpgrade { from, to } => [
-                19.into_dart(),
+                20.into_dart(),
                 from.into_into_dart().into_dart(),
                 to.into_into_dart().into_dart(),
             ]
             .into_dart(),
             crate::api::session::CoreEvent::IdentityUpgraded { level } => {
-                [20.into_dart(), level.into_into_dart().into_dart()].into_dart()
+                [21.into_dart(), level.into_into_dart().into_dart()].into_dart()
             }
             crate::api::session::CoreEvent::TransferStarted {
                 id,
@@ -5884,7 +6008,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::session::CoreEvent {
                 remote_path,
                 total,
             } => [
-                21.into_dart(),
+                22.into_dart(),
                 id.into_into_dart().into_dart(),
                 direction.into_into_dart().into_dart(),
                 remote_path.into_into_dart().into_dart(),
@@ -5896,20 +6020,20 @@ impl flutter_rust_bridge::IntoDart for crate::api::session::CoreEvent {
                 transferred,
                 total,
             } => [
-                22.into_dart(),
+                23.into_dart(),
                 id.into_into_dart().into_dart(),
                 transferred.into_into_dart().into_dart(),
                 total.into_into_dart().into_dart(),
             ]
             .into_dart(),
             crate::api::session::CoreEvent::TransferFinished { id, error } => [
-                23.into_dart(),
+                24.into_dart(),
                 id.into_into_dart().into_dart(),
                 error.into_into_dart().into_dart(),
             ]
             .into_dart(),
             crate::api::session::CoreEvent::Streams { streams, watching } => [
-                24.into_dart(),
+                25.into_dart(),
                 streams.into_into_dart().into_dart(),
                 watching.into_into_dart().into_dart(),
             ]
@@ -5919,7 +6043,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::session::CoreEvent {
                 source_client_id,
                 sdp,
             } => [
-                25.into_dart(),
+                26.into_dart(),
                 stream_id.into_into_dart().into_dart(),
                 source_client_id.into_into_dart().into_dart(),
                 sdp.into_into_dart().into_dart(),
@@ -5932,7 +6056,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::session::CoreEvent {
                 mid,
                 m_line,
             } => [
-                26.into_dart(),
+                27.into_dart(),
                 stream_id.into_into_dart().into_dart(),
                 source_client_id.into_into_dart().into_dart(),
                 sdp.into_into_dart().into_dart(),
@@ -5941,20 +6065,20 @@ impl flutter_rust_bridge::IntoDart for crate::api::session::CoreEvent {
             ]
             .into_dart(),
             crate::api::session::CoreEvent::StreamEnded { stream_id, reason } => [
-                27.into_dart(),
+                28.into_dart(),
                 stream_id.into_into_dart().into_dart(),
                 reason.into_into_dart().into_dart(),
             ]
             .into_dart(),
             crate::api::session::CoreEvent::ScreenSharePublished { stream_id } => {
-                [28.into_dart(), stream_id.into_into_dart().into_dart()].into_dart()
+                [29.into_dart(), stream_id.into_into_dart().into_dart()].into_dart()
             }
-            crate::api::session::CoreEvent::ScreenShareStopped => [29.into_dart()].into_dart(),
+            crate::api::session::CoreEvent::ScreenShareStopped => [30.into_dart()].into_dart(),
             crate::api::session::CoreEvent::StreamViewerJoinRequested {
                 stream_id,
                 viewer_clid,
             } => [
-                30.into_dart(),
+                31.into_dart(),
                 stream_id.into_into_dart().into_dart(),
                 viewer_clid.into_into_dart().into_dart(),
             ]
@@ -5964,7 +6088,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::session::CoreEvent {
                 viewer_clid,
                 signal,
             } => [
-                31.into_dart(),
+                32.into_dart(),
                 stream_id.into_into_dart().into_dart(),
                 viewer_clid.into_into_dart().into_dart(),
                 signal.into_into_dart().into_dart(),
@@ -5974,22 +6098,22 @@ impl flutter_rust_bridge::IntoDart for crate::api::session::CoreEvent {
                 stream_id,
                 viewer_clid,
             } => [
-                32.into_dart(),
+                33.into_dart(),
                 stream_id.into_into_dart().into_dart(),
                 viewer_clid.into_into_dart().into_dart(),
             ]
             .into_dart(),
             crate::api::session::CoreEvent::Log { level, message } => [
-                33.into_dart(),
+                34.into_dart(),
                 level.into_into_dart().into_dart(),
                 message.into_into_dart().into_dart(),
             ]
             .into_dart(),
             crate::api::session::CoreEvent::Denied { message } => {
-                [34.into_dart(), message.into_into_dart().into_dart()].into_dart()
+                [35.into_dart(), message.into_into_dart().into_dart()].into_dart()
             }
             crate::api::session::CoreEvent::Failed { message } => {
-                [35.into_dart(), message.into_into_dart().into_dart()].into_dart()
+                [36.into_dart(), message.into_into_dart().into_dart()].into_dart()
             }
             _ => {
                 unimplemented!("");
@@ -6005,6 +6129,28 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::session::CoreEvent>
     for crate::api::session::CoreEvent
 {
     fn into_into_dart(self) -> crate::api::session::CoreEvent {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::session::CoreKickKind {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        match self {
+            Self::Channel => 0.into_dart(),
+            Self::Server => 1.into_dart(),
+            Self::Ban => 2.into_dart(),
+            _ => unreachable!(),
+        }
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::session::CoreKickKind
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::session::CoreKickKind>
+    for crate::api::session::CoreKickKind
+{
+    fn into_into_dart(self) -> crate::api::session::CoreKickKind {
         self
     }
 }
@@ -6530,10 +6676,20 @@ impl SseEncode for crate::api::session::ClientView {
         <String>::sse_encode(self.nickname, serializer);
         <String>::sse_encode(self.uid, serializer);
         <u64>::sse_encode(self.channel_id, serializer);
+        <i32>::sse_encode(self.talk_power, serializer);
         <Option<bool>>::sse_encode(self.input_muted, serializer);
         <Option<bool>>::sse_encode(self.output_muted, serializer);
+        <Option<bool>>::sse_encode(self.output_only_muted, serializer);
+        <Option<bool>>::sse_encode(self.has_input_hardware, serializer);
+        <Option<bool>>::sse_encode(self.has_output_hardware, serializer);
         <Option<bool>>::sse_encode(self.away, serializer);
         <Option<String>>::sse_encode(self.away_message, serializer);
+        <Option<bool>>::sse_encode(self.is_priority_speaker, serializer);
+        <Option<bool>>::sse_encode(self.is_recording, serializer);
+        <Option<u32>>::sse_encode(self.icon_id, serializer);
+        <Option<u64>>::sse_encode(self.channel_group_id, serializer);
+        <Vec<u64>>::sse_encode(self.server_groups, serializer);
+        <Option<String>>::sse_encode(self.country, serializer);
         <bool>::sse_encode(self.is_streaming, serializer);
         <crate::api::session::ClientType>::sse_encode(self.client_type, serializer);
         <Option<String>>::sse_encode(self.app_name, serializer);
@@ -6672,49 +6828,51 @@ impl SseEncode for crate::api::session::CoreEvent {
                 <i32>::sse_encode(12, serializer);
                 <crate::api::session::ClientView>::sse_encode(client, serializer);
             }
-            crate::api::session::CoreEvent::ClientUpdated {
-                id,
-                input_muted,
-                output_muted,
-                away,
-                away_message,
-            } => {
+            crate::api::session::CoreEvent::ClientUpdated { client } => {
                 <i32>::sse_encode(13, serializer);
-                <i32>::sse_encode(id, serializer);
-                <Option<bool>>::sse_encode(input_muted, serializer);
-                <Option<bool>>::sse_encode(output_muted, serializer);
-                <Option<bool>>::sse_encode(away, serializer);
-                <Option<String>>::sse_encode(away_message, serializer);
+                <crate::api::session::ClientView>::sse_encode(client, serializer);
+            }
+            crate::api::session::CoreEvent::Kicked {
+                kind,
+                invoker_name,
+                reason,
+                ban_duration_ms,
+            } => {
+                <i32>::sse_encode(14, serializer);
+                <crate::api::session::CoreKickKind>::sse_encode(kind, serializer);
+                <String>::sse_encode(invoker_name, serializer);
+                <String>::sse_encode(reason, serializer);
+                <Option<u64>>::sse_encode(ban_duration_ms, serializer);
             }
             crate::api::session::CoreEvent::Voice { state } => {
-                <i32>::sse_encode(14, serializer);
+                <i32>::sse_encode(15, serializer);
                 <crate::api::session::CoreVoiceState>::sse_encode(state, serializer);
             }
             crate::api::session::CoreEvent::AudioDevicesReset { input, output } => {
-                <i32>::sse_encode(15, serializer);
+                <i32>::sse_encode(16, serializer);
                 <bool>::sse_encode(input, serializer);
                 <bool>::sse_encode(output, serializer);
             }
             crate::api::session::CoreEvent::Speaking { client_ids } => {
-                <i32>::sse_encode(16, serializer);
+                <i32>::sse_encode(17, serializer);
                 <Vec<i32>>::sse_encode(client_ids, serializer);
             }
             crate::api::session::CoreEvent::SelfSpeaking { speaking } => {
-                <i32>::sse_encode(17, serializer);
+                <i32>::sse_encode(18, serializer);
                 <bool>::sse_encode(speaking, serializer);
             }
             crate::api::session::CoreEvent::Levels { mic, received } => {
-                <i32>::sse_encode(18, serializer);
+                <i32>::sse_encode(19, serializer);
                 <f64>::sse_encode(mic, serializer);
                 <f64>::sse_encode(received, serializer);
             }
             crate::api::session::CoreEvent::IdentityUpgrade { from, to } => {
-                <i32>::sse_encode(19, serializer);
+                <i32>::sse_encode(20, serializer);
                 <i32>::sse_encode(from, serializer);
                 <i32>::sse_encode(to, serializer);
             }
             crate::api::session::CoreEvent::IdentityUpgraded { level } => {
-                <i32>::sse_encode(20, serializer);
+                <i32>::sse_encode(21, serializer);
                 <i32>::sse_encode(level, serializer);
             }
             crate::api::session::CoreEvent::TransferStarted {
@@ -6723,7 +6881,7 @@ impl SseEncode for crate::api::session::CoreEvent {
                 remote_path,
                 total,
             } => {
-                <i32>::sse_encode(21, serializer);
+                <i32>::sse_encode(22, serializer);
                 <u64>::sse_encode(id, serializer);
                 <crate::api::session::CoreTransferDirection>::sse_encode(direction, serializer);
                 <String>::sse_encode(remote_path, serializer);
@@ -6734,18 +6892,18 @@ impl SseEncode for crate::api::session::CoreEvent {
                 transferred,
                 total,
             } => {
-                <i32>::sse_encode(22, serializer);
+                <i32>::sse_encode(23, serializer);
                 <u64>::sse_encode(id, serializer);
                 <u64>::sse_encode(transferred, serializer);
                 <u64>::sse_encode(total, serializer);
             }
             crate::api::session::CoreEvent::TransferFinished { id, error } => {
-                <i32>::sse_encode(23, serializer);
+                <i32>::sse_encode(24, serializer);
                 <u64>::sse_encode(id, serializer);
                 <Option<String>>::sse_encode(error, serializer);
             }
             crate::api::session::CoreEvent::Streams { streams, watching } => {
-                <i32>::sse_encode(24, serializer);
+                <i32>::sse_encode(25, serializer);
                 <Vec<crate::api::session::StreamView>>::sse_encode(streams, serializer);
                 <Option<String>>::sse_encode(watching, serializer);
             }
@@ -6754,7 +6912,7 @@ impl SseEncode for crate::api::session::CoreEvent {
                 source_client_id,
                 sdp,
             } => {
-                <i32>::sse_encode(25, serializer);
+                <i32>::sse_encode(26, serializer);
                 <String>::sse_encode(stream_id, serializer);
                 <i32>::sse_encode(source_client_id, serializer);
                 <String>::sse_encode(sdp, serializer);
@@ -6766,7 +6924,7 @@ impl SseEncode for crate::api::session::CoreEvent {
                 mid,
                 m_line,
             } => {
-                <i32>::sse_encode(26, serializer);
+                <i32>::sse_encode(27, serializer);
                 <String>::sse_encode(stream_id, serializer);
                 <i32>::sse_encode(source_client_id, serializer);
                 <String>::sse_encode(sdp, serializer);
@@ -6774,22 +6932,22 @@ impl SseEncode for crate::api::session::CoreEvent {
                 <Option<i32>>::sse_encode(m_line, serializer);
             }
             crate::api::session::CoreEvent::StreamEnded { stream_id, reason } => {
-                <i32>::sse_encode(27, serializer);
+                <i32>::sse_encode(28, serializer);
                 <String>::sse_encode(stream_id, serializer);
                 <crate::api::session::StreamEndReason>::sse_encode(reason, serializer);
             }
             crate::api::session::CoreEvent::ScreenSharePublished { stream_id } => {
-                <i32>::sse_encode(28, serializer);
+                <i32>::sse_encode(29, serializer);
                 <String>::sse_encode(stream_id, serializer);
             }
             crate::api::session::CoreEvent::ScreenShareStopped => {
-                <i32>::sse_encode(29, serializer);
+                <i32>::sse_encode(30, serializer);
             }
             crate::api::session::CoreEvent::StreamViewerJoinRequested {
                 stream_id,
                 viewer_clid,
             } => {
-                <i32>::sse_encode(30, serializer);
+                <i32>::sse_encode(31, serializer);
                 <String>::sse_encode(stream_id, serializer);
                 <i32>::sse_encode(viewer_clid, serializer);
             }
@@ -6798,7 +6956,7 @@ impl SseEncode for crate::api::session::CoreEvent {
                 viewer_clid,
                 signal,
             } => {
-                <i32>::sse_encode(31, serializer);
+                <i32>::sse_encode(32, serializer);
                 <String>::sse_encode(stream_id, serializer);
                 <i32>::sse_encode(viewer_clid, serializer);
                 <crate::api::session::PublisherSignal>::sse_encode(signal, serializer);
@@ -6807,27 +6965,44 @@ impl SseEncode for crate::api::session::CoreEvent {
                 stream_id,
                 viewer_clid,
             } => {
-                <i32>::sse_encode(32, serializer);
+                <i32>::sse_encode(33, serializer);
                 <String>::sse_encode(stream_id, serializer);
                 <i32>::sse_encode(viewer_clid, serializer);
             }
             crate::api::session::CoreEvent::Log { level, message } => {
-                <i32>::sse_encode(33, serializer);
+                <i32>::sse_encode(34, serializer);
                 <String>::sse_encode(level, serializer);
                 <String>::sse_encode(message, serializer);
             }
             crate::api::session::CoreEvent::Denied { message } => {
-                <i32>::sse_encode(34, serializer);
+                <i32>::sse_encode(35, serializer);
                 <String>::sse_encode(message, serializer);
             }
             crate::api::session::CoreEvent::Failed { message } => {
-                <i32>::sse_encode(35, serializer);
+                <i32>::sse_encode(36, serializer);
                 <String>::sse_encode(message, serializer);
             }
             _ => {
                 unimplemented!("");
             }
         }
+    }
+}
+
+impl SseEncode for crate::api::session::CoreKickKind {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(
+            match self {
+                crate::api::session::CoreKickKind::Channel => 0,
+                crate::api::session::CoreKickKind::Server => 1,
+                crate::api::session::CoreKickKind::Ban => 2,
+                _ => {
+                    unimplemented!("");
+                }
+            },
+            serializer,
+        );
     }
 }
 
@@ -6967,6 +7142,16 @@ impl SseEncode for crate::api::session::KickTarget {
             },
             serializer,
         );
+    }
+}
+
+impl SseEncode for Vec<u64> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <u64>::sse_encode(item, serializer);
+        }
     }
 }
 

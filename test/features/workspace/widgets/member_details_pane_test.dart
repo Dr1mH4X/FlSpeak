@@ -458,4 +458,54 @@ void main() {
       expect(divider.color, dividerColorOf(detailsContext));
     },
   );
+
+  testWidgets(
+    'member details pane shows hardware missing and output-only muted status pills',
+    (tester) async {
+      final l10n = lookupAppLocalizations(const Locale('zh'));
+      final container = await _mountWorkspace(
+        tester,
+        sidePanel: const SizedBox(width: 320, child: ChannelPanel()),
+      );
+      (container.read(sessionViewProvider.notifier) as _Controller)
+          .updateClients([
+            const ClientView(
+              id: 2,
+              nickname: 'HardwarePeer',
+              uid: 'hw-uid',
+              channelId: 1,
+              hasInputHardware: false,
+              hasOutputHardware: false,
+              outputOnlyMuted: true,
+            ),
+          ]);
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('HardwarePeer'));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(MemberDetailsPane), findsOneWidget);
+      expect(find.text(l10n.memberNoMicHardware), findsOneWidget);
+      expect(find.text(l10n.memberNoSpeakerHardware), findsOneWidget);
+
+      // Output hardware restored with output-only muted switches pill to output-only muted.
+      (container.read(sessionViewProvider.notifier) as _Controller)
+          .updateClients([
+            const ClientView(
+              id: 2,
+              nickname: 'HardwarePeer',
+              uid: 'hw-uid',
+              channelId: 1,
+              hasInputHardware: true,
+              hasOutputHardware: true,
+              outputOnlyMuted: true,
+              outputMuted: true,
+            ),
+          ]);
+      await tester.pumpAndSettle();
+      expect(find.text(l10n.memberNoMicHardware), findsNothing);
+      expect(find.text(l10n.memberNoSpeakerHardware), findsNothing);
+      expect(find.text(l10n.memberOutputOnlyMuted), findsOneWidget);
+    },
+  );
 }

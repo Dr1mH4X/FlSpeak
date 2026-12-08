@@ -105,6 +105,12 @@ class _Core extends Fake implements CoreSession {
   int memberGroupsCalls = 0;
   int moveCalls = 0;
   int requestSnapshotCalls = 0;
+  final subscribedChannels = <int>[];
+
+  @override
+  Future<void> subscribeChannel({required int channelId}) async {
+    subscribedChannels.add(channelId);
+  }
 
   @override
   Future<void> moveToChannel({
@@ -1325,7 +1331,24 @@ void main() {
         ),
       ),
     );
-    events.add(const CoreEvent.clientUpdated(id: 9, inputMuted: true));
+    events.add(
+      const CoreEvent.clientUpdated(
+        client: ClientView(
+          id: 9,
+          nickname: 'MusicBot',
+          uid: 'bot-uid',
+          channelId: 8,
+          inputMuted: true,
+          clientType: ClientType.bot,
+          appName: 'MusicBot',
+          appVersion: '1.2.0',
+          capabilities: ['chat:slash_commands'],
+          botCommands: [playCmd],
+          botCommandsLoaded: true,
+          botCommandPrefix: '!',
+        ),
+      ),
+    );
 
     final bot = container
         .read(sessionViewProvider)
@@ -1573,13 +1596,34 @@ void main() {
 
     events.add(
       const CoreEvent.clientUpdated(
-        id: 1,
-        inputMuted: false,
-        outputMuted: false,
-        away: false,
+        client: ClientView(
+          id: 1,
+          nickname: 'Self',
+          uid: 'self-uid',
+          channelId: 5,
+          inputMuted: false,
+          outputMuted: false,
+          away: false,
+          clientType: ClientType.flSpeak,
+          capabilities: [],
+        ),
       ),
     );
-    events.add(const CoreEvent.clientUpdated(id: 2, inputMuted: true));
+    events.add(
+      const CoreEvent.clientUpdated(
+        client: ClientView(
+          id: 2,
+          nickname: 'Peer',
+          uid: 'peer-uid',
+          channelId: 5,
+          inputMuted: true,
+          outputMuted: false,
+          away: false,
+          clientType: ClientType.standard,
+          capabilities: [],
+        ),
+      ),
+    );
 
     view = container.read(sessionViewProvider);
     self = view.clients.singleWhere((c) => c.id == 1);
@@ -2398,6 +2442,153 @@ void main() {
     await pumpEventQueue();
     expect(routingPlatform.syncedStates, isEmpty);
     expect(routingPlatform.resetCalls, 1);
+  });
+
+  test('clients sort by talkPower desc then nickname ci then id across snapshot, join, and update', () {
+    final events = StreamController<CoreEvent>.broadcast(sync: true);
+    final core = _Core(events);
+    final container = ProviderContainer(
+      overrides: [coreSessionProvider.overrideWithValue(core)],
+    );
+    addTearDown(() async {
+      container.dispose();
+      await events.close();
+    });
+
+    container.read(sessionViewProvider);
+    events.add(
+      const CoreEvent.state(
+        state: CoreSessionState.connected(clientId: 1, channelId: 5),
+      ),
+    );
+    events.add(
+      const CoreEvent.snapshot(
+        channels: [
+          ChannelView(id: 5, parentId: 0, name: 'Lobby', description: ''),
+        ],
+        clients: [
+          ClientView(id: 3, nickname: 'charlie', uid: 'u3', channelId: 5),
+          ClientView(
+            id: 2,
+            nickname: 'Bob',
+            uid: 'u2',
+            channelId: 5,
+            talkPower: 50,
+          ),
+          ClientView(id: 1, nickname: 'alice', uid: 'u1', channelId: 5),
+        ],
+      ),
+    );
+    expect(
+      container.read(sessionViewProvider).clients.map((c) => c.id).toList(),
+      [2, 1, 3],
+    );
+
+    events.add(
+      const CoreEvent.clientJoined(
+        client: ClientView(
+          id: 4,
+          nickname: 'Aaron',
+          uid: 'u4',
+          channelId: 5,
+          talkPower: 50,
+        ),
+      ),
+    );
+    expect(
+      container.read(sessionViewProvider).clients.map((c) => c.id).toList(),
+      [4, 2, 1, 3],
+    );
+
+    events.add(
+      const CoreEvent.clientUpdated(
+        client: ClientView(
+          id: 3,
+          nickname: 'charlie',
+          uid: 'u3',
+          channelId: 5,
+          talkPower: 75,
+          hasInputHardware: false,
+          hasOutputHardware: false,
+          outputOnlyMuted: true,
+          serverGroups: [6, 8],
+          country: 'DE',
+        ),
+      ),
+    );
+    final updated = container.read(sessionViewProvider);
+    expect(updated.clients.map((c) => c.id).toList(), [3, 4, 2, 1]);
+    final charlie = updated.clients.first;
+    expect(charlie.hasInputHardware, isFalse);
+    expect(charlie.hasOutputHardware, isFalse);
+    expect(charlie.outputOnlyMuted, isTrue);
+    expect(charlie.serverGroups, [6, 8]);
+    expect(charlie.country, 'DE');
+  });
+
+  test('kicked event keeps session connected for channel kick and reports ban duration', () async {
+    final events = StreamController<CoreEvent>.broadcast(sync: true);
+    final core = _Core(events);
+    final container = ProviderContainer(
+      overrides: [coreSessionProvider.overrideWithValue(core)],
+    );
+    addTearDown(() async {
+      container.dispose();
+      await events.close();
+    });
+
+    final controller = container.read(sessionViewProvider.notifier);
+    events.add(
+      const CoreEvent.state(
+        state: CoreSessionState.connected(clientId: 1, channelId: 5),
+      ),
+    );
+    events.add(
+      const CoreEvent.snapshot(
+        channels: [
+          ChannelView(id: 5, parentId: 0, name: 'Lobby', description: ''),
+        ],
+        clients: [ClientView(id: 1, nickname: 'Self', uid: 'u1', channelId: 5)],
+      ),
+    );
+
+    // Channel kick preserves connection and channels/clients.
+    events.add(
+      const CoreEvent.kicked(
+        kind: CoreKickKind.channel,
+        invokerName: 'Admin',
+        reason: 'moved',
+        banDurationMs: null,
+      ),
+    );
+    final afterChannelKick = container.read(sessionViewProvider);
+    expect(afterChannelKick.connected, isTrue);
+    expect(afterChannelKick.failureSeq, 0);
+    expect(afterChannelKick.channels, hasLength(1));
+    final channelNotice = container.read(noticeCenterProvider).first;
+    expect(channelNotice.tone, NoticeTone.error);
+    expect(channelNotice.message, contains('moved'));
+
+    // Server ban emits a failure notice with duration and reason and increments failureSeq.
+    events.add(
+      const CoreEvent.kicked(
+        kind: CoreKickKind.ban,
+        invokerName: 'Mod',
+        reason: 'spam',
+        banDurationMs: 3600000,
+      ),
+    );
+    expect(container.read(sessionViewProvider).failureSeq, 1);
+    final banNotice = container.read(noticeCenterProvider).first;
+    expect(banNotice.tone, NoticeTone.error);
+    expect(banNotice.message, contains('spam'));
+
+    // subscribeChannel forwards only when connected.
+    await controller.subscribeChannel(12);
+    expect(core.subscribedChannels, [12]);
+    events.add(const CoreEvent.state(state: CoreSessionState.disconnected()));
+    await controller.subscribeChannel(13);
+    expect(core.subscribedChannels, [12]);
   });
 }
 

@@ -268,10 +268,11 @@ fn number(row: &Row, key: &str) -> Result<u64, SessionError> {
 }
 
 async fn member(client: &Client, uid: &str, client_id: i32) -> Result<Row, SessionError> {
-    let directory = client
-        .directory_snapshot()
-        .ok_or(SessionError::NotConnected)?;
-    let peer = kick_target(&directory.clients, uid, client_id)?;
+    if client.status() != tsclient_rs::ClientStatus::Connected {
+        return Err(SessionError::NotConnected);
+    }
+    let found = client.client(client_id);
+    let peer = kick_target(found.as_slice(), uid, client_id)?;
     let info = tsclient_rs::getClientInfo(client, peer.id)
         .await
         .map_err(|error| SessionError::Protocol(format!("cannot read member details: {error}")))?;
@@ -309,7 +310,12 @@ fn kick_target<'a>(
 ) -> Result<&'a tsclient_rs::ClientInfo, SessionError> {
     clients
         .iter()
-        .find(|peer| client_id > 0 && !uid.is_empty() && peer.id == client_id && peer.uid == uid)
+        .find(|peer| {
+            client_id > 0
+                && !uid.is_empty()
+                && peer.id == client_id
+                && peer.uid.as_deref() == Some(uid)
+        })
         .ok_or_else(|| SessionError::Protocol("member is offline or identity changed".into()))
 }
 
@@ -326,10 +332,11 @@ pub(crate) async fn kick(
         return Err(SessionError::Protocol("invalid kick reason".into()));
     }
     let own = access_powers(client, tools).await?;
-    let directory = client
-        .directory_snapshot()
-        .ok_or(SessionError::NotConnected)?;
-    let peer = kick_target(&directory.clients, uid, client_id)?;
+    if client.status() != tsclient_rs::ClientStatus::Connected {
+        return Err(SessionError::NotConnected);
+    }
+    let found = client.client(client_id);
+    let peer = kick_target(found.as_slice(), uid, client_id)?;
     let power = match target {
         KickTarget::Channel => own.kick_channel,
         KickTarget::Server => own.kick_server,
@@ -516,18 +523,10 @@ mod tests {
     fn kick_resolves_the_selected_clone_and_rejects_a_reused_client_id() {
         let peer = |id, uid: &str| tsclient_rs::ClientInfo {
             id,
-            uid: uid.into(),
+            uid: Some(uid.into()),
             nickname: uid.into(),
             channel_id: 5,
-            server_groups: Vec::new(),
-            r#type: 0,
-            away: None,
-            away_message: None,
-            input_muted: None,
-            output_muted: None,
-            channel_commander: None,
-            is_streaming: None,
-            avatar_hash: None,
+            ..tsclient_rs::ClientInfo::default()
         };
         let mut clients = vec![peer(2, "same"), peer(3, "same")];
         assert_eq!(kick_target(&clients, "same", 3).unwrap().id, 3);
