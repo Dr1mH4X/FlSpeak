@@ -195,7 +195,6 @@ fn invalidate_handlers_resets_open_protocol_caches_and_cooldowns() {
     assert_eq!(actor.open_protocol.self_channel_id(), 0);
     assert_eq!(actor.connection_epoch, prev_epoch + 1);
     assert!(actor.directory.channel_list_allowed().is_none());
-    assert!(actor.directory.channel_meta_allowed().is_none());
     assert!(actor.directory.client_list_allowed().is_none());
     assert!(!actor.directory.subscribed_all_channels());
     assert!(actor.directory.self_server_groups().is_empty());
@@ -210,16 +209,13 @@ async fn dynamic_reset_triggers_clear_permission_flags() {
 
     // 1. 切换频道重置权限标志。
     actor.directory.set_channel_list_allowed(false);
-    actor.directory.set_channel_meta_allowed(false);
     actor.directory.set_client_list_allowed(false);
     actor.on_self_moved(9).await;
     assert_eq!(actor.directory.channel_list_allowed(), None);
-    assert_eq!(actor.directory.channel_meta_allowed(), None);
     assert_eq!(actor.directory.client_list_allowed(), None);
 
     // 2. ClientUpdated 服务器组不变时不重置；变化时重置（顺序不同但集合相同也不重置）。
     actor.directory.set_channel_list_allowed(false);
-    actor.directory.set_channel_meta_allowed(false);
     actor.directory.set_client_list_allowed(false);
     actor.directory.set_self_server_groups(&[6, 8]);
     actor
@@ -257,12 +253,10 @@ async fn dynamic_reset_triggers_clear_permission_flags() {
         })
         .await;
     assert_eq!(actor.directory.channel_list_allowed(), None);
-    assert_eq!(actor.directory.channel_meta_allowed(), None);
     assert_eq!(actor.directory.client_list_allowed(), None);
 
     // 3. ViewStore 快照检测到自身 server_groups 变化时也重置。
     actor.directory.set_channel_list_allowed(false);
-    actor.directory.set_channel_meta_allowed(false);
     actor.directory.set_client_list_allowed(false);
     actor.handle_view_snapshot(
         Vec::new(),
@@ -272,12 +266,10 @@ async fn dynamic_reset_triggers_clear_permission_flags() {
         }],
     );
     assert_eq!(actor.directory.channel_list_allowed(), None);
-    assert_eq!(actor.directory.channel_meta_allowed(), None);
     assert_eq!(actor.directory.client_list_allowed(), None);
 
     // 4. RequestSnapshot 命令重置权限标志。
     actor.directory.set_channel_list_allowed(false);
-    actor.directory.set_channel_meta_allowed(false);
     actor.directory.set_client_list_allowed(false);
     let (reply, rx) = oneshot::channel();
     assert!(
@@ -287,7 +279,6 @@ async fn dynamic_reset_triggers_clear_permission_flags() {
     );
     assert!(rx.await.unwrap().is_ok());
     assert_eq!(actor.directory.channel_list_allowed(), None);
-    assert_eq!(actor.directory.channel_meta_allowed(), None);
     assert_eq!(actor.directory.client_list_allowed(), None);
 }
 
@@ -380,6 +371,7 @@ async fn channel_kick_keeps_connection_alive_while_server_kick_and_ban_stop_reco
                         ban_duration_ms: Some(60_000),
                     }),
                     banned_connect: false,
+                    should_retry: false,
                 })
                 .await;
 
@@ -431,6 +423,7 @@ async fn channel_kick_keeps_connection_alive_while_server_kick_and_ban_stop_reco
                         ban_duration_ms: None,
                     }),
                     banned_connect: false,
+                    should_retry: false,
                 })
                 .await;
             assert!(actor.client.is_none());
@@ -455,6 +448,46 @@ async fn channel_kick_keeps_connection_alive_while_server_kick_and_ban_stop_reco
                     "bye".to_string(),
                     None
                 )]
+            );
+
+            // 4. 永久协议错误（should_retry=false）立即停用自动重连并上报 Denied 提示，不进入 Reconnecting。
+            let client3 = Arc::new(Client::new(
+                tsclient_rs::generateIdentity(0),
+                "127.0.0.1:9987".into(),
+                "Self".into(),
+                tsclient_rs::ClientOptions::default(),
+            ));
+            client3.mark_connected();
+            actor.client = Some(client3);
+            actor.reconnect.begin_manual_connect();
+            actor.reconnect.on_connected("127.0.0.1:9987", "Self");
+            actor.state = SessionState::Connected {
+                client_id: 1,
+                channel_id: 5,
+            };
+            let epoch3 = actor.connection_epoch;
+            actor
+                .handle_signal(SessionSignal::Disconnected {
+                    epoch: epoch3,
+                    message: "invalid server password".into(),
+                    removed: None,
+                    banned_connect: false,
+                    should_retry: false,
+                })
+                .await;
+            assert!(actor.client.is_none());
+            assert!(matches!(actor.state, SessionState::Disconnected));
+            assert!(!actor.reconnect.can_schedule_reconnect(true));
+            let failed_msgs: Vec<String> = std::iter::from_fn(|| events.try_recv().ok())
+                .filter_map(|ev| match ev {
+                    SessionEvent::Failed { message } => Some(message),
+                    _ => None,
+                })
+                .collect();
+            assert!(
+                failed_msgs
+                    .iter()
+                    .any(|m| m == crate::notices::SESSION_CONNECT_DENIED)
             );
         })
         .await;

@@ -1,10 +1,8 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     time::{Duration, Instant},
 };
 
-use base64::Engine;
-use sha1::{Digest, Sha1};
 use tsclient_rs::Client;
 
 use crate::SessionError;
@@ -70,14 +68,6 @@ pub(crate) struct GroupDefinition {
     persistent: bool,
 }
 
-pub(crate) fn channel_password(value: &str) -> String {
-    if value.is_empty() {
-        String::new()
-    } else {
-        base64::engine::general_purpose::STANDARD.encode(Sha1::digest(value.as_bytes()))
-    }
-}
-
 pub(crate) fn protocol_error(error: tsclient_rs::Error) -> SessionError {
     match error {
         tsclient_rs::Error::ServerError { ref id, .. } if id == "781" => {
@@ -129,34 +119,40 @@ impl ChannelTools {
     ) -> Result<&[GroupDefinition], SessionError> {
         let fresh = matches!(&self.definitions, Some((loaded, _)) if loaded.elapsed() < Duration::from_secs(30));
         if !fresh {
-            let mut definitions = Vec::new();
-            for (kind, prefix, key) in [
-                (GroupKind::Server, "servergroup", "sgid"),
-                (GroupKind::Channel, "channelgroup", "cgid"),
-            ] {
-                let rows = match client
-                    .exec_command_with_response(&format!("{prefix}list"), 15_000)
-                    .await
-                {
-                    Ok(rows) => rows,
-                    Err(tsclient_rs::Error::ServerError { id, .. }) if id == "2568" => Vec::new(),
-                    Err(error) => return Err(protocol_error(error)),
-                };
-                for row in rows {
-                    if row.get("type").map(String::as_str) != Some("1") {
-                        continue;
+            let groups_loaded = client.groups_loaded();
+            let view_server_groups = client.server_groups();
+            let server_groups = if groups_loaded || !view_server_groups.is_empty() {
+                view_server_groups
+            } else {
+                match tsclient_rs::list_server_groups(client).await {
+                    Ok(groups) => groups,
+                    Err(err)
+                        if err.is_server_error_code(
+                            tsclient_rs::ErrorCode::PermissionsClientInsufficient,
+                        ) =>
+                    {
+                        Vec::new()
                     }
-                    definitions.push(GroupDefinition {
-                        id: number(&row, key)?,
-                        name: row.get("name").cloned().unwrap_or_default(),
-                        kind,
-                        needed_add: row.get("n_member_addp").and_then(|v| v.parse().ok()),
-                        needed_remove: row.get("n_member_removep").and_then(|v| v.parse().ok()),
-                        persistent: kind == GroupKind::Channel
-                            || row.get("savedb").map(String::as_str) == Some("1"),
-                    });
+                    Err(error) => return Err(protocol_error(error)),
                 }
-            }
+            };
+            let view_channel_groups = client.channel_groups();
+            let channel_groups = if groups_loaded || !view_channel_groups.is_empty() {
+                view_channel_groups
+            } else {
+                match tsclient_rs::list_channel_groups(client).await {
+                    Ok(groups) => groups,
+                    Err(err)
+                        if err.is_server_error_code(
+                            tsclient_rs::ErrorCode::PermissionsClientInsufficient,
+                        ) =>
+                    {
+                        Vec::new()
+                    }
+                    Err(error) => return Err(protocol_error(error)),
+                }
+            };
+            let definitions = definitions_from_groups(&server_groups, &channel_groups);
             self.definitions = Some((Instant::now(), definitions));
         }
         Ok(self
@@ -166,6 +162,41 @@ impl ChannelTools {
             .1
             .as_slice())
     }
+}
+
+pub(crate) fn definitions_from_groups(
+    server_groups: &[tsclient_rs::ServerGroup],
+    channel_groups: &[tsclient_rs::ChannelGroup],
+) -> Vec<GroupDefinition> {
+    let regular = tsclient_rs::GroupType::Regular as i32;
+    let mut definitions = Vec::with_capacity(server_groups.len() + channel_groups.len());
+    for group in server_groups {
+        if group.group_type != regular {
+            continue;
+        }
+        definitions.push(GroupDefinition {
+            id: group.id,
+            name: group.name.clone(),
+            kind: GroupKind::Server,
+            needed_add: Some(group.member_add_power),
+            needed_remove: Some(group.member_remove_power),
+            persistent: group.save_db,
+        });
+    }
+    for group in channel_groups {
+        if group.group_type != regular {
+            continue;
+        }
+        definitions.push(GroupDefinition {
+            id: group.id,
+            name: group.name.clone(),
+            kind: GroupKind::Channel,
+            needed_add: Some(group.member_add_power),
+            needed_remove: Some(group.member_remove_power),
+            persistent: true,
+        });
+    }
+    definitions
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -273,7 +304,7 @@ async fn member(client: &Client, uid: &str, client_id: i32) -> Result<Row, Sessi
     }
     let found = client.client(client_id);
     let peer = kick_target(found.as_slice(), uid, client_id)?;
-    let info = tsclient_rs::getClientInfo(client, peer.id)
+    let info = tsclient_rs::get_client_info(client, peer.id)
         .await
         .map_err(|error| SessionError::Protocol(format!("cannot read member details: {error}")))?;
     if info.get("client_unique_identifier").map(String::as_str) != Some(uid) {
@@ -352,7 +383,7 @@ pub(crate) async fn kick(
         KickTarget::Channel => tsclient_rs::KickReason::Channel,
         KickTarget::Server => tsclient_rs::KickReason::Server,
     };
-    tsclient_rs::clientKick(client, peer.id, reason_code, reason.trim())
+    tsclient_rs::client_kick(client, peer.id, reason_code, reason.trim())
         .await
         .map_err(protocol_error)
 }
@@ -448,20 +479,22 @@ pub(crate) async fn set_member_group(
         ));
     }
     let dbid = number(&info, "client_database_id")?;
-    let command = match kind {
-        GroupKind::Server => format!(
-            "servergroup{}client sgid={group_id} cldbid={dbid}",
-            if enabled { "add" } else { "del" }
-        ),
-        GroupKind::Channel => format!(
-            "setclientchannelgroup cgid={group_id} cid={} cldbid={dbid}",
-            number(&info, "cid")?
-        ),
+    let result = match kind {
+        GroupKind::Server if enabled => {
+            tsclient_rs::add_client_to_server_group(client, group_id, dbid)
+                .await
+                .map_err(protocol_error)
+        }
+        GroupKind::Server => tsclient_rs::remove_client_from_server_group(client, group_id, dbid)
+            .await
+            .map_err(protocol_error),
+        GroupKind::Channel => {
+            let cid = number(&info, "cid")?;
+            tsclient_rs::set_client_channel_group(client, group_id, cid, dbid)
+                .await
+                .map_err(protocol_error)
+        }
     };
-    let result = client
-        .exec_command(&command, 15_000)
-        .await
-        .map_err(protocol_error);
     if result.is_err() {
         tools.definitions = None;
     }
@@ -478,6 +511,66 @@ pub(crate) fn remote_path(path: &str) -> Result<(), SessionError> {
     Ok(())
 }
 
+fn validate_entry_name(name: &str) -> Result<(), SessionError> {
+    if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\', '\0']) {
+        return Err(SessionError::Transfer("invalid file name".into()));
+    }
+    Ok(())
+}
+
+/// 将 TS6 `list_s3_files` 返回的扁平频道路径投影为指定目录下的直接子项（文件与合成子目录）。
+pub(crate) fn project_s3_directory(
+    entries: &[tsclient_rs::S3FileEntry],
+    requested_path: &str,
+) -> Result<Vec<ChannelFileView>, SessionError> {
+    remote_path(requested_path)?;
+    let base = requested_path.trim_end_matches('/');
+    let prefix = if base.is_empty() {
+        "/".to_string()
+    } else {
+        format!("{base}/")
+    };
+    let mut dirs = HashSet::new();
+    let mut views = Vec::new();
+    for entry in entries {
+        let normalized = if entry.path.starts_with('/') {
+            entry.path.as_str()
+        } else {
+            continue;
+        };
+        let Some(rest) = normalized.strip_prefix(&prefix) else {
+            continue;
+        };
+        if rest.is_empty() {
+            continue;
+        }
+        if let Some((dir_name, _)) = rest.split_once('/') {
+            validate_entry_name(dir_name)?;
+            if dirs.insert(dir_name.to_string()) {
+                let full = format!("{base}/{dir_name}");
+                remote_path(&full)?;
+                views.push(ChannelFileView {
+                    name: dir_name.to_string(),
+                    path: full,
+                    directory: true,
+                    size: 0,
+                });
+            }
+        } else {
+            validate_entry_name(rest)?;
+            let full = format!("{base}/{rest}");
+            remote_path(&full)?;
+            views.push(ChannelFileView {
+                name: rest.to_string(),
+                path: full,
+                directory: false,
+                size: entry.size,
+            });
+        }
+    }
+    Ok(views)
+}
+
 pub(crate) async fn files(
     client: &Client,
     channel_id: u64,
@@ -485,32 +578,44 @@ pub(crate) async fn files(
     password: &str,
 ) -> Result<Vec<ChannelFileView>, SessionError> {
     remote_path(path)?;
-    let command = format!(
-        "ftgetfilelist cid={channel_id} cpw={} path={}",
-        tsclient_rs::escape(&channel_password(password)).0,
-        tsclient_rs::escape(path).0
-    );
-    let rows = match client.exec_command_with_response(&command, 5_000).await {
-        Ok(rows) => rows,
-        Err(tsclient_rs::Error::ServerError { id, .. }) if id == "1281" => return Ok(Vec::new()),
-        Err(error) => return Err(protocol_error(error)),
-    };
-    rows.into_iter()
-        .map(|row| {
-            let name = row
-                .get("name")
-                .map(|v| v.to_string())
-                .ok_or_else(|| SessionError::Transfer("missing file name".into()))?;
-            if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\', '\0']) {
-                return Err(SessionError::Transfer("invalid file name".into()));
-            }
-            let full = format!("{}/{}", path.trim_end_matches('/'), name);
+    let password = (!password.is_empty()).then(|| password.to_string());
+    if client.server_capabilities().supports_s3() {
+        let entries = tsclient_rs::list_s3_files(
+            client,
+            channel_id,
+            &tsclient_rs::S3FileOptions {
+                password,
+                timeout_ms: Some(5_000),
+            },
+        )
+        .await
+        .map_err(protocol_error)?;
+        return project_s3_directory(&entries, path);
+    }
+
+    let entries = tsclient_rs::list_files(
+        client,
+        channel_id,
+        path,
+        &tsclient_rs::FileOptions {
+            password,
+            timeout_ms: Some(5_000),
+        },
+    )
+    .await
+    .map_err(protocol_error)?;
+    let base = path.trim_end_matches('/');
+    entries
+        .into_iter()
+        .map(|entry| {
+            validate_entry_name(&entry.name)?;
+            let full = format!("{base}/{}", entry.name);
             remote_path(&full)?;
             Ok(ChannelFileView {
-                name,
+                name: entry.name,
                 path: full,
-                directory: row.get("type").map(String::as_str) == Some("0"),
-                size: row.get("size").and_then(|v| v.parse().ok()).unwrap_or(0),
+                directory: entry.is_directory,
+                size: entry.size,
             })
         })
         .collect()
@@ -558,13 +663,101 @@ mod tests {
         assert!(permitted(Some(75), Some(75)));
     }
     #[test]
-    fn password_hash_and_remote_path_validation() {
-        assert_eq!(channel_password(""), "");
-        assert_eq!(channel_password("test"), "qUqP5cyxm6YcTAhz05Hph5gvu9M=");
+    fn remote_path_validation_and_s3_directory_projection() {
         assert!(remote_path("/folder/file.txt").is_ok());
         for path in ["file", "/../file", "/a/./b", "/a\\b", "/a\0b"] {
             assert!(remote_path(path).is_err());
         }
+
+        let entries = vec![
+            tsclient_rs::S3FileEntry {
+                path: "/readme.txt".into(),
+                size: 42,
+                modified_at: None,
+            },
+            tsclient_rs::S3FileEntry {
+                path: "/docs/a.pdf".into(),
+                size: 100,
+                modified_at: None,
+            },
+            tsclient_rs::S3FileEntry {
+                path: "/docs/sub/b.png".into(),
+                size: 200,
+                modified_at: None,
+            },
+        ];
+
+        let root = project_s3_directory(&entries, "/").unwrap();
+        assert_eq!(root.len(), 2);
+        assert!(root.iter().any(|f| f.name == "readme.txt"
+            && f.path == "/readme.txt"
+            && !f.directory
+            && f.size == 42));
+        assert!(
+            root.iter()
+                .any(|f| f.name == "docs" && f.path == "/docs" && f.directory && f.size == 0)
+        );
+
+        let docs = project_s3_directory(&entries, "/docs").unwrap();
+        assert_eq!(docs.len(), 2);
+        assert!(docs.iter().any(|f| f.name == "a.pdf"
+            && f.path == "/docs/a.pdf"
+            && !f.directory
+            && f.size == 100));
+        assert!(
+            docs.iter()
+                .any(|f| f.name == "sub" && f.path == "/docs/sub" && f.directory && f.size == 0)
+        );
+
+        let sub = project_s3_directory(&entries, "/docs/sub").unwrap();
+        assert_eq!(sub.len(), 1);
+        assert_eq!(sub[0].name, "b.png");
+        assert_eq!(sub[0].path, "/docs/sub/b.png");
+        assert!(!sub[0].directory);
+        assert_eq!(sub[0].size, 200);
+    }
+
+    #[test]
+    fn definitions_from_view_store_groups_filter_regular_groups() {
+        let server_groups = vec![
+            tsclient_rs::ServerGroup {
+                id: 1,
+                name: "Template".into(),
+                group_type: tsclient_rs::GroupType::Template as i32,
+                save_db: true,
+                member_add_power: 75,
+                member_remove_power: 75,
+                ..Default::default()
+            },
+            tsclient_rs::ServerGroup {
+                id: 6,
+                name: "Server Admin".into(),
+                group_type: tsclient_rs::GroupType::Regular as i32,
+                save_db: true,
+                member_add_power: 75,
+                member_remove_power: 70,
+                ..Default::default()
+            },
+        ];
+        let channel_groups = vec![tsclient_rs::ChannelGroup {
+            id: 5,
+            name: "Channel Admin".into(),
+            group_type: tsclient_rs::GroupType::Regular as i32,
+            save_db: false,
+            member_add_power: 50,
+            member_remove_power: 50,
+            ..Default::default()
+        }];
+        let defs = definitions_from_groups(&server_groups, &channel_groups);
+        assert_eq!(defs.len(), 2);
+        assert_eq!(defs[0].id, 6);
+        assert_eq!(defs[0].kind, GroupKind::Server);
+        assert_eq!(defs[0].needed_add, Some(75));
+        assert_eq!(defs[0].needed_remove, Some(70));
+        assert!(defs[0].persistent);
+        assert_eq!(defs[1].id, 5);
+        assert_eq!(defs[1].kind, GroupKind::Channel);
+        assert!(defs[1].persistent);
     }
 
     #[test]

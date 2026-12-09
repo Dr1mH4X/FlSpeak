@@ -11,9 +11,10 @@ pub(super) struct SnapshotCommit {
 }
 
 pub(super) struct ClientFlagsPatch<'a> {
-    pub(super) channel_id: u64,
     pub(super) input_muted: Option<bool>,
     pub(super) output_muted: Option<bool>,
+    pub(super) has_input_hardware: Option<bool>,
+    pub(super) has_output_hardware: Option<bool>,
     pub(super) away: Option<bool>,
     pub(super) away_message: Option<&'a String>,
 }
@@ -29,14 +30,12 @@ enum SubscribeTestOp {
 type SubscribeTestHook =
     Box<dyn FnMut(SubscribeTestOp, u64) -> Result<(), tsclient_rs::Error> + Send>;
 
-/// 目录快照、频道编解码、按需订阅队列与成员权限探测缓存状态。
+/// 目录快照、按需订阅队列与成员权限探测缓存状态。
 #[derive(Default)]
 pub(super) struct DirectoryState {
     last_snapshot: Option<(Vec<ChannelView>, Vec<ClientView>)>,
     known_clients: HashMap<i32, ClientView>,
-    channel_codecs: HashMap<u64, i32>,
     channel_list_allowed: Option<bool>,
-    channel_meta_allowed: Option<bool>,
     client_list_allowed: Option<bool>,
     subscribed_all_channels: bool,
     subscribed_channels: VecDeque<u64>,
@@ -54,7 +53,6 @@ impl DirectoryState {
     pub(super) fn reset_on_disconnect(&mut self) {
         self.last_snapshot = None;
         self.known_clients.clear();
-        self.channel_codecs.clear();
         self.reset_permissions();
         self.subscribed_all_channels = false;
         self.subscribed_channels.clear();
@@ -70,7 +68,6 @@ impl DirectoryState {
 
     pub(super) fn reset_permissions(&mut self) {
         self.channel_list_allowed = None;
-        self.channel_meta_allowed = None;
         self.client_list_allowed = None;
         self.denied_subscribe_channels.clear();
     }
@@ -81,14 +78,6 @@ impl DirectoryState {
 
     pub(super) fn set_channel_list_allowed(&mut self, allowed: bool) {
         self.channel_list_allowed = Some(allowed);
-    }
-
-    pub(super) fn channel_meta_allowed(&self) -> Option<bool> {
-        self.channel_meta_allowed
-    }
-
-    pub(super) fn set_channel_meta_allowed(&mut self, allowed: bool) {
-        self.channel_meta_allowed = Some(allowed);
     }
 
     pub(super) fn client_list_allowed(&self) -> Option<bool> {
@@ -189,14 +178,6 @@ impl DirectoryState {
         }
     }
 
-    pub(super) fn channel_codec(&self, channel_id: u64) -> Option<i32> {
-        self.channel_codecs.get(&channel_id).copied()
-    }
-
-    pub(super) fn set_channel_codec(&mut self, channel_id: u64, codec: i32) {
-        self.channel_codecs.insert(channel_id, codec);
-    }
-
     #[cfg(test)]
     pub(super) fn set_test_channel_info(&mut self, channel_id: u64, info: ChannelInfoLookup) {
         self.test_channel_info.insert(channel_id, info);
@@ -205,14 +186,6 @@ impl DirectoryState {
     #[cfg(test)]
     pub(super) fn take_test_channel_info(&self, channel_id: u64) -> Option<ChannelInfoLookup> {
         self.test_channel_info.get(&channel_id).cloned()
-    }
-
-    pub(super) fn replace_channel_codecs(&mut self, codecs: HashMap<u64, i32>) {
-        self.channel_codecs = codecs;
-    }
-
-    pub(super) fn channel_codecs(&self) -> &HashMap<u64, i32> {
-        &self.channel_codecs
     }
 
     pub(super) fn channel_tools_mut(&mut self) -> &mut crate::channel_tools::ChannelTools {
@@ -266,21 +239,19 @@ impl DirectoryState {
         }
     }
 
-    pub(super) fn update_client_flags(
-        &mut self,
-        id: i32,
-        self_client_id: Option<i32>,
-        patch: ClientFlagsPatch<'_>,
-    ) {
+    pub(super) fn update_client_flags(&mut self, id: i32, patch: ClientFlagsPatch<'_>) {
         let apply = |row: &mut ClientView| {
-            if patch.channel_id != 0 && (Some(id) != self_client_id || row.channel_id == 0) {
-                row.channel_id = patch.channel_id;
-            }
             if let Some(value) = patch.input_muted {
                 row.input_muted = Some(value);
             }
             if let Some(value) = patch.output_muted {
                 row.output_muted = Some(value);
+            }
+            if let Some(value) = patch.has_input_hardware {
+                row.has_input_hardware = Some(value);
+            }
+            if let Some(value) = patch.has_output_hardware {
+                row.has_output_hardware = Some(value);
             }
             if let Some(value) = patch.away {
                 row.away = Some(value);
@@ -435,14 +406,8 @@ impl DirectoryState {
 impl Actor {
     pub(super) async fn list_channels(&mut self) -> Result<Vec<ChannelView>, SessionError> {
         let client = self.connected()?;
-        let directory = self.read_channel_directory(&client, false).await?;
-        if let Some(err) = directory.metadata_error {
-            self.emit(SessionEvent::Log {
-                level: "warn".into(),
-                message: format!("failed to read channel flags: {err}"),
-            });
-        }
-        Ok(directory.channels)
+        let channels = self.read_channel_directory(&client, false).await?;
+        Ok(order_channel_views(channels))
     }
 
     pub(super) async fn list_clients(&mut self) -> Result<Vec<ClientView>, SessionError> {
@@ -571,20 +536,41 @@ impl Actor {
             self.patch_self_row(rows);
             return;
         }
-        let info = match client.exec_command_with_response("whoami", 5_000).await {
-            Ok(rows) => rows.into_iter().next().unwrap_or_default(),
+        if let Ok(me) = tsclient_rs::who_am_i(client).await
+            && me.channel_id != 0
+        {
+            let uid = if !me.uid.is_empty() {
+                me.uid
+            } else {
+                client.uid()
+            };
+            let view = ClientView {
+                id: self_id,
+                nickname: me.nickname,
+                uid,
+                channel_id: me.channel_id,
+                client_type: ClientType::FlSpeak,
+                app_name: Some("FlSpeak".into()),
+                app_version: Some(env!("CARGO_PKG_VERSION").into()),
+                capabilities: self.open_protocol.effective_identity().capabilities,
+                ..ClientView::default()
+            };
+            match rows.iter_mut().find(|row| row.id == self_id) {
+                Some(row) => *row = view,
+                None => rows.push(view),
+            }
+            self.patch_self_row(rows);
+            return;
+        }
+        // 部分服务器禁 whoami 或返回 channel_id=0 时，回退 clientinfo。
+        let info = match tsclient_rs::get_client_info(client, self_id).await {
+            Ok(info) => info,
             Err(err) => {
-                // 部分服务器禁 whoami 但允许查自己，回退 clientinfo。
-                match tsclient_rs::getClientInfo(client, self_id).await {
-                    Ok(info) => info,
-                    Err(_) => {
-                        self.emit(SessionEvent::Log {
-                            level: "debug".into(),
-                            message: format!("failed to complete the self row: {err}"),
-                        });
-                        return;
-                    }
-                }
+                self.emit(SessionEvent::Log {
+                    level: "debug".into(),
+                    message: format!("failed to complete the self row: {err}"),
+                });
+                return;
             }
         };
         // whoami 的键是 client_*（client_channel_id 即 cid）；clientinfo 用 cid。
@@ -696,6 +682,8 @@ impl Actor {
                 );
                 row.input_muted = Some(resolved.input_muted);
                 row.output_muted = Some(resolved.output_muted);
+                row.has_input_hardware = Some(local.input_hardware);
+                row.has_output_hardware = Some(local.output_hardware);
                 row.away = Some(resolved.away);
                 row.away_message = resolved.row_away_message();
             }
@@ -710,6 +698,8 @@ impl Actor {
                 channel_id: self.self_channel_id,
                 input_muted: Some(local.input_muted),
                 output_muted: Some(local.output_muted),
+                has_input_hardware: Some(local.input_hardware),
+                has_output_hardware: Some(local.output_hardware),
                 away: Some(local.away),
                 away_message: local.row_away_message(),
                 client_type: ClientType::FlSpeak,
@@ -727,16 +717,8 @@ impl Actor {
         };
         let mut failures = Vec::new();
 
-        let incoming_channels = match self.read_channel_directory(&client, true).await {
-            Ok(directory) => {
-                if let Some(err) = directory.metadata_error {
-                    self.emit(SessionEvent::Log {
-                        level: "warn".into(),
-                        message: format!("failed to read channel flags: {err}"),
-                    });
-                }
-                Some((directory.channels, directory.codecs.unwrap_or_default()))
-            }
+        let raw_channels = match self.read_channel_directory(&client, true).await {
+            Ok(channels) => Some(channels),
             Err(err) => {
                 failures.push(format!("channel directory: {err}"));
                 None
@@ -761,17 +743,22 @@ impl Actor {
             });
         }
 
+        let mut self_codec = client.channel(self.self_channel_id).and_then(|c| c.codec);
+        if self_codec.is_none()
+            && let Some(ref list) = raw_channels
+        {
+            self_codec = list
+                .iter()
+                .find(|c| c.id == self.self_channel_id)
+                .and_then(|c| c.codec);
+        }
+        let incoming_channels = raw_channels.map(order_channel_views);
         let (channels, clients) = self.prepare_merged_snapshot(incoming_channels, incoming_clients);
 
-        let mut self_codec = self.directory.channel_codec(self.self_channel_id);
         if self_codec.is_none() && self.self_channel_id != 0 {
             match fetch_channel_codec(&client, self.self_channel_id).await {
                 Ok(found) => {
                     self_codec = found;
-                    if let Some(found) = found {
-                        self.directory
-                            .set_channel_codec(self.self_channel_id, found);
-                    }
                 }
                 Err(err) => self.emit(SessionEvent::Log {
                     level: "warn".into(),
@@ -926,7 +913,7 @@ impl Actor {
             return;
         }
         let started = Instant::now();
-        let probe = client.exec_command_with_response("whoami", 5_000).await;
+        let probe = tsclient_rs::who_am_i(client).await;
         let reached = matches!(&probe, Ok(_) | Err(tsclient_rs::Error::ServerError { .. }));
         self.record_network_probe(started, reached);
     }
@@ -935,14 +922,14 @@ impl Actor {
         &mut self,
         client: &Client,
         probe_whoami_on_skip: bool,
-    ) -> Result<ChannelDirectory, SessionError> {
+    ) -> Result<Vec<ChannelInfo>, SessionError> {
         if client.view_status() == tsclient_rs::ViewStatus::Live {
             let view_channels = client.channels();
             if !view_channels.is_empty() {
                 if probe_whoami_on_skip {
                     self.probe_whoami_rtt(client).await;
                 }
-                return Ok(directory_from_channels(view_channels, None));
+                return Ok(view_channels);
             }
         }
 
@@ -956,20 +943,21 @@ impl Actor {
                     "channel directory is not ready".into(),
                 ));
             }
-            return Ok(directory_from_channels(view_channels, None));
+            return Ok(view_channels);
         }
 
         // 复用已有目录请求采样，避免额外探测占用语音发送所在的 actor。
         let started = Instant::now();
-        let result = tsclient_rs::listChannels(client).await;
+        let result =
+            tsclient_rs::list_channels(client, tsclient_rs::ChannelListOptions::default()).await;
         // 权限拒绝也是服务器的有效回复，不能当作网络丢失。
         let reached = matches!(&result, Ok(_) | Err(tsclient_rs::Error::ServerError { .. }));
         self.record_network_probe(started, reached);
 
-        let channels = match result {
+        match result {
             Ok(channels) => {
                 self.directory.set_channel_list_allowed(true);
-                channels
+                Ok(channels)
             }
             Err(err) => {
                 if is_permission_denied(&err) {
@@ -979,50 +967,7 @@ impl Actor {
                 if view_channels.is_empty() {
                     return Err(protocol_error(err));
                 }
-                return Ok(directory_from_channels(view_channels, None));
-            }
-        };
-
-        if self.directory.channel_meta_allowed() == Some(false) {
-            return Ok(directory_from_channels(channels, None));
-        }
-
-        match fetch_channel_metadata(client).await {
-            Ok(metadata) => {
-                self.directory.set_channel_meta_allowed(true);
-                let mut codecs: HashMap<u64, i32> = metadata
-                    .iter()
-                    .filter_map(|(id, channel)| channel.codec.map(|codec| (*id, codec)))
-                    .collect();
-                codecs.extend(
-                    channels
-                        .iter()
-                        .filter_map(|channel| channel.codec.map(|codec| (channel.id, codec))),
-                );
-                Ok(ChannelDirectory {
-                    channels: order_channels(
-                        channels
-                            .into_iter()
-                            .map(|channel| {
-                                let id = channel.id;
-                                channel_view(channel, metadata.get(&id))
-                            })
-                            .collect(),
-                    ),
-                    codecs: (!codecs.is_empty()).then_some(codecs),
-                    metadata_error: None,
-                })
-            }
-            Err(err) => {
-                if is_permission_denied(&err) {
-                    self.directory.set_channel_meta_allowed(false);
-                    Ok(directory_from_channels(channels, None))
-                } else {
-                    Ok(directory_from_channels(
-                        channels,
-                        Some(protocol_error(err).to_string()),
-                    ))
-                }
+                Ok(view_channels)
             }
         }
     }
@@ -1046,7 +991,11 @@ impl Actor {
         let epoch = self.connection_epoch;
         self.directory.reset_on_channel_change();
         self.power.reset_on_channel_change();
-        let mut codec = self.directory.channel_codec(channel_id);
+        let mut codec = self
+            .client
+            .as_ref()
+            .and_then(|client| client.channel(channel_id))
+            .and_then(|channel| channel.codec);
         let mut fetched_channel = None;
         if codec.is_none()
             && channel_id != 0
@@ -1059,9 +1008,6 @@ impl Actor {
                     }
                     codec = found.codec;
                     fetched_channel = found.channel;
-                    if let Some(found_codec) = codec {
-                        self.directory.set_channel_codec(channel_id, found_codec);
-                    }
                 }
                 Err(err) => self.emit(SessionEvent::Log {
                     level: "warn".into(),
@@ -1105,26 +1051,27 @@ impl Actor {
                 snapshot_self_channel = Some(me.channel_id);
             }
         }
-        let incoming_codecs: HashMap<u64, i32> = channels
-            .iter()
-            .filter_map(|channel| channel.codec.map(|codec| (channel.id, codec)))
-            .collect();
-        let incoming_channels: Vec<ChannelView> = channels
-            .into_iter()
-            .map(|channel| channel_view(channel, None))
-            .collect();
+        let codec_for = |cid: u64| {
+            channels
+                .iter()
+                .find(|channel| channel.id == cid)
+                .and_then(|channel| channel.codec)
+        };
+        let pending_self_codec = if self.self_channel_id == 0 {
+            snapshot_self_channel.and_then(&codec_for)
+        } else {
+            codec_for(self.self_channel_id)
+        };
+        let incoming_channels: Vec<ChannelView> = channels.into_iter().map(channel_view).collect();
         let incoming_clients: Vec<ClientView> = clients.into_iter().map(ClientView::from).collect();
-        let (channels, clients) = self.prepare_merged_snapshot(
-            Some((incoming_channels, incoming_codecs)),
-            Some((incoming_clients, true)),
-        );
+        let (channels, clients) =
+            self.prepare_merged_snapshot(Some(incoming_channels), Some((incoming_clients, true)));
         if self.self_channel_id == 0
             && let Some(channel_id) = snapshot_self_channel
         {
-            let codec = self.directory.channel_codec(channel_id);
-            self.apply_self_channel(channel_id, codec);
+            self.apply_self_channel(channel_id, pending_self_codec);
         } else if self.self_channel_id != 0
-            && let Some(codec) = self.directory.channel_codec(self.self_channel_id)
+            && let Some(codec) = pending_self_codec
             && codec != self.current_codec
         {
             self.apply_channel_codec(Some(codec));
@@ -1134,27 +1081,18 @@ impl Actor {
 
     fn prepare_merged_snapshot(
         &mut self,
-        incoming_channels: Option<(Vec<ChannelView>, HashMap<u64, i32>)>,
+        incoming_channels: Option<Vec<ChannelView>>,
         incoming_clients: Option<(Vec<ClientView>, bool)>,
     ) -> (Vec<ChannelView>, Vec<ClientView>) {
         let (prev_channels, prev_clients) = self.directory.snapshot_slices();
 
-        let channels = match incoming_channels {
-            Some((raw_channels, raw_codecs)) => {
-                let (merged_channels, merged_codecs) = merge_channels(
-                    raw_channels,
-                    raw_codecs,
-                    prev_channels,
-                    self.directory.channel_codecs(),
-                );
-                let prev_clients = prev_clients.to_vec();
-                self.directory.replace_channel_codecs(merged_codecs);
-                (merged_channels, prev_clients)
+        let (channels, prev_clients) = match incoming_channels {
+            Some(raw_channels) => {
+                let merged_channels = merge_channels(raw_channels, prev_channels);
+                (merged_channels, prev_clients.to_vec())
             }
             None => (prev_channels.to_vec(), prev_clients.to_vec()),
         };
-
-        let (channels, prev_clients) = channels;
         let mut clients = match incoming_clients {
             Some((raw_clients, from_directory_only)) => {
                 let prune_departed = self.directory.should_prune_departed(from_directory_only);
@@ -1207,15 +1145,6 @@ impl Actor {
     }
 }
 
-async fn fetch_channel_metadata(
-    client: &Client,
-) -> Result<HashMap<u64, ChannelMetadata>, tsclient_rs::Error> {
-    let rows = client
-        .exec_command_with_response("channellist -flags -codec", 5_000)
-        .await?;
-    Ok(parse_channel_metadata(&rows))
-}
-
 fn is_permission_denied(err: &tsclient_rs::Error) -> bool {
     matches!(err, tsclient_rs::Error::ServerError { id, .. } if id == "2568")
 }
@@ -1249,7 +1178,7 @@ pub(super) async fn fetch_channel_info(
         .await
         .map_err(protocol_error)?;
     let codec = info.codec;
-    let channel = (!info.name.is_empty()).then(|| channel_view(info, None));
+    let channel = (!info.name.is_empty()).then(|| channel_view(info));
     Ok(ChannelInfoLookup { codec, channel })
 }
 
@@ -1273,12 +1202,7 @@ mod tests {
             parent_id,
             order,
             name: name.to_string(),
-            description: String::new(),
-            password_protected: None,
-            max_clients: None,
-            max_clients_limited: None,
-            codec: None,
-            icon_id: None,
+            ..ChannelInfo::default()
         }
     }
 
@@ -1308,8 +1232,6 @@ mod tests {
             None,
             Instant::now(),
         );
-        actor.directory.channel_codecs.insert(5, 4);
-        actor.directory.channel_codecs.insert(99, 5);
         actor.directory.last_snapshot = Some((
             vec![
                 ChannelView {
@@ -1382,8 +1304,6 @@ mod tests {
             ],
         );
         assert!(events.try_recv().is_ok()); // 频道 99 被删除，触发一次更新
-        assert!(!actor.directory.channel_codecs.contains_key(&99));
-        assert_eq!(actor.directory.channel_codecs.get(&5), Some(&4));
 
         // 再次推送完全相同的快照，命中 Diff 跳过广播。
         actor.handle_view_snapshot(
@@ -1437,7 +1357,6 @@ mod tests {
         assert_eq!(channels[0].password_protected, Some(true));
         assert_eq!(channels[1].id, 8);
         assert_eq!(channels[1].password_protected, Some(true));
-        assert_eq!(actor.directory.channel_codecs.get(&8), Some(&5));
         let self_row = clients.iter().find(|c| c.id == 1).unwrap();
         assert_eq!(self_row.channel_id, 5);
         let peer_row = clients.iter().find(|c| c.id == 2).unwrap();
@@ -1572,7 +1491,6 @@ mod tests {
                 let _ = actor.read_clients(&client_ref).await;
                 assert_eq!(actor.directory.channel_list_allowed, Some(false));
                 assert_eq!(actor.directory.client_list_allowed, Some(false));
-                assert_eq!(actor.directory.channel_meta_allowed, None);
 
                 // 清空记录，第二次轮询应跳过 channellist/clientlist，改用 whoami 测 RTT。
                 calls.lock().unwrap().clear();
@@ -1643,29 +1561,23 @@ mod tests {
             vec![ClientView::from(client_info(1, 5, "Self"))],
         );
         state.insert_known_client_for_test(ClientView::from(client_info(1, 5, "Self")));
-        state.set_channel_codec(5, 4);
         state.set_channel_list_allowed(false);
-        state.set_channel_meta_allowed(false);
         state.set_client_list_allowed(false);
         state.set_subscribed_all_channels(true);
         state.set_self_server_groups(&[6]);
 
         state.reset_on_channel_change();
         assert_eq!(state.channel_list_allowed(), None);
-        assert_eq!(state.channel_meta_allowed(), None);
         assert_eq!(state.client_list_allowed(), None);
         assert!(state.last_snapshot.is_some());
         assert!(!state.known_clients.is_empty());
-        assert_eq!(state.channel_codec(5), Some(4));
         assert!(state.subscribed_all_channels());
         assert_eq!(state.self_server_groups(), &[6]);
 
         state.reset_on_disconnect();
         assert!(state.last_snapshot.is_none());
         assert!(state.known_clients.is_empty());
-        assert!(state.channel_codecs().is_empty());
         assert_eq!(state.channel_list_allowed(), None);
-        assert_eq!(state.channel_meta_allowed(), None);
         assert_eq!(state.client_list_allowed(), None);
         assert!(!state.subscribed_all_channels());
         assert!(state.self_server_groups().is_empty());
@@ -1675,7 +1587,6 @@ mod tests {
     fn directory_state_server_groups_normalization_and_conditional_reset() {
         let mut state = DirectoryState::default();
         state.set_channel_list_allowed(false);
-        state.set_channel_meta_allowed(false);
         state.set_client_list_allowed(false);
 
         assert!(state.sync_self_server_groups(&[8, 0, 6, 8]));
@@ -1683,16 +1594,13 @@ mod tests {
         assert_eq!(state.channel_list_allowed(), None);
 
         state.set_channel_list_allowed(false);
-        state.set_channel_meta_allowed(true);
         state.set_client_list_allowed(false);
         assert!(!state.sync_self_server_groups(&[8, 6]));
         assert_eq!(state.channel_list_allowed(), Some(false));
-        assert_eq!(state.channel_meta_allowed(), Some(true));
         assert_eq!(state.client_list_allowed(), Some(false));
 
         assert!(state.sync_self_server_groups(&[6, 7, 8]));
         assert_eq!(state.channel_list_allowed(), None);
-        assert_eq!(state.channel_meta_allowed(), None);
         assert_eq!(state.client_list_allowed(), None);
     }
 
@@ -1736,14 +1644,14 @@ mod tests {
             vec![1, 2, 3]
         );
 
-        // 自身已有非零 channel_id 时，ClientUpdated 不得用新 channel_id 覆盖（需走 ClientMoved）。
+        // 语音标志与硬件状态更新不改变 channel_id（移动由 ClientMoved 单独驱动）。
         state.update_client_flags(
             1,
-            Some(1),
             ClientFlagsPatch {
-                channel_id: 99,
                 input_muted: Some(true),
                 output_muted: None,
+                has_input_hardware: Some(true),
+                has_output_hardware: Some(false),
                 away: None,
                 away_message: None,
             },
@@ -1753,19 +1661,29 @@ mod tests {
             state.known_client_row(1).and_then(|c| c.input_muted),
             Some(true)
         );
+        assert_eq!(
+            state.known_client_row(1).and_then(|c| c.has_input_hardware),
+            Some(true)
+        );
+        assert_eq!(
+            state
+                .known_client_row(1)
+                .and_then(|c| c.has_output_hardware),
+            Some(false)
+        );
 
         state.update_client_flags(
             2,
-            Some(1),
             ClientFlagsPatch {
-                channel_id: 9,
                 input_muted: None,
                 output_muted: Some(true),
+                has_input_hardware: None,
+                has_output_hardware: None,
                 away: Some(true),
                 away_message: Some(&"brb".to_string()),
             },
         );
-        assert_eq!(state.snapshot_client_channel(2), Some(9));
+        assert_eq!(state.snapshot_client_channel(2), Some(5));
         assert_eq!(
             state.find_client_uid_by_u64(2).as_deref(),
             Some("peer2-uid")

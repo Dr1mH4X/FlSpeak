@@ -107,6 +107,7 @@ pub(crate) enum SessionSignal {
         message: String,
         removed: Option<tsclient_rs::RemovedError>,
         banned_connect: bool,
+        should_retry: bool,
     },
     Kicked {
         epoch: u64,
@@ -222,6 +223,14 @@ pub(crate) enum SessionSignal {
     AvatarFetched(AvatarFetchOutcome),
     /// 头像瞬态失败退避到期，准备重新入队尝试。
     RetryAvatarFetch(AvatarRetry),
+    /// TS6 S3 频道文件上传 HTTP 阶段完成后，回交 Actor 串行发送 `s3ft_upload_done_notification`。
+    CompleteS3Upload {
+        epoch: u64,
+        id: u64,
+        info: tsclient_rs::S3FileUploadInfo,
+        password: Option<String>,
+        etag: Option<String>,
+    },
     /// 开放协议延迟定时器触发（去抖尾随广播或失败单次重试）。
     OpenProtocolTimer {
         epoch: u64,
@@ -288,6 +297,7 @@ pub(crate) struct Actor {
     input_device: Option<String>,
     output_device: Option<String>,
     capture_active: bool,
+    playback_active: bool,
     mic_permitted: bool,
     audio_since: Instant,
     audio_enabled: bool,
@@ -380,6 +390,7 @@ impl Actor {
             input_device: initial_input_device,
             output_device: initial_output_device,
             capture_active: false,
+            playback_active: false,
             mic_permitted: true,
             audio_since: Instant::now(),
             audio_enabled,
@@ -835,7 +846,13 @@ impl Actor {
                 let _ = reply.send(self.set_audio_devices(input, output));
             }
             SessionCommand::SetMicPermitted { granted, reply } => {
-                let _ = reply.send(self.set_mic_permitted(granted));
+                let changed = self.mic_permitted != granted;
+                let res = self.set_mic_permitted(granted);
+                let ok = res.is_ok();
+                let _ = reply.send(res);
+                if ok && changed && self.client.is_some() {
+                    self.request_state_update().await;
+                }
             }
             SessionCommand::UploadFile {
                 local_path,
@@ -1284,7 +1301,7 @@ impl Actor {
                     ),
                     (Some(current), None) => ClientView::from(current),
                     (None, Some(mut prev)) => {
-                        snapshot::apply_changes_to_client_view(&mut prev, &event.changes, is_self);
+                        snapshot::apply_changes_to_client_view(&mut prev, &event.changes);
                         prev
                     }
                     (None, None) if is_self => {
@@ -1299,7 +1316,7 @@ impl Actor {
                             channel_id: self.self_channel_id,
                             ..ClientView::default()
                         };
-                        snapshot::apply_changes_to_client_view(&mut row, &event.changes, true);
+                        snapshot::apply_changes_to_client_view(&mut row, &event.changes);
                         row
                     }
                     (None, None) => return,
@@ -1323,6 +1340,8 @@ impl Actor {
                     );
                     row.input_muted = Some(resolved.input_muted);
                     row.output_muted = Some(resolved.output_muted);
+                    row.has_input_hardware = Some(local.input_hardware);
+                    row.has_output_hardware = Some(local.output_hardware);
                     row.away = Some(resolved.away);
                     row.away_message = if patch_away.is_some() || patch_away_message.is_some() {
                         // 自身离开文案以合并结果覆盖，清空时下发空串抹掉本地缓存的旧文案。
@@ -1349,6 +1368,7 @@ impl Actor {
                 message,
                 removed,
                 banned_connect,
+                should_retry,
             } => {
                 if epoch != self.connection_epoch {
                     return;
@@ -1368,10 +1388,17 @@ impl Actor {
                             message,
                         )
                         .await;
-                    } else {
+                    } else if !should_retry {
                         self.reconnect.disable_auto_reconnect();
                         self.on_connection_lost(crate::notices::SESSION_KICKED, message, false)
                             .await;
+                    } else {
+                        self.on_connection_lost(
+                            crate::notices::SESSION_CONNECTION_LOST,
+                            message,
+                            true,
+                        )
+                        .await;
                     }
                 } else if banned_connect {
                     self.on_removed_from_server(
@@ -1382,6 +1409,10 @@ impl Actor {
                         message,
                     )
                     .await;
+                } else if !should_retry {
+                    self.reconnect.disable_auto_reconnect();
+                    self.on_connection_lost(crate::notices::SESSION_CONNECT_DENIED, message, false)
+                        .await;
                 } else {
                     self.on_connection_lost(crate::notices::SESSION_CONNECTION_LOST, message, true)
                         .await;
@@ -1480,6 +1511,16 @@ impl Actor {
             SessionSignal::RetryAvatarFetch(retry) => {
                 self.handle_retry_avatar_fetch(retry);
             }
+            SessionSignal::CompleteS3Upload {
+                epoch,
+                id,
+                info,
+                password,
+                etag,
+            } => {
+                self.handle_complete_s3_upload(epoch, id, info, password, etag)
+                    .await;
+            }
             SessionSignal::OpenProtocolTimer { epoch, token } => {
                 if epoch != self.connection_epoch {
                     return;
@@ -1518,7 +1559,9 @@ impl Actor {
                 }
             }
             SessionSignal::AudioControl(event) => {
-                self.handle_audio(event);
+                if self.handle_audio(event) {
+                    self.request_state_update().await;
+                }
             }
         }
     }
@@ -1561,6 +1604,8 @@ impl Actor {
         );
         row.input_muted = Some(resolved.input_muted);
         row.output_muted = Some(resolved.output_muted);
+        row.has_input_hardware = Some(local.input_hardware);
+        row.has_output_hardware = Some(local.output_hardware);
         row.away = Some(resolved.away);
         row.away_message = resolved.row_away_message();
     }

@@ -2,40 +2,9 @@ use std::collections::HashSet;
 
 use super::*;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(super) struct ChannelMetadata {
-    pub(super) order: Option<u64>,
-    pub(super) description: Option<String>,
-    pub(super) codec: Option<i32>,
-    pub(super) max_clients: Option<u16>,
-    pub(super) max_clients_limited: Option<bool>,
-    pub(super) password_protected: Option<bool>,
-}
-
-#[derive(Debug)]
-pub(super) struct ChannelDirectory {
-    pub(super) channels: Vec<ChannelView>,
-    pub(super) codecs: Option<HashMap<u64, i32>>,
-    pub(super) metadata_error: Option<String>,
-}
-
-pub(super) fn directory_from_channels(
-    channels: Vec<ChannelInfo>,
-    metadata_error: Option<String>,
-) -> ChannelDirectory {
-    let codecs: HashMap<u64, i32> = channels
-        .iter()
-        .filter_map(|channel| channel.codec.map(|codec| (channel.id, codec)))
-        .collect();
-    let channels: Vec<ChannelView> = channels
-        .into_iter()
-        .map(|channel| channel_view(channel, None))
-        .collect();
-    ChannelDirectory {
-        channels: order_channels(channels),
-        codecs: (!codecs.is_empty()).then_some(codecs),
-        metadata_error,
-    }
+pub(super) fn order_channel_views(channels: Vec<ChannelInfo>) -> Vec<ChannelView> {
+    let views: Vec<ChannelView> = channels.into_iter().map(channel_view).collect();
+    order_channels(views)
 }
 
 /// 按 TeamSpeak `channel_order` 前驱链表语义排序同级频道。
@@ -153,16 +122,13 @@ pub(super) fn order_channels(channels: Vec<ChannelView>) -> Vec<ChannelView> {
 
 pub(super) fn merge_channels(
     incoming_channels: Vec<ChannelView>,
-    incoming_codecs: HashMap<u64, i32>,
     previous_channels: &[ChannelView],
-    existing_codecs: &HashMap<u64, i32>,
-) -> (Vec<ChannelView>, HashMap<u64, i32>) {
+) -> Vec<ChannelView> {
     let prev_by_id: HashMap<u64, &ChannelView> = previous_channels
         .iter()
         .map(|channel| (channel.id, channel))
         .collect();
     let mut merged_channels = Vec::with_capacity(incoming_channels.len());
-    let mut merged_codecs = HashMap::new();
 
     for mut channel in incoming_channels {
         if let Some(prev) = prev_by_id.get(&channel.id) {
@@ -172,17 +138,10 @@ pub(super) fn merge_channels(
             channel.max_clients_limited = channel.max_clients_limited.or(prev.max_clients_limited);
             channel.password_protected = channel.password_protected.or(prev.password_protected);
         }
-        if let Some(codec) = incoming_codecs
-            .get(&channel.id)
-            .copied()
-            .or_else(|| existing_codecs.get(&channel.id).copied())
-        {
-            merged_codecs.insert(channel.id, codec);
-        }
         merged_channels.push(channel);
     }
 
-    (order_channels(merged_channels), merged_codecs)
+    order_channels(merged_channels)
 }
 
 /// 统一频道成员排序：`talk_power` 降序 → `nickname` 不区分大小写升序 → `id` 升序。
@@ -200,7 +159,6 @@ pub(super) fn sort_clients(clients: &mut [ClientView]) {
 pub(super) fn apply_changes_to_client_view(
     row: &mut ClientView,
     changes: &tsclient_rs::ClientChanges,
-    is_self: bool,
 ) {
     use tsclient_rs::Patch;
 
@@ -211,12 +169,6 @@ pub(super) fn apply_changes_to_client_view(
         Patch::Set(uid) => row.uid = uid.clone(),
         Patch::Clear => row.uid.clear(),
         Patch::Unchanged => {}
-    }
-    if let Some(cid) = changes.channel_id
-        && cid != 0
-        && (!is_self || row.channel_id == 0)
-    {
-        row.channel_id = cid;
     }
     match changes.talk_power {
         Patch::Set(power) => row.talk_power = power,
@@ -376,71 +328,34 @@ pub(super) fn merge_clients(
     merged
 }
 
-pub(super) fn parse_channel_metadata(
-    rows: &[HashMap<String, String>],
-) -> HashMap<u64, ChannelMetadata> {
-    let mut channels = HashMap::new();
-    for row in rows {
-        let Some(cid) = row.get("cid").and_then(|value| value.parse::<u64>().ok()) else {
-            continue;
-        };
-        let max_clients_limited = match row
-            .get("channel_flag_maxclients_unlimited")
-            .map(String::as_str)
-        {
-            Some("0") => Some(true),
-            Some("1") => Some(false),
-            _ => None,
-        };
-        let password_protected = match row.get("channel_flag_password").map(String::as_str) {
-            Some("0") => Some(false),
-            Some("1") => Some(true),
-            _ => None,
-        };
-        channels.insert(
-            cid,
-            ChannelMetadata {
-                order: row
-                    .get("channel_order")
-                    .and_then(|value| value.parse::<u64>().ok()),
-                description: row
-                    .get("channel_description")
-                    .or_else(|| row.get("channel_topic"))
-                    .cloned(),
-                codec: row
-                    .get("channel_codec")
-                    .and_then(|value| value.parse::<i32>().ok()),
-                max_clients: row
-                    .get("channel_maxclients")
-                    .and_then(|value| value.parse::<u16>().ok()),
-                max_clients_limited,
-                password_protected,
-            },
-        );
-    }
-    channels
+/// 严格区分 `ChannelInfo::description` 与 `ChannelInfo::topic`：
+/// 频道摘要优先使用独立描述，缺失或为空时仅在视图摘要层回退到频道主题。
+pub(super) fn channel_summary_text<'a>(
+    description: Option<&'a str>,
+    topic: Option<&'a str>,
+) -> &'a str {
+    description
+        .filter(|value| !value.is_empty())
+        .or_else(|| topic.filter(|value| !value.is_empty()))
+        .unwrap_or("")
 }
 
-pub(super) fn channel_view(
-    channel: ChannelInfo,
-    metadata: Option<&ChannelMetadata>,
-) -> ChannelView {
-    let metadata = metadata.cloned().unwrap_or_default();
+pub(super) fn channel_view(channel: ChannelInfo) -> ChannelView {
+    let summary = channel_summary_text(channel.description.as_deref(), channel.topic.as_deref());
+    let max_clients = channel
+        .max_clients
+        .and_then(|value| u16::try_from(value).ok());
+    let max_clients_limited = channel.is_max_clients_unlimited.map(|unlimited| !unlimited);
     ChannelView {
         icon_id: channel.icon_id,
         id: channel.id,
         parent_id: channel.parent_id,
-        order: metadata.order.or(Some(channel.order)),
+        order: Some(channel.order),
         name: channel.name,
-        description: crate::text_format::bbcode_to_markdown(
-            metadata
-                .description
-                .as_deref()
-                .unwrap_or(&channel.description),
-        ),
-        max_clients: metadata.max_clients.or(channel.max_clients),
-        max_clients_limited: metadata.max_clients_limited.or(channel.max_clients_limited),
-        password_protected: metadata.password_protected.or(channel.password_protected),
+        description: crate::text_format::bbcode_to_markdown(summary),
+        max_clients,
+        max_clients_limited,
+        password_protected: channel.password_protected,
     }
 }
 
@@ -594,80 +509,46 @@ mod tests {
     }
 
     #[test]
-    fn channel_flags_codec_and_public_metadata_are_parsed() {
-        let mut first = HashMap::new();
-        first.insert("cid".to_string(), "7".to_string());
-        first.insert("channel_order".to_string(), "3".to_string());
-        first.insert("channel_topic".to_string(), "Welcome".to_string());
-        first.insert(
-            "channel_description".to_string(),
-            "Full description".to_string(),
-        );
-        first.insert("channel_maxclients".to_string(), "25".to_string());
-        first.insert(
-            "channel_flag_maxclients_unlimited".to_string(),
-            "0".to_string(),
-        );
-        first.insert("channel_flag_password".to_string(), "1".to_string());
-        first.insert("channel_codec".to_string(), "5".to_string());
-        let mut second = HashMap::new();
-        second.insert("cid".to_string(), "8".to_string());
-        second.insert(
-            "channel_flag_maxclients_unlimited".to_string(),
-            "1".to_string(),
-        );
-        second.insert("channel_codec".to_string(), "not-a-number".to_string());
-        let mut third = HashMap::new();
-        third.insert("channel_codec".to_string(), "4".to_string());
-
-        let metadata = parse_channel_metadata(&[first, second, third]);
-        let first = metadata.get(&7).expect("first channel");
-        assert_eq!(first.order, Some(3));
-        assert_eq!(first.description.as_deref(), Some("Full description"));
-        assert_eq!(first.codec, Some(5));
-        assert_eq!(first.max_clients, Some(25));
-        assert_eq!(first.max_clients_limited, Some(true));
-        assert_eq!(first.password_protected, Some(true));
-
-        let second = metadata.get(&8).expect("second channel");
-        assert_eq!(second.codec, None);
-        assert_eq!(second.max_clients_limited, Some(false));
-        assert_eq!(metadata.len(), 2);
-    }
-
-    #[test]
-    fn channel_view_merges_directory_rows_with_optional_flags() {
-        let channel = ChannelInfo {
+    fn channel_view_distinguishes_topic_and_description_and_maps_limits() {
+        let with_both = ChannelInfo {
             icon_id: Some(3763318035),
             id: 9,
             parent_id: 2,
-            order: 1,
+            order: 12,
             name: "Lobby".to_string(),
-            description: String::new(),
-            password_protected: None,
-            max_clients: None,
-            max_clients_limited: None,
-            codec: None,
-        };
-        let metadata = ChannelMetadata {
-            order: Some(12),
-            description: Some("Public topic".to_string()),
-            max_clients: Some(10),
-            max_clients_limited: Some(true),
+            topic: Some("Public topic".to_string()),
+            description: Some("Full description".to_string()),
             password_protected: Some(false),
-            ..ChannelMetadata::default()
+            max_clients: Some(10),
+            is_max_clients_unlimited: Some(false),
+            codec: Some(5),
+            ..ChannelInfo::default()
         };
 
-        let view = channel_view(channel.clone(), Some(&metadata));
+        let view = channel_view(with_both);
         assert_eq!(view.icon_id, Some(3763318035));
         assert_eq!(view.order, Some(12));
-        assert_eq!(view.description, "Public topic");
+        assert_eq!(view.description, "Full description");
         assert_eq!(view.max_clients, Some(10));
         assert_eq!(view.max_clients_limited, Some(true));
         assert_eq!(view.password_protected, Some(false));
 
-        let fallback = channel_view(channel, None);
+        let topic_only = ChannelInfo {
+            id: 10,
+            parent_id: 0,
+            order: 1,
+            name: "TopicRoom".to_string(),
+            topic: Some("Topic summary".to_string()),
+            description: None,
+            max_clients: Some(-1),
+            is_max_clients_unlimited: Some(true),
+            ..ChannelInfo::default()
+        };
+        let fallback = channel_view(topic_only);
         assert_eq!(fallback.order, Some(1));
+        assert_eq!(fallback.description, "Topic summary");
+        assert_eq!(fallback.max_clients, None);
+        assert_eq!(fallback.max_clients_limited, Some(false));
         assert_eq!(fallback.password_protected, None);
     }
 
@@ -782,6 +663,7 @@ mod tests {
         };
         let changes = tsclient_rs::ClientChanges {
             nickname: Some("NewName".into()),
+            channel_id: Some(99),
             talk_power: tsclient_rs::Patch::Set(75),
             input_hardware: tsclient_rs::Patch::Set(false),
             output_only_muted: tsclient_rs::Patch::Set(true),
@@ -791,7 +673,9 @@ mod tests {
             server_groups: tsclient_rs::Patch::Set(vec![6]),
             ..Default::default()
         };
-        apply_changes_to_client_view(&mut row, &changes, false);
+        let original_channel = row.channel_id;
+        apply_changes_to_client_view(&mut row, &changes);
+        assert_eq!(row.channel_id, original_channel);
         assert_eq!(row.nickname, "NewName");
         assert_eq!(row.talk_power, 75);
         assert_eq!(row.has_input_hardware, Some(false));

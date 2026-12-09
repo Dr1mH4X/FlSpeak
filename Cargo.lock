@@ -3247,9 +3247,9 @@ checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
 
 [[package]]
 name = "tsclient-rs"
-version = "0.3.3"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b6ea7d9f91fa5bcee778206091ecefdd08fba096d0b444f58f8d279ee8494632"
+checksum = "30db7f5529df0b7100588ff3d83816201cfa6093f52733a9989f1584b05169e0"
 dependencies = [
  "aes",
  "async-trait",
