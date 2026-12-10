@@ -80,6 +80,9 @@ pub enum SessionState {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TextMessageView {
+    /// 实时消息单调递增序号（历史回放与旧记录为 0）。
+    #[serde(default, skip_serializing)]
+    pub seq: u64,
     pub from: String,
     pub from_uid: String,
     /// 发送者的客户端 id。私聊回复需要它；历史回放/旧记录缺失时为 0。
@@ -221,6 +224,48 @@ pub enum TransferDirection {
 pub struct ServerIconView {
     pub server_id: String,
     pub bytes: Vec<u8>,
+}
+
+/// 前端引擎重建时单次往返恢复完整状态所需的零 IO 会话快照。
+#[derive(Debug, Clone)]
+pub struct SessionHydrationSnapshot {
+    pub state: SessionState,
+    pub connection_epoch: u64,
+    pub active_server_id: Option<String>,
+    pub servers: Vec<ServerProfile>,
+    pub server_icons: Vec<ServerIconView>,
+    pub channels: Vec<ChannelView>,
+    pub clients: Vec<ClientView>,
+    pub messages: Vec<TextMessageView>,
+    pub latest_message_seq: u64,
+    pub voice: VoiceStateView,
+    pub speaking: Vec<i32>,
+    pub self_speaking: bool,
+    pub streams: Vec<StreamView>,
+    pub watching_stream_id: Option<String>,
+    pub network: Option<NetworkTelemetry>,
+    pub identity_upgrade_target: Option<i32>,
+    pub power_mode: PowerMode,
+    pub active_transfer_count: u32,
+}
+
+/// 无头后台模式下的桌面全局快捷键动作。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeadlessHotkeyAction {
+    PushToTalk,
+    ToggleMic,
+    ToggleSpeaker,
+    ToggleAway,
+    ToggleVoiceMode,
+}
+
+/// 无头后台模式下系统托盘菜单触发的会话动作。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeadlessTrayAction {
+    ToggleMic,
+    ToggleSpeaker,
+    ToggleAway,
+    Disconnect,
 }
 
 #[derive(Debug, Clone)]
@@ -614,6 +659,16 @@ pub enum SessionCommand {
         reply: oneshot::Sender<Result<(), SessionError>>,
     },
     SyncAudioSettings(AudioSettings),
+    Hydrate {
+        reply: oneshot::Sender<SessionHydrationSnapshot>,
+    },
+    HandleHeadlessHotkey {
+        action: HeadlessHotkeyAction,
+        pressed: bool,
+    },
+    HandleHeadlessTrayAction {
+        action: HeadlessTrayAction,
+    },
     Shutdown,
 }
 
@@ -793,6 +848,16 @@ impl SessionHandle {
             self.levels.clone(),
             Arc::clone(&self.levels_active),
         )
+    }
+
+    /// 仅订阅会话事件广播（不含 50 Hz 电平合并），供无头托盘镜像等轻量监听使用。
+    pub fn subscribe_events(&self) -> broadcast::Receiver<SessionEvent> {
+        self.events.subscribe()
+    }
+
+    /// 检查 actor 命令通道是否已关闭。
+    pub fn is_closed(&self) -> bool {
+        self.commands.is_closed()
     }
 
     pub fn store_path(&self) -> &Path {
@@ -1321,6 +1386,27 @@ impl SessionHandle {
         let (reply, rx) = oneshot::channel();
         self.send(SessionCommand::SetPowerMode { mode, reply })?;
         rx.await.map_err(|_| SessionError::Closed)?
+    }
+
+    /// 采集当前完整会话快照，供前端引擎重建后单次往返恢复状态。
+    pub async fn hydrate(&self) -> Result<SessionHydrationSnapshot, SessionError> {
+        let (reply, rx) = oneshot::channel();
+        self.send(SessionCommand::Hydrate { reply })?;
+        rx.await.map_err(|_| SessionError::Closed)
+    }
+
+    /// 无头模式下以非阻塞方式派发全局快捷键动作。
+    pub fn dispatch_headless_hotkey(&self, action: HeadlessHotkeyAction, pressed: bool) -> bool {
+        self.commands
+            .send(SessionCommand::HandleHeadlessHotkey { action, pressed })
+            .is_ok()
+    }
+
+    /// 无头模式下以非阻塞方式派发系统托盘会话动作。
+    pub fn dispatch_headless_tray_action(&self, action: HeadlessTrayAction) -> bool {
+        self.commands
+            .send(SessionCommand::HandleHeadlessTrayAction { action })
+            .is_ok()
     }
 
     /// 请求关闭 actor；订阅在连接与音频线程收尾后结束。

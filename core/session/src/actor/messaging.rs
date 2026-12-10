@@ -78,6 +78,7 @@ impl Actor {
             label.to_string()
         };
         Some(TextMessageView {
+            seq: 0,
             from,
             from_uid: String::new(),
             from_id: 0,
@@ -90,20 +91,60 @@ impl Actor {
         })
     }
 
-    pub(super) async fn emit_history(&self) {
-        let Some(server_id) = &self.active_server_id else {
+    pub(super) fn alloc_message_seq(&mut self) -> u64 {
+        let seq = self.next_message_seq;
+        self.next_message_seq = self.next_message_seq.saturating_add(1);
+        seq
+    }
+
+    pub(super) fn clear_recent_messages(&mut self) {
+        self.recent_messages.clear();
+        self.recent_messages.shrink_to_fit();
+        self.recent_messages_server_id = None;
+    }
+
+    pub(super) fn push_recent_message(&mut self, message: TextMessageView) {
+        if self.recent_messages_server_id.is_none() {
+            self.recent_messages_server_id = self.active_server_id.clone();
+        }
+        while self.recent_messages.len() >= crate::HISTORY_LIMIT {
+            self.recent_messages.pop_front();
+        }
+        self.recent_messages.push_back(message);
+    }
+
+    pub(super) async fn emit_history(&mut self, reconnecting: bool) {
+        let Some(server_id) = self.active_server_id.clone() else {
             return;
         };
+        if reconnecting
+            && self.recent_messages_server_id.as_deref() == Some(server_id.as_str())
+            && !self.recent_messages.is_empty()
+        {
+            let messages = self.recent_messages.iter().cloned().collect();
+            self.emit(SessionEvent::History { messages });
+            return;
+        }
         let path = store::history_path(&self.store_path);
-        match store::load_history(&path, server_id, crate::HISTORY_LIMIT).await {
+        match store::load_history(&path, &server_id, crate::HISTORY_LIMIT).await {
             Ok(mut messages) => {
                 self.resolve_history_messages(&mut messages);
+                if messages.len() > crate::HISTORY_LIMIT {
+                    messages.drain(..messages.len() - crate::HISTORY_LIMIT);
+                }
+                self.recent_messages.clear();
+                self.recent_messages.extend(messages.iter().cloned());
+                self.recent_messages_server_id = Some(server_id);
                 self.emit(SessionEvent::History { messages });
             }
-            Err(message) => self.emit(SessionEvent::Log {
-                level: "warn".into(),
-                message: format!("failed to read message history: {message}"),
-            }),
+            Err(message) => {
+                self.recent_messages.clear();
+                self.recent_messages_server_id = Some(server_id);
+                self.emit(SessionEvent::Log {
+                    level: "warn".into(),
+                    message: format!("failed to read message history: {message}"),
+                });
+            }
         }
     }
 
@@ -299,6 +340,7 @@ mod tests {
         );
 
         let incoming = TextMessageView {
+            seq: 0,
             from: "Peer".into(),
             from_uid: "peer".into(),
             from_id: 9,
@@ -312,6 +354,7 @@ mod tests {
         assert_eq!(actor.direct_peer_uid(&incoming), "peer");
 
         let echo = TextMessageView {
+            seq: 0,
             from: "Self".into(),
             from_uid: "self".into(),
             from_id: 7,
@@ -338,6 +381,7 @@ mod tests {
         actor.self_channel_id = 5;
 
         let mut channel_msg = TextMessageView {
+            seq: 0,
             from: "Self".into(),
             from_uid: "self".into(),
             from_id: 1,
@@ -383,6 +427,7 @@ mod tests {
             .handle_signal(SessionSignal::TextMessage {
                 epoch: actor.connection_epoch,
                 message: TextMessageView {
+                    seq: 0,
                     from: "Self".into(),
                     from_uid: "self".into(),
                     from_id: 1,
@@ -519,6 +564,7 @@ mod tests {
         });
 
         let mut own_channel = TextMessageView {
+            seq: 0,
             from: "Self".into(),
             from_uid: "self-uid".into(),
             from_id: 7,
@@ -535,6 +581,7 @@ mod tests {
         assert_eq!(own_channel.peer_uid, "");
 
         let mut incoming_dm = TextMessageView {
+            seq: 0,
             from: "Peer".into(),
             from_uid: "peer-uid".into(),
             from_id: 9,
@@ -550,6 +597,7 @@ mod tests {
         assert_eq!(incoming_dm.peer_uid, "peer-uid");
 
         let mut dm_echo = TextMessageView {
+            seq: 0,
             from: "Self".into(),
             from_uid: "self-uid".into(),
             from_id: 7,
@@ -566,6 +614,7 @@ mod tests {
 
         let mut history = vec![
             TextMessageView {
+                seq: 0,
                 from: "Peer".into(),
                 from_uid: "peer-uid".into(),
                 from_id: 0,
@@ -577,6 +626,7 @@ mod tests {
                 at: 4,
             },
             TextMessageView {
+                seq: 0,
                 from: "Self".into(),
                 from_uid: "self-uid".into(),
                 from_id: 0,
@@ -588,6 +638,7 @@ mod tests {
                 at: 5,
             },
             TextMessageView {
+                seq: 0,
                 from: "Self".into(),
                 from_uid: "other-slot".into(),
                 from_id: 0,

@@ -12,6 +12,8 @@ crate-type = ["cdylib", "staticlib"]
 
 [dependencies]
 flutter_rust_bridge = "=2.13.0"
+serde.workspace = true
+serde_json.workspace = true
 threadpool = "1.8"
 tokio.workspace = true
 audio = { workspace = true, features = ["audio"] }

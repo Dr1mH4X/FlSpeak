@@ -1157,6 +1157,105 @@ impl Actor {
         }
         self.sync_voice_gate();
     }
+
+    async fn toggle_headless_voice_flag(&mut self, which: HeadlessVoiceToggle) {
+        if !matches!(self.state, SessionState::Connected { .. }) {
+            return;
+        }
+        let changed = match which {
+            HeadlessVoiceToggle::Mic => {
+                let target = !self.voice_state.muted;
+                self.apply_muted(target).is_ok()
+            }
+            HeadlessVoiceToggle::Speaker => {
+                let target = !self.voice_state.deafened;
+                self.apply_deafened(target).is_ok()
+            }
+            HeadlessVoiceToggle::Away => {
+                let target = !self.voice_state.away;
+                self.apply_away(target);
+                true
+            }
+        };
+        if changed {
+            self.request_state_update().await;
+        }
+    }
+
+    pub(super) async fn handle_headless_hotkey(
+        &mut self,
+        action: crate::HeadlessHotkeyAction,
+        pressed: bool,
+    ) {
+        match action {
+            crate::HeadlessHotkeyAction::PushToTalk => {
+                if pressed {
+                    if matches!(self.state, SessionState::Connected { .. })
+                        && self.voice_state.ptt_mode
+                    {
+                        let _ = self.set_ptt_active(true);
+                    }
+                } else {
+                    let _ = self.set_ptt_active(false);
+                }
+            }
+            crate::HeadlessHotkeyAction::ToggleMic => {
+                if pressed {
+                    self.toggle_headless_voice_flag(HeadlessVoiceToggle::Mic)
+                        .await;
+                }
+            }
+            crate::HeadlessHotkeyAction::ToggleSpeaker => {
+                if pressed {
+                    self.toggle_headless_voice_flag(HeadlessVoiceToggle::Speaker)
+                        .await;
+                }
+            }
+            crate::HeadlessHotkeyAction::ToggleAway => {
+                if pressed {
+                    self.toggle_headless_voice_flag(HeadlessVoiceToggle::Away)
+                        .await;
+                }
+            }
+            crate::HeadlessHotkeyAction::ToggleVoiceMode => {
+                if pressed && matches!(self.state, SessionState::Connected { .. }) {
+                    let target = !self.voice_state.ptt_mode;
+                    let _ = self.set_ptt_mode(target);
+                }
+            }
+        }
+    }
+
+    pub(super) async fn handle_headless_tray_action(&mut self, action: crate::HeadlessTrayAction) {
+        match action {
+            crate::HeadlessTrayAction::ToggleMic => {
+                self.toggle_headless_voice_flag(HeadlessVoiceToggle::Mic)
+                    .await;
+            }
+            crate::HeadlessTrayAction::ToggleSpeaker => {
+                self.toggle_headless_voice_flag(HeadlessVoiceToggle::Speaker)
+                    .await;
+            }
+            crate::HeadlessTrayAction::ToggleAway => {
+                self.toggle_headless_voice_flag(HeadlessVoiceToggle::Away)
+                    .await;
+            }
+            crate::HeadlessTrayAction::Disconnect => {
+                if matches!(
+                    self.state,
+                    SessionState::Connected { .. } | SessionState::Reconnecting { .. }
+                ) {
+                    let _ = self.disconnect().await;
+                }
+            }
+        }
+    }
+}
+
+enum HeadlessVoiceToggle {
+    Mic,
+    Speaker,
+    Away,
 }
 
 pub(super) const MAX_CLOSING_TAIL_FRAMES: u8 = audio::capture::MAX_PENDING_FRAMES as u8 + 2;
@@ -2779,5 +2878,133 @@ mod tests {
             max_size: 487,
         });
         assert!(actor.voice_state.message.is_none());
+    }
+
+    #[tokio::test]
+    async fn headless_hotkey_gating_respects_connection_ptt_mode_and_unconditional_release() {
+        let mut actor = audio_actor();
+        actor.state = SessionState::Disconnected;
+        actor.voice_state.ptt_mode = true;
+
+        // 1. 断线状态按下按住说话与切换快捷键均不生效。
+        actor
+            .handle_headless_hotkey(crate::HeadlessHotkeyAction::PushToTalk, true)
+            .await;
+        assert!(!actor.voice_state.ptt_active);
+        actor
+            .handle_headless_hotkey(crate::HeadlessHotkeyAction::ToggleMic, true)
+            .await;
+        actor
+            .handle_headless_hotkey(crate::HeadlessHotkeyAction::ToggleSpeaker, true)
+            .await;
+        actor
+            .handle_headless_hotkey(crate::HeadlessHotkeyAction::ToggleAway, true)
+            .await;
+        actor
+            .handle_headless_hotkey(crate::HeadlessHotkeyAction::ToggleVoiceMode, true)
+            .await;
+        assert!(!actor.voice_state.muted);
+        assert!(!actor.voice_state.deafened);
+        assert!(!actor.voice_state.away);
+        assert!(actor.voice_state.ptt_mode);
+
+        // 2. 已连接但未开启按住说话模式时，按住说话按下无效；切换语音模式在 pressed=true 时切换。
+        actor.state = SessionState::Connected {
+            client_id: 1,
+            channel_id: 5,
+        };
+        actor.voice_state.ptt_mode = false;
+        actor
+            .handle_headless_hotkey(crate::HeadlessHotkeyAction::PushToTalk, true)
+            .await;
+        assert!(!actor.voice_state.ptt_active);
+        actor
+            .handle_headless_hotkey(crate::HeadlessHotkeyAction::ToggleVoiceMode, false)
+            .await;
+        assert!(!actor.voice_state.ptt_mode);
+        actor
+            .handle_headless_hotkey(crate::HeadlessHotkeyAction::ToggleVoiceMode, true)
+            .await;
+        assert!(actor.voice_state.ptt_mode);
+
+        // 3. 已连接且开启按住说话时按下生效；即使随后断线，松开键仍无条件释放。
+        actor
+            .handle_headless_hotkey(crate::HeadlessHotkeyAction::PushToTalk, true)
+            .await;
+        assert!(actor.voice_state.ptt_active);
+        actor.state = SessionState::Disconnected;
+        actor
+            .handle_headless_hotkey(crate::HeadlessHotkeyAction::PushToTalk, false)
+            .await;
+        assert!(!actor.voice_state.ptt_active);
+
+        // 4. 麦克风、扬声器与离开开关仅在已连接且按下时切换。
+        actor.state = SessionState::Connected {
+            client_id: 1,
+            channel_id: 5,
+        };
+        actor
+            .handle_headless_hotkey(crate::HeadlessHotkeyAction::ToggleMic, false)
+            .await;
+        assert!(!actor.voice_state.muted);
+        actor
+            .handle_headless_hotkey(crate::HeadlessHotkeyAction::ToggleMic, true)
+            .await;
+        assert!(actor.voice_state.muted);
+        actor
+            .handle_headless_hotkey(crate::HeadlessHotkeyAction::ToggleSpeaker, true)
+            .await;
+        assert!(actor.voice_state.deafened);
+        actor
+            .handle_headless_hotkey(crate::HeadlessHotkeyAction::ToggleAway, true)
+            .await;
+        assert!(actor.voice_state.away);
+    }
+
+    #[tokio::test]
+    async fn headless_tray_actions_toggle_voice_and_disconnect_active_session() {
+        let mut actor = audio_actor();
+        actor.state = SessionState::Disconnected;
+
+        actor
+            .handle_headless_tray_action(crate::HeadlessTrayAction::ToggleMic)
+            .await;
+        assert!(!actor.voice_state.muted);
+
+        actor.state = SessionState::Connected {
+            client_id: 1,
+            channel_id: 5,
+        };
+        actor.active_server_id = Some("srv.example.com:9987".into());
+        actor
+            .handle_headless_tray_action(crate::HeadlessTrayAction::ToggleMic)
+            .await;
+        actor
+            .handle_headless_tray_action(crate::HeadlessTrayAction::ToggleSpeaker)
+            .await;
+        actor
+            .handle_headless_tray_action(crate::HeadlessTrayAction::ToggleAway)
+            .await;
+        assert!(actor.voice_state.muted);
+        assert!(actor.voice_state.deafened);
+        assert!(actor.voice_state.away);
+
+        actor
+            .handle_headless_tray_action(crate::HeadlessTrayAction::Disconnect)
+            .await;
+        assert!(matches!(actor.state, SessionState::Disconnected));
+        assert!(actor.active_server_id.is_none());
+
+        // 重连态也可由托盘执行断开。
+        actor.state = SessionState::Reconnecting {
+            attempt: 2,
+            delay_ms: 2000,
+        };
+        actor.active_server_id = Some("srv.example.com:9987".into());
+        actor
+            .handle_headless_tray_action(crate::HeadlessTrayAction::Disconnect)
+            .await;
+        assert!(matches!(actor.state, SessionState::Disconnected));
+        assert!(actor.active_server_id.is_none());
     }
 }

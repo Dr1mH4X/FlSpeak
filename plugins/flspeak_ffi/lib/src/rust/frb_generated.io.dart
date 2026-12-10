@@ -93,16 +93,29 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PublisherSignal dco_decode_box_autoadd_publisher_signal(dynamic raw);
 
   @protected
+  SelectedMemberContextView dco_decode_box_autoadd_selected_member_context_view(
+    dynamic raw,
+  );
+
+  @protected
   int dco_decode_box_autoadd_u_16(dynamic raw);
 
   @protected
   int dco_decode_box_autoadd_u_32(dynamic raw);
 
   @protected
+  UiTransientContextView dco_decode_box_autoadd_ui_transient_context_view(
+    dynamic raw,
+  );
+
+  @protected
   ChannelFileView dco_decode_channel_file_view(dynamic raw);
 
   @protected
   ChannelView dco_decode_channel_view(dynamic raw);
+
+  @protected
+  ChatDraftEntryView dco_decode_chat_draft_entry_view(dynamic raw);
 
   @protected
   ClientType dco_decode_client_type(dynamic raw);
@@ -165,6 +178,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<ChannelView> dco_decode_list_channel_view(dynamic raw);
 
   @protected
+  List<ChatDraftEntryView> dco_decode_list_chat_draft_entry_view(dynamic raw);
+
+  @protected
   List<ClientView> dco_decode_list_client_view(dynamic raw);
 
   @protected
@@ -213,10 +229,22 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   int? dco_decode_opt_box_autoadd_i_32(dynamic raw);
 
   @protected
+  NetworkTelemetry? dco_decode_opt_box_autoadd_network_telemetry(dynamic raw);
+
+  @protected
+  SelectedMemberContextView?
+  dco_decode_opt_box_autoadd_selected_member_context_view(dynamic raw);
+
+  @protected
   int? dco_decode_opt_box_autoadd_u_16(dynamic raw);
 
   @protected
   int? dco_decode_opt_box_autoadd_u_32(dynamic raw);
+
+  @protected
+  UiTransientContextView? dco_decode_opt_box_autoadd_ui_transient_context_view(
+    dynamic raw,
+  );
 
   @protected
   Uint8List? dco_decode_opt_list_prim_u_8_strict(dynamic raw);
@@ -225,10 +253,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PublisherSignal dco_decode_publisher_signal(dynamic raw);
 
   @protected
+  SelectedMemberContextView dco_decode_selected_member_context_view(
+    dynamic raw,
+  );
+
+  @protected
   ServerIconView dco_decode_server_icon_view(dynamic raw);
 
   @protected
   ServerProfileView dco_decode_server_profile_view(dynamic raw);
+
+  @protected
+  SessionHydrationView dco_decode_session_hydration_view(dynamic raw);
 
   @protected
   StreamEndReason dco_decode_stream_end_reason(dynamic raw);
@@ -247,6 +283,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   int dco_decode_u_8(dynamic raw);
+
+  @protected
+  UiTransientContextView dco_decode_ui_transient_context_view(dynamic raw);
 
   @protected
   void dco_decode_unit(dynamic raw);
@@ -337,16 +376,31 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  SelectedMemberContextView sse_decode_box_autoadd_selected_member_context_view(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   int sse_decode_box_autoadd_u_16(SseDeserializer deserializer);
 
   @protected
   int sse_decode_box_autoadd_u_32(SseDeserializer deserializer);
 
   @protected
+  UiTransientContextView sse_decode_box_autoadd_ui_transient_context_view(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   ChannelFileView sse_decode_channel_file_view(SseDeserializer deserializer);
 
   @protected
   ChannelView sse_decode_channel_view(SseDeserializer deserializer);
+
+  @protected
+  ChatDraftEntryView sse_decode_chat_draft_entry_view(
+    SseDeserializer deserializer,
+  );
 
   @protected
   ClientType sse_decode_client_type(SseDeserializer deserializer);
@@ -417,6 +471,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<ChannelView> sse_decode_list_channel_view(SseDeserializer deserializer);
 
   @protected
+  List<ChatDraftEntryView> sse_decode_list_chat_draft_entry_view(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<ClientView> sse_decode_list_client_view(SseDeserializer deserializer);
 
   @protected
@@ -471,10 +530,26 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   int? sse_decode_opt_box_autoadd_i_32(SseDeserializer deserializer);
 
   @protected
+  NetworkTelemetry? sse_decode_opt_box_autoadd_network_telemetry(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SelectedMemberContextView?
+  sse_decode_opt_box_autoadd_selected_member_context_view(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   int? sse_decode_opt_box_autoadd_u_16(SseDeserializer deserializer);
 
   @protected
   int? sse_decode_opt_box_autoadd_u_32(SseDeserializer deserializer);
+
+  @protected
+  UiTransientContextView? sse_decode_opt_box_autoadd_ui_transient_context_view(
+    SseDeserializer deserializer,
+  );
 
   @protected
   Uint8List? sse_decode_opt_list_prim_u_8_strict(SseDeserializer deserializer);
@@ -483,10 +558,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PublisherSignal sse_decode_publisher_signal(SseDeserializer deserializer);
 
   @protected
+  SelectedMemberContextView sse_decode_selected_member_context_view(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   ServerIconView sse_decode_server_icon_view(SseDeserializer deserializer);
 
   @protected
   ServerProfileView sse_decode_server_profile_view(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SessionHydrationView sse_decode_session_hydration_view(
     SseDeserializer deserializer,
   );
 
@@ -507,6 +592,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   int sse_decode_u_8(SseDeserializer deserializer);
+
+  @protected
+  UiTransientContextView sse_decode_ui_transient_context_view(
+    SseDeserializer deserializer,
+  );
 
   @protected
   void sse_decode_unit(SseDeserializer deserializer);
@@ -620,10 +710,22 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_selected_member_context_view(
+    SelectedMemberContextView self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_u_16(int self, SseSerializer serializer);
 
   @protected
   void sse_encode_box_autoadd_u_32(int self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_box_autoadd_ui_transient_context_view(
+    UiTransientContextView self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_channel_file_view(
@@ -633,6 +735,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_channel_view(ChannelView self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_chat_draft_entry_view(
+    ChatDraftEntryView self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_client_type(ClientType self, SseSerializer serializer);
@@ -719,6 +827,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_chat_draft_entry_view(
+    List<ChatDraftEntryView> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_client_view(
     List<ClientView> self,
     SseSerializer serializer,
@@ -797,10 +911,28 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_opt_box_autoadd_i_32(int? self, SseSerializer serializer);
 
   @protected
+  void sse_encode_opt_box_autoadd_network_telemetry(
+    NetworkTelemetry? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_selected_member_context_view(
+    SelectedMemberContextView? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_u_16(int? self, SseSerializer serializer);
 
   @protected
   void sse_encode_opt_box_autoadd_u_32(int? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_box_autoadd_ui_transient_context_view(
+    UiTransientContextView? self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_opt_list_prim_u_8_strict(
@@ -815,6 +947,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_selected_member_context_view(
+    SelectedMemberContextView self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_server_icon_view(
     ServerIconView self,
     SseSerializer serializer,
@@ -823,6 +961,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_server_profile_view(
     ServerProfileView self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_session_hydration_view(
+    SessionHydrationView self,
     SseSerializer serializer,
   );
 
@@ -846,6 +990,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_u_8(int self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_ui_transient_context_view(
+    UiTransientContextView self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_unit(void self, SseSerializer serializer);

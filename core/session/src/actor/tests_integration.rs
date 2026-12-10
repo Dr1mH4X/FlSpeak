@@ -577,3 +577,255 @@ async fn outbound_voice_is_not_blocked_by_slow_actor_commands() {
         })
         .await;
 }
+
+#[tokio::test]
+async fn recent_messages_ring_buffer_assigns_seq_and_preserves_live_history_across_reconnect() {
+    let dir = std::env::temp_dir().join(format!(
+        "flspeak-recent-messages-test-{}",
+        rand::random::<u64>()
+    ));
+    tokio::fs::create_dir_all(&dir).await.unwrap();
+
+    let mut actor = audio_actor();
+    actor.store_path = dir.join("preferences.json");
+    actor.active_server_id = Some("srv.example.com:9987".into());
+    actor.self_client_id = Some(1);
+    actor.self_uid = Some("self-uid".into());
+    actor.self_channel_id = 5;
+    actor.network_monitor = Some(crate::network::NetworkMonitor::new());
+    let mut events = actor.events.subscribe();
+
+    let history_path = crate::store::history_path(&actor.store_path);
+    crate::store::append_history(
+        &history_path,
+        "srv.example.com:9987",
+        &TextMessageView {
+            seq: 0,
+            from: "Peer".into(),
+            from_uid: "peer-uid".into(),
+            from_id: 2,
+            message: "from disk".into(),
+            target_mode: 2,
+            target_id: 5,
+            peer_uid: String::new(),
+            from_self: false,
+            at: 10,
+        },
+    )
+    .await
+    .unwrap();
+
+    actor.emit_history(false).await;
+    match events.recv().await.unwrap() {
+        SessionEvent::History { messages } => {
+            assert_eq!(messages.len(), 1);
+            assert_eq!(messages[0].seq, 0);
+            assert_eq!(messages[0].message, "from disk");
+        }
+        other => panic!("expected History event, got {other:?}"),
+    }
+
+    let profile = ServerProfile {
+        id: "srv.example.com:9987".into(),
+        label: "Test".into(),
+        host: "srv.example.com".into(),
+        port: 9987,
+        ..ServerProfile::default()
+    };
+    let mut welcome = Actor::build_welcome_message(&profile, "Welcome!", 20).unwrap();
+    welcome.seq = actor.alloc_message_seq();
+    actor.push_recent_message(welcome.clone());
+    actor.emit(SessionEvent::TextMessage(welcome));
+    match events.recv().await.unwrap() {
+        SessionEvent::TextMessage(msg) => {
+            assert_eq!(msg.seq, 1);
+            assert_eq!(msg.message, "Welcome!");
+        }
+        other => panic!("expected welcome TextMessage, got {other:?}"),
+    }
+
+    actor
+        .handle_signal(SessionSignal::TextMessage {
+            epoch: actor.connection_epoch,
+            message: TextMessageView {
+                seq: 0,
+                from: "Peer".into(),
+                from_uid: "peer-uid".into(),
+                from_id: 2,
+                message: "live msg".into(),
+                target_mode: 2,
+                target_id: 0,
+                peer_uid: String::new(),
+                from_self: false,
+                at: 30,
+            },
+        })
+        .await;
+    match events.recv().await.unwrap() {
+        SessionEvent::TextMessage(msg) => {
+            assert_eq!(msg.seq, 2);
+            assert_eq!(msg.target_id, 5);
+        }
+        other => panic!("expected live TextMessage, got {other:?}"),
+    }
+
+    let snap = actor.build_hydration_snapshot();
+    assert_eq!(
+        snap.active_server_id.as_deref(),
+        Some("srv.example.com:9987")
+    );
+    assert_eq!(snap.latest_message_seq, 2);
+    assert_eq!(snap.messages.len(), 3);
+    assert_eq!(snap.messages[0].seq, 0);
+    assert_eq!(snap.messages[1].seq, 1);
+    assert_eq!(snap.messages[2].seq, 2);
+    assert!(snap.network.is_some());
+
+    // 模拟允许自动重连的断线：保留 active_server_id 与 recent_messages，同时清空 network_monitor。
+    let client = Arc::new(Client::new(
+        tsclient_rs::generateIdentity(0),
+        "127.0.0.1:9987".into(),
+        "Self".into(),
+        tsclient_rs::ClientOptions::default(),
+    ));
+    client.mark_connected();
+    actor.client = Some(client);
+    actor.reconnect.begin_manual_connect();
+    actor.reconnect.on_connected("srv.example.com:9987", "Self");
+    actor
+        .on_connection_lost(
+            crate::notices::SESSION_CONNECTION_LOST,
+            "dropped".into(),
+            true,
+        )
+        .await;
+    assert!(matches!(actor.state, SessionState::Reconnecting { .. }));
+    assert_eq!(
+        actor.active_server_id.as_deref(),
+        Some("srv.example.com:9987")
+    );
+    assert!(actor.network_monitor.is_none());
+
+    let reconnecting_snap = actor.build_hydration_snapshot();
+    assert_eq!(
+        reconnecting_snap.active_server_id.as_deref(),
+        Some("srv.example.com:9987")
+    );
+    assert_eq!(reconnecting_snap.messages.len(), 3);
+    assert!(reconnecting_snap.network.is_none());
+
+    // 重连恢复后 emit_history(true) 直接重放内存缓冲，保留欢迎语和实时 seq。
+    actor.emit_history(true).await;
+    while let Ok(ev) = events.try_recv() {
+        if let SessionEvent::History { messages } = ev {
+            assert_eq!(messages.len(), 3);
+            assert_eq!(messages[0].seq, 0);
+            assert_eq!(messages[1].seq, 1);
+            assert_eq!(messages[2].seq, 2);
+            break;
+        }
+    }
+
+    // 超出 HISTORY_LIMIT 时从队头淘汰旧消息。
+    for idx in 0..(crate::HISTORY_LIMIT + 10) {
+        let seq = actor.alloc_message_seq();
+        actor.push_recent_message(TextMessageView {
+            seq,
+            from: "Peer".into(),
+            from_uid: "peer-uid".into(),
+            from_id: 2,
+            message: format!("msg-{idx}"),
+            target_mode: 2,
+            target_id: 5,
+            peer_uid: String::new(),
+            from_self: false,
+            at: 100 + idx as u64,
+        });
+    }
+    let capped_snap = actor.build_hydration_snapshot();
+    assert_eq!(capped_snap.messages.len(), crate::HISTORY_LIMIT);
+    assert_eq!(capped_snap.messages[0].message, "msg-10");
+    assert_eq!(
+        capped_snap.latest_message_seq,
+        2 + (crate::HISTORY_LIMIT + 10) as u64
+    );
+
+    // 显式 disconnect 清空 active_server_id 与 recent_messages，但保持 next_message_seq 单调递增。
+    actor.disconnect().await.unwrap();
+    let disconnected_snap = actor.build_hydration_snapshot();
+    assert!(matches!(
+        disconnected_snap.state,
+        SessionState::Disconnected
+    ));
+    assert!(disconnected_snap.active_server_id.is_none());
+    assert!(disconnected_snap.messages.is_empty());
+    assert_eq!(
+        disconnected_snap.latest_message_seq,
+        capped_snap.latest_message_seq
+    );
+
+    let _ = tokio::fs::remove_dir_all(&dir).await;
+}
+
+#[tokio::test]
+async fn connection_loss_without_reconnect_and_server_removal_clear_active_server_and_monitor() {
+    let mut actor = audio_actor();
+    for allow_reconnect in [false, true] {
+        let client = Arc::new(Client::new(
+            tsclient_rs::generateIdentity(0),
+            "127.0.0.1:9987".into(),
+            "Self".into(),
+            tsclient_rs::ClientOptions::default(),
+        ));
+        client.mark_connected();
+        actor.client = Some(client);
+        actor.state = SessionState::Connected {
+            client_id: 1,
+            channel_id: 5,
+        };
+        actor.active_server_id = Some("srv.example.com:9987".into());
+        actor.network_monitor = Some(crate::network::NetworkMonitor::new());
+        actor.reconnect.begin_manual_connect();
+        actor.reconnect.on_connected("srv.example.com:9987", "Self");
+
+        if allow_reconnect {
+            actor
+                .on_removed_from_server(
+                    crate::KickKind::Server,
+                    "Admin".into(),
+                    "bye".into(),
+                    None,
+                    "removed".into(),
+                )
+                .await;
+        } else {
+            actor
+                .on_connection_lost(
+                    crate::notices::SESSION_CONNECT_DENIED,
+                    "denied".into(),
+                    false,
+                )
+                .await;
+        }
+        assert!(matches!(actor.state, SessionState::Disconnected));
+        assert!(actor.active_server_id.is_none());
+        assert!(actor.network_monitor.is_none());
+    }
+}
+
+#[test]
+fn active_transfer_guard_tracks_in_flight_count_across_drop() {
+    let mut actor = audio_actor();
+    assert_eq!(actor.build_hydration_snapshot().active_transfer_count, 0);
+    {
+        let _guard1 =
+            crate::actor::transfers::enter_active_transfer_for_test(&actor.active_transfers);
+        let _guard2 =
+            crate::actor::transfers::enter_active_transfer_for_test(&actor.active_transfers);
+        assert_eq!(actor.build_hydration_snapshot().active_transfer_count, 2);
+    }
+    assert_eq!(actor.build_hydration_snapshot().active_transfer_count, 0);
+    actor.network_monitor = Some(crate::network::NetworkMonitor::new());
+    actor.invalidate_handlers();
+    assert!(actor.network_monitor.is_none());
+}
