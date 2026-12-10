@@ -7,6 +7,7 @@ import 'package:flspeak_ffi/flspeak_ffi.dart';
 import '../../core/channel_display.dart';
 import '../../core/models.dart';
 import '../../core/providers.dart';
+import '../../core/session_bootstrap.dart';
 
 /// 用户在频道树里点开的频道，连同当时的服务器，避免换服务器后误用同号频道。
 final selectedChannelProvider =
@@ -17,8 +18,32 @@ final selectedChannelProvider =
 typedef SelectedChannel = ({String? serverId, int channelId});
 
 class SelectedChannelController extends Notifier<SelectedChannel?> {
+  bool _didRestoreBootstrap = false;
+
   @override
-  SelectedChannel? build() => null;
+  SelectedChannel? build() {
+    ref.listen<String?>(
+      sessionViewProvider.select((view) => view.activeServerId),
+      (previous, next) {
+        if (previous != next) {
+          state = null;
+        }
+      },
+    );
+    final activeServerId = ref.read(sessionViewProvider).activeServerId;
+    if (!_didRestoreBootstrap) {
+      _didRestoreBootstrap = true;
+      final bootstrap = ref.read(sessionBootstrapProvider);
+      final restored = bootstrap?.restoredSelectedChannel;
+      if (bootstrap != null &&
+          restored != null &&
+          activeServerId == bootstrap.initialView.activeServerId &&
+          restored.serverId == activeServerId) {
+        return restored;
+      }
+    }
+    return null;
+  }
 
   void select(int channelId, {String? serverId}) {
     ref.read(selectedMemberProvider.notifier).clear();
@@ -83,9 +108,35 @@ final selectedMemberProvider =
 
 class SelectedMemberController extends Notifier<SelectedMember?> {
   int _epoch = 0;
+  bool _didRestoreBootstrap = false;
 
   @override
-  SelectedMember? build() => null;
+  SelectedMember? build() {
+    ref.listen<String?>(
+      sessionViewProvider.select((view) => view.activeServerId),
+      (previous, next) {
+        if (previous != next) {
+          state = null;
+        }
+      },
+    );
+    final activeServerId = ref.read(sessionViewProvider).activeServerId;
+    if (!_didRestoreBootstrap) {
+      _didRestoreBootstrap = true;
+      final bootstrap = ref.read(sessionBootstrapProvider);
+      final restored = bootstrap?.restoredSelectedMember;
+      if (bootstrap != null &&
+          restored != null &&
+          activeServerId == bootstrap.initialView.activeServerId &&
+          restored.serverId == activeServerId) {
+        if (restored.selectionEpoch > _epoch) {
+          _epoch = restored.selectionEpoch;
+        }
+        return restored;
+      }
+    }
+    return null;
+  }
 
   void select(ClientView client, {String? serverId}) {
     state = (
@@ -205,13 +256,27 @@ final workspaceMainTabProvider =
     );
 
 class WorkspaceMainTabController extends Notifier<WorkspaceMainTab> {
+  bool _didRestoreBootstrap = false;
+
   @override
   WorkspaceMainTab build() {
-    ref.watch(
+    final key = ref.watch(
       sessionViewProvider.select(
         (view) => (view.activeServerId, view.connectionEpoch),
       ),
     );
+    if (!_didRestoreBootstrap) {
+      _didRestoreBootstrap = true;
+      final bootstrap = ref.read(sessionBootstrapProvider);
+      if (bootstrap != null &&
+          key ==
+              (
+                bootstrap.initialView.activeServerId,
+                bootstrap.initialView.connectionEpoch,
+              )) {
+        return bootstrap.restoredMainTab;
+      }
+    }
     return WorkspaceMainTab.chat;
   }
 
@@ -239,10 +304,22 @@ final workspaceChatDraftsProvider =
 class WorkspaceChatDraftsController
     extends Notifier<Map<WorkspaceChatDraftKey, TextEditingValue>> {
   static const _maxEntries = 32;
+  bool _didRestoreBootstrap = false;
 
   @override
   Map<WorkspaceChatDraftKey, TextEditingValue> build() {
-    ref.watch(sessionViewProvider.select((view) => view.activeServerId));
+    final activeServerId = ref.watch(
+      sessionViewProvider.select((view) => view.activeServerId),
+    );
+    if (!_didRestoreBootstrap) {
+      _didRestoreBootstrap = true;
+      final bootstrap = ref.read(sessionBootstrapProvider);
+      if (bootstrap != null &&
+          activeServerId == bootstrap.initialView.activeServerId &&
+          bootstrap.restoredChatDrafts.isNotEmpty) {
+        return bootstrap.restoredChatDrafts;
+      }
+    }
     return const <WorkspaceChatDraftKey, TextEditingValue>{};
   }
 

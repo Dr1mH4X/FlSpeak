@@ -266,6 +266,10 @@ abstract interface class DesktopTrayGateway {
 
   Future<bool> isAvailable();
 
+  Future<bool> canUnloadEngine();
+
+  Future<bool> unloadEngine();
+
   Future<void> showWindow();
 
   Future<void> quit();
@@ -398,6 +402,34 @@ class DesktopTrayChannel implements DesktopTrayGateway {
     }
     try {
       return await _channel.invokeMethod<bool>('isAvailable') ?? false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  @override
+  Future<bool> canUnloadEngine() async {
+    if (!isSupported) {
+      return false;
+    }
+    try {
+      return await _channel.invokeMethod<bool>('canUnloadEngine') ?? false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  @override
+  Future<bool> unloadEngine() async {
+    if (!isSupported) {
+      return false;
+    }
+    try {
+      return await _channel.invokeMethod<bool>('unloadEngine') ?? false;
     } on MissingPluginException {
       return false;
     } on PlatformException {

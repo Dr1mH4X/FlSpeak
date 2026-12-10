@@ -11,6 +11,7 @@ import 'package:flspeak_ffi/flspeak_ffi.dart';
 import '../l10n/app_localizations.dart';
 import 'audio_selection.dart';
 import 'channel_display.dart';
+import 'headless_tray.dart';
 import 'identity/identity.dart';
 import 'image_host.dart';
 import 'models.dart';
@@ -22,6 +23,7 @@ import 'platform/android_session_service.dart';
 import 'platform/file_export.dart';
 import 'power_mode.dart';
 import 'preferences.dart';
+import 'session_bootstrap.dart';
 import 'stream_publisher.dart';
 import 'stream_viewer.dart';
 
@@ -241,14 +243,28 @@ class SessionController extends Notifier<SessionView> {
   /// 最近一次已提示的语音错误；Voice 事件重复带同一句时不再刷新提示。
   String? _lastVoiceNotice;
 
+  /// 最近一次已见或已折叠的聊天消息单调序号，用于无头重接后的未读判定与去重。
+  int _lastSeenMessageSeq = 0;
+
+  /// 视图初始化/水合完成之后才新建的文件传输 ID；其结束不得提前扣减 `hydratedActiveTransferCount`。
+  final Set<int> _postHydrationTransferIds = <int>{};
+
   /// 仅在真实 `build()` 执行后持有会话句柄；测试子类重写 `build()` 时为空。
   CoreSession? _session;
 
+  int get lastSeenMessageSeq => _lastSeenMessageSeq;
   Stream<VoiceLevels> get levels => _levels.stream;
   Stream<String> get avatarUpdates => _avatarUpdates.stream;
 
   @override
   SessionView build() {
+    _latestLevels = VoiceLevels.silent;
+    _pendingActions = 0;
+    _serversRevision = 0;
+    _serverIconsRevision = 0;
+    _connectingServerId = null;
+    _awaitingDisconnect = false;
+    _samplingNetwork = false;
     _notificationPermissionRequested = false;
     _androidSessionServiceActive = false;
     _androidSessionServiceStarted = false;
@@ -263,10 +279,19 @@ class SessionController extends Notifier<SessionView> {
     _androidAudioRoutePendingRefreshGen = null;
     _pendingPowerMode = null;
     _syncingPowerMode = false;
+    _postHydrationTransferIds.clear();
 
     final session = ref.watch(coreSessionProvider);
     _session = session;
-    final subscription = session.events().listen(_onEvent);
+    final bootstrap = ref.read(sessionBootstrapProvider);
+    _lastSeenMessageSeq = bootstrap?.lastSeenMessageSeq ?? 0;
+    _lastVoiceNotice = bootstrap?.initialVoiceMessage;
+
+    final subscription =
+        bootstrap?.takeLiveSubscription() ?? session.events().listen(_onEvent);
+    if (bootstrap != null) {
+      subscription.onData(_onEvent);
+    }
     ref.onDispose(subscription.cancel);
     ref.onDispose(_levels.close);
     ref.onDispose(_avatarUpdates.close);
@@ -322,6 +347,23 @@ class SessionController extends Notifier<SessionView> {
 
     final initialPowerMode = ref.read(appPowerModeProvider);
     ref.listen<AppPowerMode>(appPowerModeProvider, _handlePowerModeChanged);
+
+    if (bootstrap != null) {
+      var initialView = bootstrap.initialView;
+      for (final event in bootstrap.takeBufferedEvents()) {
+        initialView = _applyEvent(initialView, event, allowSideEffects: false);
+      }
+      if (bootstrap.hydratedPowerMode != initialPowerMode.toCorePowerMode()) {
+        final hydratedAppMode = switch (bootstrap.hydratedPowerMode) {
+          CorePowerMode.foreground => AppPowerMode.foreground,
+          CorePowerMode.shallowSleep => AppPowerMode.shallowSleep,
+          CorePowerMode.deepSleep => AppPowerMode.deepSleep,
+        };
+        _handlePowerModeChanged(hydratedAppMode, initialPowerMode);
+      }
+      return initialView;
+    }
+
     if (initialPowerMode != AppPowerMode.foreground) {
       _handlePowerModeChanged(AppPowerMode.foreground, initialPowerMode);
     }
@@ -794,7 +836,7 @@ class SessionController extends Notifier<SessionView> {
   }
 
   /// 新消息落在当前查看范围之外时，记录来源给输入框范围按钮显示红点。
-  static ({Set<ChatScope> scopes, Set<String> peers}) _unreadFor(
+  static ({Set<ChatScope> scopes, Set<String> peers}) computeUnreadFor(
     SessionView view,
     ChatMessage message,
   ) {
@@ -828,6 +870,11 @@ class SessionController extends Notifier<SessionView> {
         return (scopes: view.unreadScopes, peers: {...view.unreadPeers, peer});
     }
   }
+
+  static ({Set<ChatScope> scopes, Set<String> peers}) _unreadFor(
+    SessionView view,
+    ChatMessage message,
+  ) => computeUnreadFor(view, message);
 
   Future<bool> pokeClient(String uid, String message, {int? clientId}) async {
     if (!state.connected || state.busy) return false;
@@ -1180,6 +1227,7 @@ class SessionController extends Notifier<SessionView> {
 
   Future<String?> uploadChatImage(Uint8List bytes) async {
     final l10n = ref.read(appLocalizationsProvider);
+    ref.read(activeChatImageUploadsProvider.notifier).increment();
     try {
       final config = await ref.read(imageHostProvider.future);
       if (!ref.mounted) return null;
@@ -1201,6 +1249,10 @@ class SessionController extends Notifier<SessionView> {
     } on Exception {
       if (ref.mounted) _notify(l10n.imageHostStorageFailed);
       return null;
+    } finally {
+      if (ref.mounted) {
+        ref.read(activeChatImageUploadsProvider.notifier).decrement();
+      }
     }
   }
 
@@ -1558,33 +1610,50 @@ class SessionController extends Notifier<SessionView> {
   }
 
   void _onEvent(CoreEvent event) {
-    final current = state;
+    final next = _applyEvent(state, event, allowSideEffects: true);
+    if (!identical(next, state)) {
+      state = next;
+    }
+  }
+
+  SessionView _applyEvent(
+    SessionView current,
+    CoreEvent event, {
+    required bool allowSideEffects,
+  }) {
     switch (event) {
       case CoreEvent_Network(:final telemetry):
-        if (current.connected) state = current.copyWith(network: telemetry);
+        return current.connected
+            ? current.copyWith(network: telemetry)
+            : current;
       case CoreEvent_AccessChanged():
-        state = current.copyWith(accessRevision: current.accessRevision + 1);
+        return current.copyWith(accessRevision: current.accessRevision + 1);
       case CoreEvent_State(state: final next):
-        if (next is CoreSessionState_Disconnected) _awaitingDisconnect = false;
-        if (next is! CoreSessionState_Connected) {
-          _latestLevels = VoiceLevels.silent;
-          _levels.add(_latestLevels);
-          unawaited(ref.read(streamViewerProvider.notifier).closeSession());
-          unawaited(
-            ref
-                .read(streamPublisherProvider.notifier)
-                .stopScreenShare(notifyServer: false),
-          );
-        } else if (current.selfChannelId != null &&
-            next.channelId != current.selfChannelId) {
-          unawaited(ref.read(streamViewerProvider.notifier).closeSession());
-          unawaited(
-            ref
-                .read(streamPublisherProvider.notifier)
-                .stopScreenShare(notifyServer: false),
-          );
+        if (next is CoreSessionState_Disconnected) {
+          _awaitingDisconnect = false;
+          _postHydrationTransferIds.clear();
         }
-        state = switch (next) {
+        if (allowSideEffects) {
+          if (next is! CoreSessionState_Connected) {
+            _latestLevels = VoiceLevels.silent;
+            _levels.add(_latestLevels);
+            unawaited(ref.read(streamViewerProvider.notifier).closeSession());
+            unawaited(
+              ref
+                  .read(streamPublisherProvider.notifier)
+                  .stopScreenShare(notifyServer: false),
+            );
+          } else if (current.selfChannelId != null &&
+              next.channelId != current.selfChannelId) {
+            unawaited(ref.read(streamViewerProvider.notifier).closeSession());
+            unawaited(
+              ref
+                  .read(streamPublisherProvider.notifier)
+                  .stopScreenShare(notifyServer: false),
+            );
+          }
+        }
+        final nextView = switch (next) {
           CoreSessionState_Disconnected() => current.copyWith(
             network: null,
             networkPanelPinned: false,
@@ -1601,6 +1670,7 @@ class SessionController extends Notifier<SessionView> {
             directRecipientUid: null,
             directRecipientId: null,
             activeFileDownloads: const {},
+            hydratedActiveTransferCount: 0,
             busy: _pendingActions != 0,
           ),
           CoreSessionState_Connecting() => current.copyWith(
@@ -1654,9 +1724,10 @@ class SessionController extends Notifier<SessionView> {
         if (next is CoreSessionState_Connected && !_awaitingDisconnect) {
           _connectingServerId = null;
         }
+        return nextView;
       case CoreEvent_Servers(:final profiles):
         _serversRevision++;
-        state = current.copyWith(servers: profiles);
+        return current.copyWith(servers: profiles);
       case CoreEvent_ServerIconUpdated(:final serverId, :final bytes):
         _serverIconsRevision++;
         final next = {...current.serverIconBytes};
@@ -1665,24 +1736,31 @@ class SessionController extends Notifier<SessionView> {
         } else {
           next.remove(serverId);
         }
-        state = current.copyWith(serverIconBytes: Map.unmodifiable(next));
+        return current.copyWith(serverIconBytes: Map.unmodifiable(next));
       case CoreEvent_AvatarUpdated(:final uid):
-        if (current.connected && uid.isNotEmpty) {
+        if (allowSideEffects && current.connected && uid.isNotEmpty) {
           _avatarUpdates.add(uid);
         }
+        return current;
       case CoreEvent_Snapshot(:final channels, :final clients):
-        state = current.copyWith(
+        return current.copyWith(
           channels: channels,
           clients: sortClients(clients),
           accessRevision: current.accessRevision + 1,
         );
       case CoreEvent_History(:final messages):
-        state = current.copyWith(
+        for (final message in messages) {
+          if (message.seq > _lastSeenMessageSeq) {
+            _lastSeenMessageSeq = message.seq;
+          }
+        }
+        return current.copyWith(
           messages: messages.map(ChatMessage.fromCore).toList(),
           unreadScopes: const {},
           unreadPeers: const {},
         );
       case CoreEvent_TextMessage(
+        :final seq,
         :final from,
         :final fromUid,
         :final fromId,
@@ -1693,7 +1771,14 @@ class SessionController extends Notifier<SessionView> {
         :final fromSelf,
         :final at,
       ):
+        if (seq > 0 && seq <= _lastSeenMessageSeq) {
+          return current;
+        }
+        if (seq > _lastSeenMessageSeq) {
+          _lastSeenMessageSeq = seq;
+        }
         final received = ChatMessage(
+          seq: seq,
           from: from,
           fromUid: fromUid,
           fromId: fromId,
@@ -1707,7 +1792,7 @@ class SessionController extends Notifier<SessionView> {
         final unread = _unreadFor(current, received);
         final appended = [...current.messages, received];
         final limit = historyLimit();
-        state = current.copyWith(
+        return current.copyWith(
           messages: appended.length > limit
               ? appended.sublist(appended.length - limit)
               : appended,
@@ -1715,23 +1800,27 @@ class SessionController extends Notifier<SessionView> {
           unreadPeers: unread.peers,
         );
       case CoreEvent_Poked(:final from, :final message):
-        _notify(
-          ref.read(appLocalizationsProvider).pokeReceived(from, message),
-          tone: NoticeTone.info,
-        );
+        if (allowSideEffects) {
+          _notify(
+            ref.read(appLocalizationsProvider).pokeReceived(from, message),
+            tone: NoticeTone.info,
+          );
+        }
+        return current;
       case CoreEvent_ClientJoined(:final client):
-        state = current.copyWith(
+        return current.copyWith(
           clients: sortClients([
             ...current.clients.where((existing) => existing.id != client.id),
             client,
           ]),
         );
       case CoreEvent_ClientLeft(:final id):
-        state = current.copyWith(
+        return current.copyWith(
           clients: current.clients.where((client) => client.id != id).toList(),
         );
       case CoreEvent_ClientMoved(:final client):
-        if (client.id == current.selfClientId &&
+        if (allowSideEffects &&
+            client.id == current.selfClientId &&
             client.channelId != current.selfChannelId) {
           unawaited(ref.read(streamViewerProvider.notifier).closeSession());
           unawaited(
@@ -1740,14 +1829,14 @@ class SessionController extends Notifier<SessionView> {
                 .stopScreenShare(notifyServer: false),
           );
         }
-        state = current.copyWith(
+        return current.copyWith(
           clients: sortClients([
             for (final existing in current.clients)
               if (existing.id == client.id) client else existing,
           ]),
         );
       case CoreEvent_ClientUpdated(:final client):
-        state = current.copyWith(
+        return current.copyWith(
           clients: sortClients([
             for (final existing in current.clients)
               if (existing.id == client.id) client else existing,
@@ -1759,21 +1848,25 @@ class SessionController extends Notifier<SessionView> {
         :final reason,
         :final banDurationMs,
       ):
-        final text = describeKickedNotice(
-          kind: kind,
-          invokerName: invokerName,
-          reason: reason,
-          banDurationMs: banDurationMs,
-          l10n: ref.read(appLocalizationsProvider),
-        );
-        if (kind == CoreKickKind.channel) {
+        if (allowSideEffects) {
+          final text = describeKickedNotice(
+            kind: kind,
+            invokerName: invokerName,
+            reason: reason,
+            banDurationMs: banDurationMs,
+            l10n: ref.read(appLocalizationsProvider),
+          );
           _notify(text);
-        } else {
-          state = current.copyWith(identityUpgradeTarget: null);
-          _notifyFailure(text);
         }
+        if (kind == CoreKickKind.channel) {
+          return current;
+        }
+        return current.copyWith(
+          identityUpgradeTarget: null,
+          failureSeq: current.failureSeq + 1,
+        );
       case CoreEvent_Voice(state: final voice):
-        state = current.copyWith(
+        final nextView = current.copyWith(
           muted: voice.muted,
           deafened: voice.deafened,
           away: voice.away,
@@ -1783,7 +1876,10 @@ class SessionController extends Notifier<SessionView> {
           voiceOutputReady: voice.outputReady,
         );
         // 未连接时停止测试麦克风，电平立即归零。
-        if (current.testingMic && !voice.testingMic && !current.connected) {
+        if (allowSideEffects &&
+            current.testingMic &&
+            !voice.testingMic &&
+            !current.connected) {
           _latestLevels = VoiceLevels.silent;
           _levels.add(_latestLevels);
         }
@@ -1792,45 +1888,63 @@ class SessionController extends Notifier<SessionView> {
           _lastVoiceNotice = null;
         } else if (message != _lastVoiceNotice) {
           _lastVoiceNotice = message;
-          _notify(
-            describeBackendNotice(message, ref.read(appLocalizationsProvider)),
-          );
+          if (allowSideEffects) {
+            _notify(
+              describeBackendNotice(
+                message,
+                ref.read(appLocalizationsProvider),
+              ),
+            );
+          }
         }
+        return nextView;
       case CoreEvent_AudioDevicesReset(:final input, :final output):
-        ref.read(audioDeviceResetBusProvider).add((
-          input: input,
-          output: output,
-        ));
-        _handleAndroidAudioDevicesReset(input: input, output: output);
+        if (allowSideEffects) {
+          ref.read(audioDeviceResetBusProvider).add((
+            input: input,
+            output: output,
+          ));
+          _handleAndroidAudioDevicesReset(input: input, output: output);
+        }
+        return current;
       case CoreEvent_Speaking(:final clientIds):
-        state = current.copyWith(speaking: clientIds.toSet());
+        return current.copyWith(speaking: clientIds.toSet());
       case CoreEvent_SelfSpeaking(:final speaking):
-        state = current.copyWith(selfSpeaking: speaking);
+        return current.copyWith(selfSpeaking: speaking);
       case CoreEvent_Levels(:final mic, :final received):
         // 断开后或非前台休眠期间可能仍有在途的轻量指标，避免重新点亮电平条。
-        if ((!current.connected && !current.testingMic) ||
+        if (!allowSideEffects ||
+            (!current.connected && !current.testingMic) ||
             ref.read(appPowerModeProvider) != AppPowerMode.foreground) {
-          return;
+          return current;
         }
         _latestLevels = VoiceLevels(mic: mic, received: received);
         _levels.add(_latestLevels);
+        return current;
       case CoreEvent_IdentityUpgrade(:final to):
-        state = current.copyWith(identityUpgradeTarget: to);
-        _notify(
-          ref.read(appLocalizationsProvider).identityUpgrading(to),
-          tone: NoticeTone.info,
-        );
+        if (allowSideEffects) {
+          _notify(
+            ref.read(appLocalizationsProvider).identityUpgrading(to),
+            tone: NoticeTone.info,
+          );
+        }
+        return current.copyWith(identityUpgradeTarget: to);
       case CoreEvent_IdentityUpgraded(:final level):
-        state = current.copyWith(identityUpgradeTarget: null);
-        _notify(
-          ref.read(appLocalizationsProvider).identityUpgraded(level),
-          tone: NoticeTone.info,
-        );
+        if (allowSideEffects) {
+          _notify(
+            ref.read(appLocalizationsProvider).identityUpgraded(level),
+            tone: NoticeTone.info,
+          );
+        }
+        return current.copyWith(identityUpgradeTarget: null);
       case CoreEvent_TransferStarted(
         :final id,
         :final remotePath,
         :final total,
       ):
+        if (allowSideEffects) {
+          _postHydrationTransferIds.add(id);
+        }
         final transfers = {...current.transfers};
         if (transfers.length >= 32) {
           final old = transfers.keys
@@ -1839,11 +1953,11 @@ class SessionController extends Notifier<SessionView> {
           if (old != null) transfers.remove(old);
         }
         transfers[id] = FileTransfer(remotePath: remotePath, total: total);
-        state = current.copyWith(transfers: transfers);
+        return current.copyWith(transfers: transfers);
       case CoreEvent_TransferProgress(:final id, :final transferred):
         final transfer = current.transfers[id];
         if (transfer != null) {
-          state = current.copyWith(
+          return current.copyWith(
             transfers: {
               ...current.transfers,
               id: FileTransfer(
@@ -1854,11 +1968,17 @@ class SessionController extends Notifier<SessionView> {
             },
           );
         }
+        return current;
       case CoreEvent_TransferFinished(:final id, :final error):
+        final isPostHydration = _postHydrationTransferIds.remove(id);
         final transfer =
             current.transfers[id] ??
             const FileTransfer(remotePath: '', total: 0);
-        state = current.copyWith(
+        final nextHydratedActiveCount =
+            !isPostHydration && current.hydratedActiveTransferCount > 0
+            ? current.hydratedActiveTransferCount - 1
+            : current.hydratedActiveTransferCount;
+        final nextView = current.copyWith(
           transfers: {
             ...current.transfers,
             id: FileTransfer(
@@ -1871,15 +1991,21 @@ class SessionController extends Notifier<SessionView> {
               error: error,
             ),
           },
+          hydratedActiveTransferCount: nextHydratedActiveCount,
         );
-        _transferReplies.remove(id)?.complete(error == null);
+        if (allowSideEffects) {
+          _transferReplies.remove(id)?.complete(error == null);
+        }
+        return nextView;
       case CoreEvent_Streams(:final streams, :final watching):
-        state = current.copyWith(streams: streams, watchingStreamId: watching);
-        unawaited(
-          ref
-              .read(streamViewerProvider.notifier)
-              .syncStreams(streams: streams, watchingStreamId: watching),
-        );
+        if (allowSideEffects) {
+          unawaited(
+            ref
+                .read(streamViewerProvider.notifier)
+                .syncStreams(streams: streams, watchingStreamId: watching),
+          );
+        }
+        return current.copyWith(streams: streams, watchingStreamId: watching);
       case CoreEvent_StreamOffer(
         :final streamId,
         :final sourceClientId,
@@ -1887,17 +2013,20 @@ class SessionController extends Notifier<SessionView> {
       ):
         if (current.watchingStreamId == null ||
             current.watchingStreamId == streamId) {
-          state = current.copyWith(watchingStreamId: streamId);
-          unawaited(
-            ref
-                .read(streamViewerProvider.notifier)
-                .handleOffer(
-                  streamId: streamId,
-                  sourceClientId: sourceClientId,
-                  sdp: sdp,
-                ),
-          );
+          if (allowSideEffects) {
+            unawaited(
+              ref
+                  .read(streamViewerProvider.notifier)
+                  .handleOffer(
+                    streamId: streamId,
+                    sourceClientId: sourceClientId,
+                    sdp: sdp,
+                  ),
+            );
+          }
+          return current.copyWith(watchingStreamId: streamId);
         }
+        return current;
       case CoreEvent_StreamIceCandidate(
         :final streamId,
         :final sourceClientId,
@@ -1905,100 +2034,126 @@ class SessionController extends Notifier<SessionView> {
         :final mid,
         :final mLine,
       ):
-        unawaited(
-          ref
-              .read(streamViewerProvider.notifier)
-              .handleRemoteIceCandidate(
-                streamId: streamId,
-                sourceClientId: sourceClientId,
-                sdp: sdp,
-                mid: mid,
-                mLine: mLine,
-              ),
-        );
+        if (allowSideEffects) {
+          unawaited(
+            ref
+                .read(streamViewerProvider.notifier)
+                .handleRemoteIceCandidate(
+                  streamId: streamId,
+                  sourceClientId: sourceClientId,
+                  sdp: sdp,
+                  mid: mid,
+                  mLine: mLine,
+                ),
+          );
+        }
+        return current;
       case CoreEvent_StreamEnded(:final streamId, :final reason):
-        if (current.watchingStreamId == streamId) {
-          state = current.copyWith(watchingStreamId: null);
+        final nextView = current.watchingStreamId == streamId
+            ? current.copyWith(watchingStreamId: null)
+            : current;
+        if (allowSideEffects) {
+          unawaited(
+            ref
+                .read(streamViewerProvider.notifier)
+                .handleStreamEnded(streamId: streamId, reason: reason),
+          );
+          final l10n = ref.read(appLocalizationsProvider);
+          switch (reason) {
+            case StreamEndReason.sourceStopped:
+              _notify(l10n.streamEndedStopped, tone: NoticeTone.info);
+            case StreamEndReason.rejected:
+              _notify(l10n.streamEndedRejected);
+            case StreamEndReason.removed:
+              _notify(l10n.streamEndedRemoved, tone: NoticeTone.info);
+            case StreamEndReason.sourceLeft:
+            case StreamEndReason.sourceMoved:
+            case StreamEndReason.selfMoved:
+            case StreamEndReason.disconnected:
+            case StreamEndReason.left:
+              break;
+          }
         }
-        unawaited(
-          ref
-              .read(streamViewerProvider.notifier)
-              .handleStreamEnded(streamId: streamId, reason: reason),
-        );
-        final l10n = ref.read(appLocalizationsProvider);
-        switch (reason) {
-          case StreamEndReason.sourceStopped:
-            _notify(l10n.streamEndedStopped, tone: NoticeTone.info);
-          case StreamEndReason.rejected:
-            _notify(l10n.streamEndedRejected);
-          case StreamEndReason.removed:
-            _notify(l10n.streamEndedRemoved, tone: NoticeTone.info);
-          case StreamEndReason.sourceLeft:
-          case StreamEndReason.sourceMoved:
-          case StreamEndReason.selfMoved:
-          case StreamEndReason.disconnected:
-          case StreamEndReason.left:
-            break;
-        }
+        return nextView;
       case CoreEvent_ScreenSharePublished(:final streamId):
-        ref
-            .read(streamPublisherProvider.notifier)
-            .handlePublished(streamId: streamId);
+        if (allowSideEffects) {
+          ref
+              .read(streamPublisherProvider.notifier)
+              .handlePublished(streamId: streamId);
+        }
+        return current;
       case CoreEvent_ScreenShareStopped():
-        unawaited(ref.read(streamPublisherProvider.notifier).handleStopped());
+        if (allowSideEffects) {
+          unawaited(ref.read(streamPublisherProvider.notifier).handleStopped());
+        }
+        return current;
       case CoreEvent_StreamViewerJoinRequested(
         :final streamId,
         :final viewerClid,
       ):
-        unawaited(
-          ref
-              .read(streamPublisherProvider.notifier)
-              .handleViewerJoinRequested(
-                streamId: streamId,
-                viewerClid: viewerClid,
-              ),
-        );
+        if (allowSideEffects) {
+          unawaited(
+            ref
+                .read(streamPublisherProvider.notifier)
+                .handleViewerJoinRequested(
+                  streamId: streamId,
+                  viewerClid: viewerClid,
+                ),
+          );
+        }
+        return current;
       case CoreEvent_PublisherSignalReceived(
         :final streamId,
         :final viewerClid,
         :final signal,
       ):
-        unawaited(
-          ref
-              .read(streamPublisherProvider.notifier)
-              .handlePublisherSignal(
-                streamId: streamId,
-                viewerClid: viewerClid,
-                signal: signal,
-              ),
-        );
+        if (allowSideEffects) {
+          unawaited(
+            ref
+                .read(streamPublisherProvider.notifier)
+                .handlePublisherSignal(
+                  streamId: streamId,
+                  viewerClid: viewerClid,
+                  signal: signal,
+                ),
+          );
+        }
+        return current;
       case CoreEvent_StreamViewerLeft(:final streamId, :final viewerClid):
-        unawaited(
-          ref
-              .read(streamPublisherProvider.notifier)
-              .handleViewerLeft(streamId: streamId, viewerClid: viewerClid),
-        );
+        if (allowSideEffects) {
+          unawaited(
+            ref
+                .read(streamPublisherProvider.notifier)
+                .handleViewerLeft(streamId: streamId, viewerClid: viewerClid),
+          );
+        }
+        return current;
       case CoreEvent_Log(:final level, :final message):
         // 协议日志不进界面，避免刷屏；调试模式输出以便排查。
-        if (kDebugMode) {
+        if (allowSideEffects && kDebugMode) {
           debugPrint('[Backend/$level] $message');
         }
-        break;
+        return current;
       case CoreEvent_Denied(:final message):
-        _notifyFailure(
-          describeBackendNotice(message, ref.read(appLocalizationsProvider)),
-        );
-      case CoreEvent_Failed(:final message):
-        final text = describeBackendNotice(
-          message,
-          ref.read(appLocalizationsProvider),
-        );
-        if (current.connected) {
-          _notify(text);
-        } else {
-          state = current.copyWith(identityUpgradeTarget: null);
-          _notifyFailure(text);
+        if (allowSideEffects) {
+          _notify(
+            describeBackendNotice(message, ref.read(appLocalizationsProvider)),
+          );
         }
+        return current.copyWith(failureSeq: current.failureSeq + 1);
+      case CoreEvent_Failed(:final message):
+        if (allowSideEffects) {
+          _notify(
+            describeBackendNotice(message, ref.read(appLocalizationsProvider)),
+          );
+        }
+        if (current.connected) {
+          return current;
+        }
+        return current.copyWith(
+          identityUpgradeTarget: null,
+          failureSeq: current.failureSeq + 1,
+        );
     }
   }
 }

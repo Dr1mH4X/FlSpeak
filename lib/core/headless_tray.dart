@@ -1,0 +1,439 @@
+import 'dart:async';
+
+import 'package:flspeak_ffi/flspeak_ffi.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/painting.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../features/workspace/workspace_state.dart';
+import 'logging/logger.dart';
+import 'platform/desktop_tray.dart';
+import 'platform/global_hotkey.dart';
+import 'preferences.dart';
+import 'providers.dart';
+import 'session_bootstrap.dart';
+import 'stream_publisher.dart';
+import 'stream_viewer.dart';
+
+/// 主窗口持续隐藏至系统托盘且无阻塞活动满该时长后，卸载 Flutter 引擎释放内存。
+const Duration defaultHeadlessUnloadDelay = Duration(seconds: 30);
+
+/// 无头托盘卸载延迟；测试可覆盖。
+final headlessUnloadDelayProvider = Provider<Duration>(
+  (ref) => defaultHeadlessUnloadDelay,
+);
+
+/// 是否允许触发托盘无头卸载门禁；仅桌面三端默认启用，测试可覆盖。
+final headlessUnloadEnabledProvider = Provider<bool>(
+  (ref) => isDesktopTrayPlatform(),
+);
+
+/// 正在进行中的聊天图片上传数量，用于阻止上传过程中卸载引擎。
+final activeChatImageUploadsProvider =
+    NotifierProvider<ActiveChatImageUploadsController, int>(
+      ActiveChatImageUploadsController.new,
+    );
+
+class ActiveChatImageUploadsController extends Notifier<int> {
+  @override
+  int build() => 0;
+
+  void increment() {
+    if (!ref.mounted) return;
+    state = state + 1;
+  }
+
+  void decrement() {
+    if (!ref.mounted || state <= 0) return;
+    state = state - 1;
+  }
+}
+
+/// 当前物理按住说话键是否正被按住，避免按住说话期间卸载引擎造成卡键。
+final heldPhysicalHotkeyProvider =
+    NotifierProvider<HeldPhysicalHotkeyController, bool>(
+      HeldPhysicalHotkeyController.new,
+    );
+
+class HeldPhysicalHotkeyController extends Notifier<bool> {
+  @override
+  bool build() => false;
+
+  void setHeld(bool held) {
+    if (!ref.mounted || state == held) return;
+    state = held;
+  }
+}
+
+/// 阻止无头引擎卸载的 6 类活跃前台/媒体/输入活动状态聚合。
+@immutable
+class HeadlessUnloadBlockers {
+  const HeadlessUnloadBlockers({
+    this.publishingScreenShare = false,
+    this.watchingScreenShare = false,
+    this.testingMic = false,
+    this.activeFileTransfer = false,
+    this.recordingHotkey = false,
+    this.heldPhysicalHotkey = false,
+  });
+
+  final bool publishingScreenShare;
+  final bool watchingScreenShare;
+  final bool testingMic;
+  final bool activeFileTransfer;
+  final bool recordingHotkey;
+  final bool heldPhysicalHotkey;
+
+  bool get isBlocked =>
+      publishingScreenShare ||
+      watchingScreenShare ||
+      testingMic ||
+      activeFileTransfer ||
+      recordingHotkey ||
+      heldPhysicalHotkey;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is HeadlessUnloadBlockers &&
+          other.publishingScreenShare == publishingScreenShare &&
+          other.watchingScreenShare == watchingScreenShare &&
+          other.testingMic == testingMic &&
+          other.activeFileTransfer == activeFileTransfer &&
+          other.recordingHotkey == recordingHotkey &&
+          other.heldPhysicalHotkey == heldPhysicalHotkey;
+
+  @override
+  int get hashCode => Object.hash(
+    publishingScreenShare,
+    watchingScreenShare,
+    testingMic,
+    activeFileTransfer,
+    recordingHotkey,
+    heldPhysicalHotkey,
+  );
+}
+
+final headlessUnloadBlockersProvider = Provider<HeadlessUnloadBlockers>((ref) {
+  final publishingScreenShare = ref.watch(
+    streamPublisherProvider.select((s) => s.isActive),
+  );
+  final watchingScreenShare =
+      ref.watch(streamViewerProvider.select((s) => s.isActive)) ||
+      ref.watch(sessionViewProvider.select((v) => v.watchingStreamId != null));
+  final testingMic = ref.watch(sessionViewProvider.select((v) => v.testingMic));
+  final activeFileTransfer =
+      ref.watch(
+        sessionViewProvider.select(
+          (v) =>
+              v.activeFileDownloads.isNotEmpty ||
+              v.transfers.values.any((t) => !t.finished) ||
+              v.hydratedActiveTransferCount > 0,
+        ),
+      ) ||
+      ref.watch(activeChatImageUploadsProvider) > 0;
+  final recordingHotkey = ref.watch(hotkeyRecordingProvider);
+  final heldPhysicalHotkey = ref.watch(heldPhysicalHotkeyProvider);
+  return HeadlessUnloadBlockers(
+    publishingScreenShare: publishingScreenShare,
+    watchingScreenShare: watchingScreenShare,
+    testingMic: testingMic,
+    activeFileTransfer: activeFileTransfer,
+    recordingHotkey: recordingHotkey,
+    heldPhysicalHotkey: heldPhysicalHotkey,
+  );
+});
+
+@immutable
+class HeadlessTrayUnloadState {
+  const HeadlessTrayUnloadState({
+    this.armed = false,
+    this.unloading = false,
+    this.unloadAttempts = 0,
+  });
+
+  final bool armed;
+  final bool unloading;
+  final int unloadAttempts;
+
+  HeadlessTrayUnloadState copyWith({
+    bool? armed,
+    bool? unloading,
+    int? unloadAttempts,
+  }) {
+    return HeadlessTrayUnloadState(
+      armed: armed ?? this.armed,
+      unloading: unloading ?? this.unloading,
+      unloadAttempts: unloadAttempts ?? this.unloadAttempts,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is HeadlessTrayUnloadState &&
+          other.armed == armed &&
+          other.unloading == unloading &&
+          other.unloadAttempts == unloadAttempts;
+
+  @override
+  int get hashCode => Object.hash(armed, unloading, unloadAttempts);
+}
+
+final headlessTrayUnloadProvider =
+    NotifierProvider<HeadlessTrayUnloadController, HeadlessTrayUnloadState>(
+      HeadlessTrayUnloadController.new,
+    );
+
+/// 托盘无头卸载门禁控制器：仅在窗口显式隐藏至托盘且 6 类阻塞全清零后启动 30 秒倒计时。
+class HeadlessTrayUnloadController extends Notifier<HeadlessTrayUnloadState> {
+  Timer? _timer;
+  int _unloadCycle = 0;
+  bool _inFlight = false;
+
+  @override
+  HeadlessTrayUnloadState build() {
+    _cancelTimer();
+    _unloadCycle++;
+    _inFlight = false;
+
+    ref.onDispose(() {
+      _cancelTimer();
+      _unloadCycle++;
+    });
+
+    final enabled = ref.watch(headlessUnloadEnabledProvider);
+    if (!enabled) {
+      return const HeadlessTrayUnloadState();
+    }
+
+    ref.listen<DesktopTrayState>(desktopTrayProvider, (previous, next) {
+      _reconcile();
+    });
+    ref.listen<HeadlessUnloadBlockers>(headlessUnloadBlockersProvider, (
+      previous,
+      next,
+    ) {
+      _reconcile();
+    });
+
+    final tray = ref.read(desktopTrayProvider);
+    final blockers = ref.read(headlessUnloadBlockersProvider);
+    if (_isEligible(enabled: enabled, tray: tray, blockers: blockers)) {
+      _scheduleTimer();
+      return const HeadlessTrayUnloadState(armed: true);
+    }
+    return const HeadlessTrayUnloadState();
+  }
+
+  static bool _isEligible({
+    required bool enabled,
+    required DesktopTrayState tray,
+    required HeadlessUnloadBlockers blockers,
+  }) {
+    return enabled &&
+        tray.trayHidden &&
+        tray.available &&
+        !tray.quitting &&
+        !blockers.isBlocked;
+  }
+
+  bool _isCurrentEligible() {
+    return _isEligible(
+      enabled: ref.read(headlessUnloadEnabledProvider),
+      tray: ref.read(desktopTrayProvider),
+      blockers: ref.read(headlessUnloadBlockersProvider),
+    );
+  }
+
+  void _reconcile() {
+    if (!ref.mounted) return;
+    final eligible = _isCurrentEligible();
+    if (!eligible) {
+      _cancelTimer();
+      _unloadCycle++;
+      if (state.armed) {
+        state = state.copyWith(armed: false);
+      }
+      return;
+    }
+    if (_inFlight || state.unloading) {
+      return;
+    }
+    if (_timer == null || !_timer!.isActive) {
+      _scheduleTimer();
+      if (!state.armed) {
+        state = state.copyWith(armed: true);
+      }
+    }
+  }
+
+  void _scheduleTimer() {
+    _cancelTimer();
+    final delay = ref.read(headlessUnloadDelayProvider);
+    final cycle = _unloadCycle;
+    _timer = Timer(
+      delay <= Duration.zero ? Duration.zero : delay,
+      () => unawaited(_attemptUnload(cycle)),
+    );
+  }
+
+  void _armTimerIfEligible() {
+    if (!ref.mounted || !_isCurrentEligible()) {
+      return;
+    }
+    _scheduleTimer();
+    if (!state.armed) {
+      state = state.copyWith(armed: true);
+    }
+  }
+
+  void _cancelTimer() {
+    _timer?.cancel();
+    _timer = null;
+  }
+
+  Future<void> _attemptUnload(int cycle) async {
+    _timer = null;
+    if (!ref.mounted || cycle != _unloadCycle || _inFlight || state.unloading) {
+      return;
+    }
+    if (!_isCurrentEligible()) {
+      if (state.armed) {
+        state = state.copyWith(armed: false);
+      }
+      return;
+    }
+
+    _inFlight = true;
+    state = state.copyWith(
+      armed: false,
+      unloadAttempts: state.unloadAttempts + 1,
+    );
+
+    final trayGateway = ref.read(desktopTrayGatewayProvider);
+    bool canUnload;
+    try {
+      canUnload = await trayGateway.canUnloadEngine();
+    } catch (_) {
+      canUnload = false;
+    }
+    if (!ref.mounted || cycle != _unloadCycle || !_isCurrentEligible()) {
+      _inFlight = false;
+      return;
+    }
+    if (!canUnload) {
+      _inFlight = false;
+      _armTimerIfEligible();
+      return;
+    }
+
+    final uiContext = _snapshotUiContext();
+    _clearFlutterImageCache();
+
+    await ref.read(preferencesStoreProvider).flush();
+    if (!ref.mounted || cycle != _unloadCycle || !_isCurrentEligible()) {
+      _inFlight = false;
+      return;
+    }
+
+    await closeFrontendLoggingObserver();
+    if (!ref.mounted || cycle != _unloadCycle || !_isCurrentEligible()) {
+      await reopenFrontendLoggingObserver();
+      _inFlight = false;
+      return;
+    }
+
+    final coreSession = ref.read(coreSessionProvider);
+    coreSession.saveUiContext(context: uiContext);
+    state = state.copyWith(unloading: true);
+
+    bool accepted;
+    try {
+      accepted = await trayGateway.unloadEngine();
+    } catch (_) {
+      accepted = false;
+    }
+
+    if (accepted) {
+      if (ref.mounted) {
+        coreSession.detachView();
+      }
+      _inFlight = false;
+      return;
+    }
+
+    if (ref.mounted) {
+      state = state.copyWith(unloading: false);
+    }
+    await reopenFrontendLoggingObserver();
+    if (ref.mounted) {
+      logWarn('native rejected headless engine unload', target: 'app');
+    }
+    _inFlight = false;
+    if (ref.mounted && cycle == _unloadCycle) {
+      _armTimerIfEligible();
+    }
+  }
+
+  UiTransientContextView _snapshotUiContext() {
+    final view = ref.read(sessionViewProvider);
+    final sessionController = ref.read(sessionViewProvider.notifier);
+    final selectedChannel = ref.read(selectedChannelProvider);
+    final selectedMember = ref.read(selectedMemberProvider);
+    final mainTab = ref.read(workspaceMainTabProvider);
+    final drafts = ref.read(workspaceChatDraftsProvider);
+
+    final rawDrafts = <ChatDraftEntryView>[
+      for (final entry in drafts.entries)
+        if (entry.value.text.isNotEmpty)
+          ChatDraftEntryView(
+            serverId: entry.key.serverId,
+            channelId: entry.key.channelId,
+            scope: entry.key.scope.protocolMode,
+            recipientUid: entry.key.recipientUid,
+            recipientId: entry.key.recipientId,
+            text: entry.value.text,
+            selectionBase: entry.value.selection.baseOffset,
+            selectionExtent: entry.value.selection.extentOffset,
+          ),
+    ];
+    final cappedDrafts = rawDrafts.length > maxRestoredChatDrafts
+        ? rawDrafts.sublist(rawDrafts.length - maxRestoredChatDrafts)
+        : rawDrafts;
+
+    return UiTransientContextView(
+      selectedChannelServerId: selectedChannel?.serverId,
+      selectedChannelId: selectedChannel?.channelId,
+      selectedMember: selectedMember == null
+          ? null
+          : SelectedMemberContextView(
+              serverId: selectedMember.serverId,
+              clientId: selectedMember.clientId,
+              uid: selectedMember.uid,
+              snapshot: selectedMember.snapshot,
+              selectionEpoch: selectedMember.selectionEpoch,
+            ),
+      mainTab: mainTab.name,
+      chatScope: view.chatScope.protocolMode,
+      directRecipientUid: view.directRecipientUid,
+      directRecipientId: view.directRecipientId,
+      unreadScopes: Int32List.fromList([
+        for (final scope in view.unreadScopes) scope.protocolMode,
+      ]),
+      unreadPeers: view.unreadPeers.toList(growable: false),
+      lastSeenMessageSeq: sessionController.lastSeenMessageSeq,
+      textDrafts: cappedDrafts,
+      networkPanelPinned: view.networkPanelPinned,
+    );
+  }
+
+  void _clearFlutterImageCache() {
+    if (kDebugMode && BindingBase.debugBindingType() == null) {
+      return;
+    }
+    final imageCache = PaintingBinding.instance.imageCache;
+    imageCache.clear();
+    imageCache.clearLiveImages();
+  }
+}

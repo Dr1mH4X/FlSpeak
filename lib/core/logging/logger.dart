@@ -40,6 +40,9 @@ Talker _createTalker({
 Talker talker = _createTalker(useConsoleLogs: false);
 
 JsonLinesFileObserver? _fileObserver;
+String? _observerLogDir;
+LogLevel? _observerMinimumLevel;
+DateTime Function()? _observerNow;
 
 class LoggingSetup {
   const LoggingSetup({required this.logDir, this.error});
@@ -107,6 +110,15 @@ Future<LoggingSetup> initLoggingPipeline({
 
   final previous = _fileObserver;
   _fileObserver = observer;
+  if (observer != null && logDir != null) {
+    _observerLogDir = logDir.path;
+    _observerMinimumLevel = observer.minimumLevel;
+    _observerNow = now;
+  } else {
+    _observerLogDir = null;
+    _observerMinimumLevel = null;
+    _observerNow = null;
+  }
   if (previous != null) {
     await previous.dispose();
   }
@@ -118,6 +130,7 @@ Future<LoggingSetup> initLoggingPipeline({
 
 /// 运行期热切换前端日志筛选等级。
 void setFrontendLogLevel(LogLevel level) {
+  _observerMinimumLevel = level;
   _fileObserver?.minimumLevel = level;
 }
 
@@ -139,10 +152,15 @@ Future<void> syncLogLevel(
   }
 }
 
-/// 退出前把两边队列写完；只用于正常退出路径。
-Future<void> shutdownLoggingPipeline() async {
+/// 仅关闭前端文件日志观察器并记住目录与等级，供引擎卸载拒绝时恢复；绝不关闭 Rust 后端日志。
+Future<void> closeFrontendLoggingObserver() async {
   final observer = _fileObserver;
   _fileObserver = null;
+  if (observer != null) {
+    _observerLogDir = observer.logDir;
+    _observerMinimumLevel = observer.minimumLevel;
+  }
+  talker = _createTalker(useConsoleLogs: kDebugMode);
   if (observer != null) {
     try {
       await observer.dispose();
@@ -150,9 +168,51 @@ Future<void> shutdownLoggingPipeline() async {
       debugPrint('flush log failed: $e');
     }
   }
+}
+
+/// 原生拒绝卸载引擎时重新挂载前端文件日志观察器。
+Future<void> reopenFrontendLoggingObserver() async {
+  if (_fileObserver != null) {
+    return;
+  }
+  final logDir = _observerLogDir;
+  if (logDir == null) {
+    return;
+  }
+  try {
+    await Directory(logDir).create(recursive: true);
+    final observer = JsonLinesFileObserver(
+      logDir,
+      minimumLevel:
+          _observerMinimumLevel ??
+          (kDebugMode ? LogLevel.debug : LogLevel.info),
+      now: _observerNow,
+    );
+    unawaited(observer.pruneNow());
+    _fileObserver = observer;
+    talker = _createTalker(useConsoleLogs: kDebugMode, observer: observer);
+  } catch (e) {
+    debugPrint('reopen log failed: $e');
+  }
+}
+
+/// 退出前把队列写完；无头卸载路径只关前端文件观察器，显式退出才关闭 Rust 后端日志。
+Future<void> shutdownLoggingPipeline({
+  bool shutdownRust = true,
+  Future<void> Function()? shutdownRustLogging,
+}) async {
+  await closeFrontendLoggingObserver();
+  if (!shutdownRust) {
+    return;
+  }
+  _observerLogDir = null;
+  _observerMinimumLevel = null;
+  _observerNow = null;
 
   try {
-    if (isRustLibInitialized) {
+    if (shutdownRustLogging != null) {
+      await shutdownRustLogging();
+    } else if (isRustLibInitialized) {
       await shutdownLogging();
     }
   } catch (e) {

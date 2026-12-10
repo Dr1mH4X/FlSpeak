@@ -25,6 +25,7 @@ enum ChatScope {
 /// 聊天消息的界面模型：FFI 事件把同名字段内联在 `CoreEvent.textMessage` 上。
 class ChatMessage {
   const ChatMessage({
+    this.seq = 0,
     required this.from,
     required this.fromUid,
     required this.text,
@@ -36,6 +37,7 @@ class ChatMessage {
     this.fromSelf = false,
   });
 
+  final int seq;
   final String from;
   final String fromUid;
   final int fromId;
@@ -55,6 +57,7 @@ class ChatMessage {
   final bool fromSelf;
 
   factory ChatMessage.fromCore(CoreMessage message) => ChatMessage(
+    seq: message.seq,
     from: message.from,
     fromUid: message.fromUid,
     fromId: message.fromId,
@@ -115,6 +118,7 @@ class SessionView {
     this.identityUpgradeTarget,
     this.transfers = const {},
     this.activeFileDownloads = const {},
+    this.hydratedActiveTransferCount = 0,
     this.streams = const <StreamView>[],
     this.watchingStreamId,
     this.network,
@@ -123,6 +127,9 @@ class SessionView {
 
   final Map<int, FileTransfer> transfers;
   final Map<(int, int), int?> activeFileDownloads;
+
+  /// 水合快照携带的进行中文件传输数量；在新传输事件抵达前继续阻止无头卸载。
+  final int hydratedActiveTransferCount;
   final List<StreamView> streams;
   final String? watchingStreamId;
   final CoreSessionState state;
@@ -365,6 +372,7 @@ class SessionView {
     Object? network = _unset,
     Map<int, FileTransfer>? transfers,
     Map<(int, int), int?>? activeFileDownloads,
+    int? hydratedActiveTransferCount,
     List<StreamView>? streams,
     Object? watchingStreamId = _unset,
     CoreSessionState? state,
@@ -401,6 +409,8 @@ class SessionView {
     networkPanelPinned: networkPanelPinned ?? this.networkPanelPinned,
     transfers: transfers ?? this.transfers,
     activeFileDownloads: activeFileDownloads ?? this.activeFileDownloads,
+    hydratedActiveTransferCount:
+        hydratedActiveTransferCount ?? this.hydratedActiveTransferCount,
     streams: streams ?? this.streams,
     watchingStreamId: identical(watchingStreamId, _unset)
         ? this.watchingStreamId

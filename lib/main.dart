@@ -10,9 +10,11 @@ import 'app.dart';
 import 'core/identity/identity.dart';
 import 'core/logging/logger.dart';
 import 'core/platform/android_dns_sync.dart';
+import 'core/platform/desktop_tray.dart';
 import 'core/platform/desktop_window.dart';
 import 'core/preferences.dart';
 import 'core/providers.dart';
+import 'core/session_bootstrap.dart';
 import 'core/stream_viewer.dart';
 
 Future<void> main() async {
@@ -38,7 +40,11 @@ Future<void> main() async {
     fields: {'version': version},
   );
 
-  final session = CoreSession(storePath: storePath);
+  final isDesktop = isDesktopTrayPlatform();
+  final reattached = isDesktop && hasPersistentSession();
+  final session = isDesktop
+      ? CoreSession.attachOrInit(storePath: storePath)
+      : CoreSession(storePath: storePath);
   final preferences = await PreferencesStore.load(
     PreferencesStore.pathFor(storePath),
   );
@@ -47,6 +53,9 @@ Future<void> main() async {
     preferences.current.logLevel.talkerLevel,
     rustLevelId: preferences.current.logLevel.id,
   );
+  final bootstrap = reattached
+      ? await SessionBootstrap.capture(session, reattached: true)
+      : null;
 
   runApp(
     ProviderScope(
@@ -56,6 +65,7 @@ Future<void> main() async {
         identityAvatarInitialBytesProvider.overrideWithValue(initialSelfAvatar),
         storePathProvider.overrideWithValue(storePath),
         loggingFailureProvider.overrideWithValue(logging.error),
+        sessionBootstrapProvider.overrideWithValue(bootstrap),
       ],
       child: const TsClientApp(),
     ),

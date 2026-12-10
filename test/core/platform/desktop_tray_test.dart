@@ -62,6 +62,10 @@ class _FakeDesktopTrayGateway implements DesktopTrayGateway {
   final List<DesktopTrayMenuState> menuUpdates = <DesktopTrayMenuState>[];
   int showWindowCalls = 0;
   int quitCalls = 0;
+  int canUnloadEngineCalls = 0;
+  int unloadEngineCalls = 0;
+  bool canUnloadEngineResult = true;
+  bool unloadEngineResult = true;
 
   @override
   void setHandler({
@@ -95,6 +99,18 @@ class _FakeDesktopTrayGateway implements DesktopTrayGateway {
 
   @override
   Future<bool> isAvailable() async => initialAvailable;
+
+  @override
+  Future<bool> canUnloadEngine() async {
+    canUnloadEngineCalls += 1;
+    return canUnloadEngineResult;
+  }
+
+  @override
+  Future<bool> unloadEngine() async {
+    unloadEngineCalls += 1;
+    return unloadEngineResult;
+  }
 
   @override
   Future<void> showWindow() async {
@@ -766,7 +782,10 @@ void main() {
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
             .setMockMethodCallHandler(channel, (call) async {
               calls.add(call);
-              if (call.method == 'initialize' || call.method == 'isAvailable') {
+              if (call.method == 'initialize' ||
+                  call.method == 'isAvailable' ||
+                  call.method == 'canUnloadEngine' ||
+                  call.method == 'unloadEngine') {
                 return true;
               }
               return null;
@@ -790,6 +809,8 @@ void main() {
         await tray.setCloseToTray(false);
         await tray.updateMenu(menu);
         expect(await tray.isAvailable(), isTrue);
+        expect(await tray.canUnloadEngine(), isTrue);
+        expect(await tray.unloadEngine(), isTrue);
         await tray.showWindow();
         await tray.quit();
 
@@ -800,6 +821,8 @@ void main() {
             'setCloseToTray',
             'updateMenu',
             'isAvailable',
+            'canUnloadEngine',
+            'unloadEngine',
             'showWindow',
             'quit',
           ]),
