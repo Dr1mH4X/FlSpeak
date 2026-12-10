@@ -2,14 +2,16 @@
 
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
+
+use crossbeam_channel::{Receiver, Sender, TrySendError, after, bounded, never, select_biased};
 
 use crate::AudioError;
 use crate::capture::{CapturePacket, CapturePipeline, VoicePacer};
 use crate::convert::FormatConverter;
-use crate::device::{CaptureStream, PlaybackStream, start_capture, start_playback};
+use crate::device::{CaptureStream, PauseOutcome, PlaybackStream, start_capture, start_playback};
 use crate::format::{AudioFormat, OPUS_STEREO, VOICE_CODEC};
 use crate::level::{LevelMeter, LevelReading, MeterClock, SharedMeter, TransmitMeter, rms};
 use crate::playback::{LOOPBACK_CLIENT_ID, MIX_SAMPLES_PER_CHANNEL, PlaybackPipeline, VoiceFrame};
@@ -17,9 +19,13 @@ use crate::recovery::{RecoveryFailure, RecoveryState, StreamError, StreamErrorKi
 
 const CONTROL_CAPACITY: usize = 64;
 const INCOMING_CAPACITY: usize = 256;
-const IO_TICK_MS: u64 = 10;
 const CAPTURE_POLL_MS: u64 = 5;
 const PLAYBACK_POLL_MS: u64 = 5;
+/// 播放管线排空并推完静音后触发硬件流挂起的连续静默时长。
+pub const PLAYBACK_SILENCE_SUSPEND: Duration = Duration::from_secs(3);
+/// 禁听前若刚刚混入回环尾音，等待底层输出缓冲排空后再暂停的最大时长。
+const PLAYBACK_DEAFEN_TAIL_DRAIN: Duration =
+    Duration::from_millis(crate::device::PLAYBACK_QUEUE_MS);
 /// 测试麦克风回环的舒适延迟：编码包在本地保留 200ms 后才送入播放解码。
 pub const LOOPBACK_DELAY: Duration = Duration::from_millis(200);
 #[cfg(target_os = "android")]
@@ -87,21 +93,21 @@ enum CaptureCommand {
     SetDevice {
         device: Option<String>,
     },
-    GetDevice(std::sync::mpsc::Sender<Option<String>>),
+    GetDevice(Sender<Option<String>>),
     SetMuted(bool),
     SetDeafened(bool),
     SetPttMode(bool),
     SetPttActive(bool),
     SetCodec(i32),
     SetNoiseSuppression(bool),
-    GetNoiseSuppression(std::sync::mpsc::Sender<bool>),
+    GetNoiseSuppression(Sender<bool>),
     SetVad {
         threshold: f32,
         hangover_frames: usize,
     },
-    GetVad(std::sync::mpsc::Sender<(f32, usize)>),
+    GetVad(Sender<(f32, usize)>),
     SetLoopback(bool),
-    GetLoopback(std::sync::mpsc::Sender<bool>),
+    GetLoopback(Sender<bool>),
     Rescope(u64),
     Shutdown,
 }
@@ -110,32 +116,34 @@ enum PlaybackCommand {
     Start { device: Option<String>, epoch: u64 },
     Stop,
     SetDevice { device: Option<String> },
-    GetDevice(std::sync::mpsc::Sender<Option<String>>),
+    GetDevice(Sender<Option<String>>),
     SetDeafened(bool),
     Rescope(u64),
-    Incoming(VoiceFrame),
+    SyncMeter,
     Shutdown,
 }
 
 /// 接收侧处理器持有的句柄：只做 try_send，满了就丢包。
 #[derive(Clone)]
 pub struct IncomingVoiceSender {
-    sender: SyncSender<PlaybackCommand>,
+    sender: Sender<VoiceFrame>,
 }
 
 impl IncomingVoiceSender {
     pub fn send(&self, frame: VoiceFrame) {
-        let _ = self.sender.try_send(PlaybackCommand::Incoming(frame));
+        let _ = self.sender.try_send(frame);
     }
 }
 
 type EventSink = Arc<dyn Fn(AudioEvent) + Send + Sync>;
 type LevelSink = Arc<dyn Fn(LevelReading) + Send + Sync>;
+type OpenCaptureFn = Box<dyn FnMut(Option<&str>) -> Result<CaptureStream, AudioError> + Send>;
+type OpenPlaybackFn = Box<dyn FnMut(Option<&str>) -> Result<PlaybackStream, AudioError> + Send>;
 
 /// 音频引擎句柄。Drop 时关闭两条线程并等待 cpal 流释放。
 pub struct VoiceEngine {
-    capture: SyncSender<CaptureCommand>,
-    playback: SyncSender<PlaybackCommand>,
+    capture: Sender<CaptureCommand>,
+    playback: Sender<PlaybackCommand>,
     incoming: IncomingVoiceSender,
     meter: Arc<SharedMeter>,
     capture_thread: Option<JoinHandle<()>>,
@@ -150,10 +158,13 @@ impl VoiceEngine {
         let sink: EventSink = Arc::new(sink);
         let levels: LevelSink = Arc::new(levels);
         let meter = Arc::new(SharedMeter::default());
-        let (capture, capture_rx) = sync_channel(CONTROL_CAPACITY);
-        let (playback, playback_rx) = sync_channel(CONTROL_CAPACITY);
-        let (incoming, incoming_rx) = sync_channel(INCOMING_CAPACITY);
-        let incoming = IncomingVoiceSender { sender: incoming };
+        let (capture, capture_rx) = bounded(CONTROL_CAPACITY);
+        let (playback, playback_rx) = bounded(CONTROL_CAPACITY);
+        let (incoming_tx, incoming_rx) = bounded(INCOMING_CAPACITY);
+        let incoming = IncomingVoiceSender {
+            sender: incoming_tx,
+        };
+        let meter_wake_queued = Arc::new(AtomicBool::new(false));
 
         let capture_thread = thread::Builder::new()
             .name("voice-capture".into())
@@ -161,7 +172,9 @@ impl VoiceEngine {
                 let sink = Arc::clone(&sink);
                 let meter = Arc::clone(&meter);
                 let loopback = incoming.clone();
-                move || capture_loop(capture_rx, sink, meter, loopback)
+                let playback_wake = playback.clone();
+                let meter_wake = Arc::clone(&meter_wake_queued);
+                move || capture_loop(capture_rx, sink, meter, loopback, playback_wake, meter_wake)
             })
             .map_err(|err| AudioError::Engine(err.to_string()))?;
         let playback_thread = thread::Builder::new()
@@ -169,7 +182,16 @@ impl VoiceEngine {
             .spawn({
                 let sink = Arc::clone(&sink);
                 let meter = Arc::clone(&meter);
-                move || playback_loop(playback_rx, incoming_rx, sink, levels, meter)
+                move || {
+                    playback_loop(
+                        playback_rx,
+                        incoming_rx,
+                        sink,
+                        levels,
+                        meter,
+                        meter_wake_queued,
+                    )
+                }
             })
             .map_err(|err| AudioError::Engine(err.to_string()))?;
 
@@ -217,7 +239,7 @@ impl VoiceEngine {
     }
 
     pub fn loopback_test(&self) -> Result<bool, AudioError> {
-        let (tx, rx) = std::sync::mpsc::channel();
+        let (tx, rx) = bounded(1);
         self.capture
             .try_send(CaptureCommand::GetLoopback(tx))
             .map_err(send_error)?;
@@ -274,7 +296,7 @@ impl VoiceEngine {
     }
 
     pub fn input_device(&self) -> Result<Option<String>, AudioError> {
-        let (tx, rx) = std::sync::mpsc::channel();
+        let (tx, rx) = bounded(1);
         self.capture
             .try_send(CaptureCommand::GetDevice(tx))
             .map_err(send_error)?;
@@ -283,7 +305,7 @@ impl VoiceEngine {
     }
 
     pub fn output_device(&self) -> Result<Option<String>, AudioError> {
-        let (tx, rx) = std::sync::mpsc::channel();
+        let (tx, rx) = bounded(1);
         self.playback
             .try_send(PlaybackCommand::GetDevice(tx))
             .map_err(send_error)?;
@@ -322,7 +344,7 @@ impl VoiceEngine {
     }
 
     pub fn noise_suppression(&self) -> Result<bool, AudioError> {
-        let (tx, rx) = std::sync::mpsc::channel();
+        let (tx, rx) = bounded(1);
         self.capture
             .try_send(CaptureCommand::GetNoiseSuppression(tx))
             .map_err(send_error)?;
@@ -340,7 +362,7 @@ impl VoiceEngine {
     }
 
     pub fn vad_config(&self) -> Result<(f32, usize), AudioError> {
-        let (tx, rx) = std::sync::mpsc::channel();
+        let (tx, rx) = bounded(1);
         self.capture
             .try_send(CaptureCommand::GetVad(tx))
             .map_err(send_error)?;
@@ -473,6 +495,7 @@ impl LoopbackDelay {
 struct CaptureLoopState {
     pipeline: CapturePipeline,
     stream: Option<CaptureStream>,
+    suspended: bool,
     raw: Vec<f32>,
     device: Option<String>,
     want_active: bool,
@@ -486,6 +509,10 @@ struct CaptureLoopState {
     loopback_playback: IncomingVoiceSender,
     sink: EventSink,
     meter: Arc<SharedMeter>,
+    playback_wake: Sender<PlaybackCommand>,
+    playback_wake_queued: Arc<AtomicBool>,
+    last_mic_nonzero: bool,
+    open_capture: OpenCaptureFn,
 }
 
 impl CaptureLoopState {
@@ -494,10 +521,14 @@ impl CaptureLoopState {
         sink: EventSink,
         meter: Arc<SharedMeter>,
         loopback_playback: IncomingVoiceSender,
+        playback_wake: Sender<PlaybackCommand>,
+        playback_wake_queued: Arc<AtomicBool>,
+        open_capture: OpenCaptureFn,
     ) -> Self {
         Self {
             pipeline,
             stream: None,
+            suspended: false,
             raw: Vec::new(),
             device: None,
             want_active: false,
@@ -511,6 +542,98 @@ impl CaptureLoopState {
             loopback_playback,
             sink,
             meter,
+            playback_wake,
+            playback_wake_queued,
+            last_mic_nonzero: false,
+            open_capture,
+        }
+    }
+
+    fn is_ready(&self) -> bool {
+        self.stream.is_some() || self.suspended
+    }
+
+    fn should_suspend(&self) -> bool {
+        self.want_active
+            && self.loopback.is_none()
+            && (self.controls.muted || self.controls.deafened)
+    }
+
+    fn clear_mic_meter(&mut self) {
+        self.mic_meter.silence();
+        self.meter.clear_mic();
+        self.last_mic_nonzero = false;
+    }
+
+    fn notify_playback_meter(&self) {
+        if !self.playback_wake_queued.swap(true, Ordering::AcqRel)
+            && self
+                .playback_wake
+                .try_send(PlaybackCommand::SyncMeter)
+                .is_err()
+        {
+            self.playback_wake_queued.store(false, Ordering::Release);
+        }
+    }
+
+    fn suspend_stream(&mut self, now: Instant) {
+        if self.suspended {
+            return;
+        }
+        let Some(stream) = self.stream.as_mut() else {
+            return;
+        };
+        match stream.pause() {
+            Ok(PauseOutcome::Paused) => {
+                self.suspended = true;
+                self.pacer.reset();
+                self.clear_mic_meter();
+            }
+            Ok(PauseOutcome::Unsupported) => {
+                // 后端不支持暂停采集流时释放硬件流但保留就绪态，取消静音时再重建。
+                drop(self.stream.take());
+                self.suspended = true;
+                self.recovery.reset();
+                self.pacer.reset();
+                self.clear_mic_meter();
+            }
+            Err(error) => {
+                self.handle_stream_error(error, now);
+            }
+        }
+    }
+
+    fn resume_stream(&mut self, now: Instant) {
+        if !self.want_active || !self.suspended {
+            return;
+        }
+        self.suspended = false;
+        self.pacer.reset();
+        self.clear_mic_meter();
+        if let Some(stream) = self.stream.as_mut() {
+            if let Some(error) = stream.take_error() {
+                self.handle_stream_error(error, now);
+                return;
+            }
+            match stream.resume() {
+                Ok(()) => {
+                    self.pipeline.begin();
+                }
+                Err(error) => {
+                    self.handle_stream_error(error, now);
+                }
+            }
+        } else {
+            self.recovery.reset();
+            self.open_stream(now);
+        }
+    }
+
+    fn sync_suspension(&mut self, now: Instant) {
+        if self.should_suspend() {
+            self.suspend_stream(now);
+        } else if self.want_active && self.suspended {
+            self.resume_stream(now);
         }
     }
 
@@ -643,25 +766,29 @@ impl CaptureLoopState {
     }
 
     fn handle_command(&mut self, command: CaptureCommand) -> bool {
-        let now = Instant::now();
+        self.handle_command_at(command, Instant::now())
+    }
+
+    fn handle_command_at(&mut self, command: CaptureCommand, now: Instant) -> bool {
         match command {
             CaptureCommand::Shutdown => return false,
             CaptureCommand::Start { device, epoch } => {
                 self.capture_epoch = epoch;
-                self.mic_meter.silence();
-                self.meter.clear_mic();
+                self.clear_mic_meter();
                 self.want_active = true;
+                self.suspended = false;
                 self.device = device;
                 self.recovery.reset();
                 self.open_stream(now);
                 self.speaking = false;
                 self.pacer.reset();
+                self.sync_suspension(now);
             }
             CaptureCommand::Stop => {
                 self.capture_epoch = 0;
-                self.mic_meter.silence();
-                self.meter.clear_mic();
+                self.clear_mic_meter();
                 self.want_active = false;
+                self.suspended = false;
                 self.recovery.reset();
                 drop(self.stream.take());
                 self.pipeline.end();
@@ -670,16 +797,17 @@ impl CaptureLoopState {
                 (self.sink)(AudioEvent::CaptureState { ready: false });
             }
             CaptureCommand::SetDevice { device } => {
-                self.mic_meter.silence();
-                self.meter.clear_mic();
+                self.clear_mic_meter();
                 self.device = device;
                 if self.want_active {
+                    self.suspended = false;
                     self.pipeline.end();
                     self.flush_pending_packets(now);
                     self.recovery.reset();
                     self.open_stream(now);
                     self.speaking = false;
                     self.pacer.reset();
+                    self.sync_suspension(now);
                 }
             }
             CaptureCommand::GetDevice(reply) => {
@@ -690,18 +818,22 @@ impl CaptureLoopState {
                 if self.loopback.is_none() {
                     self.pipeline.set_muted(next);
                     if next {
+                        self.pipeline.finish_talkspurt();
                         self.flush_pending_packets(now);
                     }
                 }
+                self.sync_suspension(now);
             }
             CaptureCommand::SetDeafened(deafened) => {
                 self.controls.deafened = deafened;
                 if self.loopback.is_none() {
                     self.pipeline.set_deafened(deafened);
                     if deafened {
+                        self.pipeline.finish_talkspurt();
                         self.flush_pending_packets(now);
                     }
                 }
+                self.sync_suspension(now);
             }
             CaptureCommand::SetPttMode(next) => {
                 self.controls.ptt_mode = next;
@@ -711,13 +843,14 @@ impl CaptureLoopState {
                     self.flush_pending_packets(now);
                 }
                 (self.sink)(AudioEvent::CaptureState {
-                    ready: self.stream.is_some(),
+                    ready: self.is_ready(),
                 });
             }
             CaptureCommand::SetPttActive(next) => {
                 self.controls.ptt_active = next;
                 if self.loopback.is_none() {
                     if !next
+                        && !self.suspended
                         && self.pipeline.is_capturing()
                         && let Some(error) = self.drain_stream()
                     {
@@ -726,14 +859,14 @@ impl CaptureLoopState {
                     let was_transmitting = self.pipeline.is_transmitting();
                     self.pipeline.set_ptt_active(next);
                     if next && !was_transmitting {
-                        self.mic_meter.silence();
+                        self.clear_mic_meter();
                     }
                     if !next {
                         self.flush_pending_packets(now);
                     }
                 }
                 (self.sink)(AudioEvent::CaptureState {
-                    ready: self.stream.is_some(),
+                    ready: self.is_ready(),
                 });
             }
             CaptureCommand::SetCodec(codec) => {
@@ -767,6 +900,7 @@ impl CaptureLoopState {
                 } else {
                     self.exit_loopback(now);
                 }
+                self.sync_suspension(now);
             }
             CaptureCommand::GetLoopback(reply) => {
                 let _ = reply.send(self.loopback.is_some());
@@ -775,14 +909,14 @@ impl CaptureLoopState {
                 if self.want_active {
                     self.capture_epoch = epoch;
                 }
-                self.mic_meter.silence();
-                self.meter.clear_mic();
+                self.clear_mic_meter();
             }
         }
         true
     }
 
     fn open_stream(&mut self, now: Instant) {
+        self.suspended = false;
         drop(self.stream.take());
         match attempt_open_stream(
             &mut self.device,
@@ -790,7 +924,7 @@ impl CaptureLoopState {
             &mut self.recovery,
             &self.sink,
             now,
-            start_capture,
+            &mut *self.open_capture,
         ) {
             Some(next) => {
                 self.pipeline.begin();
@@ -799,6 +933,7 @@ impl CaptureLoopState {
             }
             None => {
                 self.pipeline.end();
+                self.clear_mic_meter();
                 (self.sink)(AudioEvent::CaptureState { ready: false });
             }
         }
@@ -809,9 +944,11 @@ impl CaptureLoopState {
         match action {
             ActiveErrorAction::Keep => {}
             ActiveErrorAction::FailPermanent(message) => {
+                self.suspended = false;
                 drop(self.stream.take());
                 self.pipeline.end();
                 self.flush_pending_packets(now);
+                self.clear_mic_meter();
                 self.recovery.on_open_failed(now, false);
                 (self.sink)(AudioEvent::CaptureState { ready: false });
                 (self.sink)(AudioEvent::Error {
@@ -820,16 +957,137 @@ impl CaptureLoopState {
                 });
             }
             ActiveErrorAction::Rebuild => {
+                self.suspended = false;
                 drop(self.stream.take());
                 self.pipeline.end();
                 self.flush_pending_packets(now);
+                self.clear_mic_meter();
                 (self.sink)(AudioEvent::CaptureState { ready: false });
                 if self.want_active {
                     self.recovery.reset();
                     self.open_stream(now);
+                    self.sync_suspension(now);
                 }
             }
         }
+    }
+
+    fn step(&mut self, now: Instant) {
+        if self.want_active
+            && !self.suspended
+            && self.stream.is_none()
+            && self.recovery.due_for_retry(now)
+        {
+            self.open_stream(now);
+            self.sync_suspension(now);
+        }
+
+        self.raw.clear();
+        if !self.suspended
+            && self.stream.is_some()
+            && let Some(error) = self.drain_stream()
+        {
+            self.handle_stream_error(error, now);
+        }
+
+        while self.pipeline.has_ready_frame() {
+            if self.pipeline.is_transmitting()
+                && !self.pipeline.has_pending_eos()
+                && !self.pacer.is_due(now)
+            {
+                break;
+            }
+            match self.pipeline.take_packet() {
+                Ok(Some(packet)) => {
+                    let is_eos = packet.data.is_empty();
+                    if !is_eos {
+                        let _ = self.pacer.is_due(now);
+                    }
+                    self.dispatch_packet(packet, now);
+                    if is_eos {
+                        self.pacer.reset();
+                    } else {
+                        self.pacer.advance();
+                        if !self.pipeline.has_pending_eos() {
+                            break;
+                        }
+                    }
+                }
+                Ok(None) => {
+                    self.pacer.reset();
+                }
+                Err(err) => {
+                    (self.sink)(AudioEvent::Error {
+                        stage: AudioStage::Codec,
+                        message: err.to_string(),
+                    });
+                    if !self.pipeline.has_pending_packets() {
+                        break;
+                    }
+                }
+            }
+        }
+        if !self.pipeline.is_capturing() || self.suspended {
+            self.pacer.reset();
+        }
+        self.release_loopback(now);
+
+        if self.meter.is_active() {
+            let mic = if !self.suspended && self.stream.is_some() && self.pipeline.is_capturing() {
+                self.mic_meter.tick(now)
+            } else {
+                self.mic_meter.silence()
+            };
+            // 只是共享给 playback 线程合成事件；跨 FFI 的频率由那边控制。
+            self.meter.store_mic(self.capture_epoch, mic);
+            let nonzero = mic > 0.0;
+            if nonzero && !self.last_mic_nonzero {
+                self.notify_playback_meter();
+            }
+            self.last_mic_nonzero = nonzero;
+        } else {
+            self.mic_meter.silence();
+            self.last_mic_nonzero = false;
+        }
+
+        self.sync_self_speaking();
+    }
+}
+
+fn next_capture_wait(state: &CaptureLoopState, now: Instant) -> Option<Duration> {
+    let poll_tick = Duration::from_millis(CAPTURE_POLL_MS);
+    let catchup_spacing = Duration::from_millis(CATCHUP_PACING_MS);
+
+    let stream_wait = if state.stream.is_some() && !state.suspended {
+        if state.pipeline.has_ready_frame()
+            && state.pipeline.is_transmitting()
+            && !state.pipeline.has_pending_eos()
+        {
+            Some(match state.pacer.next_due_at() {
+                Some(due) if due <= now => catchup_spacing,
+                Some(due) => due.saturating_duration_since(now).min(poll_tick),
+                None => poll_tick,
+            })
+        } else {
+            Some(poll_tick)
+        }
+    } else {
+        state
+            .recovery
+            .next_deadline()
+            .map(|deadline| deadline.saturating_duration_since(now))
+    };
+
+    let loopback_wait = state
+        .loopback
+        .as_ref()
+        .and_then(LoopbackDelay::next_due)
+        .map(|due| due.saturating_duration_since(now));
+
+    match (stream_wait, loopback_wait) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (Some(a), None) | (None, Some(a)) => Some(a),
+        (None, None) => None,
     }
 }
 
@@ -838,6 +1096,8 @@ fn capture_loop(
     sink: EventSink,
     meter: Arc<SharedMeter>,
     loopback_playback: IncomingVoiceSender,
+    playback_wake: Sender<PlaybackCommand>,
+    playback_wake_queued: Arc<AtomicBool>,
 ) {
     let pipeline = match CapturePipeline::new(crate::format::VOICE_CODEC) {
         Ok(pipeline) => pipeline,
@@ -849,116 +1109,40 @@ fn capture_loop(
             return;
         }
     };
-    let mut state = CaptureLoopState::new(pipeline, sink, meter, loopback_playback);
-    let idle_tick = Duration::from_millis(IO_TICK_MS);
-    let poll_tick = Duration::from_millis(CAPTURE_POLL_MS);
-    let catchup_spacing = Duration::from_millis(CATCHUP_PACING_MS);
+    let mut state = CaptureLoopState::new(
+        pipeline,
+        sink,
+        meter,
+        loopback_playback,
+        playback_wake,
+        playback_wake_queued,
+        Box::new(start_capture),
+    );
 
     'capture: loop {
         let now = Instant::now();
-        let wait = if let Some(deadline) = state.recovery.next_deadline() {
-            deadline.saturating_duration_since(now).min(idle_tick)
-        } else if state.stream.is_none() {
-            idle_tick
-        } else if state.pipeline.has_ready_frame()
-            && state.pipeline.is_transmitting()
-            && !state.pipeline.has_pending_eos()
-        {
-            match state.pacer.next_due_at() {
-                Some(due) if due <= now => catchup_spacing,
-                Some(due) => due.saturating_duration_since(now).min(poll_tick),
-                None => poll_tick,
-            }
-        } else {
-            poll_tick
+        let timer = match next_capture_wait(&state, now) {
+            Some(wait) => after(wait),
+            None => never(),
         };
-        let wait = match state.loopback.as_ref().and_then(LoopbackDelay::next_due) {
-            Some(due) => wait.min(due.saturating_duration_since(now)),
-            None => wait,
-        };
-        match commands.recv_timeout(wait) {
-            Ok(command) => {
-                if !state.handle_command(command) {
-                    break 'capture;
-                }
-                while let Ok(command) = commands.try_recv() {
+        select_biased! {
+            recv(commands) -> msg => match msg {
+                Ok(command) => {
                     if !state.handle_command(command) {
                         break 'capture;
                     }
-                }
-            }
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => break 'capture,
-        }
-
-        let now = Instant::now();
-        if state.want_active && state.stream.is_none() && state.recovery.due_for_retry(now) {
-            state.open_stream(now);
-        }
-
-        state.raw.clear();
-        if state.stream.is_some()
-            && let Some(error) = state.drain_stream()
-        {
-            state.handle_stream_error(error, now);
-        }
-
-        let send_now = Instant::now();
-        while state.pipeline.has_ready_frame() {
-            if state.pipeline.is_transmitting()
-                && !state.pipeline.has_pending_eos()
-                && !state.pacer.is_due(send_now)
-            {
-                break;
-            }
-            match state.pipeline.take_packet() {
-                Ok(Some(packet)) => {
-                    let is_eos = packet.data.is_empty();
-                    if !is_eos {
-                        let _ = state.pacer.is_due(send_now);
-                    }
-                    state.dispatch_packet(packet, send_now);
-                    if is_eos {
-                        state.pacer.reset();
-                    } else {
-                        state.pacer.advance();
-                        if !state.pipeline.has_pending_eos() {
-                            break;
+                    while let Ok(command) = commands.try_recv() {
+                        if !state.handle_command(command) {
+                            break 'capture;
                         }
                     }
                 }
-                Ok(None) => {
-                    state.pacer.reset();
-                }
-                Err(err) => {
-                    (state.sink)(AudioEvent::Error {
-                        stage: AudioStage::Codec,
-                        message: err.to_string(),
-                    });
-                    if !state.pipeline.has_pending_packets() {
-                        break;
-                    }
-                }
-            }
-        }
-        if !state.pipeline.is_capturing() {
-            state.pacer.reset();
-        }
-        state.release_loopback(Instant::now());
-
-        if state.meter.is_active() {
-            let mic = if state.stream.is_some() && state.pipeline.is_capturing() {
-                state.mic_meter.tick(Instant::now())
-            } else {
-                state.mic_meter.silence()
-            };
-            // 只是共享给 playback 线程合成事件；跨 FFI 的频率由那边控制。
-            state.meter.store_mic(state.capture_epoch, mic);
-        } else {
-            state.mic_meter.silence();
+                Err(_) => break 'capture,
+            },
+            recv(timer) -> _ => {}
         }
 
-        state.sync_self_speaking();
+        state.step(Instant::now());
     }
 
     drop(state.stream.take());
@@ -969,6 +1153,9 @@ fn capture_loop(
 struct PlaybackLoopState {
     pipeline: PlaybackPipeline,
     stream: Option<PlaybackStream>,
+    suspended: bool,
+    silence_since: Option<Instant>,
+    last_audible_at: Option<Instant>,
     converter: Option<FormatConverter>,
     converted: Vec<f32>,
     device: Option<String>,
@@ -977,16 +1164,66 @@ struct PlaybackLoopState {
     sink: EventSink,
     levels: LevelSink,
     meter: Arc<SharedMeter>,
+    meter_wake_queued: Arc<AtomicBool>,
+    meter_sync_pending: bool,
+    has_active_meter: bool,
     received_meter: LevelMeter,
     received_clock: MeterClock,
     last_received_level: f32,
     playback_epoch: u64,
     last_talkers: Vec<i32>,
+    next_poll: Instant,
+    open_playback: OpenPlaybackFn,
 }
 
 impl PlaybackLoopState {
-    fn handle_command(&mut self, command: PlaybackCommand) -> bool {
-        let now = Instant::now();
+    fn new(
+        sink: EventSink,
+        levels: LevelSink,
+        meter: Arc<SharedMeter>,
+        meter_wake_queued: Arc<AtomicBool>,
+        now: Instant,
+        open_playback: OpenPlaybackFn,
+    ) -> Self {
+        Self {
+            pipeline: PlaybackPipeline::new(),
+            stream: None,
+            suspended: false,
+            silence_since: None,
+            last_audible_at: None,
+            converter: None,
+            converted: Vec::new(),
+            device: None,
+            want_active: false,
+            recovery: RecoveryState::default(),
+            sink,
+            levels,
+            meter,
+            meter_wake_queued,
+            meter_sync_pending: false,
+            has_active_meter: false,
+            received_meter: LevelMeter::default(),
+            received_clock: MeterClock::default(),
+            last_received_level: 0.0,
+            playback_epoch: 0,
+            last_talkers: Vec::new(),
+            next_poll: now,
+            open_playback,
+        }
+    }
+
+    #[cfg(test)]
+    fn is_ready(&self) -> bool {
+        self.stream.is_some() || self.suspended
+    }
+
+    fn needs_meter_timer(&self) -> bool {
+        self.meter.is_active()
+            && self.meter.epoch() != 0
+            && (self.meter_sync_pending || self.has_active_meter)
+    }
+
+    fn handle_command(&mut self, command: PlaybackCommand, now: Instant) -> bool {
         match command {
             PlaybackCommand::Shutdown => return false,
             PlaybackCommand::Start { device, epoch } => {
@@ -995,14 +1232,34 @@ impl PlaybackLoopState {
                 self.received_clock = MeterClock::default();
                 self.pipeline.restart();
                 self.want_active = true;
+                self.suspended = false;
+                self.silence_since = None;
+                self.last_audible_at = None;
+                self.last_talkers.clear();
                 self.device = device;
                 self.recovery.reset();
                 self.open_stream(now);
+                self.next_poll = now;
+                if self.meter.is_active() && self.meter.epoch() != 0 {
+                    self.meter_sync_pending = true;
+                }
+                if self.stream.is_some()
+                    && self.pipeline.is_deafened()
+                    && !self.pipeline.has_loopback()
+                {
+                    self.suspend_playback(now);
+                }
             }
             PlaybackCommand::Stop => {
                 self.playback_epoch = 0;
                 self.last_received_level = self.received_meter.silence();
                 self.want_active = false;
+                self.suspended = false;
+                self.silence_since = None;
+                self.last_audible_at = None;
+                self.meter_sync_pending = false;
+                self.has_active_meter = false;
+                self.last_talkers.clear();
                 self.recovery.reset();
                 drop(self.stream.take());
                 self.converter = None;
@@ -1013,28 +1270,67 @@ impl PlaybackLoopState {
                 self.last_received_level = self.received_meter.silence();
                 self.device = device;
                 if self.want_active {
+                    self.suspended = false;
+                    self.silence_since = None;
+                    self.last_audible_at = None;
                     self.recovery.reset();
                     self.open_stream(now);
+                    self.next_poll = now;
+                    if self.stream.is_some()
+                        && self.pipeline.is_deafened()
+                        && !self.pipeline.has_loopback()
+                    {
+                        self.suspend_playback(now);
+                    }
                 }
             }
             PlaybackCommand::GetDevice(reply) => {
                 let _ = reply.send(self.device.clone());
             }
-            PlaybackCommand::SetDeafened(deafened) => self.pipeline.set_deafened(deafened),
+            PlaybackCommand::SetDeafened(deafened) => {
+                self.pipeline.set_deafened(deafened);
+                if deafened && !self.pipeline.has_loopback() {
+                    if !self.last_talkers.is_empty() {
+                        self.last_talkers.clear();
+                        (self.sink)(AudioEvent::Talkers {
+                            client_ids: Vec::new(),
+                        });
+                    }
+                    let had_level = self.last_received_level > 0.0 || self.has_active_meter;
+                    self.last_received_level = self.received_meter.silence();
+                    self.last_audible_at = None;
+                    if had_level && self.meter.is_active() && self.meter.epoch() != 0 {
+                        self.meter_sync_pending = true;
+                    }
+                    if self.want_active && self.stream.is_some() && !self.suspended {
+                        self.suspend_playback(now);
+                    }
+                }
+            }
             PlaybackCommand::Rescope(epoch) => {
                 if self.want_active {
                     self.playback_epoch = epoch;
                 }
                 self.last_received_level = self.received_meter.silence();
+                if self.meter.is_active() && self.meter.epoch() != 0 {
+                    self.meter_sync_pending = true;
+                } else {
+                    self.meter_sync_pending = false;
+                    self.has_active_meter = false;
+                }
             }
-            PlaybackCommand::Incoming(frame) => {
-                self.pipeline.push_incoming(frame, now);
+            PlaybackCommand::SyncMeter => {
+                self.meter_wake_queued.store(false, Ordering::Release);
+                if self.meter.is_active() && self.meter.epoch() != 0 {
+                    self.meter_sync_pending = true;
+                }
             }
         }
         true
     }
 
     fn open_stream(&mut self, now: Instant) {
+        self.suspended = false;
         drop(self.stream.take());
         match attempt_open_stream(
             &mut self.device,
@@ -1042,17 +1338,131 @@ impl PlaybackLoopState {
             &mut self.recovery,
             &self.sink,
             now,
-            start_playback,
+            &mut *self.open_playback,
         ) {
             Some(next) => {
                 self.converter = Some(FormatConverter::new(OPUS_STEREO, next.format));
                 self.stream = Some(next);
+                self.next_poll = now;
                 (self.sink)(AudioEvent::PlaybackState { ready: true });
             }
             None => {
                 self.converter = None;
                 (self.sink)(AudioEvent::PlaybackState { ready: false });
             }
+        }
+    }
+
+    fn suspend_playback(&mut self, now: Instant) {
+        if self.suspended {
+            return;
+        }
+        let Some(stream) = self.stream.as_mut() else {
+            return;
+        };
+        match stream.pause() {
+            Ok(PauseOutcome::Paused) => {
+                self.suspended = true;
+                self.silence_since = None;
+                self.last_audible_at = None;
+                self.converter = Some(FormatConverter::new(OPUS_STEREO, stream.format));
+            }
+            Ok(PauseOutcome::Unsupported) => {
+                // 后端不支持暂停输出流时释放硬件流但保留就绪态，来包时再重建。
+                drop(self.stream.take());
+                self.converter = None;
+                self.suspended = true;
+                self.silence_since = None;
+                self.last_audible_at = None;
+                self.recovery.reset();
+            }
+            Err(error) => {
+                self.handle_stream_error(error, now);
+            }
+        }
+    }
+
+    fn resume_playback(&mut self, now: Instant) {
+        if !self.want_active || !self.suspended {
+            return;
+        }
+        self.suspended = false;
+        self.silence_since = None;
+        if let Some(stream) = self.stream.as_ref() {
+            if let Some(error) = stream.take_error() {
+                self.handle_stream_error(error, now);
+                return;
+            }
+            stream.clear_samples();
+            // 先推进首轮混音喂帧再恢复播放流，确保首个硬件回调不欠载、不吞字、无爆音。
+            self.poll_playback(now);
+            self.next_poll = now + Duration::from_millis(PLAYBACK_POLL_MS);
+            if let Some(stream) = self.stream.as_mut()
+                && let Err(error) = stream.resume()
+            {
+                self.handle_stream_error(error, now);
+            }
+        } else {
+            self.recovery.reset();
+            self.open_stream(now);
+            if self.stream.is_some() {
+                self.poll_playback(now);
+                self.next_poll = now + Duration::from_millis(PLAYBACK_POLL_MS);
+            }
+        }
+    }
+
+    fn maybe_suspend_playback(&mut self, now: Instant) {
+        if !self.want_active || self.suspended || self.stream.is_none() || !self.pipeline.is_idle()
+        {
+            return;
+        }
+        if self.pipeline.is_deafened() && !self.pipeline.has_loopback() {
+            let tail_drained = self.last_audible_at.is_none_or(|audible_at| {
+                now.saturating_duration_since(audible_at) >= PLAYBACK_DEAFEN_TAIL_DRAIN
+            });
+            if tail_drained {
+                self.suspend_playback(now);
+                return;
+            }
+        }
+        if self
+            .silence_since
+            .is_some_and(|since| now.saturating_duration_since(since) >= PLAYBACK_SILENCE_SUSPEND)
+        {
+            self.suspend_playback(now);
+        }
+    }
+
+    fn publish_levels(&mut self, now: Instant) {
+        if !self.meter.is_active() {
+            self.last_received_level = self.received_meter.silence();
+            self.meter_sync_pending = false;
+            self.has_active_meter = false;
+            return;
+        }
+        let epoch = self.meter.epoch();
+        if epoch == 0 {
+            self.meter_sync_pending = false;
+            self.has_active_meter = false;
+            return;
+        }
+        if !self.received_clock.due(now) {
+            return;
+        }
+        self.meter_wake_queued.store(false, Ordering::Release);
+        let received = if epoch == self.playback_epoch {
+            self.last_received_level
+        } else {
+            0.0
+        };
+        if let Some(reading) = self.meter.reading(epoch, received) {
+            self.has_active_meter = reading.mic > 0.0 || reading.received > 0.0;
+            self.meter_sync_pending = false;
+            (self.levels)(reading);
+        } else {
+            self.meter_sync_pending = false;
+            self.has_active_meter = false;
         }
     }
 
@@ -1065,6 +1475,13 @@ impl PlaybackLoopState {
                 && stream.buffered_samples() < target_watermark
             {
                 let tick = self.pipeline.tick(now, MIX_SAMPLES_PER_CHANNEL);
+                let has_audio = tick.samples.iter().any(|&sample| sample != 0.0);
+                if has_audio {
+                    self.last_audible_at = Some(now);
+                    self.silence_since = None;
+                } else if self.pipeline.is_idle() && self.silence_since.is_none() {
+                    self.silence_since = Some(now);
+                }
                 self.last_received_level = if meter_active && !tick.talkers.is_empty() {
                     self.received_meter.update(tick.remote_rms)
                 } else {
@@ -1084,6 +1501,9 @@ impl PlaybackLoopState {
                 stream.push(&self.converted);
                 ticks += 1;
             }
+            if !self.pipeline.is_idle() {
+                self.silence_since = None;
+            }
             if let Some(error) = stream.take_error() {
                 self.handle_stream_error(error, now);
             }
@@ -1091,20 +1511,53 @@ impl PlaybackLoopState {
             self.last_received_level = self.received_meter.silence();
         }
 
-        if !meter_active {
-            self.last_received_level = self.received_meter.silence();
-        } else if self.received_clock.due(now) {
-            let epoch = self.meter.epoch();
-            let received = if epoch == self.playback_epoch {
-                self.last_received_level
-            } else {
-                0.0
-            };
-            if let Some(reading) = self.meter.reading(epoch, received) {
-                (self.levels)(reading);
+        self.publish_levels(now);
+        ticks
+    }
+
+    fn step(&mut self, now: Instant) {
+        if self.want_active
+            && !self.suspended
+            && self.stream.is_none()
+            && self.recovery.due_for_retry(now)
+        {
+            self.open_stream(now);
+            if self.stream.is_some() && self.pipeline.is_deafened() && !self.pipeline.has_loopback()
+            {
+                self.suspend_playback(now);
             }
         }
-        ticks
+
+        if self.want_active && self.suspended && !self.pipeline.is_idle() {
+            self.resume_playback(now);
+        }
+
+        if !self.suspended && self.stream.is_some() {
+            let poll_tick = Duration::from_millis(PLAYBACK_POLL_MS);
+            if now >= self.next_poll {
+                self.next_poll += poll_tick;
+                if self.next_poll <= now {
+                    self.next_poll = now + poll_tick;
+                }
+                self.poll_playback(now);
+            }
+            self.maybe_suspend_playback(now);
+        } else if self.meter_sync_pending || self.has_active_meter {
+            self.publish_levels(now);
+        }
+    }
+
+    fn drain_incoming(&mut self, incoming: &Receiver<VoiceFrame>, now: Instant) {
+        let mut drained = 0;
+        while drained < INCOMING_CAPACITY {
+            match incoming.try_recv() {
+                Ok(frame) => {
+                    self.pipeline.push_incoming(frame, now);
+                    drained += 1;
+                }
+                Err(_) => break,
+            }
+        }
     }
 
     fn handle_stream_error(&mut self, error: StreamError, now: Instant) {
@@ -1112,6 +1565,9 @@ impl PlaybackLoopState {
         match action {
             ActiveErrorAction::Keep => {}
             ActiveErrorAction::FailPermanent(message) => {
+                self.suspended = false;
+                self.silence_since = None;
+                self.last_audible_at = None;
                 drop(self.stream.take());
                 self.converter = None;
                 self.last_received_level = self.received_meter.silence();
@@ -1123,6 +1579,9 @@ impl PlaybackLoopState {
                 });
             }
             ActiveErrorAction::Rebuild => {
+                self.suspended = false;
+                self.silence_since = None;
+                self.last_audible_at = None;
                 drop(self.stream.take());
                 self.converter = None;
                 self.last_received_level = self.received_meter.silence();
@@ -1130,92 +1589,120 @@ impl PlaybackLoopState {
                 if self.want_active {
                     self.recovery.reset();
                     self.open_stream(now);
+                    if self.stream.is_some()
+                        && self.pipeline.is_deafened()
+                        && !self.pipeline.has_loopback()
+                    {
+                        self.suspend_playback(now);
+                    }
                 }
             }
         }
     }
 }
 
+fn next_playback_wait(state: &PlaybackLoopState, now: Instant) -> Option<Duration> {
+    let poll_tick = Duration::from_millis(PLAYBACK_POLL_MS);
+    let mut wait = state
+        .recovery
+        .next_deadline()
+        .map(|deadline| deadline.saturating_duration_since(now));
+
+    let mut consider = |candidate: Duration| {
+        wait = Some(match wait {
+            Some(existing) => existing.min(candidate),
+            None => candidate,
+        });
+    };
+
+    if state.stream.is_some() && !state.suspended {
+        consider(
+            state
+                .next_poll
+                .saturating_duration_since(now)
+                .min(poll_tick),
+        );
+    } else if state.needs_meter_timer() {
+        consider(state.received_clock.remaining(now));
+    }
+
+    wait
+}
+
 fn playback_loop(
     commands: Receiver<PlaybackCommand>,
-    incoming: Receiver<PlaybackCommand>,
+    incoming: Receiver<VoiceFrame>,
     sink: EventSink,
     levels: LevelSink,
     meter: Arc<SharedMeter>,
+    meter_wake_queued: Arc<AtomicBool>,
 ) {
-    let mut state = PlaybackLoopState {
-        pipeline: PlaybackPipeline::new(),
-        stream: None,
-        converter: None,
-        converted: Vec::new(),
-        device: None,
-        want_active: false,
-        recovery: RecoveryState::default(),
+    let mut state = PlaybackLoopState::new(
         sink,
         levels,
         meter,
-        received_meter: LevelMeter::default(),
-        received_clock: MeterClock::default(),
-        last_received_level: 0.0,
-        playback_epoch: 0,
-        last_talkers: Vec::new(),
-    };
-    let poll_tick = Duration::from_millis(PLAYBACK_POLL_MS);
-    let mut next_poll = Instant::now();
+        meter_wake_queued,
+        Instant::now(),
+        Box::new(start_playback),
+    );
+    let never_incoming = never::<VoiceFrame>();
+    let mut incoming_closed = false;
 
     'playback: loop {
         let now = Instant::now();
-        let deadline_wait = state
-            .recovery
-            .next_deadline()
-            .map(|deadline| deadline.saturating_duration_since(now))
-            .unwrap_or(poll_tick);
-        let wait = next_poll
-            .saturating_duration_since(now)
-            .min(deadline_wait)
-            .min(poll_tick);
-        match commands.recv_timeout(wait) {
-            Ok(PlaybackCommand::Shutdown) => break 'playback,
-            Ok(command) => {
-                if !state.handle_command(command) {
-                    break 'playback;
-                }
-                while let Ok(command) = commands.try_recv() {
-                    if !state.handle_command(command) {
+        let timer = match next_playback_wait(&state, now) {
+            Some(wait) => after(wait),
+            None => never(),
+        };
+        let incoming_rx = if incoming_closed {
+            &never_incoming
+        } else {
+            &incoming
+        };
+        let mut drained_incoming = false;
+
+        select_biased! {
+            recv(commands) -> msg => match msg {
+                Ok(command) => {
+                    if !state.handle_command(command, now) {
                         break 'playback;
                     }
+                    while let Ok(command) = commands.try_recv() {
+                        if !state.handle_command(command, Instant::now()) {
+                            break 'playback;
+                        }
+                    }
                 }
-            }
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => break 'playback,
+                Err(_) => break 'playback,
+            },
+            recv(incoming_rx) -> msg => match msg {
+                Ok(frame) => {
+                    let recv_now = Instant::now();
+                    state.pipeline.push_incoming(frame, recv_now);
+                    let mut drained = 1;
+                    while drained < INCOMING_CAPACITY {
+                        match incoming.try_recv() {
+                            Ok(frame) => {
+                                state.pipeline.push_incoming(frame, recv_now);
+                                drained += 1;
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                    drained_incoming = true;
+                }
+                Err(_) => {
+                    incoming_closed = true;
+                }
+            },
+            recv(timer) -> _ => {}
         }
 
         let now = Instant::now();
-        if state.want_active && state.stream.is_none() && state.recovery.due_for_retry(now) {
-            state.open_stream(now);
+        if !drained_incoming && !incoming_closed {
+            state.drain_incoming(&incoming, now);
         }
-
-        let mut drained = 0;
-        while drained < INCOMING_CAPACITY {
-            match incoming.try_recv() {
-                Ok(PlaybackCommand::Incoming(frame)) => {
-                    state.pipeline.push_incoming(frame, now);
-                    drained += 1;
-                }
-                Ok(PlaybackCommand::Shutdown) => break 'playback,
-                Ok(_) => {}
-                Err(_) => break,
-            }
-        }
-
-        let now = Instant::now();
-        if now >= next_poll {
-            next_poll += poll_tick;
-            if next_poll <= now {
-                next_poll = now + poll_tick;
-            }
-            state.poll_playback(now);
-        }
+        state.step(now);
     }
 
     drop(state.stream.take());
@@ -1265,10 +1752,10 @@ fn attempt_open_stream<S, F>(
     recovery: &mut RecoveryState,
     sink: &EventSink,
     now: Instant,
-    open: F,
+    mut open: F,
 ) -> Option<S>
 where
-    F: Fn(Option<&str>) -> Result<S, AudioError>,
+    F: FnMut(Option<&str>) -> Result<S, AudioError>,
 {
     let first = open(device.as_deref());
     let result = match first {
@@ -1306,11 +1793,11 @@ mod tests {
 
     #[test]
     fn level_reporting_does_not_wait_for_the_control_event_consumer() {
-        let (control, pending) = sync_channel(1);
+        let (control, pending) = bounded(1);
         control
             .try_send(AudioEvent::SelfSpeaking { speaking: false })
             .unwrap();
-        let (levels, readings) = std::sync::mpsc::channel();
+        let (levels, readings) = crossbeam_channel::unbounded();
         let engine = VoiceEngine::spawn(
             move |event| {
                 let _ = control.try_send(event);
@@ -1463,12 +1950,16 @@ mod tests {
     }
 
     fn capture_state_with_pipeline(pipeline: CapturePipeline) -> CaptureLoopState {
-        let (sender, _) = sync_channel(INCOMING_CAPACITY);
+        let (sender, _) = bounded(INCOMING_CAPACITY);
+        let (playback_wake, _) = bounded(CONTROL_CAPACITY);
         let mut state = CaptureLoopState::new(
             pipeline,
             Arc::new(|_| {}),
             Arc::new(SharedMeter::default()),
             IncomingVoiceSender { sender },
+            playback_wake,
+            Arc::new(AtomicBool::new(false)),
+            Box::new(|_| Err(AudioError::Device("unused in unit test".into()))),
         );
         state.capture_epoch = 1;
         state
@@ -1515,18 +2006,22 @@ mod tests {
 
     type RecordedEvents = Arc<std::sync::Mutex<Vec<AudioEvent>>>;
 
-    fn loopback_state() -> (CaptureLoopState, Receiver<PlaybackCommand>, RecordedEvents) {
+    fn loopback_state() -> (CaptureLoopState, Receiver<VoiceFrame>, RecordedEvents) {
         let events: RecordedEvents = Arc::new(std::sync::Mutex::new(Vec::new()));
         let sink: EventSink = {
             let events = Arc::clone(&events);
             Arc::new(move |event| events.lock().unwrap().push(event))
         };
-        let (sender, incoming) = sync_channel(INCOMING_CAPACITY);
+        let (sender, incoming) = bounded(INCOMING_CAPACITY);
+        let (playback_wake, _) = bounded(CONTROL_CAPACITY);
         let mut state = CaptureLoopState::new(
             CapturePipeline::new(VOICE_CODEC).unwrap(),
             sink,
             Arc::new(SharedMeter::default()),
             IncomingVoiceSender { sender },
+            playback_wake,
+            Arc::new(AtomicBool::new(false)),
+            Box::new(|_| Err(AudioError::Device("unused in unit test".into()))),
         );
         state.capture_epoch = 1;
         state.pipeline.begin();
@@ -1577,12 +2072,8 @@ mod tests {
         levels
     }
 
-    fn drain_loopback_frames(incoming: &Receiver<PlaybackCommand>) -> Vec<VoiceFrame> {
-        std::iter::from_fn(|| match incoming.try_recv() {
-            Ok(PlaybackCommand::Incoming(frame)) => Some(frame),
-            _ => None,
-        })
-        .collect()
+    fn drain_loopback_frames(incoming: &Receiver<VoiceFrame>) -> Vec<VoiceFrame> {
+        std::iter::from_fn(|| incoming.try_recv().ok()).collect()
     }
 
     fn outbound_count(events: &RecordedEvents) -> usize {
@@ -1794,23 +2285,17 @@ mod tests {
         let target = playback_watermark_samples(format);
         assert_eq!(target, 2_400);
 
-        let mut state = PlaybackLoopState {
-            pipeline: PlaybackPipeline::new(),
-            stream: Some(stream),
-            converter: Some(FormatConverter::new(OPUS_STEREO, format)),
-            converted: Vec::new(),
-            device: None,
-            want_active: true,
-            recovery: RecoveryState::default(),
-            sink: Arc::new(|_| {}),
-            levels: Arc::new(|_| {}),
-            meter: Arc::new(SharedMeter::default()),
-            received_meter: LevelMeter::default(),
-            received_clock: MeterClock::default(),
-            last_received_level: 0.0,
-            playback_epoch: 0,
-            last_talkers: Vec::new(),
-        };
+        let mut state = PlaybackLoopState::new(
+            Arc::new(|_| {}),
+            Arc::new(|_| {}),
+            Arc::new(SharedMeter::default()),
+            Arc::new(AtomicBool::new(false)),
+            Instant::now(),
+            Box::new(|_| Err(AudioError::Device("unused in unit test".into()))),
+        );
+        state.stream = Some(stream);
+        state.converter = Some(FormatConverter::new(OPUS_STEREO, format));
+        state.want_active = true;
 
         let mut now = Instant::now();
         // 空队列首次唤醒：低于 25ms 水位，受单次最多 2 帧上限约束，输出 20ms（1920 样本）。
@@ -1836,5 +2321,742 @@ mod tests {
         now += Duration::from_millis(PLAYBACK_POLL_MS);
         assert_eq!(state.poll_playback(now), 1);
         assert_eq!(queue.len(), 2_880);
+    }
+
+    type SharedQueue = Arc<crossbeam_queue::ArrayQueue<f32>>;
+    type SharedStats = Arc<std::sync::Mutex<crate::device::TestStreamStats>>;
+    type OpenedStreams = Arc<std::sync::Mutex<Vec<(SharedQueue, SharedStats)>>>;
+
+    fn encode_speech_packet(index: usize, amplitude: f32) -> Vec<u8> {
+        let Ok(mut encoder) = crate::codec::OpusEncoder::new(VOICE_CODEC) else {
+            panic!("voice encoder must construct in test");
+        };
+        let pcm = speech_frame(index, amplitude);
+        let mut out = [0u8; crate::format::MAX_PACKET_BYTES];
+        let Ok(written) = encoder.encode(&pcm, &mut out) else {
+            panic!("speech frame encode must succeed in test");
+        };
+        out[..written].to_vec()
+    }
+
+    fn record_events() -> (RecordedEvents, EventSink) {
+        let events: RecordedEvents = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink: EventSink = {
+            let events = Arc::clone(&events);
+            Arc::new(move |event| {
+                if let Ok(mut guard) = events.lock() {
+                    guard.push(event);
+                }
+            })
+        };
+        (events, sink)
+    }
+
+    fn take_events(events: &RecordedEvents) -> Vec<AudioEvent> {
+        match events.lock() {
+            Ok(mut guard) => std::mem::take(&mut *guard),
+            Err(_) => panic!("event lock poisoned"),
+        }
+    }
+
+    fn read_stats(stats: &SharedStats) -> crate::device::TestStreamStats {
+        let Ok(guard) = stats.lock() else {
+            panic!("stats lock poisoned");
+        };
+        crate::device::TestStreamStats {
+            pause_calls: guard.pause_calls,
+            resume_calls: guard.resume_calls,
+            paused: guard.paused,
+            dropped: guard.dropped,
+        }
+    }
+
+    fn mock_capture_opener(
+        behavior: crate::device::TestStreamBehavior,
+    ) -> (OpenCaptureFn, OpenedStreams) {
+        let opened = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let opened_ref = Arc::clone(&opened);
+        let opener: OpenCaptureFn = Box::new(move |_| {
+            let stats = Arc::new(std::sync::Mutex::new(
+                crate::device::TestStreamStats::default(),
+            ));
+            let (stream, queue) = CaptureStream::new_for_test_with_behavior(
+                crate::format::OPUS_MONO,
+                behavior,
+                Some(Arc::clone(&stats)),
+            );
+            if let Ok(mut guard) = opened_ref.lock() {
+                guard.push((queue, stats));
+            }
+            Ok(stream)
+        });
+        (opener, opened)
+    }
+
+    fn mock_playback_opener(
+        behavior: crate::device::TestStreamBehavior,
+    ) -> (OpenPlaybackFn, OpenedStreams) {
+        let opened = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let opened_ref = Arc::clone(&opened);
+        let opener: OpenPlaybackFn = Box::new(move |_| {
+            let stats = Arc::new(std::sync::Mutex::new(
+                crate::device::TestStreamStats::default(),
+            ));
+            let (stream, queue) = PlaybackStream::new_for_test_with_behavior(
+                OPUS_STEREO,
+                behavior,
+                Some(Arc::clone(&stats)),
+            );
+            if let Ok(mut guard) = opened_ref.lock() {
+                guard.push((queue, stats));
+            }
+            Ok(stream)
+        });
+        (opener, opened)
+    }
+
+    #[test]
+    fn capture_idle_mute_deafen_suspend_and_loopback_transitions_keep_ready_state() {
+        let (events, sink) = record_events();
+        let (sender, _) = bounded(INCOMING_CAPACITY);
+        let (playback_wake, _) = bounded(CONTROL_CAPACITY);
+        let (opener, opened) =
+            mock_capture_opener(crate::device::TestStreamBehavior::SupportsPause);
+        let Ok(pipeline) = CapturePipeline::new(VOICE_CODEC) else {
+            panic!("pipeline must initialize");
+        };
+        let mut state = CaptureLoopState::new(
+            pipeline,
+            sink,
+            Arc::new(SharedMeter::default()),
+            IncomingVoiceSender { sender },
+            playback_wake,
+            Arc::new(AtomicBool::new(false)),
+            opener,
+        );
+
+        let mut now = Instant::now();
+        // 未启动采集前处于完全阻塞等待（0 Hz）。
+        assert_eq!(next_capture_wait(&state, now), None);
+        assert!(!state.is_ready());
+
+        state.handle_command_at(
+            CaptureCommand::Start {
+                device: None,
+                epoch: 1,
+            },
+            now,
+        );
+        assert!(state.is_ready());
+        assert_eq!(
+            next_capture_wait(&state, now),
+            Some(Duration::from_millis(CAPTURE_POLL_MS))
+        );
+        assert!(matches!(
+            take_events(&events).as_slice(),
+            [AudioEvent::CaptureState { ready: true }]
+        ));
+
+        let (cap_queue, cap_stats) = match opened.lock() {
+            Ok(guard) => guard[0].clone(),
+            Err(_) => panic!("opened lock poisoned"),
+        };
+
+        // 推入语音样本进入活跃发言段，再闭麦挂起，核验发送单枚 EOS 尾包且就绪态不误翻。
+        for &sample in &speech_frame(0, 0.5) {
+            assert!(cap_queue.push(sample).is_ok());
+        }
+        state.step(now);
+        let before_mute = take_events(&events);
+        assert!(
+            before_mute
+                .iter()
+                .any(|ev| matches!(ev, AudioEvent::Outbound { data, .. } if !data.is_empty()))
+        );
+
+        now += Duration::from_millis(20);
+        state.handle_command_at(CaptureCommand::SetMuted(true), now);
+        let mute_events = take_events(&events);
+        assert_eq!(
+            mute_events
+                .iter()
+                .filter(|ev| matches!(ev, AudioEvent::Outbound { data, .. } if data.is_empty()))
+                .count(),
+            1,
+            "muting active speech must flush one EOS packet"
+        );
+        assert!(
+            !mute_events
+                .iter()
+                .any(|ev| matches!(ev, AudioEvent::Outbound { data, .. } if !data.is_empty())),
+            "muting must discard unencoded audio without emitting tail frames"
+        );
+        assert!(
+            !mute_events
+                .iter()
+                .any(|ev| matches!(ev, AudioEvent::CaptureState { ready: false })),
+            "power-saving suspend must not report capture unavailable"
+        );
+        assert!(state.suspended);
+        assert!(state.is_ready());
+        assert_eq!(next_capture_wait(&state, now), None);
+        let stats_snapshot = read_stats(&cap_stats);
+        assert_eq!(stats_snapshot.pause_calls, 1);
+        assert!(stats_snapshot.paused);
+
+        // 挂起期间切换按住说话状态时，不得误报设备不可用，且保持 0 Hz 阻塞等待。
+        state.handle_command_at(CaptureCommand::SetPttMode(true), now);
+        state.handle_command_at(CaptureCommand::SetPttActive(false), now);
+        let hold_to_talk_events = take_events(&events);
+        assert!(
+            hold_to_talk_events
+                .iter()
+                .all(|ev| matches!(ev, AudioEvent::CaptureState { ready: true }))
+        );
+        assert_eq!(next_capture_wait(&state, now), None);
+
+        // 挂起状态下即使测试队列残留样本，推进 step 也不会消费或外发。
+        for &sample in &speech_frame(1, 0.5) {
+            assert!(cap_queue.push(sample).is_ok());
+        }
+        state.step(now);
+        assert!(take_events(&events).is_empty());
+
+        // 同时处于禁听态时，仅解除麦克风闭麦仍应保持采集挂起。
+        state.handle_command_at(CaptureCommand::SetDeafened(true), now);
+        state.handle_command_at(CaptureCommand::SetMuted(false), now);
+        assert!(state.suspended);
+        assert_eq!(read_stats(&cap_stats).resume_calls, 0);
+        assert_eq!(next_capture_wait(&state, now), None);
+
+        // 在禁听态开启麦克风回环测试时立即恢复采集流；退出后继续恢复为挂起。
+        state.handle_command_at(CaptureCommand::SetLoopback(true), now);
+        assert!(!state.suspended);
+        assert_eq!(read_stats(&cap_stats).resume_calls, 1);
+        assert!(!read_stats(&cap_stats).paused);
+        assert!(next_capture_wait(&state, now).is_some());
+
+        state.handle_command_at(CaptureCommand::SetLoopback(false), now);
+        assert!(state.suspended);
+        assert_eq!(read_stats(&cap_stats).pause_calls, 2);
+        assert!(read_stats(&cap_stats).paused);
+        assert_eq!(next_capture_wait(&state, now), None);
+        assert!(
+            !take_events(&events)
+                .iter()
+                .any(|ev| matches!(ev, AudioEvent::CaptureState { ready: false }))
+        );
+
+        // 解除禁听后恢复为活跃采集，手动 Stop 才释放流并上报 ready=false。
+        state.handle_command_at(CaptureCommand::SetDeafened(false), now);
+        assert!(!state.suspended);
+        assert_eq!(read_stats(&cap_stats).resume_calls, 2);
+        assert!(next_capture_wait(&state, now).is_some());
+
+        state.handle_command_at(CaptureCommand::Stop, now);
+        assert!(!state.is_ready());
+        assert_eq!(next_capture_wait(&state, now), None);
+        assert!(read_stats(&cap_stats).dropped);
+        assert!(
+            take_events(&events)
+                .iter()
+                .any(|ev| matches!(ev, AudioEvent::CaptureState { ready: false }))
+        );
+    }
+
+    #[test]
+    fn capture_unsupported_pause_releases_and_rebuilds_stream_without_losing_ready_state() {
+        let (events, sink) = record_events();
+        let (sender, _) = bounded(INCOMING_CAPACITY);
+        let (playback_wake, _) = bounded(CONTROL_CAPACITY);
+        let (opener, opened) =
+            mock_capture_opener(crate::device::TestStreamBehavior::UnsupportedPause);
+        let Ok(pipeline) = CapturePipeline::new(VOICE_CODEC) else {
+            panic!("pipeline must initialize");
+        };
+        let mut state = CaptureLoopState::new(
+            pipeline,
+            sink,
+            Arc::new(SharedMeter::default()),
+            IncomingVoiceSender { sender },
+            playback_wake,
+            Arc::new(AtomicBool::new(false)),
+            opener,
+        );
+
+        let now = Instant::now();
+        state.handle_command_at(
+            CaptureCommand::Start {
+                device: None,
+                epoch: 1,
+            },
+            now,
+        );
+        take_events(&events);
+
+        // 平台不支持 pause（如 Android 输入流）时主动释放硬件流，但保留就绪态并进入 0 Hz 阻塞。
+        state.handle_command_at(CaptureCommand::SetMuted(true), now);
+        assert!(state.stream.is_none());
+        assert!(state.suspended);
+        assert!(state.is_ready());
+        assert_eq!(next_capture_wait(&state, now), None);
+        let first_stats = match opened.lock() {
+            Ok(guard) => {
+                assert_eq!(guard.len(), 1);
+                guard[0].1.clone()
+            }
+            Err(_) => panic!("opened lock poisoned"),
+        };
+        assert!(read_stats(&first_stats).dropped);
+        assert!(
+            !take_events(&events)
+                .iter()
+                .any(|ev| matches!(ev, AudioEvent::CaptureState { ready: false }))
+        );
+
+        // 在流已释放挂起期间调整按住说话模式，仍不得向会话上报 ready=false。
+        state.handle_command_at(CaptureCommand::SetPttMode(true), now);
+        assert!(matches!(
+            take_events(&events).as_slice(),
+            [AudioEvent::CaptureState { ready: true }]
+        ));
+
+        // 取消闭麦时自动重建采集流。
+        state.handle_command_at(CaptureCommand::SetMuted(false), now);
+        assert!(!state.suspended);
+        assert!(state.stream.is_some());
+        assert!(next_capture_wait(&state, now).is_some());
+        let open_count = match opened.lock() {
+            Ok(guard) => guard.len(),
+            Err(_) => panic!("opened lock poisoned"),
+        };
+        assert_eq!(open_count, 2);
+
+        // 暂停或恢复时若底层流返回断流错误，走重建流程而非卡死挂起态。
+        let (fail_events, fail_sink) = record_events();
+        let (fail_sender, _) = bounded(INCOMING_CAPACITY);
+        let (fail_wake, _) = bounded(CONTROL_CAPACITY);
+        let (fail_opener, fail_opened) = mock_capture_opener(
+            crate::device::TestStreamBehavior::FailResume(StreamErrorKind::Disconnected),
+        );
+        let Ok(fail_pipeline) = CapturePipeline::new(VOICE_CODEC) else {
+            panic!("pipeline must initialize");
+        };
+        let mut fail_state = CaptureLoopState::new(
+            fail_pipeline,
+            fail_sink,
+            Arc::new(SharedMeter::default()),
+            IncomingVoiceSender {
+                sender: fail_sender,
+            },
+            fail_wake,
+            Arc::new(AtomicBool::new(false)),
+            fail_opener,
+        );
+        fail_state.handle_command_at(
+            CaptureCommand::Start {
+                device: None,
+                epoch: 1,
+            },
+            now,
+        );
+        fail_state.handle_command_at(CaptureCommand::SetMuted(true), now);
+        assert!(fail_state.suspended);
+        take_events(&fail_events);
+
+        fail_state.handle_command_at(CaptureCommand::SetMuted(false), now);
+        assert!(!fail_state.suspended);
+        assert!(fail_state.stream.is_some());
+        let rebuilt_count = match fail_opened.lock() {
+            Ok(guard) => guard.len(),
+            Err(_) => panic!("opened lock poisoned"),
+        };
+        assert_eq!(rebuilt_count, 2);
+        let rebuild_events = take_events(&fail_events);
+        assert!(
+            rebuild_events
+                .iter()
+                .any(|ev| matches!(ev, AudioEvent::CaptureState { ready: true }))
+        );
+    }
+
+    #[test]
+    fn capture_recovery_backoff_uses_exact_deadline_and_never_when_exhausted() {
+        let (_events, sink) = record_events();
+        let (sender, _) = bounded(INCOMING_CAPACITY);
+        let (playback_wake, _) = bounded(CONTROL_CAPACITY);
+        let Ok(pipeline) = CapturePipeline::new(VOICE_CODEC) else {
+            panic!("pipeline must initialize");
+        };
+        let mut state = CaptureLoopState::new(
+            pipeline,
+            sink,
+            Arc::new(SharedMeter::default()),
+            IncomingVoiceSender { sender },
+            playback_wake,
+            Arc::new(AtomicBool::new(false)),
+            Box::new(|_| Err(AudioError::Device("busy".into()))),
+        );
+
+        let mut now = Instant::now();
+        state.handle_command_at(
+            CaptureCommand::Start {
+                device: None,
+                epoch: 1,
+            },
+            now,
+        );
+        for &backoff in &crate::recovery::RECOVERY_BACKOFF {
+            assert_eq!(next_capture_wait(&state, now), Some(backoff));
+            now += backoff;
+            state.step(now);
+        }
+        assert_eq!(state.recovery, RecoveryState::Failed);
+        assert_eq!(next_capture_wait(&state, now), None);
+    }
+
+    #[test]
+    fn playback_idle_deafen_and_silence_suspend_and_wakeup_without_losing_ready_or_clipping() {
+        let (events, sink) = record_events();
+        let level_readings = Arc::new(std::sync::Mutex::new(Vec::<LevelReading>::new()));
+        let levels: LevelSink = {
+            let level_readings = Arc::clone(&level_readings);
+            Arc::new(move |reading| {
+                if let Ok(mut guard) = level_readings.lock() {
+                    guard.push(reading);
+                }
+            })
+        };
+        let meter = Arc::new(SharedMeter::default());
+        meter.set_epoch(Some(1));
+        let (opener, opened) =
+            mock_playback_opener(crate::device::TestStreamBehavior::SupportsPause);
+        let mut now = Instant::now();
+        let mut state = PlaybackLoopState::new(
+            sink,
+            levels,
+            Arc::clone(&meter),
+            Arc::new(AtomicBool::new(false)),
+            now,
+            opener,
+        );
+
+        // 未启动播放前处于 0 Hz 阻塞等待。
+        assert_eq!(next_playback_wait(&state, now), None);
+        assert!(!state.is_ready());
+
+        state.handle_command(
+            PlaybackCommand::Start {
+                device: None,
+                epoch: 1,
+            },
+            now,
+        );
+        state.step(now);
+        assert!(state.is_ready());
+        assert!(matches!(
+            take_events(&events).as_slice(),
+            [AudioEvent::PlaybackState { ready: true }]
+        ));
+        let (play_queue, play_stats) = match opened.lock() {
+            Ok(guard) => guard[0].clone(),
+            Err(_) => panic!("opened lock poisoned"),
+        };
+        assert!(!read_stats(&play_stats).paused);
+        assert!(!play_queue.is_empty());
+
+        // 连续静默未满 3 秒时不挂起，满 3 秒后暂停底层播放流并切回 never() 阻塞。
+        while play_queue.pop().is_some() {}
+        now += PLAYBACK_SILENCE_SUSPEND - Duration::from_millis(1);
+        state.step(now);
+        assert!(!state.suspended);
+        assert!(!read_stats(&play_stats).paused);
+
+        while play_queue.pop().is_some() {}
+        now += Duration::from_millis(1);
+        state.step(now);
+        assert!(state.suspended);
+        assert!(state.is_ready());
+        assert_eq!(read_stats(&play_stats).pause_calls, 1);
+        assert!(read_stats(&play_stats).paused);
+        assert_eq!(next_playback_wait(&state, now), None);
+        assert!(
+            !take_events(&events)
+                .iter()
+                .any(|ev| matches!(ev, AudioEvent::PlaybackState { ready: false }))
+        );
+
+        // 处于禁听态时远端语音被丢弃，不唤醒播放流；但本地回环帧会立即唤醒并先喂入首轮帧。
+        state.handle_command(PlaybackCommand::SetDeafened(true), now);
+        let remote_pkt = encode_speech_packet(0, 0.5);
+        state.pipeline.push_incoming(
+            VoiceFrame {
+                client_id: 7,
+                codec: VOICE_CODEC,
+                seq: 0,
+                received_at: now,
+                is_end_of_stream: false,
+                data: remote_pkt.clone(),
+            },
+            now,
+        );
+        state.step(now);
+        assert!(state.suspended);
+        assert_eq!(read_stats(&play_stats).resume_calls, 0);
+
+        for seq in 0..3u16 {
+            let pkt = encode_speech_packet(seq as usize, 0.5);
+            state.pipeline.push_incoming(
+                VoiceFrame {
+                    client_id: LOOPBACK_CLIENT_ID,
+                    codec: VOICE_CODEC,
+                    seq,
+                    received_at: now + Duration::from_millis(u64::from(seq) * 20),
+                    is_end_of_stream: false,
+                    data: pkt,
+                },
+                now,
+            );
+        }
+        state.step(now);
+        assert!(!state.suspended);
+        assert_eq!(read_stats(&play_stats).resume_calls, 1);
+        assert!(!read_stats(&play_stats).paused);
+        assert!(
+            !play_queue.is_empty(),
+            "first mix ticks must be pushed before resuming stream"
+        );
+        let mut loopback_audible = false;
+        while let Some(sample) = play_queue.pop() {
+            if sample.abs() > 0.001 {
+                loopback_audible = true;
+            }
+        }
+        assert!(loopback_audible, "loopback wakeup must produce audible PCM");
+
+        // 结束回环流并等排空后，由于仍处于禁听态，应自动重新挂起。
+        state.pipeline.push_incoming(
+            VoiceFrame {
+                client_id: LOOPBACK_CLIENT_ID,
+                codec: VOICE_CODEC,
+                seq: 3,
+                received_at: now + Duration::from_millis(60),
+                is_end_of_stream: true,
+                data: Vec::new(),
+            },
+            now,
+        );
+        for _ in 0..10 {
+            while play_queue.pop().is_some() {}
+            now += Duration::from_millis(PLAYBACK_POLL_MS);
+            state.step(now);
+        }
+        now += PLAYBACK_DEAFEN_TAIL_DRAIN;
+        while play_queue.pop().is_some() {}
+        state.step(now);
+        assert!(state.suspended);
+        assert_eq!(next_playback_wait(&state, now), None);
+
+        // 退出禁听但无待播数据时保持挂起，直到收到远端新语音帧才瞬时恢复并推送首帧。
+        state.handle_command(PlaybackCommand::SetDeafened(false), now);
+        state.step(now);
+        assert!(state.suspended);
+        assert_eq!(next_playback_wait(&state, now), None);
+
+        for seq in 0..3u16 {
+            let pkt = encode_speech_packet(seq as usize, 0.5);
+            state.pipeline.push_incoming(
+                VoiceFrame {
+                    client_id: 7,
+                    codec: VOICE_CODEC,
+                    seq,
+                    received_at: now + Duration::from_millis(u64::from(seq) * 20),
+                    is_end_of_stream: false,
+                    data: pkt,
+                },
+                now,
+            );
+        }
+        state.step(now);
+        assert!(!state.suspended);
+        assert!(next_playback_wait(&state, now).is_some());
+        let mut remote_audible = false;
+        while let Some(sample) = play_queue.pop() {
+            if sample.abs() > 0.001 {
+                remote_audible = true;
+            }
+        }
+        assert!(
+            remote_audible,
+            "incoming voice wakeup must immediately mix audible PCM"
+        );
+        let talker_events = take_events(&events);
+        assert!(
+            talker_events.iter().any(
+                |ev| matches!(ev, AudioEvent::Talkers { client_ids } if client_ids == &vec![7])
+            )
+        );
+
+        // 远端说话过程中点击禁听：立即清空说话人与输出缓冲并挂起流，且 ready 不误翻。
+        now += Duration::from_millis(PLAYBACK_POLL_MS);
+        state.handle_command(PlaybackCommand::SetDeafened(true), now);
+        assert!(state.suspended);
+        assert!(state.is_ready());
+        assert_eq!(play_queue.len(), 0);
+        let deafen_events = take_events(&events);
+        assert!(
+            deafen_events.iter().any(
+                |ev| matches!(ev, AudioEvent::Talkers { client_ids } if client_ids.is_empty())
+            )
+        );
+        assert!(
+            !deafen_events
+                .iter()
+                .any(|ev| matches!(ev, AudioEvent::PlaybackState { ready: false }))
+        );
+    }
+
+    #[test]
+    fn playback_unsupported_pause_releases_and_rebuilds_on_incoming_voice() {
+        let (events, sink) = record_events();
+        let (opener, opened) =
+            mock_playback_opener(crate::device::TestStreamBehavior::UnsupportedPause);
+        let now = Instant::now();
+        let mut state = PlaybackLoopState::new(
+            sink,
+            Arc::new(|_| {}),
+            Arc::new(SharedMeter::default()),
+            Arc::new(AtomicBool::new(false)),
+            now,
+            opener,
+        );
+
+        state.handle_command(
+            PlaybackCommand::Start {
+                device: None,
+                epoch: 1,
+            },
+            now,
+        );
+        take_events(&events);
+
+        // 后端不支持 pause 时释放输出流但保留就绪态，收到远端语音帧后自动重建并立即混音。
+        state.handle_command(PlaybackCommand::SetDeafened(true), now);
+        assert!(state.stream.is_none());
+        assert!(state.suspended);
+        assert!(state.is_ready());
+        assert_eq!(next_playback_wait(&state, now), None);
+        assert!(
+            !take_events(&events)
+                .iter()
+                .any(|ev| matches!(ev, AudioEvent::PlaybackState { ready: false }))
+        );
+
+        state.handle_command(PlaybackCommand::SetDeafened(false), now);
+        state.step(now);
+        assert!(state.suspended);
+
+        for seq in 0..3u16 {
+            let pkt = encode_speech_packet(seq as usize, 0.5);
+            state.pipeline.push_incoming(
+                VoiceFrame {
+                    client_id: 9,
+                    codec: VOICE_CODEC,
+                    seq,
+                    received_at: now + Duration::from_millis(u64::from(seq) * 20),
+                    is_end_of_stream: false,
+                    data: pkt,
+                },
+                now,
+            );
+        }
+        state.step(now);
+        assert!(!state.suspended);
+        assert!(state.stream.is_some());
+        let (open_count, queue) = match opened.lock() {
+            Ok(guard) => (guard.len(), guard[1].0.clone()),
+            Err(_) => panic!("opened lock poisoned"),
+        };
+        assert_eq!(open_count, 2);
+        assert!(!queue.is_empty());
+    }
+
+    #[test]
+    fn playback_loop_prioritizes_commands_over_incoming_flood_and_wakes_for_mic_meter() {
+        let (cmd_tx, cmd_rx) = bounded(CONTROL_CAPACITY);
+        let (inc_tx, inc_rx) = bounded(INCOMING_CAPACITY);
+        let meter = Arc::new(SharedMeter::default());
+        meter.set_epoch(Some(1));
+        let wake_queued = Arc::new(AtomicBool::new(false));
+        let (levels_tx, levels_rx) = bounded(16);
+
+        let handle = thread::Builder::new()
+            .name("test-playback".into())
+            .spawn({
+                let meter = Arc::clone(&meter);
+                let wake_queued = Arc::clone(&wake_queued);
+                move || {
+                    playback_loop(
+                        cmd_rx,
+                        inc_rx,
+                        Arc::new(|_| {}),
+                        Arc::new(move |reading| {
+                            let _ = levels_tx.try_send(reading);
+                        }),
+                        meter,
+                        wake_queued,
+                    );
+                }
+            })
+            .unwrap_or_else(|err| panic!("failed to spawn test playback thread: {err}"));
+
+        // 1. 无设备启动且无活跃电平时处于阻塞等待；收到 SyncMeter 后瞬时唤醒并上报非零麦克风电平。
+        meter.store_mic(1, 0.42);
+        assert!(cmd_tx.try_send(PlaybackCommand::SyncMeter).is_ok());
+        let reading = levels_rx
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap_or_else(|err| panic!("expected meter reading after SyncMeter: {err}"));
+        assert_eq!(reading.connection_epoch, 1);
+        assert!((reading.mic - 0.42).abs() < 1e-6);
+
+        // 2. 将 incoming 队列写满 256 帧洪峰，控制通道上的查询与停机指令仍不被阻塞或饿死。
+        let now = Instant::now();
+        for seq in 0..INCOMING_CAPACITY {
+            assert!(
+                inc_tx
+                    .try_send(VoiceFrame {
+                        client_id: 1,
+                        codec: VOICE_CODEC,
+                        seq: seq as u16,
+                        received_at: now,
+                        is_end_of_stream: false,
+                        data: vec![0xF8, 0xFF, 0xFE],
+                    })
+                    .is_ok()
+            );
+        }
+        assert!(
+            inc_tx
+                .try_send(VoiceFrame {
+                    client_id: 1,
+                    codec: VOICE_CODEC,
+                    seq: 999,
+                    received_at: now,
+                    is_end_of_stream: false,
+                    data: vec![0xF8, 0xFF, 0xFE],
+                })
+                .is_err()
+        );
+        let (dev_tx, dev_rx) = bounded(1);
+        assert!(cmd_tx.try_send(PlaybackCommand::GetDevice(dev_tx)).is_ok());
+        assert_eq!(
+            dev_rx
+                .recv_timeout(Duration::from_secs(2))
+                .unwrap_or_else(|err| panic!("control command starved by incoming flood: {err}")),
+            None
+        );
+
+        assert!(cmd_tx.try_send(PlaybackCommand::Shutdown).is_ok());
+        assert!(handle.join().is_ok());
     }
 }

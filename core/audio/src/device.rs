@@ -73,23 +73,193 @@ pub fn output_devices() -> Result<Vec<DeviceInfo>, AudioError> {
     list_devices(false)
 }
 
+/// 挂起底层音频流的结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PauseOutcome {
+    /// 底层流已成功暂停，恢复时可直接调用 `resume`。
+    Paused,
+    /// 当前音频后端或设备不支持暂停操作，上层需释放流并在恢复时重建。
+    Unsupported,
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TestStreamBehavior {
+    SupportsPause,
+    UnsupportedPause,
+    FailPause(StreamErrorKind),
+    FailResume(StreamErrorKind),
+}
+
+#[cfg(test)]
+#[derive(Debug, Default)]
+pub(crate) struct TestStreamStats {
+    pub pause_calls: usize,
+    pub resume_calls: usize,
+    pub paused: bool,
+    pub dropped: bool,
+}
+
+struct StreamHandle {
+    stream: Option<cpal::Stream>,
+    paused: bool,
+    #[cfg(test)]
+    test_behavior: Option<TestStreamBehavior>,
+    #[cfg(test)]
+    test_stats: Option<Arc<Mutex<TestStreamStats>>>,
+}
+
+impl StreamHandle {
+    fn from_cpal(stream: cpal::Stream) -> Self {
+        Self {
+            stream: Some(stream),
+            paused: false,
+            #[cfg(test)]
+            test_behavior: None,
+            #[cfg(test)]
+            test_stats: None,
+        }
+    }
+
+    #[cfg(test)]
+    fn for_test(behavior: TestStreamBehavior, stats: Option<Arc<Mutex<TestStreamStats>>>) -> Self {
+        Self {
+            stream: None,
+            paused: false,
+            test_behavior: Some(behavior),
+            test_stats: stats,
+        }
+    }
+
+    fn pause(&mut self) -> Result<PauseOutcome, StreamError> {
+        if self.paused {
+            return Ok(PauseOutcome::Paused);
+        }
+        #[cfg(test)]
+        if let Some(behavior) = self.test_behavior {
+            if let Some(stats) = &self.test_stats
+                && let Ok(mut guard) = stats.lock()
+            {
+                guard.pause_calls += 1;
+            }
+            return match behavior {
+                TestStreamBehavior::SupportsPause | TestStreamBehavior::FailResume(_) => {
+                    self.paused = true;
+                    if let Some(stats) = &self.test_stats
+                        && let Ok(mut guard) = stats.lock()
+                    {
+                        guard.paused = true;
+                    }
+                    Ok(PauseOutcome::Paused)
+                }
+                TestStreamBehavior::UnsupportedPause => Ok(PauseOutcome::Unsupported),
+                TestStreamBehavior::FailPause(kind) => Err(StreamError {
+                    kind,
+                    message: "simulated stream pause failure".into(),
+                }),
+            };
+        }
+        if let Some(stream) = &self.stream {
+            match stream.pause() {
+                Ok(()) => {
+                    self.paused = true;
+                    Ok(PauseOutcome::Paused)
+                }
+                Err(err) if err.kind() == cpal::ErrorKind::UnsupportedOperation => {
+                    Ok(PauseOutcome::Unsupported)
+                }
+                Err(err) => Err(StreamError {
+                    kind: classify_cpal_error(&err),
+                    message: err.to_string(),
+                }),
+            }
+        } else {
+            self.paused = true;
+            Ok(PauseOutcome::Paused)
+        }
+    }
+
+    fn resume(&mut self) -> Result<(), StreamError> {
+        if !self.paused {
+            return Ok(());
+        }
+        #[cfg(test)]
+        if let Some(behavior) = self.test_behavior {
+            if let Some(stats) = &self.test_stats
+                && let Ok(mut guard) = stats.lock()
+            {
+                guard.resume_calls += 1;
+            }
+            return match behavior {
+                TestStreamBehavior::FailResume(kind) => Err(StreamError {
+                    kind,
+                    message: "simulated stream resume failure".into(),
+                }),
+                TestStreamBehavior::SupportsPause
+                | TestStreamBehavior::UnsupportedPause
+                | TestStreamBehavior::FailPause(_) => {
+                    self.paused = false;
+                    if let Some(stats) = &self.test_stats
+                        && let Ok(mut guard) = stats.lock()
+                    {
+                        guard.paused = false;
+                    }
+                    Ok(())
+                }
+            };
+        }
+        if let Some(stream) = &self.stream {
+            stream.play().map_err(|err| StreamError {
+                kind: classify_cpal_error(&err),
+                message: err.to_string(),
+            })?;
+        }
+        self.paused = false;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+impl Drop for StreamHandle {
+    fn drop(&mut self) {
+        if let Some(stats) = &self.test_stats
+            && let Ok(mut guard) = stats.lock()
+        {
+            guard.dropped = true;
+        }
+    }
+}
+
+fn clear_queue(queue: &ArrayQueue<f32>) {
+    while queue.pop().is_some() {}
+}
+
 /// 采集流。持有 cpal stream 保证它不被销毁；工作线程用 `drain_into` 取样本。
 pub struct CaptureStream {
     pub format: AudioFormat,
     samples: Arc<ArrayQueue<f32>>,
     errors: ErrorSlot,
-    _stream: Option<cpal::Stream>,
+    handle: StreamHandle,
 }
 
 impl CaptureStream {
     #[cfg(test)]
     pub(crate) fn new_for_test(format: AudioFormat) -> (Self, Arc<ArrayQueue<f32>>) {
+        Self::new_for_test_with_behavior(format, TestStreamBehavior::SupportsPause, None)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new_for_test_with_behavior(
+        format: AudioFormat,
+        behavior: TestStreamBehavior,
+        stats: Option<Arc<Mutex<TestStreamStats>>>,
+    ) -> (Self, Arc<ArrayQueue<f32>>) {
         let samples = Arc::new(ArrayQueue::new(CAPTURE_QUEUE_CAPACITY));
         let stream = Self {
             format,
             samples: Arc::clone(&samples),
             errors: ErrorSlot::default(),
-            _stream: None,
+            handle: StreamHandle::for_test(behavior, stats),
         };
         (stream, samples)
     }
@@ -113,6 +283,29 @@ impl CaptureStream {
         self.samples.len()
     }
 
+    pub fn clear_samples(&self) {
+        clear_queue(&self.samples);
+    }
+
+    /// 暂停底层采集流并清空环形队列残留样本，避免恢复时漏出静音前音频。
+    pub fn pause(&mut self) -> Result<PauseOutcome, StreamError> {
+        let outcome = self.handle.pause()?;
+        if outcome == PauseOutcome::Paused {
+            self.clear_samples();
+        }
+        Ok(outcome)
+    }
+
+    /// 恢复底层采集流前先清空残留样本。
+    pub fn resume(&mut self) -> Result<(), StreamError> {
+        self.clear_samples();
+        self.handle.resume()
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.handle.paused
+    }
+
     pub fn take_error(&self) -> Option<StreamError> {
         self.errors.take()
     }
@@ -123,18 +316,27 @@ pub struct PlaybackStream {
     pub format: AudioFormat,
     samples: Arc<ArrayQueue<f32>>,
     errors: ErrorSlot,
-    _stream: Option<cpal::Stream>,
+    handle: StreamHandle,
 }
 
 impl PlaybackStream {
     #[cfg(test)]
     pub(crate) fn new_for_test(format: AudioFormat) -> (Self, Arc<ArrayQueue<f32>>) {
+        Self::new_for_test_with_behavior(format, TestStreamBehavior::SupportsPause, None)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new_for_test_with_behavior(
+        format: AudioFormat,
+        behavior: TestStreamBehavior,
+        stats: Option<Arc<Mutex<TestStreamStats>>>,
+    ) -> (Self, Arc<ArrayQueue<f32>>) {
         let samples = Arc::new(ArrayQueue::new(playback_queue_capacity(format)));
         let stream = Self {
             format,
             samples: Arc::clone(&samples),
             errors: ErrorSlot::default(),
-            _stream: None,
+            handle: StreamHandle::for_test(behavior, stats),
         };
         (stream, samples)
     }
@@ -154,6 +356,28 @@ impl PlaybackStream {
 
     pub fn buffered_samples(&self) -> usize {
         self.samples.len()
+    }
+
+    pub fn clear_samples(&self) {
+        clear_queue(&self.samples);
+    }
+
+    /// 暂停底层播放流并清空输出缓冲，防止解除禁听或重新起播时播放过期旧帧。
+    pub fn pause(&mut self) -> Result<PauseOutcome, StreamError> {
+        let outcome = self.handle.pause()?;
+        if outcome == PauseOutcome::Paused {
+            self.clear_samples();
+        }
+        Ok(outcome)
+    }
+
+    /// 恢复底层播放流；由调用方先喂入首轮混音帧后再调用，确保首轮硬件回调不欠载。
+    pub fn resume(&mut self) -> Result<(), StreamError> {
+        self.handle.resume()
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.handle.paused
     }
 
     pub fn take_error(&self) -> Option<StreamError> {
@@ -182,7 +406,7 @@ pub fn start_capture(device_id: Option<&str>) -> Result<CaptureStream, AudioErro
         format,
         samples,
         errors,
-        _stream: Some(stream),
+        handle: StreamHandle::from_cpal(stream),
     })
 }
 
@@ -207,7 +431,7 @@ pub fn start_playback(device_id: Option<&str>) -> Result<PlaybackStream, AudioEr
         format,
         samples,
         errors,
-        _stream: Some(stream),
+        handle: StreamHandle::from_cpal(stream),
     })
 }
 
@@ -557,7 +781,7 @@ mod tests {
             format,
             samples: Arc::clone(&odd_queue),
             errors: ErrorSlot::default(),
-            _stream: None,
+            handle: StreamHandle::for_test(TestStreamBehavior::SupportsPause, None),
         };
         odd_stream.push(&[1.0, -1.0, 2.0, -2.0, 3.0, -3.0]);
         assert_eq!(odd_queue.len(), 4);
@@ -635,5 +859,68 @@ mod tests {
         assert_eq!(out[399], 0.0);
         assert_eq!(last[0], 0.0);
         assert_eq!(last[1], 0.0);
+    }
+
+    #[test]
+    fn stream_pause_and_resume_clear_stale_samples_and_surface_unsupported() {
+        let format = AudioFormat {
+            sample_rate_hz: 48_000,
+            channels: 2,
+        };
+        let cap_stats = Arc::new(Mutex::new(TestStreamStats::default()));
+        let (mut capture, cap_queue) = CaptureStream::new_for_test_with_behavior(
+            format,
+            TestStreamBehavior::SupportsPause,
+            Some(Arc::clone(&cap_stats)),
+        );
+        assert!(cap_queue.push(0.5).is_ok());
+        assert!(cap_queue.push(-0.5).is_ok());
+        assert_eq!(capture.pause(), Ok(PauseOutcome::Paused));
+        assert!(capture.is_paused());
+        assert_eq!(capture.buffered_samples(), 0);
+        // 恢复前若有残留样本，也必须在 play 之前清空。
+        assert!(cap_queue.push(0.25).is_ok());
+        assert_eq!(capture.resume(), Ok(()));
+        assert!(!capture.is_paused());
+        assert_eq!(capture.buffered_samples(), 0);
+
+        let play_stats = Arc::new(Mutex::new(TestStreamStats::default()));
+        let (mut playback, _play_queue) = PlaybackStream::new_for_test_with_behavior(
+            format,
+            TestStreamBehavior::SupportsPause,
+            Some(Arc::clone(&play_stats)),
+        );
+        playback.push(&[0.3, -0.3]);
+        assert_eq!(playback.buffered_samples(), 2);
+        assert_eq!(playback.pause(), Ok(PauseOutcome::Paused));
+        assert!(playback.is_paused());
+        assert_eq!(playback.buffered_samples(), 0);
+        // 播放流恢复前允许上层先喂入首轮混音帧，因此 resume 不得清空刚推入的样本。
+        playback.push(&[0.4, -0.4]);
+        assert_eq!(playback.resume(), Ok(()));
+        assert!(!playback.is_paused());
+        assert_eq!(playback.buffered_samples(), 2);
+
+        let (mut unsupported, _) = CaptureStream::new_for_test_with_behavior(
+            format,
+            TestStreamBehavior::UnsupportedPause,
+            None,
+        );
+        assert_eq!(unsupported.pause(), Ok(PauseOutcome::Unsupported));
+        assert!(!unsupported.is_paused());
+
+        let (mut failed, _) = PlaybackStream::new_for_test_with_behavior(
+            format,
+            TestStreamBehavior::FailPause(StreamErrorKind::Disconnected),
+            None,
+        );
+        let pause_err = failed.pause();
+        assert!(matches!(
+            pause_err,
+            Err(StreamError {
+                kind: StreamErrorKind::Disconnected,
+                ..
+            })
+        ));
     }
 }
