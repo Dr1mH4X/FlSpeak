@@ -53,13 +53,32 @@ impl DirectoryState {
     pub(super) fn reset_on_disconnect(&mut self) {
         self.last_snapshot = None;
         self.known_clients.clear();
+        self.known_clients.shrink_to_fit();
         self.reset_permissions();
+        self.denied_subscribe_channels.shrink_to_fit();
         self.subscribed_all_channels = false;
         self.subscribed_channels.clear();
-        self.denied_subscribe_channels.clear();
+        self.subscribed_channels.shrink_to_fit();
         self.last_view_revision = 0;
         self.self_server_groups.clear();
+        self.self_server_groups.shrink_to_fit();
         self.channel_tools = Default::default();
+    }
+
+    /// 进入深休眠时回收已清空目录容器的堆容量，不丢失在线目录与订阅语义。
+    pub(super) fn shrink_idle_on_deep_sleep(&mut self) {
+        if self.known_clients.is_empty() {
+            self.known_clients.shrink_to_fit();
+        }
+        if self.subscribed_channels.is_empty() {
+            self.subscribed_channels.shrink_to_fit();
+        }
+        if self.denied_subscribe_channels.is_empty() {
+            self.denied_subscribe_channels.shrink_to_fit();
+        }
+        if self.self_server_groups.is_empty() {
+            self.self_server_groups.shrink_to_fit();
+        }
     }
 
     pub(super) fn reset_on_channel_change(&mut self) {
@@ -96,7 +115,9 @@ impl DirectoryState {
         self.subscribed_all_channels = subscribed;
         if subscribed {
             self.subscribed_channels.clear();
+            self.subscribed_channels.shrink_to_fit();
             self.denied_subscribe_channels.clear();
+            self.denied_subscribe_channels.shrink_to_fit();
         }
     }
 
@@ -1581,6 +1602,61 @@ mod tests {
         assert_eq!(state.client_list_allowed(), None);
         assert!(!state.subscribed_all_channels());
         assert!(state.self_server_groups().is_empty());
+    }
+
+    #[test]
+    fn directory_state_disconnect_and_deep_sleep_reclaim_idle_heap_capacity() {
+        let mut state = DirectoryState::default();
+        for id in 1..=64_i32 {
+            state.insert_known_client_for_test(ClientView::from(client_info(
+                id,
+                5,
+                &format!("Peer{id}"),
+            )));
+        }
+        for cid in 10..=73_u64 {
+            state.record_subscribed_channel(cid);
+            state.mark_subscribe_denied(cid + 100);
+        }
+        let groups: Vec<u64> = (1..=64_u64).collect();
+        state.set_self_server_groups(&groups);
+
+        assert!(state.known_clients.capacity() >= 64);
+        assert!(state.subscribed_channels.capacity() >= 64);
+        assert!(state.denied_subscribe_channels.capacity() >= 64);
+        assert!(state.self_server_groups.capacity() >= 64);
+
+        state.reset_on_disconnect();
+        assert_eq!(state.known_clients.capacity(), 0);
+        assert_eq!(state.subscribed_channels.capacity(), 0);
+        assert_eq!(state.denied_subscribe_channels.capacity(), 0);
+        assert_eq!(state.self_server_groups.capacity(), 0);
+
+        // 切为全服订阅并模拟深休眠：空闲已清空容器释放堆容量，活跃成员与权限组完整保留。
+        for id in 1..=32_i32 {
+            state.insert_known_client_for_test(ClientView::from(client_info(
+                id,
+                5,
+                &format!("Online{id}"),
+            )));
+        }
+        state.set_self_server_groups(&[6, 9]);
+        for cid in 100..=163_u64 {
+            state.record_subscribed_channel(cid);
+            state.mark_subscribe_denied(cid + 1000);
+        }
+        state.set_subscribed_all_channels(true);
+        assert_eq!(state.subscribed_channels.capacity(), 0);
+        assert_eq!(state.denied_subscribe_channels.capacity(), 0);
+
+        // 手动清空一次权限黑名单模拟权限刷新后的空容积，进入深休眠应一并回收。
+        state.mark_subscribe_denied(999);
+        state.reset_permissions();
+        assert!(state.denied_subscribe_channels.capacity() > 0);
+        state.shrink_idle_on_deep_sleep();
+        assert_eq!(state.denied_subscribe_channels.capacity(), 0);
+        assert_eq!(state.known_clients.len(), 32);
+        assert_eq!(state.self_server_groups(), &[6, 9]);
     }
 
     #[test]

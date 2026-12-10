@@ -52,9 +52,24 @@ impl PowerSleepState {
 
     pub(super) fn reset_on_disconnect(&mut self) {
         self.latest_talkers.clear();
+        self.latest_talkers.shrink_to_fit();
         self.latest_self_speaking = false;
         self.clear_sleep_dirty_flags();
         self.last_emitted_channel_ids.clear();
+        self.last_emitted_channel_ids.shrink_to_fit();
+    }
+
+    /// 进入深休眠时回收已清空容器的堆容量，不修改在线会话的已知频道或说话快照。
+    pub(super) fn shrink_idle_on_deep_sleep(&mut self) {
+        if self.latest_talkers.is_empty() {
+            self.latest_talkers.shrink_to_fit();
+        }
+        if self.dirty_avatars.is_empty() {
+            self.dirty_avatars.shrink_to_fit();
+        }
+        if self.last_emitted_channel_ids.is_empty() {
+            self.last_emitted_channel_ids.shrink_to_fit();
+        }
     }
 
     pub(super) fn reset_on_channel_change(&mut self) {
@@ -69,6 +84,7 @@ impl PowerSleepState {
         self.network_dirty = false;
         self.access_dirty = false;
         self.dirty_avatars.clear();
+        self.dirty_avatars.shrink_to_fit();
         self.open_protocol_probe_timer_deferred = false;
         self.open_protocol_sync_deferred = false;
     }
@@ -157,6 +173,7 @@ impl PowerSleepState {
 
     pub(super) fn take_deep_sleep_reconciliation(&mut self) -> DeepSleepReconciliation {
         let mut dirty_avatars: Vec<String> = self.dirty_avatars.drain().collect();
+        self.dirty_avatars.shrink_to_fit();
         dirty_avatars.sort();
         DeepSleepReconciliation {
             directory_dirty: std::mem::take(&mut self.directory_dirty),
@@ -197,6 +214,12 @@ impl Actor {
             meters_active = meters_active;
             "session power mode changed"
         );
+
+        if mode == PowerMode::DeepSleep {
+            self.directory.shrink_idle_on_deep_sleep();
+            self.media.shrink_idle_on_deep_sleep();
+            self.power.shrink_idle_on_deep_sleep();
+        }
 
         if mode == PowerMode::Foreground {
             self.reconcile_on_wakeup(prev);
@@ -820,6 +843,55 @@ mod tests {
         actor.set_power_mode(PowerMode::Foreground);
         assert!(drain_events(&mut events_rx).is_empty());
         assert!(actor.signal_rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn power_state_disconnect_and_deep_sleep_reclaim_heap_capacity_and_keep_wakeup_consistent() {
+        let (mut actor, mut events_rx, _) = power_test_actor();
+        drain_events(&mut events_rx);
+
+        let channels: Vec<ChannelView> = (1..=32_u64)
+            .map(|id| sample_channel(id, &format!("Ch{id}")))
+            .collect();
+        actor.power.record_emitted_channels(&channels);
+        actor.emit_speaking((1..=32_i32).collect());
+        assert!(actor.power.latest_talkers.capacity() >= 32);
+        assert!(actor.power.last_emitted_channel_ids.capacity() >= 32);
+
+        actor.set_power_mode(PowerMode::DeepSleep);
+        for i in 0..32 {
+            actor.emit_ui_avatar_updated(format!("uid-{i:02}"));
+        }
+        assert!(actor.power.dirty_avatars.capacity() >= 32);
+
+        // 唤醒回前台时应消费脏标记并回收 dirty_avatars 堆容量，同时保留已下发频道集合。
+        actor.set_power_mode(PowerMode::Foreground);
+        assert!(actor.power.dirty_avatars.is_empty());
+        assert_eq!(actor.power.dirty_avatars.capacity(), 0);
+        assert!(actor.power.is_channel_known_to_ui(32));
+        let wakeup = drain_events(&mut events_rx);
+        let avatar_events = wakeup
+            .iter()
+            .filter(|event| matches!(event, SessionEvent::AvatarUpdated { .. }))
+            .count();
+        assert_eq!(avatar_events, 32);
+
+        // 切频道清空 latest_talkers 后再进入 DeepSleep，空闲 latest_talkers 容量应被回收，已下发频道保留。
+        actor.power.reset_on_channel_change();
+        assert!(actor.power.latest_talkers.capacity() > 0);
+        actor.set_power_mode(PowerMode::DeepSleep);
+        assert_eq!(actor.power.latest_talkers.capacity(), 0);
+        assert!(actor.power.is_channel_known_to_ui(1));
+
+        // 再次累积并断线：三类容器全部清空且容量归零，休眠档位仍保留。
+        actor.emit_speaking((1..=16_i32).collect());
+        actor.emit_ui_avatar_updated("uid-after".into());
+        actor.power.reset_on_disconnect();
+        assert_eq!(actor.power.mode(), PowerMode::DeepSleep);
+        assert_eq!(actor.power.latest_talkers.capacity(), 0);
+        assert_eq!(actor.power.dirty_avatars.capacity(), 0);
+        assert_eq!(actor.power.last_emitted_channel_ids.capacity(), 0);
+        assert!(!actor.power.is_channel_known_to_ui(1));
     }
 
     #[tokio::test]

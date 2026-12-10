@@ -422,6 +422,7 @@ impl StreamCoordinatorState {
     ) {
         self.stream_epoch = self.stream_epoch.wrapping_add(1);
         self.client_channels.clear();
+        self.client_channels.shrink_to_fit();
         if let Some(mut session) = self.session.take() {
             if let Some(watch) = session.watch.take() {
                 if let WatchPhase::Joining {
@@ -3778,10 +3779,12 @@ mod tests {
         state.reset_on_channel_change(7, 9, Some(1), &events);
         assert_eq!(state.cached_client_channel(1), Some(9));
         assert_eq!(state.stream_epoch(), epoch_before + 1);
+        assert!(state.client_channels.capacity() > 0);
 
         state.reset_on_disconnect(StreamEndReason::Disconnected, &events);
         assert_eq!(state.stream_epoch(), epoch_before + 2);
         assert!(state.client_channels.is_empty());
+        assert_eq!(state.client_channels.capacity(), 0);
         assert_eq!(state.last_streams_state, (Vec::new(), None));
         assert!(matches!(
             rx.try_recv(),

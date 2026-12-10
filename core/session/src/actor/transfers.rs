@@ -319,11 +319,13 @@ impl MediaTransferState {
                 .reply
                 .send(Err(ImageFetchError::Permanent(SessionError::NotConnected)));
         }
+        self.pending_images.shrink_to_fit();
         for (_, waiters) in self.in_flight_channel_icons.drain() {
             for reply in waiters {
                 let _ = reply.send(Err(SessionError::NotConnected));
             }
         }
+        self.in_flight_channel_icons.shrink_to_fit();
         self.reset_avatar_session_state();
         self.active_server_icon_id = None;
         self.fetching_server_icon = None;
@@ -335,11 +337,45 @@ impl MediaTransferState {
                 let _ = reply.send(Err(SessionError::NotConnected));
             }
         }
+        self.in_flight_avatars.shrink_to_fit();
         self.avatar_hashes.clear();
+        self.avatar_hashes.shrink_to_fit();
         self.avatar_negative_cache.clear();
+        self.avatar_negative_cache.shrink_to_fit();
         self.avatar_cooldowns.clear();
+        self.avatar_cooldowns.shrink_to_fit();
         self.avatar_revisions.clear();
+        self.avatar_revisions.shrink_to_fit();
         self.avatars_fetched_without_hash.clear();
+        self.avatars_fetched_without_hash.shrink_to_fit();
+    }
+
+    /// 进入深休眠时仅对空闲已清空容器回收堆容量，严格保留头像版本号、已知哈希与冷却状态。
+    pub(super) fn shrink_idle_on_deep_sleep(&mut self) {
+        if self.pending_images.is_empty() {
+            self.pending_images.shrink_to_fit();
+        }
+        if self.in_flight_channel_icons.is_empty() {
+            self.in_flight_channel_icons.shrink_to_fit();
+        }
+        if self.in_flight_avatars.is_empty() {
+            self.in_flight_avatars.shrink_to_fit();
+        }
+        if self.avatar_hashes.is_empty() {
+            self.avatar_hashes.shrink_to_fit();
+        }
+        if self.avatar_negative_cache.is_empty() {
+            self.avatar_negative_cache.shrink_to_fit();
+        }
+        if self.avatar_cooldowns.is_empty() {
+            self.avatar_cooldowns.shrink_to_fit();
+        }
+        if self.avatar_revisions.is_empty() {
+            self.avatar_revisions.shrink_to_fit();
+        }
+        if self.avatars_fetched_without_hash.is_empty() {
+            self.avatars_fetched_without_hash.shrink_to_fit();
+        }
     }
 
     pub(super) fn can_start_next_image(&self) -> bool {
@@ -3567,6 +3603,123 @@ mod tests {
         assert!(media.avatar_cooldowns.is_empty());
         assert!(media.avatar_revisions.is_empty());
         assert!(media.avatars_fetched_without_hash.is_empty());
+    }
+
+    #[tokio::test]
+    async fn media_state_disconnect_and_deep_sleep_reclaim_capacity_without_breaking_avatar_semantics()
+     {
+        let mut media = MediaTransferState::new(&PathBuf::new(), &[]);
+        let now = tokio::time::Instant::now();
+        for i in 0..32_u32 {
+            let (tx, _rx) = oneshot::channel();
+            media.enqueue_image(&format!("/icon_{i}"), tx, 0);
+            let (chan_tx, _chan_rx) = oneshot::channel();
+            assert!(media.register_channel_icon_waiter((1, "srv".into(), i + 1), chan_tx));
+            let uid = format!("uid-{i}");
+            let (av_tx, _av_rx) = oneshot::channel();
+            assert!(media.register_avatar_waiter((1, "srv".into(), uid.clone(), 0), av_tx));
+            assert!(media.record_avatar_hash(&uid, Some(format!("h-{i}")), true));
+            media.mark_avatar_not_found(format!("neg-{i}"));
+            media.record_avatar_failure_cooldown(&uid, &SessionError::Timeout, now);
+            media.avatars_fetched_without_hash.insert(uid);
+        }
+
+        assert!(media.pending_images.capacity() >= 32);
+        assert!(media.in_flight_channel_icons.capacity() >= 32);
+        assert!(media.in_flight_avatars.capacity() >= 32);
+        assert!(media.avatar_hashes.capacity() >= 32);
+        assert!(media.avatar_negative_cache.capacity() >= 32);
+        assert!(media.avatar_cooldowns.capacity() >= 32);
+        assert!(media.avatar_revisions.capacity() >= 32);
+        assert!(media.avatars_fetched_without_hash.capacity() >= 32);
+
+        media.reset_on_disconnect();
+        assert_eq!(media.pending_images.capacity(), 0);
+        assert_eq!(media.in_flight_channel_icons.capacity(), 0);
+        assert_eq!(media.in_flight_avatars.capacity(), 0);
+        assert_eq!(media.avatar_hashes.capacity(), 0);
+        assert_eq!(media.avatar_negative_cache.capacity(), 0);
+        assert_eq!(media.avatar_cooldowns.capacity(), 0);
+        assert_eq!(media.avatar_revisions.capacity(), 0);
+        assert_eq!(media.avatars_fetched_without_hash.capacity(), 0);
+
+        // 在线会话进入 DeepSleep：已排空的空闲容器回收容量，而头像版本号、已知哈希与冷却计数严格保留。
+        let mut actor = audio_actor();
+        for i in 0..16_u32 {
+            let (tx, _rx) = oneshot::channel();
+            actor.media.enqueue_image(&format!("/q_{i}"), tx, 0);
+            let (chan_tx, _chan_rx) = oneshot::channel();
+            actor
+                .media
+                .register_channel_icon_waiter((7, "srv".into(), i + 1), chan_tx);
+            let uid = format!("empty-{i}");
+            let (av_tx, _av_rx) = oneshot::channel();
+            actor
+                .media
+                .register_avatar_waiter((7, "srv".into(), uid.clone(), 0), av_tx);
+            actor.media.avatars_fetched_without_hash.insert(uid);
+        }
+        actor.media.pending_images.clear();
+        actor.media.in_flight_channel_icons.clear();
+        actor.media.in_flight_avatars.clear();
+        actor.media.avatars_fetched_without_hash.clear();
+
+        assert!(
+            actor
+                .media
+                .record_avatar_hash("uid-keep", Some("hash-v1".into()), true,)
+        );
+        actor.media.mark_avatar_not_found("uid-neg".into());
+        actor
+            .media
+            .record_avatar_failure_cooldown("uid-cd", &SessionError::Timeout, now);
+        actor
+            .media
+            .record_avatar_failure_cooldown("uid-cd", &SessionError::Timeout, now);
+
+        actor.set_power_mode(PowerMode::DeepSleep);
+
+        assert_eq!(actor.media.pending_images.capacity(), 0);
+        assert_eq!(actor.media.in_flight_channel_icons.capacity(), 0);
+        assert_eq!(actor.media.in_flight_avatars.capacity(), 0);
+        assert_eq!(actor.media.avatars_fetched_without_hash.capacity(), 0);
+
+        assert_eq!(
+            actor.media.avatar_hash("uid-keep"),
+            Some(&Some("hash-v1".into()))
+        );
+        assert_eq!(actor.media.avatar_revision("uid-keep"), 1);
+        assert!(actor.media.avatar_negative_cache.contains("uid-neg"));
+        assert_eq!(
+            actor
+                .media
+                .avatar_cooldowns
+                .get("uid-cd")
+                .map(|c| c.attempts),
+            Some(2)
+        );
+        assert!(
+            actor
+                .media
+                .active_avatar_cooldown_error("uid-cd", now + Duration::from_secs(1))
+                .is_some()
+        );
+
+        // 唤醒后重新更新同一头像哈希，版本号仍单调递增。
+        actor.set_power_mode(PowerMode::Foreground);
+        assert!(
+            actor
+                .media
+                .record_avatar_hash("uid-keep", Some("hash-v2".into()), true,)
+        );
+        assert_eq!(actor.media.avatar_revision("uid-keep"), 2);
+
+        // 最终断线清空并回收全部会话级头像与队列状态。
+        actor.invalidate_handlers();
+        assert_eq!(actor.media.avatar_hashes.capacity(), 0);
+        assert_eq!(actor.media.avatar_negative_cache.capacity(), 0);
+        assert_eq!(actor.media.avatar_cooldowns.capacity(), 0);
+        assert_eq!(actor.media.avatar_revisions.capacity(), 0);
     }
 
     #[tokio::test]
