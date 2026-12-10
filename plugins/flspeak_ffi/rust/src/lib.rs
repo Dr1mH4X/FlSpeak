@@ -3,6 +3,79 @@
 pub mod api;
 mod frb_generated;
 
+use std::panic::AssertUnwindSafe;
+
+use flutter_rust_bridge::for_generated::{NoOpErrorListener, SimpleThreadPool};
+use flutter_rust_bridge::handler::{SimpleExecutor, SimpleHandler};
+use flutter_rust_bridge::{DefaultHandler, SimpleAsyncRuntime};
+use tokio::runtime::Builder;
+
+/// 收敛 FFI 层的同步线程池与 Tokio 运行时至单工作线程，避免按 CPU 核数拉起冗余线程。
+pub type FfiHandler = DefaultHandler<SimpleThreadPool>;
+
+pub(crate) fn build_ffi_handler() -> FfiHandler {
+    assert_eq!(
+        frb_generated::FLUTTER_RUST_BRIDGE_CODEGEN_VERSION,
+        flutter_rust_bridge::for_generated::FLUTTER_RUST_BRIDGE_RUNTIME_VERSION,
+        "Please ensure flutter_rust_bridge's codegen ({}) and runtime ({}) versions are the same",
+        frb_generated::FLUTTER_RUST_BRIDGE_CODEGEN_VERSION,
+        flutter_rust_bridge::for_generated::FLUTTER_RUST_BRIDGE_RUNTIME_VERSION,
+    );
+    let thread_pool = SimpleThreadPool(
+        threadpool::Builder::new()
+            .num_threads(1)
+            .thread_name("flspeak-ffi-sync".into())
+            .build(),
+    );
+    let runtime = match Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .thread_name("flspeak-ffi")
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(err) => panic!("failed to build FFI tokio runtime: {err}"),
+    };
+    SimpleHandler::new(
+        SimpleExecutor::new(
+            NoOpErrorListener,
+            thread_pool,
+            SimpleAsyncRuntime(AssertUnwindSafe(runtime)),
+        ),
+        NoOpErrorListener,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use flutter_rust_bridge::{BaseAsyncRuntime, BaseThreadPool};
+
+    use crate::api::FLUTTER_RUST_BRIDGE_HANDLER;
+
+    #[test]
+    fn ffi_handler_converges_sync_pool_and_tokio_runtime_to_single_worker() {
+        let pool = FLUTTER_RUST_BRIDGE_HANDLER.thread_pool();
+        assert_eq!(pool.0.max_count(), 1);
+
+        let (sync_tx, sync_rx) = std::sync::mpsc::channel();
+        pool.execute(move || {
+            let name = std::thread::current().name().unwrap_or_default().to_owned();
+            let _ = sync_tx.send(name);
+        });
+        assert_eq!(sync_rx.recv().unwrap(), "flspeak-ffi-sync");
+
+        let runtime = FLUTTER_RUST_BRIDGE_HANDLER.async_runtime();
+        assert_eq!(runtime.0.metrics().num_workers(), 1);
+
+        let (async_tx, async_rx) = std::sync::mpsc::channel();
+        runtime.spawn(async move {
+            let name = std::thread::current().name().unwrap_or_default().to_owned();
+            let _ = async_tx.send(name);
+        });
+        assert_eq!(async_rx.recv().unwrap(), "flspeak-ffi");
+    }
+}
+
 #[cfg(target_os = "android")]
 mod android_context {
     use std::sync::Mutex;

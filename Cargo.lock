@@ -157,6 +157,7 @@ name = "audio"
 version = "0.1.19"
 dependencies = [
  "cpal",
+ "crossbeam-channel",
  "crossbeam-queue",
  "nnnoiseless",
  "rusty-opus",
@@ -788,6 +789,7 @@ dependencies = [
  "proto",
  "server",
  "session",
+ "threadpool",
  "tokio",
 ]
 

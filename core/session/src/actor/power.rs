@@ -52,9 +52,24 @@ impl PowerSleepState {
 
     pub(super) fn reset_on_disconnect(&mut self) {
         self.latest_talkers.clear();
+        self.latest_talkers.shrink_to_fit();
         self.latest_self_speaking = false;
         self.clear_sleep_dirty_flags();
         self.last_emitted_channel_ids.clear();
+        self.last_emitted_channel_ids.shrink_to_fit();
+    }
+
+    /// 进入深休眠时回收已清空容器的堆容量，不修改在线会话的已知频道或说话快照。
+    pub(super) fn shrink_idle_on_deep_sleep(&mut self) {
+        if self.latest_talkers.is_empty() {
+            self.latest_talkers.shrink_to_fit();
+        }
+        if self.dirty_avatars.is_empty() {
+            self.dirty_avatars.shrink_to_fit();
+        }
+        if self.last_emitted_channel_ids.is_empty() {
+            self.last_emitted_channel_ids.shrink_to_fit();
+        }
     }
 
     pub(super) fn reset_on_channel_change(&mut self) {
@@ -69,6 +84,7 @@ impl PowerSleepState {
         self.network_dirty = false;
         self.access_dirty = false;
         self.dirty_avatars.clear();
+        self.dirty_avatars.shrink_to_fit();
         self.open_protocol_probe_timer_deferred = false;
         self.open_protocol_sync_deferred = false;
     }
@@ -104,6 +120,15 @@ impl PowerSleepState {
 
     pub(super) fn mark_directory_poll_skipped(&mut self) {
         self.directory_poll_skipped = true;
+    }
+
+    pub(super) fn take_directory_poll_skipped(&mut self) -> bool {
+        std::mem::take(&mut self.directory_poll_skipped)
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_directory_poll_skipped(&self) -> bool {
+        self.directory_poll_skipped
     }
 
     pub(super) fn mark_streams_dirty(&mut self) {
@@ -148,6 +173,7 @@ impl PowerSleepState {
 
     pub(super) fn take_deep_sleep_reconciliation(&mut self) -> DeepSleepReconciliation {
         let mut dirty_avatars: Vec<String> = self.dirty_avatars.drain().collect();
+        self.dirty_avatars.shrink_to_fit();
         dirty_avatars.sort();
         DeepSleepReconciliation {
             directory_dirty: std::mem::take(&mut self.directory_dirty),
@@ -189,6 +215,12 @@ impl Actor {
             "session power mode changed"
         );
 
+        if mode == PowerMode::DeepSleep {
+            self.directory.shrink_idle_on_deep_sleep();
+            self.media.shrink_idle_on_deep_sleep();
+            self.power.shrink_idle_on_deep_sleep();
+        }
+
         if mode == PowerMode::Foreground {
             self.reconcile_on_wakeup(prev);
         }
@@ -208,46 +240,48 @@ impl Actor {
             speaking: self.power.latest_self_speaking() && self.voice_gate_open(),
         });
 
-        if prev != PowerMode::DeepSleep {
-            return;
-        }
+        let directory_poll_skipped = if prev == PowerMode::DeepSleep {
+            let wakeup = self.power.take_deep_sleep_reconciliation();
+            crate::log_info!(
+                directory_dirty = wakeup.directory_dirty,
+                directory_poll_skipped = wakeup.directory_poll_skipped,
+                streams_dirty = wakeup.streams_dirty,
+                network_dirty = wakeup.network_dirty,
+                access_dirty = wakeup.access_dirty,
+                dirty_avatars = wakeup.dirty_avatars.len();
+                "reconciled session state after deep sleep"
+            );
+            if wakeup.directory_dirty
+                && let Some((channels, clients)) = self.directory.snapshot_clone()
+            {
+                self.power.record_emitted_channels(&channels);
+                self.emit(SessionEvent::Snapshot { channels, clients });
+            }
+            if wakeup.streams_dirty {
+                let (streams, watching) = self.streams.last_streams_state();
+                self.emit(SessionEvent::Streams { streams, watching });
+            }
+            if wakeup.network_dirty
+                && let Some(monitor) = &self.network_monitor
+            {
+                self.emit(SessionEvent::Network(monitor.snapshot(now_millis())));
+            }
+            if wakeup.access_dirty {
+                self.emit(SessionEvent::AccessChanged);
+            }
+            for uid in wakeup.dirty_avatars {
+                self.emit(SessionEvent::AvatarUpdated { uid });
+            }
+            self.resume_open_protocol_probing(
+                wakeup.open_protocol_probe_timer_deferred,
+                wakeup.open_protocol_sync_deferred,
+            );
+            wakeup.directory_poll_skipped
+        } else {
+            self.power.take_directory_poll_skipped()
+        };
 
-        let wakeup = self.power.take_deep_sleep_reconciliation();
-        crate::log_info!(
-            directory_dirty = wakeup.directory_dirty,
-            directory_poll_skipped = wakeup.directory_poll_skipped,
-            streams_dirty = wakeup.streams_dirty,
-            network_dirty = wakeup.network_dirty,
-            access_dirty = wakeup.access_dirty,
-            dirty_avatars = wakeup.dirty_avatars.len();
-            "reconciled session state after deep sleep"
-        );
-        if wakeup.directory_dirty
-            && let Some((channels, clients)) = self.directory.snapshot_clone()
-        {
-            self.power.record_emitted_channels(&channels);
-            self.emit(SessionEvent::Snapshot { channels, clients });
-        }
-        if wakeup.streams_dirty {
-            let (streams, watching) = self.streams.last_streams_state();
-            self.emit(SessionEvent::Streams { streams, watching });
-        }
-        if wakeup.network_dirty
-            && let Some(monitor) = &self.network_monitor
-        {
-            self.emit(SessionEvent::Network(monitor.snapshot(now_millis())));
-        }
-        if wakeup.access_dirty {
-            self.emit(SessionEvent::AccessChanged);
-        }
-        for uid in wakeup.dirty_avatars {
-            self.emit(SessionEvent::AvatarUpdated { uid });
-        }
-        self.resume_open_protocol_probing(
-            wakeup.open_protocol_probe_timer_deferred,
-            wakeup.open_protocol_sync_deferred,
-        );
-        if wakeup.directory_poll_skipped {
+        if directory_poll_skipped {
             let _ = self.signals.send(SessionSignal::WakeupDirectorySync {
                 epoch: self.connection_epoch,
             });
@@ -809,5 +843,177 @@ mod tests {
         actor.set_power_mode(PowerMode::Foreground);
         assert!(drain_events(&mut events_rx).is_empty());
         assert!(actor.signal_rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn power_state_disconnect_and_deep_sleep_reclaim_heap_capacity_and_keep_wakeup_consistent() {
+        let (mut actor, mut events_rx, _) = power_test_actor();
+        drain_events(&mut events_rx);
+
+        let channels: Vec<ChannelView> = (1..=32_u64)
+            .map(|id| sample_channel(id, &format!("Ch{id}")))
+            .collect();
+        actor.power.record_emitted_channels(&channels);
+        actor.emit_speaking((1..=32_i32).collect());
+        assert!(actor.power.latest_talkers.capacity() >= 32);
+        assert!(actor.power.last_emitted_channel_ids.capacity() >= 32);
+
+        actor.set_power_mode(PowerMode::DeepSleep);
+        for i in 0..32 {
+            actor.emit_ui_avatar_updated(format!("uid-{i:02}"));
+        }
+        assert!(actor.power.dirty_avatars.capacity() >= 32);
+
+        // 唤醒回前台时应消费脏标记并回收 dirty_avatars 堆容量，同时保留已下发频道集合。
+        actor.set_power_mode(PowerMode::Foreground);
+        assert!(actor.power.dirty_avatars.is_empty());
+        assert_eq!(actor.power.dirty_avatars.capacity(), 0);
+        assert!(actor.power.is_channel_known_to_ui(32));
+        let wakeup = drain_events(&mut events_rx);
+        let avatar_events = wakeup
+            .iter()
+            .filter(|event| matches!(event, SessionEvent::AvatarUpdated { .. }))
+            .count();
+        assert_eq!(avatar_events, 32);
+
+        // 切频道清空 latest_talkers 后再进入 DeepSleep，空闲 latest_talkers 容量应被回收，已下发频道保留。
+        actor.power.reset_on_channel_change();
+        assert!(actor.power.latest_talkers.capacity() > 0);
+        actor.set_power_mode(PowerMode::DeepSleep);
+        assert_eq!(actor.power.latest_talkers.capacity(), 0);
+        assert!(actor.power.is_channel_known_to_ui(1));
+
+        // 再次累积并断线：三类容器全部清空且容量归零，休眠档位仍保留。
+        actor.emit_speaking((1..=16_i32).collect());
+        actor.emit_ui_avatar_updated("uid-after".into());
+        actor.power.reset_on_disconnect();
+        assert_eq!(actor.power.mode(), PowerMode::DeepSleep);
+        assert_eq!(actor.power.latest_talkers.capacity(), 0);
+        assert_eq!(actor.power.dirty_avatars.capacity(), 0);
+        assert_eq!(actor.power.last_emitted_channel_ids.capacity(), 0);
+        assert!(!actor.power.is_channel_known_to_ui(1));
+    }
+
+    #[tokio::test]
+    async fn shallow_sleep_and_disconnected_skip_snapshot_poll_and_reconcile_on_wakeup() {
+        use crate::actor::test_support::TestCommandHandler;
+
+        struct RecordingDirectoryMiddleware {
+            calls: Arc<std::sync::Mutex<Vec<String>>>,
+        }
+
+        impl tsclient_rs::CommandMiddleware for RecordingDirectoryMiddleware {
+            fn wrap(&self, _: TestCommandHandler) -> TestCommandHandler {
+                let calls = Arc::clone(&self.calls);
+                Arc::new(move |command| {
+                    if let Ok(mut guard) = calls.lock() {
+                        guard.push(command);
+                    }
+                    Box::pin(async {
+                        Err(tsclient_rs::Error::ServerError {
+                            id: "1281".into(),
+                            server_message: "database empty result set".into(),
+                            extra_message: None,
+                        })
+                    })
+                })
+            }
+        }
+
+        let take_calls = |calls: &Arc<std::sync::Mutex<Vec<String>>>| -> Vec<String> {
+            match calls.lock() {
+                Ok(mut guard) => std::mem::take(&mut *guard),
+                Err(_) => panic!("calls lock poisoned"),
+            }
+        };
+
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+                let client = Client::new(
+                    tsclient_rs::generateIdentity(0),
+                    "127.0.0.1:9987".into(),
+                    "Self".into(),
+                    tsclient_rs::ClientOptions {
+                        command_middleware: vec![Box::new(RecordingDirectoryMiddleware {
+                            calls: Arc::clone(&calls),
+                        })],
+                        ..Default::default()
+                    },
+                );
+                client.mark_connected();
+
+                let (mut actor, _events_rx, _) = power_test_actor();
+                actor.client = Some(Arc::new(client));
+
+                // 1. 浅休眠期间未发生轮询时直接唤醒，不补发目录同步信号。
+                actor.set_power_mode(PowerMode::ShallowSleep);
+                actor.set_power_mode(PowerMode::Foreground);
+                assert!(actor.signal_rx.try_recv().is_err());
+
+                // 2. 浅休眠期间周期快照到点时跳过网络轮询并打标，回到前台时确定性补齐一次目录同步。
+                actor.set_power_mode(PowerMode::ShallowSleep);
+                actor.handle_snapshot_tick().await;
+                assert!(take_calls(&calls).is_empty());
+                assert!(actor.power.is_directory_poll_skipped());
+
+                actor.set_power_mode(PowerMode::Foreground);
+                assert!(!actor.power.is_directory_poll_skipped());
+                let mut wakeup_signals = Vec::new();
+                while let Ok(signal) = actor.signal_rx.try_recv() {
+                    if matches!(signal, SessionSignal::WakeupDirectorySync { epoch: 7 }) {
+                        wakeup_signals.push(signal);
+                    }
+                }
+                assert_eq!(wakeup_signals.len(), 1);
+                for signal in wakeup_signals {
+                    actor.handle_signal(signal).await;
+                }
+                let synced = take_calls(&calls);
+                assert!(
+                    synced.iter().any(|cmd| cmd.starts_with("channellist")),
+                    "wakeup sync should poll directory when back in Foreground"
+                );
+
+                // 3. 若同步信号执行前再次进入浅休眠，仍跳过网络轮询并重新保留待补齐标记。
+                actor.set_power_mode(PowerMode::ShallowSleep);
+                actor
+                    .handle_signal(SessionSignal::WakeupDirectorySync { epoch: 7 })
+                    .await;
+                assert!(take_calls(&calls).is_empty());
+                assert!(actor.power.is_directory_poll_skipped());
+                actor.set_power_mode(PowerMode::Foreground);
+                assert!(matches!(
+                    actor.signal_rx.try_recv(),
+                    Ok(SessionSignal::WakeupDirectorySync { epoch: 7 })
+                ));
+                let _ = actor
+                    .handle_signal(SessionSignal::WakeupDirectorySync { epoch: 7 })
+                    .await;
+                let _ = take_calls(&calls);
+
+                // 4. 前台已连接态正常触发目录快照轮询。
+                actor.handle_snapshot_tick().await;
+                assert!(
+                    take_calls(&calls)
+                        .iter()
+                        .any(|cmd| cmd.starts_with("channellist"))
+                );
+
+                // 5. 非 Connected 态跳过目录轮询且不记录待补齐标记。
+                actor.state = SessionState::Reconnecting {
+                    attempt: 1,
+                    delay_ms: 500,
+                };
+                actor.handle_snapshot_tick().await;
+                assert!(take_calls(&calls).is_empty());
+                assert!(!actor.power.is_directory_poll_skipped());
+
+                actor.state = SessionState::Disconnected;
+                actor.handle_snapshot_tick().await;
+                assert!(take_calls(&calls).is_empty());
+                assert!(!actor.power.is_directory_poll_skipped());
+            })
+            .await;
     }
 }

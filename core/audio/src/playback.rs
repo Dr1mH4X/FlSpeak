@@ -857,6 +857,21 @@ impl PlaybackPipeline {
         }
     }
 
+    /// 当前是否处于禁听状态。
+    pub fn is_deafened(&self) -> bool {
+        self.deafened
+    }
+
+    /// 管线中是否仍存在本地回环流。
+    pub fn has_loopback(&self) -> bool {
+        self.talkers.contains_key(&LOOPBACK_CLIENT_ID)
+    }
+
+    /// 管线中的所有远端说话人及本地回环流是否均已排空。
+    pub fn is_idle(&self) -> bool {
+        self.talkers.is_empty()
+    }
+
     pub fn restart(&mut self) {
         *self = Self {
             deafened: self.deafened,

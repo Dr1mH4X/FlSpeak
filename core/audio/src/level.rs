@@ -183,6 +183,13 @@ impl MeterClock {
         });
         true
     }
+
+    /// 返回距离下一次允许上报电平的剩余时长；尚未调度或已到期时返回零时长。
+    pub fn remaining(&self, now: Instant) -> Duration {
+        self.next.map_or(Duration::ZERO, |deadline| {
+            deadline.saturating_duration_since(now)
+        })
+    }
 }
 
 /// 一阶平滑：上升快、回落慢，电平条不会跟着每个采样抖。
