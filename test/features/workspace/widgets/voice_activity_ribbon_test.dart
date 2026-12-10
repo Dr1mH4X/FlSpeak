@@ -264,4 +264,42 @@ void main() {
       expect(levels.hasListener, isTrue);
     },
   );
+
+  testWidgets(
+    'microphone burst drains completely flat across 24 silent frames and avoids repaints once flat',
+    (tester) async {
+      final levels = StreamController<VoiceLevels>.broadcast(sync: true);
+      addTearDown(levels.close);
+      const boundaryKey = ValueKey('meter-drain');
+      await _mount(tester, levels.stream, boundaryKey);
+
+      // 填充一整屏麦克风高电平峰值。
+      for (var i = 0; i < 24; i++) {
+        levels.add(VoiceLevels(mic: i >= 0 ? 0.9 : 0.0));
+        await tester.pump();
+      }
+      expect(await _peakPixels(tester, boundaryKey), greaterThan(4));
+
+      // 随后立即静音：连续 24 帧零值必须把全屏峰值彻底推平归零。
+      for (var i = 0; i < 24; i++) {
+        levels.add(VoiceLevels(mic: i >= 0 ? 0.0 : 0.9));
+        await tester.pump();
+      }
+      expect(await _peakPixels(tester, boundaryKey), 0);
+
+      // 已完全归于平整后，后续余量零值帧不再触发信号条 CustomPaint 重绘。
+      final ribbonPaint = tester.renderObject<RenderRepaintBoundary>(
+        find.descendant(
+          of: find.byType(VoiceActivityRibbon),
+          matching: find.byType(RepaintBoundary),
+        ),
+      );
+      final paintsBefore = ribbonPaint.debugSymmetricPaintCount;
+      for (var i = 0; i < 6; i++) {
+        levels.add(VoiceLevels(mic: i >= 0 ? 0.0 : 0.9));
+        await tester.pump();
+      }
+      expect(ribbonPaint.debugSymmetricPaintCount, paintsBefore);
+    },
+  );
 }

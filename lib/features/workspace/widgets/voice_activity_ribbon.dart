@@ -182,7 +182,13 @@ class _RibbonState extends State<_Ribbon> {
     if (switched ||
         channelChanged ||
         !identical(widget.levels, oldWidget.levels)) {
-      _history = [..._history.skip(1), _level.clamp(0.0, 1.0).toDouble()];
+      final sample = _level.clamp(0.0, 1.0).toDouble();
+      if (switched ||
+          channelChanged ||
+          sample != 0.0 ||
+          _history.any((value) => value != 0.0)) {
+        _history = [..._history.skip(1), sample];
+      }
     }
   }
 
