@@ -452,11 +452,17 @@ pub fn client_options(profile: &ServerProfile, logger: Arc<dyn Logger>) -> Clien
     ClientOptions {
         logger,
         resolver: Some(Box::new(DenyResolver)),
+        reconnect: None,
         command_middleware: Vec::new(),
         event_middleware: Vec::new(),
         server_password: profile.server_password.clone(),
         default_channel: profile.default_channel.clone(),
         default_channel_password: profile.default_channel_password.clone(),
+        privilege_key: profile.privilege_key.clone(),
+        meta_data: profile.meta_data.clone(),
+        version: profile.version.clone(),
+        platform: profile.platform.clone(),
+        version_sign: None,
     }
 }
 
@@ -663,5 +669,32 @@ mod tests {
             check_transfer_host(&target, "evil.net"),
             Err(ConnectError::TransferHostMismatch { .. })
         ));
+    }
+
+    #[test]
+    fn client_options_keeps_reconnect_disabled_and_forwards_optional_fields() {
+        let mut prof = profile("ts.example.com:9987");
+        prof.server_password = Some("plain-server-pw".into());
+        prof.default_channel = Some("Lobby".into());
+        prof.default_channel_password = Some("plain-channel-pw".into());
+        prof.privilege_key = Some("priv-key".into());
+        prof.meta_data = Some("meta=1".into());
+        prof.version = Some("FlSpeak-Custom".into());
+        prof.platform = Some("macOS".into());
+
+        let options = client_options(&prof, Arc::new(tsclient_rs::noopLogger));
+        assert!(options.reconnect.is_none());
+        assert!(options.resolver.is_some());
+        assert_eq!(options.server_password.as_deref(), Some("plain-server-pw"));
+        assert_eq!(options.default_channel.as_deref(), Some("Lobby"));
+        assert_eq!(
+            options.default_channel_password.as_deref(),
+            Some("plain-channel-pw")
+        );
+        assert_eq!(options.privilege_key.as_deref(), Some("priv-key"));
+        assert_eq!(options.meta_data.as_deref(), Some("meta=1"));
+        assert_eq!(options.version.as_deref(), Some("FlSpeak-Custom"));
+        assert_eq!(options.platform.as_deref(), Some("macOS"));
+        assert!(options.version_sign.is_none());
     }
 }

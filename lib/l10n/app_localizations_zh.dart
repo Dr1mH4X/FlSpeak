@@ -268,6 +268,15 @@ class AppLocalizationsZh extends AppLocalizations {
   String get memberSpeakerMuted => '扬声器已静音';
 
   @override
+  String get memberNoMicHardware => '无麦克风';
+
+  @override
+  String get memberNoSpeakerHardware => '无扬声器';
+
+  @override
+  String get memberOutputOnlyMuted => '仅关闭声音';
+
+  @override
   String get memberAway => '离开';
 
   @override
@@ -875,6 +884,50 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get noticeKicked => '你已被移出服务器。';
+
+  @override
+  String get noticeKickedChannel => '你已被踢出频道。';
+
+  @override
+  String noticeKickedChannelWithReason(String reason) {
+    return '你已被踢出频道：$reason';
+  }
+
+  @override
+  String noticeKickedServerWithReason(String reason) {
+    return '你已被踢出服务器：$reason';
+  }
+
+  @override
+  String get noticeBanned => '你已被服务器封禁。';
+
+  @override
+  String noticeBannedWithReason(String reason) {
+    return '你已被服务器封禁：$reason';
+  }
+
+  @override
+  String get noticeBanPermanent => '永久';
+
+  @override
+  String noticeBanDurationSeconds(int count) {
+    return '$count 秒';
+  }
+
+  @override
+  String noticeBanDurationMinutes(int count) {
+    return '$count 分钟';
+  }
+
+  @override
+  String noticeBanDurationHours(int count) {
+    return '$count 小时';
+  }
+
+  @override
+  String noticeBanDurationDays(int count) {
+    return '$count 天';
+  }
 
   @override
   String get noticeConnectFailed => '无法连接到服务器。';

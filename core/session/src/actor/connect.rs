@@ -1,6 +1,7 @@
 use super::*;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
+const WELCOME_VIEW_TIMEOUT: Duration = Duration::from_secs(5);
 const DISCONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// 连续握手超时达到这个次数就尝试提升身份等级。
 const IDENTITY_TIMEOUTS_BEFORE_UPGRADE: u32 = 3;
@@ -88,8 +89,13 @@ impl ReconnectState {
         self.ever_connected = true;
     }
 
-    pub(super) fn on_connect_failed(&mut self) {
+    pub(super) fn on_connect_failed(&mut self, err: &tsclient_rs::Error) -> bool {
         self.consecutive_timeouts = 0;
+        let retry = tsclient_rs::default_should_retry(err);
+        if !retry {
+            self.auto_reconnect = false;
+        }
+        retry
     }
 
     pub(super) fn on_connect_timeout(&mut self) -> bool {
@@ -397,22 +403,13 @@ impl Actor {
             self.set_state(SessionState::Connecting);
         }
 
-        let outcome = tokio::time::timeout(CONNECT_TIMEOUT, async {
-            client
-                .connect()
-                .await
-                .map_err(|err| SessionError::Protocol(err.to_string()))?;
-            client
-                .wait_connected(None)
-                .await
-                .map_err(|err| SessionError::Protocol(err.to_string()))
-        })
-        .await;
+        let outcome = tokio::time::timeout(CONNECT_TIMEOUT, client.connect()).await;
 
         match outcome {
             Ok(Ok(())) => {
                 let client_id = client.client_id();
                 let channel_id = client.channel_id();
+                let client_uid = client.uid();
                 self.client = Some(Arc::new(client));
                 self.network_monitor = Some(crate::network::NetworkMonitor::new());
                 self.transfer_target = Some(ServerTarget {
@@ -424,7 +421,7 @@ impl Actor {
                 self.self_channel_id = channel_id;
                 self.active_server_id = Some(profile.id.clone());
                 self.reconnect.on_connected(id, nickname);
-                self.self_uid = None;
+                self.self_uid = (!client_uid.is_empty()).then_some(client_uid);
                 self.voice_report.reset();
                 self.voice_report
                     .mark_dirty(DIRTY_ALL, ReportInstant::now());
@@ -432,13 +429,41 @@ impl Actor {
                     client_id,
                     channel_id,
                 });
-                self.subscribe_all_channels().await;
                 if let Some(client) = self.client.clone() {
-                    self.wait_for_welcome_directory(&client).await;
-                    if let Some(snapshot) = client.directory_snapshot()
-                        && let Some(me) = snapshot.clients.iter().find(|c| c.id == client_id)
+                    match tokio::time::timeout(WELCOME_VIEW_TIMEOUT, client.wait_view_ready(None))
+                        .await
                     {
-                        self.directory.set_self_server_groups(&me.server_groups);
+                        Ok(Ok(())) => {}
+                        Ok(Err(err)) => {
+                            self.emit(SessionEvent::Log {
+                                level: "warn".into(),
+                                message: format!(
+                                    "view failed to become ready after connect: {err}"
+                                ),
+                            });
+                        }
+                        Err(_) => {
+                            self.emit(SessionEvent::Log {
+                                level: "warn".into(),
+                                message: format!(
+                                    "timed out waiting {}s for initial channel view",
+                                    WELCOME_VIEW_TIMEOUT.as_secs()
+                                ),
+                            });
+                        }
+                    }
+                    if let Some(me) = client.self_client() {
+                        if let Some(ref groups) = me.server_groups {
+                            self.directory.set_self_server_groups(groups);
+                        }
+                        if let Some(ref uid) = me.uid
+                            && !uid.is_empty()
+                        {
+                            self.self_uid = Some(uid.clone());
+                        }
+                    }
+                    if client.status() == tsclient_rs::ClientStatus::Connected {
+                        self.subscribe_all_channels().await;
                     }
                 }
                 if let Err(err) = self.refresh_snapshot(true).await {
@@ -480,15 +505,44 @@ impl Actor {
             Ok(Err(err)) => {
                 self.invalidate_handlers();
                 let _ = client.disconnect().await;
-                self.reconnect.on_connect_failed();
+                let should_retry = self.reconnect.on_connect_failed(&err);
                 self.emit(SessionEvent::Log {
                     level: "warn".into(),
                     message: format!(
-                        "connect failed: target={}:{} addr={} via_srv={} reconnecting={reconnecting} error={err}",
+                        "connect failed: target={}:{} addr={} via_srv={} reconnecting={reconnecting} should_retry={should_retry} error={err}",
                         resolved.target.host, resolved.target.port, resolved.addr, resolved.via_srv
                     ),
                 });
-                if !reconnecting {
+                if !should_retry {
+                    self.set_state(SessionState::Disconnected);
+                    if let tsclient_rs::Error::Removed(ref removed) = err
+                        && (removed.reason_id == 5 || removed.reason_id == 6)
+                    {
+                        let kind = if removed.reason_id == 6 {
+                            crate::KickKind::Ban
+                        } else {
+                            crate::KickKind::Server
+                        };
+                        self.emit(SessionEvent::Kicked {
+                            kind,
+                            invoker_name: removed.invoker_name.clone(),
+                            reason: removed.reason_msg.clone(),
+                            ban_duration_ms: removed.ban_duration_ms,
+                        });
+                    } else if err.is_server_error_code(tsclient_rs::ErrorCode::ConnectFailedBanned)
+                    {
+                        self.emit(SessionEvent::Kicked {
+                            kind: crate::KickKind::Ban,
+                            invoker_name: String::new(),
+                            reason: String::new(),
+                            ban_duration_ms: None,
+                        });
+                    } else if reconnecting {
+                        self.emit(SessionEvent::Denied {
+                            message: crate::notices::SESSION_CONNECT_DENIED.into(),
+                        });
+                    }
+                } else if !reconnecting {
                     self.set_state(SessionState::Disconnected);
                 } else {
                     self.emit(SessionEvent::Failed {
@@ -496,7 +550,7 @@ impl Actor {
                     });
                     self.schedule_reconnect();
                 }
-                Err(err)
+                Err(protocol_error(err))
             }
             Err(_) => {
                 self.invalidate_handlers();
@@ -555,6 +609,36 @@ impl Actor {
             Err(_) => Err(SessionError::Timeout),
         }
     }
+    pub(super) async fn on_removed_from_server(
+        &mut self,
+        kind: crate::KickKind,
+        invoker_name: String,
+        reason: String,
+        ban_duration_ms: Option<u64>,
+        detail: String,
+    ) {
+        if self.client.is_none() {
+            return;
+        }
+        crate::log_warn!(message = detail; "removed from server");
+        self.reconnect.disable_auto_reconnect();
+        self.invalidate_handlers();
+        self.client = None;
+        self.sync_voice_gate();
+        self.active_server_id = None;
+        self.self_client_id = None;
+        self.self_channel_id = 0;
+        self.current_codec = VOICE_CODEC;
+        self.stop_voice();
+        self.set_state(SessionState::Disconnected);
+        self.emit(SessionEvent::Kicked {
+            kind,
+            invoker_name,
+            reason,
+            ban_duration_ms,
+        });
+    }
+
     pub(super) async fn on_connection_lost(
         &mut self,
         notice: &'static str,
@@ -792,11 +876,11 @@ fn register_handlers(
         if live.load(Ordering::Relaxed) != epoch {
             return;
         }
-        if let ProtocolEvent::ClientEnter(info) = event {
-            let avatar_hash = info.avatar_hash.clone();
+        if let ProtocolEvent::ClientEnter(ev) = event {
+            let avatar_hash = ev.client.avatar_hash.clone();
             let _ = channel.send(SessionSignal::ClientJoined {
                 epoch,
-                client: ClientView::from(info),
+                client: ClientView::from(ev.client),
                 avatar_hash,
             });
         }
@@ -819,8 +903,8 @@ fn register_handlers(
         if live.load(Ordering::Relaxed) != epoch {
             return;
         }
-        if let ProtocolEvent::ClientLeave(info) = event {
-            let _ = left.send(SessionSignal::ClientLeft { epoch, id: info.id });
+        if let ProtocolEvent::ClientLeave(ev) = event {
+            let _ = left.send(SessionSignal::ClientLeft { epoch, id: ev.id });
         }
     }));
 
@@ -830,19 +914,8 @@ fn register_handlers(
         if live.load(Ordering::Relaxed) != epoch {
             return;
         }
-        if let ProtocolEvent::ClientUpdated(info) = event {
-            let _ = updated.send(SessionSignal::ClientUpdated {
-                epoch,
-                id: info.id,
-                uid: info.uid,
-                channel_id: info.channel_id,
-                input_muted: info.input_muted,
-                output_muted: info.output_muted,
-                away: info.away,
-                away_message: info.away_message,
-                server_groups: info.server_groups,
-                avatar_hash: info.avatar_hash,
-            });
+        if let ProtocolEvent::ClientUpdated(ev) = event {
+            let _ = updated.send(SessionSignal::ClientUpdated { epoch, event: ev });
         }
     }));
 
@@ -863,12 +936,43 @@ fn register_handlers(
 
     let channel = signals.clone();
     let live = Arc::clone(&current);
-    client.on_directory_snapshot(Arc::new(move |event: ProtocolEvent| {
+    client.on_view_ready(Arc::new(move |event: ProtocolEvent| {
         if live.load(Ordering::Relaxed) != epoch {
             return;
         }
-        if let ProtocolEvent::DirectorySnapshot(snapshot) = event {
-            let _ = channel.send(SessionSignal::Snapshot { epoch, snapshot });
+        if let ProtocolEvent::ViewReady(ev) = event {
+            let _ = channel.send(SessionSignal::ViewUpdated {
+                epoch,
+                revision: ev.revision,
+            });
+        }
+    }));
+
+    let channel = signals.clone();
+    let live = Arc::clone(&current);
+    client.on_view_changed(Arc::new(move |event: ProtocolEvent| {
+        if live.load(Ordering::Relaxed) != epoch {
+            return;
+        }
+        if let ProtocolEvent::ViewChanged(ev) = event {
+            let _ = channel.send(SessionSignal::ViewUpdated {
+                epoch,
+                revision: ev.revision,
+            });
+        }
+    }));
+
+    let channel = signals.clone();
+    let live = Arc::clone(&current);
+    client.on_channel_unsubscribed(Arc::new(move |event: ProtocolEvent| {
+        if live.load(Ordering::Relaxed) != epoch {
+            return;
+        }
+        if let ProtocolEvent::ChannelUnsubscribed(ev) = event {
+            let _ = channel.send(SessionSignal::ChannelUnsubscribed {
+                epoch,
+                channel_id: ev.channel_id,
+            });
         }
     }));
 
@@ -886,17 +990,55 @@ fn register_handlers(
         }
     }));
 
+    let live = Arc::clone(&current);
+    client.on_connected(Arc::new(move |event: ProtocolEvent| {
+        if live.load(Ordering::Relaxed) != epoch {
+            return;
+        }
+        if let ProtocolEvent::Connected(ev) = event {
+            tracing::debug!(
+                target: "session",
+                reconnected = ev.reconnected,
+                "protocol connected"
+            );
+        }
+    }));
+
     let channel = signals.clone();
     let live = Arc::clone(&current);
     client.on_disconnected(Arc::new(move |event: ProtocolEvent| {
         if live.load(Ordering::Relaxed) != epoch {
             return;
         }
-        if let ProtocolEvent::Disconnected(err) = event {
-            let message = err
+        if let ProtocolEvent::Disconnected(ev) = event {
+            let removed = match &ev.error {
+                Some(tsclient_rs::Error::Removed(removed)) => Some(removed.clone()),
+                _ => None,
+            };
+            let banned_connect = ev.error.as_ref().is_some_and(|e| {
+                e.is_server_error_code(tsclient_rs::ErrorCode::ConnectFailedBanned)
+            });
+            let should_retry = ev
+                .error
+                .as_ref()
+                .is_none_or(tsclient_rs::default_should_retry);
+            tracing::debug!(
+                target: "session",
+                will_reconnect = ev.will_reconnect,
+                should_retry,
+                "protocol disconnected"
+            );
+            let message = ev
+                .error
                 .map(|err| err.to_string())
                 .unwrap_or_else(|| "connection closed".to_string());
-            let _ = channel.send(SessionSignal::Disconnected { epoch, message });
+            let _ = channel.send(SessionSignal::Disconnected {
+                epoch,
+                message,
+                removed,
+                banned_connect,
+                should_retry,
+            });
         }
     }));
 
@@ -906,11 +1048,8 @@ fn register_handlers(
         if live.load(Ordering::Relaxed) != epoch {
             return;
         }
-        if let ProtocolEvent::Kicked(reason) = event {
-            let _ = channel.send(SessionSignal::Kicked {
-                epoch,
-                message: format!("removed by the server: {reason}"),
-            });
+        if let ProtocolEvent::Kicked(ev) = event {
+            let _ = channel.send(SessionSignal::Kicked { epoch, event: ev });
         }
     }));
 
@@ -927,11 +1066,15 @@ fn register_handlers(
         }
     }));
 
+    let latest_voice_session = Arc::new(AtomicU64::new(0));
     client.on_voice_data(Arc::new(move |event: ProtocolEvent| {
         if current.load(Ordering::Relaxed) != epoch {
             return;
         }
         if let ProtocolEvent::VoiceData(data) = event {
+            if !accept_voice_session(&latest_voice_session, data.session) {
+                return;
+            }
             let is_end_of_stream = data.data.is_empty();
             voice.send(VoiceFrame {
                 client_id: data.client_id,
@@ -943,6 +1086,10 @@ fn register_handlers(
             });
         }
     }));
+}
+
+pub(super) fn accept_voice_session(latest: &AtomicU64, session: u64) -> bool {
+    latest.fetch_max(session, Ordering::Relaxed) <= session
 }
 
 #[cfg(test)]
@@ -1076,7 +1223,7 @@ mod tests {
 
         assert!(!state.on_connect_timeout());
         assert!(!state.on_connect_timeout());
-        state.on_connect_failed();
+        assert!(state.on_connect_failed(&tsclient_rs::Error::ConnectionTimeout));
         assert_eq!(state.consecutive_timeouts, 0);
 
         assert!(!state.on_connect_timeout());
@@ -1159,5 +1306,95 @@ mod tests {
         assert_eq!(state.reconnect_attempt, 0);
         assert!(state.can_schedule_reconnect(true));
         assert!(!state.can_schedule_reconnect(false));
+    }
+
+    #[test]
+    fn reconnect_state_reuses_default_should_retry_for_permanent_vs_transient_errors() {
+        let permanent_errors = vec![
+            tsclient_rs::Error::InvalidAddress(tsclient_rs::InvalidAddressError::new(
+                "bad-host", "invalid",
+            )),
+            tsclient_rs::Error::PuzzleTooHard(tsclient_rs::PuzzleTooHardError::new(30, 8)),
+            tsclient_rs::Error::Removed(tsclient_rs::RemovedError {
+                reason_id: 5,
+                reason_msg: "kicked".into(),
+                invoker_name: "Admin".into(),
+                ban_duration_ms: None,
+            }),
+            tsclient_rs::Error::Removed(tsclient_rs::RemovedError {
+                reason_id: 6,
+                reason_msg: "banned".into(),
+                invoker_name: "Admin".into(),
+                ban_duration_ms: Some(60_000),
+            }),
+            tsclient_rs::Error::ServerError {
+                id: "1028".into(),
+                server_message: "invalid server password".into(),
+                extra_message: None,
+            },
+            tsclient_rs::Error::ServerError {
+                id: "781".into(),
+                server_message: "invalid channel password".into(),
+                extra_message: None,
+            },
+            tsclient_rs::Error::ServerError {
+                id: "2568".into(),
+                server_message: "insufficient client permissions".into(),
+                extra_message: None,
+            },
+            tsclient_rs::Error::ServerError {
+                id: "3329".into(),
+                server_message: "connection failed, you are banned".into(),
+                extra_message: None,
+            },
+        ];
+
+        for err in &permanent_errors {
+            let mut state = ReconnectState::default();
+            state.on_connected("srv", "Alice");
+            assert!(
+                !state.on_connect_failed(err),
+                "permanent error {err:?} should stop auto-reconnect"
+            );
+            assert!(!state.can_schedule_reconnect(true));
+        }
+
+        let transient_errors = vec![
+            tsclient_rs::Error::ConnectionTimeout,
+            tsclient_rs::Error::ConnectionStalled,
+            tsclient_rs::Error::Removed(tsclient_rs::RemovedError {
+                reason_id: 7,
+                reason_msg: "server stopped".into(),
+                invoker_name: String::new(),
+                ban_duration_ms: None,
+            }),
+            tsclient_rs::Error::ServerError {
+                id: "521".into(),
+                server_message: "too many slots hosted".into(),
+                extra_message: None,
+            },
+        ];
+
+        for err in &transient_errors {
+            let mut state = ReconnectState::default();
+            state.on_connected("srv", "Alice");
+            assert!(
+                state.on_connect_failed(err),
+                "transient error {err:?} should allow auto-reconnect"
+            );
+            assert!(state.can_schedule_reconnect(true));
+        }
+    }
+
+    #[test]
+    fn accept_voice_session_drops_packets_from_older_sessions() {
+        let latest = AtomicU64::new(0);
+        assert!(accept_voice_session(&latest, 0));
+        assert!(accept_voice_session(&latest, 1));
+        assert!(accept_voice_session(&latest, 1));
+        assert!(!accept_voice_session(&latest, 0));
+        assert!(accept_voice_session(&latest, 3));
+        assert!(!accept_voice_session(&latest, 2));
+        assert!(accept_voice_session(&latest, 3));
     }
 }

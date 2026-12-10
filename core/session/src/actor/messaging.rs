@@ -16,14 +16,7 @@ impl Actor {
         // 杜绝 BBCode 标签跨包断开和 ServerQuery 转义膨胀导致的截断。
         let packets = crate::text_format::markdown_to_bbcode_packets(&message, 1024);
         for chunk in packets {
-            client
-                .exec_command(
-                    &format!(
-                        "sendtextmessage targetmode={target_mode} target={target_id} msg={}",
-                        tsclient_rs::escape(&chunk).0
-                    ),
-                    5_000,
-                )
+            tsclient_rs::send_text_message(&client, target_mode, target_id, &chunk)
                 .await
                 .map_err(protocol_error)?;
         }
@@ -37,10 +30,14 @@ impl Actor {
         password: Option<String>,
     ) -> Result<(), SessionError> {
         let client = self.connected()?;
-        let password = crate::channel_tools::channel_password(&password.unwrap_or_default());
-        tsclient_rs::clientMove(&client, client_id, channel_id, &password)
-            .await
-            .map_err(crate::channel_tools::protocol_error)
+        tsclient_rs::client_move(
+            &client,
+            client_id,
+            channel_id,
+            password.as_deref().unwrap_or(""),
+        )
+        .await
+        .map_err(crate::channel_tools::protocol_error)
     }
 
     pub(super) async fn channel_description(
@@ -54,7 +51,7 @@ impl Actor {
                 let info = tsclient_rs::get_channel_info(&client, channel_id)
                     .await
                     .map_err(crate::channel_tools::protocol_error)?;
-                info.description
+                info.description.unwrap_or_default()
             }
         };
         Ok(crate::text_format::bbcode_to_markdown(&desc))
@@ -116,18 +113,23 @@ impl Actor {
         {
             return uid.clone();
         }
+        if let Some(client) = self.client.as_ref() {
+            let uid = client.uid();
+            if !uid.is_empty() {
+                return uid;
+            }
+        }
         let Some(self_id) = self.self_client_id else {
             return String::new();
         };
         self.directory
             .find_non_empty_client_uid(self_id)
             .or_else(|| {
-                let snapshot = self.client.as_ref()?.directory_snapshot()?;
-                snapshot
-                    .clients
-                    .into_iter()
-                    .find(|client| client.id == self_id && !client.uid.is_empty())
-                    .map(|client| client.uid)
+                self.client
+                    .as_ref()?
+                    .client(self_id)?
+                    .uid
+                    .filter(|uid| !uid.is_empty())
             })
             .unwrap_or_default()
     }
@@ -196,12 +198,12 @@ impl Actor {
         self.directory
             .find_client_uid_by_u64(message.target_id)
             .or_else(|| {
-                let snapshot = self.client.as_ref()?.directory_snapshot()?;
-                snapshot
-                    .clients
-                    .into_iter()
-                    .find(|client| client.id as u64 == message.target_id)
-                    .map(|client| client.uid)
+                let clid = i32::try_from(message.target_id).ok()?;
+                self.client
+                    .as_ref()?
+                    .client(clid)?
+                    .uid
+                    .filter(|uid| !uid.is_empty())
             })
             .unwrap_or_default()
     }
@@ -281,36 +283,17 @@ mod tests {
                     nickname: "Self".into(),
                     uid: "self".into(),
                     channel_id: 5,
-                    input_muted: None,
-                    output_muted: None,
-                    away: None,
-                    away_message: None,
-                    is_streaming: false,
                     client_type: ClientType::FlSpeak,
                     app_name: Some("FlSpeak".into()),
                     app_version: Some("0.1.12".into()),
-                    capabilities: Vec::new(),
-                    bot_commands: Vec::new(),
-                    bot_commands_loaded: false,
-                    bot_command_prefix: None,
+                    ..ClientView::default()
                 },
                 ClientView {
                     id: 9,
                     nickname: "Peer".into(),
                     uid: "peer".into(),
                     channel_id: 5,
-                    input_muted: None,
-                    output_muted: None,
-                    away: None,
-                    away_message: None,
-                    is_streaming: false,
-                    client_type: ClientType::Standard,
-                    app_name: None,
-                    app_version: None,
-                    capabilities: Vec::new(),
-                    bot_commands: Vec::new(),
-                    bot_commands_loaded: false,
-                    bot_command_prefix: None,
+                    ..ClientView::default()
                 },
             ],
         );
@@ -481,9 +464,7 @@ mod tests {
             label: " My Community ".into(),
             host: "ts.example.com".into(),
             port: 9987,
-            server_password: None,
-            default_channel: None,
-            default_channel_password: None,
+            ..ServerProfile::default()
         };
         let message = Actor::build_welcome_message(&labeled, "  Welcome to TS!  ", 42).unwrap();
         assert_eq!(message.from, "My Community");
@@ -534,18 +515,7 @@ mod tests {
             nickname: "Peer".into(),
             uid: "peer-uid".into(),
             channel_id: 42,
-            input_muted: None,
-            output_muted: None,
-            away: None,
-            away_message: None,
-            is_streaming: false,
-            client_type: ClientType::Standard,
-            app_name: None,
-            app_version: None,
-            capabilities: Vec::new(),
-            bot_commands: Vec::new(),
-            bot_commands_loaded: false,
-            bot_command_prefix: None,
+            ..ClientView::default()
         });
 
         let mut own_channel = TextMessageView {
@@ -633,5 +603,77 @@ mod tests {
         assert!(!history[0].from_self);
         assert!(history[1].from_self);
         assert!(history[2].from_self);
+    }
+
+    struct CapturingMiddleware {
+        commands: Arc<std::sync::Mutex<Vec<String>>>,
+        error_id: Option<&'static str>,
+    }
+
+    impl tsclient_rs::CommandMiddleware for CapturingMiddleware {
+        fn wrap(&self, _: TestCommandHandler) -> TestCommandHandler {
+            let commands = Arc::clone(&self.commands);
+            let error_id = self.error_id;
+            Arc::new(move |command| {
+                commands.lock().unwrap().push(command);
+                Box::pin(async move {
+                    match error_id {
+                        Some(id) => Err(tsclient_rs::Error::ServerError {
+                            id: id.into(),
+                            server_message: "refused".into(),
+                            extra_message: None,
+                        }),
+                        None => Ok(()),
+                    }
+                })
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn move_to_channel_hashes_password_only_once_and_send_text_surfaces_errors() {
+        let commands = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let client = Client::new(
+            tsclient_rs::generateIdentity(0),
+            "127.0.0.1:9987".into(),
+            "Self".into(),
+            tsclient_rs::ClientOptions {
+                command_middleware: vec![Box::new(CapturingMiddleware {
+                    commands: Arc::clone(&commands),
+                    error_id: Some("2568"),
+                })],
+                ..Default::default()
+            },
+        );
+        client.mark_connected();
+        let mut actor = audio_actor();
+        actor.client = Some(Arc::new(client));
+
+        let move_err = actor
+            .move_to_channel(7, 42, Some("secret".into()))
+            .await
+            .unwrap_err();
+        assert!(matches!(move_err, SessionError::Protocol(_)));
+
+        let text_err = actor.send_text(2, 42, "hello".into()).await.unwrap_err();
+        assert!(matches!(text_err, SessionError::Protocol(_)));
+
+        let sent = commands.lock().unwrap().clone();
+        let expected_single_hash = tsclient_rs::escape(&tsclient_rs::hash_password("secret")).0;
+        let double_hash = tsclient_rs::escape(&tsclient_rs::hash_password(
+            &tsclient_rs::hash_password("secret"),
+        ))
+        .0;
+        assert!(
+            sent[0].contains(&format!("cpw={expected_single_hash}")),
+            "expected single-hashed cpw in {}",
+            sent[0]
+        );
+        assert!(
+            !sent[0].contains(&double_hash),
+            "password must not be double-hashed in {}",
+            sent[0]
+        );
+        assert!(sent[1].starts_with("sendtextmessage "));
     }
 }

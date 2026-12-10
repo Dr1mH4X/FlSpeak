@@ -142,34 +142,39 @@ class MemberDetailsPane extends ConsumerWidget {
                                   ],
                                 ],
                               ),
-                              if (member.inputMuted == true ||
+                              if (member.hasInputHardware == false ||
+                                  member.inputMuted == true ||
+                                  member.hasOutputHardware == false ||
                                   member.outputMuted == true ||
+                                  member.outputOnlyMuted == true ||
                                   member.away == true) ...[
                                 const SizedBox(height: 8),
-                                Row(
+                                Wrap(
+                                  spacing: 8,
+                                  runSpacing: 6,
                                   children: [
                                     if (member.away == true)
-                                      Flexible(
-                                        child: _StatusPill(
-                                          icon:
-                                              Icons.history_toggle_off_rounded,
-                                          color: scheme.tertiary,
-                                          backgroundColor:
-                                              scheme.tertiaryContainer,
-                                          textColor: scheme.onTertiaryContainer,
-                                          label: switch (member.awayMessage) {
-                                            null || '' => l10n.memberAway,
-                                            final msg => l10n.memberAwayWith(
-                                              msg,
-                                            ),
-                                          },
-                                        ),
+                                      _StatusPill(
+                                        icon: Icons.history_toggle_off_rounded,
+                                        color: scheme.tertiary,
+                                        backgroundColor:
+                                            scheme.tertiaryContainer,
+                                        textColor: scheme.onTertiaryContainer,
+                                        label: switch (member.awayMessage) {
+                                          null || '' => l10n.memberAway,
+                                          final msg => l10n.memberAwayWith(msg),
+                                        },
                                       ),
-                                    if (member.away == true &&
-                                        (member.inputMuted == true ||
-                                            member.outputMuted == true))
-                                      const SizedBox(width: 8),
-                                    if (member.inputMuted == true)
+                                    if (member.hasInputHardware == false)
+                                      _StatusPill(
+                                        icon: Icons.mic_external_off_rounded,
+                                        color: scheme.onSurfaceVariant,
+                                        backgroundColor:
+                                            scheme.surfaceContainerHighest,
+                                        textColor: scheme.onSurfaceVariant,
+                                        label: l10n.memberNoMicHardware,
+                                      )
+                                    else if (member.inputMuted == true)
                                       _StatusPill(
                                         icon: Icons.mic_off_rounded,
                                         color: scheme.error,
@@ -177,10 +182,24 @@ class MemberDetailsPane extends ConsumerWidget {
                                         textColor: scheme.onErrorContainer,
                                         label: l10n.memberMicMuted,
                                       ),
-                                    if (member.inputMuted == true &&
-                                        member.outputMuted == true)
-                                      const SizedBox(width: 8),
-                                    if (member.outputMuted == true)
+                                    if (member.hasOutputHardware == false)
+                                      _StatusPill(
+                                        icon: Icons.volume_off_outlined,
+                                        color: scheme.onSurfaceVariant,
+                                        backgroundColor:
+                                            scheme.surfaceContainerHighest,
+                                        textColor: scheme.onSurfaceVariant,
+                                        label: l10n.memberNoSpeakerHardware,
+                                      )
+                                    else if (member.outputOnlyMuted == true)
+                                      _StatusPill(
+                                        icon: Icons.headset_off_rounded,
+                                        color: scheme.error,
+                                        backgroundColor: scheme.errorContainer,
+                                        textColor: scheme.onErrorContainer,
+                                        label: l10n.memberOutputOnlyMuted,
+                                      )
+                                    else if (member.outputMuted == true)
                                       _StatusPill(
                                         icon: Icons.volume_off_rounded,
                                         color: scheme.error,

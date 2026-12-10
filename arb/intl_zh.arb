@@ -135,6 +135,9 @@
   "voiceUndeafen": "取消闭麦",
   "memberMicMuted": "麦克风已静音",
   "memberSpeakerMuted": "扬声器已静音",
+  "memberNoMicHardware": "无麦克风",
+  "memberNoSpeakerHardware": "无扬声器",
+  "memberOutputOnlyMuted": "仅关闭声音",
   "memberAway": "离开",
   "memberAwayWith": "离开：{message}",
   "memberSpeaking": "正在说话",
@@ -423,6 +426,65 @@
   "noticePttHotkeyPortalPermissionDenied": "全局快捷键未授权，在系统设置中重置",
   "noticeConnectionLost": "连接已断开。",
   "noticeKicked": "你已被移出服务器。",
+  "noticeKickedChannel": "你已被踢出频道。",
+  "noticeKickedChannelWithReason": "你已被踢出频道：{reason}",
+  "@noticeKickedChannelWithReason": {
+    "placeholders": {
+      "reason": {
+        "type": "String"
+      }
+    }
+  },
+  "noticeKickedServerWithReason": "你已被踢出服务器：{reason}",
+  "@noticeKickedServerWithReason": {
+    "placeholders": {
+      "reason": {
+        "type": "String"
+      }
+    }
+  },
+  "noticeBanned": "你已被服务器封禁。",
+  "noticeBannedWithReason": "你已被服务器封禁：{reason}",
+  "@noticeBannedWithReason": {
+    "placeholders": {
+      "reason": {
+        "type": "String"
+      }
+    }
+  },
+  "noticeBanPermanent": "永久",
+  "noticeBanDurationSeconds": "{count} 秒",
+  "@noticeBanDurationSeconds": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "noticeBanDurationMinutes": "{count} 分钟",
+  "@noticeBanDurationMinutes": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "noticeBanDurationHours": "{count} 小时",
+  "@noticeBanDurationHours": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "noticeBanDurationDays": "{count} 天",
+  "@noticeBanDurationDays": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "noticeConnectFailed": "无法连接到服务器。",
   "noticeConnectTimeout": "连接超时。",
   "noticeConnectDenied": "服务器拒绝了连接。",

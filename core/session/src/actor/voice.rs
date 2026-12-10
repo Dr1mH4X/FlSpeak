@@ -17,35 +17,41 @@ pub(super) const DIRTY_ALL: u8 = DIRTY_INPUT_MUTED | DIRTY_OUTPUT_MUTED | DIRTY_
 pub(super) struct VoiceFlagsSnapshot {
     pub input_muted: bool,
     pub output_muted: bool,
+    pub input_hardware: bool,
+    pub output_hardware: bool,
     pub away: bool,
     /// 离开说明；空串表示清空服务器上的离开文案。
     pub away_message: String,
 }
 
 impl VoiceFlagsSnapshot {
-    pub(super) fn from_voice_state(state: &VoiceStateView, away_message: &str) -> Self {
+    pub(super) fn from_voice_state(
+        state: &VoiceStateView,
+        away_message: &str,
+        input_hardware: bool,
+        output_hardware: bool,
+    ) -> Self {
         let (input, output) = mute_flags(state.muted, state.deafened);
         Self {
             input_muted: input == "1",
             output_muted: output == "1",
+            input_hardware,
+            output_hardware,
             away: state.away,
             away_message: away_message.to_owned(),
         }
     }
 
-    fn params(&self) -> Vec<(&'static str, &str)> {
-        vec![
-            (
-                "client_input_muted",
-                if self.input_muted { "1" } else { "0" },
-            ),
-            (
-                "client_output_muted",
-                if self.output_muted { "1" } else { "0" },
-            ),
-            ("client_away", if self.away { "1" } else { "0" }),
-            ("client_away_message", self.away_message.as_str()),
-        ]
+    pub(super) fn to_update_properties(&self) -> tsclient_rs::ClientUpdateProperties {
+        tsclient_rs::ClientUpdateProperties {
+            input_muted: Some(self.input_muted),
+            output_muted: Some(self.output_muted),
+            input_hardware: Some(self.input_hardware),
+            output_hardware: Some(self.output_hardware),
+            away: Some(self.away),
+            away_message: Some(self.away_message.clone()),
+            ..Default::default()
+        }
     }
 
     /// 自身成员行展示用：空文案视为没有离开说明。
@@ -311,6 +317,8 @@ impl VoiceReportState {
         VoiceFlagsSnapshot {
             input_muted: local.input_muted,
             output_muted: local.output_muted,
+            input_hardware: local.input_hardware,
+            output_hardware: local.output_hardware,
             away: away_source.away,
             away_message: away_source.away_message.clone(),
         }
@@ -403,7 +411,12 @@ impl Actor {
     }
 
     pub(super) fn local_voice_flags(&self) -> VoiceFlagsSnapshot {
-        VoiceFlagsSnapshot::from_voice_state(&self.voice_state, self.local_away_message())
+        VoiceFlagsSnapshot::from_voice_state(
+            &self.voice_state,
+            self.local_away_message(),
+            self.voice_state.input_ready || self.capture_active,
+            self.voice_state.output_ready || self.playback_active,
+        )
     }
 
     /// 按操作者的手动离开意图与测试状态刷新对外有效的离开标志，返回是否变化。
@@ -481,6 +494,7 @@ impl Actor {
                 let _ = self.voice.stop();
             }
             self.capture_active = false;
+            self.playback_active = false;
             self.voice_state.input_ready = false;
             self.voice_state.output_ready = false;
         } else if !self.session_wants_capture() && self.capture_active {
@@ -536,22 +550,37 @@ impl Actor {
         let flags = self.local_voice_flags();
         self.directory.update_client_flags(
             self_id,
-            Some(self_id),
             ClientFlagsPatch {
-                channel_id: 0,
                 input_muted: Some(flags.input_muted),
                 output_muted: Some(flags.output_muted),
+                has_input_hardware: Some(flags.input_hardware),
+                has_output_hardware: Some(flags.output_hardware),
                 away: Some(flags.away),
                 away_message: Some(&flags.away_message),
             },
         );
-        self.emit_ui_directory_event(SessionEvent::ClientUpdated {
-            id: self_id,
-            input_muted: Some(flags.input_muted),
-            output_muted: Some(flags.output_muted),
-            away: Some(flags.away),
-            away_message: Some(flags.away_message),
-        });
+        let mut row = self
+            .directory
+            .known_client_row(self_id)
+            .unwrap_or_else(|| ClientView {
+                id: self_id,
+                nickname: self
+                    .reconnect
+                    .last_nickname()
+                    .map(str::to_string)
+                    .unwrap_or_default(),
+                uid: self.self_uid.clone().unwrap_or_default(),
+                channel_id: self.self_channel_id,
+                ..ClientView::default()
+            });
+        row.input_muted = Some(flags.input_muted);
+        row.output_muted = Some(flags.output_muted);
+        row.has_input_hardware = Some(flags.input_hardware);
+        row.has_output_hardware = Some(flags.output_hardware);
+        row.away = Some(flags.away);
+        row.away_message = Some(flags.away_message);
+        self.enrich_client(&mut row);
+        self.emit_ui_directory_event(SessionEvent::ClientUpdated(row));
     }
 
     fn schedule_voice_report_signal(&self, delay: Duration, seq: u64) {
@@ -617,8 +646,8 @@ impl Actor {
         }
 
         let sent = self.local_voice_flags();
-        let params = sent.params();
-        let result = match tsclient_rs::clientUpdate(&client, &params).await {
+        let props = sent.to_update_properties();
+        let result = match tsclient_rs::update_client(&client, &props).await {
             Ok(()) => Ok(()),
             Err(tsclient_rs::Error::ServerError { ref id, .. }) if id == "0" => Ok(()),
             Err(err) => Err(err),
@@ -937,7 +966,7 @@ impl Actor {
         self.voice_state.message = Some(notice.to_string());
         self.emit_voice_state();
     }
-    pub(super) fn handle_audio(&mut self, event: AudioEvent) {
+    pub(super) fn handle_audio(&mut self, event: AudioEvent) -> bool {
         match event {
             AudioEvent::Outbound {
                 codec,
@@ -951,15 +980,19 @@ impl Actor {
                     produced_at,
                     Instant::now(),
                 );
+                false
             }
             AudioEvent::Talkers { client_ids } => {
                 self.emit_speaking(client_ids);
+                false
             }
             AudioEvent::SelfSpeaking { speaking } => {
                 let effective = speaking && self.voice_gate_open();
                 self.emit_self_speaking(effective);
+                false
             }
             AudioEvent::CaptureState { ready } => {
+                let prev = self.voice_state.input_ready || self.capture_active;
                 self.voice_state.input_ready = ready;
                 if ready {
                     self.voice_state.message = None;
@@ -967,43 +1000,62 @@ impl Actor {
                 self.capture_active = ready;
                 self.sync_voice_gate();
                 self.emit_voice_state();
+                let next = self.voice_state.input_ready || self.capture_active;
+                if prev != next && self.client.is_some() {
+                    self.sync_self_voice_to_snapshot();
+                    true
+                } else {
+                    false
+                }
             }
             AudioEvent::PlaybackState { ready } => {
+                let prev = self.voice_state.output_ready || self.playback_active;
                 self.voice_state.output_ready = ready;
+                self.playback_active = ready;
                 if ready {
                     self.voice_state.message = None;
                 }
                 self.emit_voice_state();
+                let next = self.voice_state.output_ready || self.playback_active;
+                if prev != next && self.client.is_some() {
+                    self.sync_self_voice_to_snapshot();
+                    true
+                } else {
+                    false
+                }
             }
-            AudioEvent::DeviceFallback { stage } => match stage {
-                AudioStage::Capture => {
-                    self.input_device = None;
-                    if let Err(err) = self.persist_audio_devices() {
-                        crate::log_warn!(
-                            error = err.to_string();
-                            "failed to persist fallback input device"
-                        );
+            AudioEvent::DeviceFallback { stage } => {
+                match stage {
+                    AudioStage::Capture => {
+                        self.input_device = None;
+                        if let Err(err) = self.persist_audio_devices() {
+                            crate::log_warn!(
+                                error = err.to_string();
+                                "failed to persist fallback input device"
+                            );
+                        }
+                        self.emit(SessionEvent::AudioDevicesReset {
+                            input: true,
+                            output: false,
+                        });
                     }
-                    self.emit(SessionEvent::AudioDevicesReset {
-                        input: true,
-                        output: false,
-                    });
-                }
-                AudioStage::Playback => {
-                    self.output_device = None;
-                    if let Err(err) = self.persist_audio_devices() {
-                        crate::log_warn!(
-                            error = err.to_string();
-                            "failed to persist fallback output device"
-                        );
+                    AudioStage::Playback => {
+                        self.output_device = None;
+                        if let Err(err) = self.persist_audio_devices() {
+                            crate::log_warn!(
+                                error = err.to_string();
+                                "failed to persist fallback output device"
+                            );
+                        }
+                        self.emit(SessionEvent::AudioDevicesReset {
+                            input: false,
+                            output: true,
+                        });
                     }
-                    self.emit(SessionEvent::AudioDevicesReset {
-                        input: false,
-                        output: true,
-                    });
+                    AudioStage::Codec => {}
                 }
-                AudioStage::Codec => {}
-            },
+                false
+            }
             AudioEvent::Error { stage, message } => {
                 crate::log_warn!(
                     stage = format!("{stage:?}"),
@@ -1017,6 +1069,7 @@ impl Actor {
                 };
                 self.voice_state.message = Some(notice.into());
                 self.emit_voice_state();
+                false
             }
         }
     }
@@ -1085,6 +1138,9 @@ impl Actor {
         if let Err(err) = self.voice.start_playback(self.output_device.clone()) {
             crate::log_warn!(error = err.to_string(); "failed to start audio playback");
             self.voice_state.message = Some(crate::notices::VOICE_OUTPUT_UNAVAILABLE.into());
+            self.playback_active = false;
+        } else {
+            self.playback_active = true;
         }
         self.capture_active = false;
         self.ensure_capture_started();
@@ -1097,6 +1153,7 @@ impl Actor {
                 let _ = self.voice.stop();
             }
             self.capture_active = false;
+            self.playback_active = false;
         }
         self.sync_voice_gate();
     }
@@ -1244,7 +1301,7 @@ impl VoiceTxGate {
             {
                 self.closing = None;
                 if let Some(client) = &self.client {
-                    client.send_voice(data, codec);
+                    send_voice_packet(client, data, codec);
                 }
                 return true;
             }
@@ -1255,7 +1312,7 @@ impl VoiceTxGate {
             {
                 self.active_eos_pending = false;
                 if let Some(client) = &self.client {
-                    client.send_voice(data, codec);
+                    send_voice_packet(client, data, codec);
                 }
                 return true;
             }
@@ -1283,9 +1340,36 @@ impl VoiceTxGate {
             return false;
         }
         if let Some(client) = &self.client {
-            client.send_voice(data, codec);
+            send_voice_packet(client, data, codec);
         }
         true
+    }
+}
+
+fn send_voice_packet(client: &Client, data: Vec<u8>, codec: i32) {
+    if let Err(err) = client.send_voice(data, codec) {
+        handle_send_voice_error(err);
+    }
+}
+
+pub(super) fn handle_send_voice_error(err: tsclient_rs::Error) {
+    match err {
+        tsclient_rs::Error::NotConnected => {}
+        tsclient_rs::Error::VoiceFrameTooLarge { size, max_size } => {
+            tracing::warn!(
+                target: "session",
+                size,
+                max_size,
+                "voice frame exceeded transport limit; dropped"
+            );
+        }
+        other => {
+            tracing::debug!(
+                target: "session",
+                error = %other,
+                "failed to send voice packet"
+            );
+        }
     }
 }
 
@@ -1498,6 +1582,7 @@ mod tests {
             output_muted: false,
             away: false,
             away_message: String::new(),
+            ..VoiceFlagsSnapshot::default()
         };
         state.record_success(ok_snap.clone(), &ok_snap);
         assert_eq!(state.window, VOICE_REPORT_BASE_WINDOW);
@@ -1555,6 +1640,7 @@ mod tests {
             output_muted: false,
             away: false,
             away_message: String::new(),
+            ..VoiceFlagsSnapshot::default()
         };
         state.mark_dirty(DIRTY_INPUT_MUTED, t0);
         assert!(state.try_begin(VoiceReportMode::Leading, t0).is_some());
@@ -2052,18 +2138,7 @@ mod tests {
             nickname: format!("User-{id}"),
             uid: uid.into(),
             channel_id,
-            input_muted: None,
-            output_muted: None,
-            away: None,
-            away_message: None,
-            is_streaming: false,
-            client_type: ClientType::Standard,
-            app_name: None,
-            app_version: None,
-            capabilities: Vec::new(),
-            bot_commands: Vec::new(),
-            bot_commands_loaded: false,
-            bot_command_prefix: None,
+            ..ClientView::default()
         }
     }
 
@@ -2076,6 +2151,7 @@ mod tests {
             output_muted: true,
             away: true,
             away_message: String::new(),
+            ..VoiceFlagsSnapshot::default()
         };
         let lagged = report.resolve_self_flags(&local, Some(false), Some(false), Some(false), None);
         assert_eq!(lagged, local);
@@ -2225,12 +2301,9 @@ mod tests {
     ) -> Vec<(Option<bool>, Option<String>)> {
         std::iter::from_fn(|| events.try_recv().ok())
             .filter_map(|event| match event {
-                SessionEvent::ClientUpdated {
-                    id: 1,
-                    away,
-                    away_message,
-                    ..
-                } => Some((away, away_message)),
+                SessionEvent::ClientUpdated(client) if client.id == 1 => {
+                    Some((client.away, client.away_message))
+                }
                 _ => None,
             })
             .collect()
@@ -2456,15 +2529,21 @@ mod tests {
                 actor
                     .handle_signal(SessionSignal::ClientUpdated {
                         epoch: actor.connection_epoch,
-                        id: 1,
-                        uid: "self-uid".into(),
-                        channel_id: 5,
-                        input_muted: None,
-                        output_muted: None,
-                        away: Some(false),
-                        away_message: None,
-                        server_groups: Vec::new(),
-                        avatar_hash: None,
+                        event: Box::new(tsclient_rs::ClientUpdatedEvent {
+                            id: 1,
+                            changes: tsclient_rs::ClientChanges {
+                                away: tsclient_rs::Patch::Set(false),
+                                ..Default::default()
+                            },
+                            current: Some(ClientInfo {
+                                uid: Some("self-uid".into()),
+                                away: Some(false),
+                                ..client_info(1, 5, "User-1")
+                            }),
+                            invoker_id: 0,
+                            invoker_name: String::new(),
+                            invoker_uid: String::new(),
+                        }),
                     })
                     .await;
                 assert!(self_updates(&mut events).contains(&(Some(false), Some(String::new()))));
@@ -2631,5 +2710,74 @@ mod tests {
         assert_eq!(reconciled, (Some("mic-1".into()), None));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn update_client_reports_local_mute_and_hardware_flags() {
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let client = Client::new(
+            tsclient_rs::generateIdentity(0),
+            "127.0.0.1:9987".into(),
+            "Self".into(),
+            tsclient_rs::ClientOptions {
+                command_middleware: vec![Box::new(RecordingClientUpdateMiddleware {
+                    calls: Arc::clone(&calls),
+                    next_result: Arc::new(std::sync::Mutex::new(VecDeque::new())),
+                })],
+                ..Default::default()
+            },
+        );
+        client.mark_connected();
+
+        let mut actor = audio_actor();
+        actor.client = Some(Arc::new(client));
+        actor.self_client_id = Some(1);
+        actor.voice_state.muted = true;
+        actor.voice_state.deafened = false;
+        actor.voice_state.input_ready = true;
+        actor.capture_active = true;
+        actor.voice_state.output_ready = false;
+        actor.playback_active = false;
+
+        actor.request_state_update().await;
+
+        let recorded = calls.lock().unwrap().clone();
+        assert_eq!(recorded.len(), 1);
+        assert!(recorded[0].contains("client_input_muted=1"));
+        assert!(recorded[0].contains("client_output_muted=0"));
+        assert!(recorded[0].contains("client_input_hardware=1"));
+        assert!(recorded[0].contains("client_output_hardware=0"));
+    }
+
+    #[test]
+    fn send_voice_errors_do_not_set_voice_state_message() {
+        let mut actor = audio_actor();
+        let client = Client::new(
+            tsclient_rs::generateIdentity(0),
+            "127.0.0.1:9987".into(),
+            "Self".into(),
+            tsclient_rs::ClientOptions::default(),
+        );
+        // Client is disconnected: send_voice returns Err(Error::NotConnected) and must be ignored.
+        actor.client = Some(Arc::new(client));
+        actor.voice_state.message = None;
+        actor.sync_voice_gate();
+        let now = Instant::now();
+        actor.audio_since = now;
+        actor.sync_voice_gate();
+        assert!(actor.voice_tx_gate.borrow_mut().dispatch_outbound(
+            VOICE_CODEC,
+            vec![1, 2, 3, 4],
+            now,
+            now
+        ));
+        assert!(actor.voice_state.message.is_none());
+
+        // VoiceFrameTooLarge is logged via tracing::warn! only and never pollutes voice_state.message.
+        handle_send_voice_error(tsclient_rs::Error::VoiceFrameTooLarge {
+            size: 2048,
+            max_size: 487,
+        });
+        assert!(actor.voice_state.message.is_none());
     }
 }

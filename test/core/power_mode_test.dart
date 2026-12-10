@@ -154,6 +154,9 @@ class _PowerCoreSession extends Fake implements CoreSession {
   Future<AccessView> access() async => const AccessView();
 
   @override
+  Future<void> subscribeChannel({required int channelId}) async {}
+
+  @override
   Future<void> disconnect() async {
     eventsController.add(
       const CoreEvent.state(state: CoreSessionState.disconnected()),

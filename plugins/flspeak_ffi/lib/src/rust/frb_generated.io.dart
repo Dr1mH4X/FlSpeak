@@ -117,6 +117,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   CoreEvent dco_decode_core_event(dynamic raw);
 
   @protected
+  CoreKickKind dco_decode_core_kick_kind(dynamic raw);
+
+  @protected
   CoreMessage dco_decode_core_message(dynamic raw);
 
   @protected
@@ -142,6 +145,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   KickTarget dco_decode_kick_target(dynamic raw);
+
+  @protected
+  List<int> dco_decode_list_CastedPrimitive_u_64(dynamic raw);
 
   @protected
   List<String> dco_decode_list_String(dynamic raw);
@@ -355,6 +361,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   CoreEvent sse_decode_core_event(SseDeserializer deserializer);
 
   @protected
+  CoreKickKind sse_decode_core_kick_kind(SseDeserializer deserializer);
+
+  @protected
   CoreMessage sse_decode_core_message(SseDeserializer deserializer);
 
   @protected
@@ -382,6 +391,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   KickTarget sse_decode_kick_target(SseDeserializer deserializer);
+
+  @protected
+  List<int> sse_decode_list_CastedPrimitive_u_64(SseDeserializer deserializer);
 
   @protected
   List<String> sse_decode_list_String(SseDeserializer deserializer);
@@ -635,6 +647,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_core_event(CoreEvent self, SseSerializer serializer);
 
   @protected
+  void sse_encode_core_kick_kind(CoreKickKind self, SseSerializer serializer);
+
+  @protected
   void sse_encode_core_message(CoreMessage self, SseSerializer serializer);
 
   @protected
@@ -669,6 +684,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_kick_target(KickTarget self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_list_CastedPrimitive_u_64(
+    List<int> self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_list_String(List<String> self, SseSerializer serializer);

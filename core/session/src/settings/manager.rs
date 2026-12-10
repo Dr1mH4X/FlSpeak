@@ -440,9 +440,7 @@ mod tests {
             label: "Home".into(),
             host: "ts.example.com".into(),
             port: 9987,
-            server_password: None,
-            default_channel: None,
-            default_channel_password: None,
+            ..server::ServerProfile::default()
         });
         SettingsManager::save_atomic(&path, &initial).unwrap();
 

@@ -569,6 +569,24 @@ abstract class AppLocalizations {
   /// **'Speaker muted'**
   String get memberSpeakerMuted;
 
+  /// No description provided for @memberNoMicHardware.
+  ///
+  /// In en, this message translates to:
+  /// **'No microphone'**
+  String get memberNoMicHardware;
+
+  /// No description provided for @memberNoSpeakerHardware.
+  ///
+  /// In en, this message translates to:
+  /// **'No speaker'**
+  String get memberNoSpeakerHardware;
+
+  /// No description provided for @memberOutputOnlyMuted.
+  ///
+  /// In en, this message translates to:
+  /// **'Sound muted'**
+  String get memberOutputOnlyMuted;
+
   /// No description provided for @memberAway.
   ///
   /// In en, this message translates to:
@@ -1726,6 +1744,66 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'You were removed from the server.'**
   String get noticeKicked;
+
+  /// No description provided for @noticeKickedChannel.
+  ///
+  /// In en, this message translates to:
+  /// **'You were kicked from the channel.'**
+  String get noticeKickedChannel;
+
+  /// No description provided for @noticeKickedChannelWithReason.
+  ///
+  /// In en, this message translates to:
+  /// **'You were kicked from the channel: {reason}'**
+  String noticeKickedChannelWithReason(String reason);
+
+  /// No description provided for @noticeKickedServerWithReason.
+  ///
+  /// In en, this message translates to:
+  /// **'You were kicked from the server: {reason}'**
+  String noticeKickedServerWithReason(String reason);
+
+  /// No description provided for @noticeBanned.
+  ///
+  /// In en, this message translates to:
+  /// **'You were banned from the server.'**
+  String get noticeBanned;
+
+  /// No description provided for @noticeBannedWithReason.
+  ///
+  /// In en, this message translates to:
+  /// **'You were banned from the server: {reason}'**
+  String noticeBannedWithReason(String reason);
+
+  /// No description provided for @noticeBanPermanent.
+  ///
+  /// In en, this message translates to:
+  /// **'permanent'**
+  String get noticeBanPermanent;
+
+  /// No description provided for @noticeBanDurationSeconds.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} s'**
+  String noticeBanDurationSeconds(int count);
+
+  /// No description provided for @noticeBanDurationMinutes.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} min'**
+  String noticeBanDurationMinutes(int count);
+
+  /// No description provided for @noticeBanDurationHours.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} h'**
+  String noticeBanDurationHours(int count);
+
+  /// No description provided for @noticeBanDurationDays.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} d'**
+  String noticeBanDurationDays(int count);
 
   /// No description provided for @noticeConnectFailed.
   ///

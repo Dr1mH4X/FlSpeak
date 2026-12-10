@@ -273,6 +273,15 @@ class AppLocalizationsEn extends AppLocalizations {
   String get memberSpeakerMuted => 'Speaker muted';
 
   @override
+  String get memberNoMicHardware => 'No microphone';
+
+  @override
+  String get memberNoSpeakerHardware => 'No speaker';
+
+  @override
+  String get memberOutputOnlyMuted => 'Sound muted';
+
+  @override
   String get memberAway => 'Away';
 
   @override
@@ -904,6 +913,50 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get noticeKicked => 'You were removed from the server.';
+
+  @override
+  String get noticeKickedChannel => 'You were kicked from the channel.';
+
+  @override
+  String noticeKickedChannelWithReason(String reason) {
+    return 'You were kicked from the channel: $reason';
+  }
+
+  @override
+  String noticeKickedServerWithReason(String reason) {
+    return 'You were kicked from the server: $reason';
+  }
+
+  @override
+  String get noticeBanned => 'You were banned from the server.';
+
+  @override
+  String noticeBannedWithReason(String reason) {
+    return 'You were banned from the server: $reason';
+  }
+
+  @override
+  String get noticeBanPermanent => 'permanent';
+
+  @override
+  String noticeBanDurationSeconds(int count) {
+    return '$count s';
+  }
+
+  @override
+  String noticeBanDurationMinutes(int count) {
+    return '$count min';
+  }
+
+  @override
+  String noticeBanDurationHours(int count) {
+    return '$count h';
+  }
+
+  @override
+  String noticeBanDurationDays(int count) {
+    return '$count d';
+  }
 
   @override
   String get noticeConnectFailed => 'Could not connect to the server.';

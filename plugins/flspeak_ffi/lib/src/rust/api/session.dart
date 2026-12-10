@@ -9,7 +9,7 @@ import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 part 'session.freezed.dart';
 
 // These functions are ignored because they are not marked as `pub`: `map_avatar_error`, `runtime`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
 
 /// 抓取第三方图片 URL。myTS 的 `ts.file.myts` 附件不经过这里。
 Future<Uint8List> fetchImage({required String url}) =>
@@ -269,6 +269,9 @@ abstract class CoreSession implements RustOpaqueInterface {
 
   Future<void> stopScreenShare();
 
+  /// 在按需订阅模式下订阅聚焦的频道（全服订阅已开启时为空操作）。
+  Future<void> subscribeChannel({required int channelId});
+
   Future<ServerProfileView> updateServer({
     required String id,
     required String label,
@@ -507,17 +510,47 @@ class ClientView {
   final String uid;
   final int channelId;
 
+  /// 说话权重，用于频道内成员排序。
+  final int talkPower;
+
   /// 麦克风静音（服务器回显）；目录快照没带标志时为 null。
   final bool? inputMuted;
 
   /// 扬声器静音（服务器回显）。
   final bool? outputMuted;
 
+  /// 仅禁听（服务器回显）。
+  final bool? outputOnlyMuted;
+
+  /// 麦克风硬件可用状态（服务器回显）。
+  final bool? hasInputHardware;
+
+  /// 扬声器硬件可用状态（服务器回显）。
+  final bool? hasOutputHardware;
+
   /// 离开状态（服务器回显）。
   final bool? away;
 
   /// 离开时留下的说明文字。
   final String? awayMessage;
+
+  /// 是否为优先发言人。
+  final bool? isPrioritySpeaker;
+
+  /// 是否正在录制。
+  final bool? isRecording;
+
+  /// 客户端自定义图标 ID。
+  final int? iconId;
+
+  /// 当前所在频道的频道组 ID。
+  final int? channelGroupId;
+
+  /// 客户端所属服务器组 ID 列表。
+  final List<int> serverGroups;
+
+  /// 客户端国家/地区代码。
+  final String? country;
   final bool isStreaming;
   final ClientType clientType;
   final String? appName;
@@ -532,10 +565,20 @@ class ClientView {
     required this.nickname,
     required this.uid,
     required this.channelId,
+    this.talkPower = 0,
     this.inputMuted,
     this.outputMuted,
+    this.outputOnlyMuted,
+    this.hasInputHardware,
+    this.hasOutputHardware,
     this.away,
     this.awayMessage,
+    this.isPrioritySpeaker,
+    this.isRecording,
+    this.iconId,
+    this.channelGroupId,
+    this.serverGroups = const [],
+    this.country,
     this.isStreaming = false,
     this.clientType = ClientType.standard,
     this.appName,
@@ -552,10 +595,20 @@ class ClientView {
       nickname.hashCode ^
       uid.hashCode ^
       channelId.hashCode ^
+      talkPower.hashCode ^
       inputMuted.hashCode ^
       outputMuted.hashCode ^
+      outputOnlyMuted.hashCode ^
+      hasInputHardware.hashCode ^
+      hasOutputHardware.hashCode ^
       away.hashCode ^
       awayMessage.hashCode ^
+      isPrioritySpeaker.hashCode ^
+      isRecording.hashCode ^
+      iconId.hashCode ^
+      channelGroupId.hashCode ^
+      serverGroups.hashCode ^
+      country.hashCode ^
       isStreaming.hashCode ^
       clientType.hashCode ^
       appName.hashCode ^
@@ -574,10 +627,20 @@ class ClientView {
           nickname == other.nickname &&
           uid == other.uid &&
           channelId == other.channelId &&
+          talkPower == other.talkPower &&
           inputMuted == other.inputMuted &&
           outputMuted == other.outputMuted &&
+          outputOnlyMuted == other.outputOnlyMuted &&
+          hasInputHardware == other.hasInputHardware &&
+          hasOutputHardware == other.hasOutputHardware &&
           away == other.away &&
           awayMessage == other.awayMessage &&
+          isPrioritySpeaker == other.isPrioritySpeaker &&
+          isRecording == other.isRecording &&
+          iconId == other.iconId &&
+          channelGroupId == other.channelGroupId &&
+          serverGroups == other.serverGroups &&
+          country == other.country &&
           isStreaming == other.isStreaming &&
           clientType == other.clientType &&
           appName == other.appName &&
@@ -680,15 +743,17 @@ sealed class CoreEvent with _$CoreEvent {
   const factory CoreEvent.clientMoved({required ClientView client}) =
       CoreEvent_ClientMoved;
 
-  /// 某个客户端（含自己）的服务器标志变化；null 表示本次事件没提到，
-  /// 不是清除。
-  const factory CoreEvent.clientUpdated({
-    required int id,
-    bool? inputMuted,
-    bool? outputMuted,
-    bool? away,
-    String? awayMessage,
-  }) = CoreEvent_ClientUpdated;
+  /// 某个客户端（含自己）的合并后完整成员视图更新。
+  const factory CoreEvent.clientUpdated({required ClientView client}) =
+      CoreEvent_ClientUpdated;
+
+  /// 本端被踢出频道、踢出服务器或被封禁。
+  const factory CoreEvent.kicked({
+    required CoreKickKind kind,
+    required String invokerName,
+    required String reason,
+    int? banDurationMs,
+  }) = CoreEvent_Kicked;
   const factory CoreEvent.voice({required CoreVoiceState state}) =
       CoreEvent_Voice;
 
@@ -769,6 +834,8 @@ sealed class CoreEvent with _$CoreEvent {
   const factory CoreEvent.denied({required String message}) = CoreEvent_Denied;
   const factory CoreEvent.failed({required String message}) = CoreEvent_Failed;
 }
+
+enum CoreKickKind { channel, server, ban }
 
 class CoreMessage {
   final String from;

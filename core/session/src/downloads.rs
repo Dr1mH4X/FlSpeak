@@ -2,16 +2,31 @@ use crate::{SessionError, SessionEvent};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{
-    Arc,
+    Arc, Mutex, OnceLock,
     atomic::{AtomicU64, Ordering},
 };
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 use tokio::io::AsyncWrite;
 use tokio::sync::broadcast;
-use tsclient_rs::FileDownloadInfo;
+use tsclient_rs::{
+    AbortSignal, FileDownloadInfo, S3DownloadDataOptions, S3FileDownloadInfo, S3TransferOptions,
+};
 const TRANSFER_PROGRESS_BYTES: u64 = 256 * 1024;
 const TRANSFER_PROGRESS_INTERVAL: Duration = Duration::from_millis(200);
+
+/// 无重定向 HTTP 客户端，专用于 TS6 S3 预签名传输，防止服务端重定向绕过主机边界。
+pub(crate) fn s3_http_client() -> reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap_or_else(|_| reqwest::Client::new())
+        })
+        .clone()
+}
 
 pub(crate) async fn receive(
     host: String,
@@ -38,7 +53,7 @@ pub(crate) async fn receive(
         .map_err(|error| SessionError::Transfer(error.to_string()))?;
     let transfer = async {
         let mut writer = ProgressWriter::new(file, id, info.size, events);
-        tsclient_rs::downloadFileData(&host, &info, &mut writer)
+        tsclient_rs::download_file_data(&host, &info, &mut writer)
             .await
             .map_err(crate::channel_tools::protocol_error)?;
         writer
@@ -54,6 +69,84 @@ pub(crate) async fn receive(
         while current.load(Ordering::SeqCst) == epoch {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
+    };
+    let outcome =
+        tokio::select! {result=transfer=>result, ()=cancelled=>Err(SessionError::NotConnected)};
+    let cleanup = match tokio::fs::remove_file(&staging).await {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(SessionError::Transfer(error.to_string())),
+    };
+    outcome.and(cleanup)
+}
+
+pub(crate) async fn receive_s3(
+    info: S3FileDownloadInfo,
+    destination: PathBuf,
+    id: u64,
+    events: broadcast::Sender<SessionEvent>,
+    epoch: u64,
+    current: Arc<AtomicU64>,
+) -> Result<(), SessionError> {
+    if destination
+        .try_exists()
+        .map_err(|error| SessionError::Transfer(error.to_string()))?
+    {
+        return Err(SessionError::Transfer("destination already exists".into()));
+    }
+    let staging =
+        destination.with_file_name(format!(".flspeak-{:032x}.part", rand::random::<u128>()));
+    let mut file = tokio::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&staging)
+        .await
+        .map_err(|error| SessionError::Transfer(error.to_string()))?;
+    let abort = AbortSignal::new();
+    let throttle = Arc::new(Mutex::new((0u64, Instant::now())));
+    let progress_events = events.clone();
+    let options = S3DownloadDataOptions {
+        seek_position: 0,
+        transfer: S3TransferOptions {
+            http_client: Some(s3_http_client()),
+            signal: Some(abort.clone()),
+            on_progress: Some(Arc::new(move |progress| {
+                let Ok(mut state) = throttle.lock() else {
+                    return;
+                };
+                if progress.transferred_bytes.saturating_sub(state.0) < TRANSFER_PROGRESS_BYTES
+                    && state.1.elapsed() < TRANSFER_PROGRESS_INTERVAL
+                    && progress.transferred_bytes < progress.total_bytes
+                {
+                    return;
+                }
+                state.0 = progress.transferred_bytes;
+                state.1 = Instant::now();
+                let _ = progress_events.send(SessionEvent::TransferProgress {
+                    id,
+                    transferred: progress.transferred_bytes,
+                    total: progress.total_bytes,
+                });
+            })),
+        },
+    };
+    let transfer = async {
+        tsclient_rs::download_s3_file_data(&info, &mut file, &options)
+            .await
+            .map_err(crate::channel_tools::protocol_error)?;
+        file.sync_all()
+            .await
+            .map_err(|error| SessionError::Transfer(error.to_string()))?;
+        drop(file);
+        let link_result = tokio::fs::hard_link(&staging, &destination).await;
+        finish_staging(&staging, &destination, link_result).await
+    };
+    let abort_on_cancel = abort.clone();
+    let cancelled = async {
+        while current.load(Ordering::SeqCst) == epoch {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        abort_on_cancel.abort();
     };
     let outcome =
         tokio::select! {result=transfer=>result, ()=cancelled=>Err(SessionError::NotConnected)};
@@ -186,6 +279,8 @@ mod tests {
             file_transfer_key: "key".into(),
             port: port.into(),
             size,
+            seek_position: 0,
+            ip: None,
         }
     }
     #[tokio::test]
@@ -276,6 +371,8 @@ mod tests {
             file_transfer_key: "key".into(),
             port: port.into(),
             size: 100,
+            seek_position: 0,
+            ip: None,
         };
         let (events, _) = broadcast::channel(8);
         assert!(matches!(
@@ -341,6 +438,78 @@ mod tests {
             tokio::fs::read(&destination).await.unwrap(),
             b"android fallback"
         );
+        tokio::fs::remove_dir_all(root).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn s3_download_writes_verified_bytes_and_cleans_up_on_http_error() {
+        let root = root().await;
+        let ok_socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ok_port = ok_socket.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut peer, _) = ok_socket.accept().await.unwrap();
+            let mut req = [0u8; 512];
+            let _ = peer.read(&mut req).await;
+            let body = b"s3 verified payload";
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            peer.write_all(resp.as_bytes()).await.unwrap();
+            peer.write_all(body).await.unwrap();
+        });
+
+        let (events, _) = broadcast::channel(8);
+        let dest = root.join("s3-file.bin");
+        let info = S3FileDownloadInfo {
+            channel_id: 5,
+            path: "/s3-file.bin".into(),
+            url: format!("http://127.0.0.1:{ok_port}/s3-file.bin"),
+        };
+        receive_s3(
+            info,
+            dest.clone(),
+            10,
+            events.clone(),
+            1,
+            Arc::new(AtomicU64::new(1)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            tokio::fs::read(&dest).await.unwrap(),
+            b"s3 verified payload"
+        );
+
+        let err_socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let err_port = err_socket.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut peer, _) = err_socket.accept().await.unwrap();
+            let mut req = [0u8; 512];
+            let _ = peer.read(&mut req).await;
+            let resp = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            peer.write_all(resp.as_bytes()).await.unwrap();
+        });
+
+        let missing_dest = root.join("missing.bin");
+        let missing_info = S3FileDownloadInfo {
+            channel_id: 5,
+            path: "/missing.bin".into(),
+            url: format!("http://127.0.0.1:{err_port}/missing.bin"),
+        };
+        assert!(
+            receive_s3(
+                missing_info,
+                missing_dest.clone(),
+                11,
+                events,
+                1,
+                Arc::new(AtomicU64::new(1)),
+            )
+            .await
+            .is_err()
+        );
+        assert!(!missing_dest.try_exists().unwrap());
         tokio::fs::remove_dir_all(root).await.unwrap();
     }
 }

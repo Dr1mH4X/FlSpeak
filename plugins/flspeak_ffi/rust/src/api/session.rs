@@ -10,11 +10,11 @@ use server::ServerProfile as ServerProfileCore;
 use session::{
     AudioDeviceView as CoreAudioDeviceView, BotCommandView as CoreBotCommandView,
     ChannelView as CoreChannelView, ClientType as CoreClientType, ClientView as CoreClientView,
-    PowerMode as CoreSessionPowerMode, PublisherSignal as CorePublisherSignal,
-    ServerIconView as CoreServerIconView, SessionError, SessionEvent, SessionHandle,
-    SessionState as SessionStateCore, StreamEndReason as CoreStreamEndReason,
-    StreamView as CoreStreamView, TextMessageView as CoreTextMessage,
-    TransferDirection as SessionTransferDirection,
+    KickKind as CoreSessionKickKind, PowerMode as CoreSessionPowerMode,
+    PublisherSignal as CorePublisherSignal, ServerIconView as CoreServerIconView, SessionError,
+    SessionEvent, SessionHandle, SessionState as SessionStateCore,
+    StreamEndReason as CoreStreamEndReason, StreamView as CoreStreamView,
+    TextMessageView as CoreTextMessage, TransferDirection as SessionTransferDirection,
 };
 use tokio::runtime::{Builder, Runtime};
 
@@ -63,6 +63,13 @@ pub struct BotCommandView {
     pub desc: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CoreKickKind {
+    Channel,
+    Server,
+    Ban,
+}
+
 #[frb]
 #[derive(Debug, Clone)]
 pub struct ClientView {
@@ -70,14 +77,36 @@ pub struct ClientView {
     pub nickname: String,
     pub uid: String,
     pub channel_id: u64,
+    /// 说话权重，用于频道内成员排序。
+    #[frb(default = "0")]
+    pub talk_power: i32,
     /// 麦克风静音（服务器回显）；目录快照没带标志时为 null。
     pub input_muted: Option<bool>,
     /// 扬声器静音（服务器回显）。
     pub output_muted: Option<bool>,
+    /// 仅禁听（服务器回显）。
+    pub output_only_muted: Option<bool>,
+    /// 麦克风硬件可用状态（服务器回显）。
+    pub has_input_hardware: Option<bool>,
+    /// 扬声器硬件可用状态（服务器回显）。
+    pub has_output_hardware: Option<bool>,
     /// 离开状态（服务器回显）。
     pub away: Option<bool>,
     /// 离开时留下的说明文字。
     pub away_message: Option<String>,
+    /// 是否为优先发言人。
+    pub is_priority_speaker: Option<bool>,
+    /// 是否正在录制。
+    pub is_recording: Option<bool>,
+    /// 客户端自定义图标 ID。
+    pub icon_id: Option<u32>,
+    /// 当前所在频道的频道组 ID。
+    pub channel_group_id: Option<u64>,
+    /// 客户端所属服务器组 ID 列表。
+    #[frb(default = "const []")]
+    pub server_groups: Vec<u64>,
+    /// 客户端国家/地区代码。
+    pub country: Option<String>,
     #[frb(default = "false")]
     pub is_streaming: bool,
     #[frb(default = "ClientType.standard")]
@@ -260,14 +289,16 @@ pub enum CoreEvent {
     ClientMoved {
         client: ClientView,
     },
-    /// 某个客户端（含自己）的服务器标志变化；null 表示本次事件没提到，
-    /// 不是清除。
+    /// 某个客户端（含自己）的合并后完整成员视图更新。
     ClientUpdated {
-        id: i32,
-        input_muted: Option<bool>,
-        output_muted: Option<bool>,
-        away: Option<bool>,
-        away_message: Option<String>,
+        client: ClientView,
+    },
+    /// 本端被踢出频道、踢出服务器或被封禁。
+    Kicked {
+        kind: CoreKickKind,
+        invoker_name: String,
+        reason: String,
+        ban_duration_ms: Option<u64>,
     },
     Voice {
         state: CoreVoiceState,
@@ -582,6 +613,11 @@ impl CoreSession {
     pub async fn list_clients(&self) -> Result<Vec<ClientView>, CoreError> {
         let clients = self.handle.list_clients().await?;
         Ok(clients.into_iter().map(ClientView::from).collect())
+    }
+
+    /// 在按需订阅模式下订阅聚焦的频道（全服订阅已开启时为空操作）。
+    pub async fn subscribe_channel(&self, channel_id: u64) -> Result<(), CoreError> {
+        Ok(self.handle.subscribe_channel(channel_id).await?)
     }
 
     /// 主动拉一次频道/成员快照。连接期间 actor 也会每 30 秒自动刷新。
@@ -1022,6 +1058,16 @@ impl From<CoreBotCommandView> for BotCommandView {
     }
 }
 
+impl From<CoreSessionKickKind> for CoreKickKind {
+    fn from(kind: CoreSessionKickKind) -> Self {
+        match kind {
+            CoreSessionKickKind::Channel => Self::Channel,
+            CoreSessionKickKind::Server => Self::Server,
+            CoreSessionKickKind::Ban => Self::Ban,
+        }
+    }
+}
+
 impl From<CoreClientView> for ClientView {
     fn from(view: CoreClientView) -> Self {
         Self {
@@ -1029,10 +1075,20 @@ impl From<CoreClientView> for ClientView {
             nickname: view.nickname,
             uid: view.uid,
             channel_id: view.channel_id,
+            talk_power: view.talk_power,
             input_muted: view.input_muted,
             output_muted: view.output_muted,
+            output_only_muted: view.output_only_muted,
+            has_input_hardware: view.has_input_hardware,
+            has_output_hardware: view.has_output_hardware,
             away: view.away,
             away_message: view.away_message,
+            is_priority_speaker: view.is_priority_speaker,
+            is_recording: view.is_recording,
+            icon_id: view.icon_id,
+            channel_group_id: view.channel_group_id,
+            server_groups: view.server_groups,
+            country: view.country,
             is_streaming: view.is_streaming,
             client_type: view.client_type.into(),
             app_name: view.app_name,
@@ -1220,18 +1276,19 @@ impl From<SessionEvent> for CoreEvent {
             SessionEvent::ClientMoved(client) => CoreEvent::ClientMoved {
                 client: client.into(),
             },
-            SessionEvent::ClientUpdated {
-                id,
-                input_muted,
-                output_muted,
-                away,
-                away_message,
-            } => CoreEvent::ClientUpdated {
-                id,
-                input_muted,
-                output_muted,
-                away,
-                away_message,
+            SessionEvent::ClientUpdated(client) => CoreEvent::ClientUpdated {
+                client: client.into(),
+            },
+            SessionEvent::Kicked {
+                kind,
+                invoker_name,
+                reason,
+                ban_duration_ms,
+            } => CoreEvent::Kicked {
+                kind: kind.into(),
+                invoker_name,
+                reason,
+                ban_duration_ms,
             },
             SessionEvent::Voice(state) => CoreEvent::Voice {
                 state: state.into(),
@@ -1491,17 +1548,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn client_joined_and_moved_mappings_preserve_full_client_view() {
+    fn client_joined_moved_and_updated_mappings_preserve_full_client_view() {
         let core_client = session::ClientView {
             id: 7,
             nickname: "Streamer".into(),
             uid: "uid-7".into(),
             channel_id: 5,
+            talk_power: 75,
             is_streaming: true,
             input_muted: Some(true),
             output_muted: Some(false),
+            output_only_muted: Some(true),
+            has_input_hardware: Some(false),
+            has_output_hardware: Some(true),
             away: Some(true),
             away_message: Some("BRB".into()),
+            is_priority_speaker: Some(true),
+            is_recording: Some(false),
+            icon_id: Some(42),
+            channel_group_id: Some(8),
+            server_groups: vec![6, 9],
+            country: Some("US".into()),
             client_type: session::ClientType::Standard,
             app_name: Some("FlSpeak".into()),
             app_version: Some("1.0".into()),
@@ -1516,12 +1583,22 @@ mod tests {
             CoreEvent::ClientJoined { client }
                 if client.id == 7
                     && client.channel_id == 5
+                    && client.talk_power == 75
                     && client.is_streaming
                     && client.input_muted == Some(true)
+                    && client.output_only_muted == Some(true)
+                    && client.has_input_hardware == Some(false)
+                    && client.has_output_hardware == Some(true)
+                    && client.is_priority_speaker == Some(true)
+                    && client.is_recording == Some(false)
+                    && client.icon_id == Some(42)
+                    && client.channel_group_id == Some(8)
+                    && client.server_groups == vec![6, 9]
+                    && client.country.as_deref() == Some("US")
                     && client.away_message.as_deref() == Some("BRB")
         ));
 
-        let moved = SessionEvent::ClientMoved(core_client);
+        let moved = SessionEvent::ClientMoved(core_client.clone());
         assert!(matches!(
             CoreEvent::from(moved),
             CoreEvent::ClientMoved { client }
@@ -1529,6 +1606,33 @@ mod tests {
                     && client.channel_id == 5
                     && client.is_streaming
                     && client.away == Some(true)
+        ));
+
+        let updated = SessionEvent::ClientUpdated(core_client);
+        assert!(matches!(
+            CoreEvent::from(updated),
+            CoreEvent::ClientUpdated { client }
+                if client.id == 7
+                    && client.talk_power == 75
+                    && client.output_only_muted == Some(true)
+                    && client.has_input_hardware == Some(false)
+                    && client.server_groups == vec![6, 9]
+        ));
+
+        let kicked = SessionEvent::Kicked {
+            kind: session::KickKind::Ban,
+            invoker_name: "Admin".into(),
+            reason: "spam".into(),
+            ban_duration_ms: Some(60_000),
+        };
+        assert!(matches!(
+            CoreEvent::from(kicked),
+            CoreEvent::Kicked {
+                kind: CoreKickKind::Ban,
+                invoker_name,
+                reason,
+                ban_duration_ms: Some(60_000),
+            } if invoker_name == "Admin" && reason == "spam"
         ));
     }
 

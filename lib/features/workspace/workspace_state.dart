@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart' show TextEditingValue;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flspeak_ffi/flspeak_ffi.dart';
@@ -21,6 +23,9 @@ class SelectedChannelController extends Notifier<SelectedChannel?> {
   void select(int channelId, {String? serverId}) {
     ref.read(selectedMemberProvider.notifier).clear();
     state = (serverId: serverId, channelId: channelId);
+    unawaited(
+      ref.read(sessionViewProvider.notifier).subscribeChannel(channelId),
+    );
   }
 
   /// 双击频道：立刻把高亮移过去，再让 core 移动自己。移动被服务端拒（密码、

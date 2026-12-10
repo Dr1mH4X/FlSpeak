@@ -156,13 +156,13 @@ void main() {
             of: find.byType(ChannelPanel),
             matching: find.byType(MemberStatusFlags),
           )
-          .at(1);
+          .at(0);
       final membersFlags = find
           .descendant(
             of: find.byType(MembersPane),
             matching: find.byType(MemberStatusFlags),
           )
-          .at(1);
+          .at(0);
 
       expectOrderedIn(channelFlags);
       expectOrderedIn(membersFlags);
@@ -237,4 +237,113 @@ void main() {
       isTrue,
     );
   });
+
+  testWidgets(
+    'member status flags render hardware missing and output-only muted icons with precedence and semantics',
+    (tester) async {
+      final l10n = lookupAppLocalizations(const Locale('zh'));
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.light),
+          locale: const Locale('zh'),
+          localizationsDelegates: appLocalizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          builder: (context, child) =>
+              PrismRootScope(brightness: Brightness.light, child: child!),
+          home: const Scaffold(
+            body: Column(
+              children: [
+                MemberStatusFlags(
+                  client: ClientView(
+                    id: 10,
+                    nickname: 'NoHardware',
+                    uid: 'u10',
+                    channelId: 5,
+                    inputMuted: true,
+                    outputMuted: true,
+                    hasInputHardware: false,
+                    hasOutputHardware: false,
+                    away: true,
+                  ),
+                  sharingScreen: false,
+                ),
+                MemberStatusFlags(
+                  client: ClientView(
+                    id: 11,
+                    nickname: 'OutputOnly',
+                    uid: 'u11',
+                    channelId: 5,
+                    outputOnlyMuted: true,
+                    outputMuted: true,
+                  ),
+                  sharingScreen: false,
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      final noHardwareRow = find.byType(MemberStatusFlags).at(0);
+      final noMicIcon = find.descendant(
+        of: noHardwareRow,
+        matching: find.byIcon(Icons.mic_external_off_rounded),
+      );
+      final noSpeakerIcon = find.descendant(
+        of: noHardwareRow,
+        matching: find.byIcon(Icons.volume_off_outlined),
+      );
+      final awayIcon = find.descendant(
+        of: noHardwareRow,
+        matching: find.byIcon(Icons.schedule_rounded),
+      );
+      expect(noMicIcon, findsOneWidget);
+      expect(noSpeakerIcon, findsOneWidget);
+      expect(awayIcon, findsOneWidget);
+      // Hardware-disabled icons take precedence over plain muted icons.
+      expect(
+        find.descendant(
+          of: noHardwareRow,
+          matching: find.byIcon(Icons.mic_off_rounded),
+        ),
+        findsNothing,
+      );
+      expect(
+        find.descendant(
+          of: noHardwareRow,
+          matching: find.byIcon(Icons.volume_off_rounded),
+        ),
+        findsNothing,
+      );
+      expect(
+        tester.widget<Icon>(noMicIcon).semanticLabel,
+        l10n.memberNoMicHardware,
+      );
+      expect(
+        tester.widget<Icon>(noSpeakerIcon).semanticLabel,
+        l10n.memberNoSpeakerHardware,
+      );
+      expect(
+        tester.getTopLeft(noMicIcon).dx,
+        lessThan(tester.getTopLeft(noSpeakerIcon).dx),
+      );
+      expect(
+        tester.getTopLeft(noSpeakerIcon).dx,
+        lessThan(tester.getTopLeft(awayIcon).dx),
+      );
+
+      final outputOnlyRow = find.byType(MemberStatusFlags).at(1);
+      final outputOnlyIcon = find.descendant(
+        of: outputOnlyRow,
+        matching: find.byIcon(Icons.headset_off_rounded),
+      );
+      expect(outputOnlyIcon, findsOneWidget);
+      expect(
+        tester.widget<Icon>(outputOnlyIcon).semanticLabel,
+        l10n.memberOutputOnlyMuted,
+      );
+    },
+  );
 }

@@ -372,7 +372,6 @@ impl Actor {
                         return false;
                     }
                     if let Some(codec) = found.codec {
-                        self.directory.set_channel_codec(channel_id, codec);
                         self.apply_channel_codec(Some(codec));
                     }
                     found.channel

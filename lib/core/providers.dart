@@ -241,6 +241,9 @@ class SessionController extends Notifier<SessionView> {
   /// 最近一次已提示的语音错误；Voice 事件重复带同一句时不再刷新提示。
   String? _lastVoiceNotice;
 
+  /// 仅在真实 `build()` 执行后持有会话句柄；测试子类重写 `build()` 时为空。
+  CoreSession? _session;
+
   Stream<VoiceLevels> get levels => _levels.stream;
   Stream<String> get avatarUpdates => _avatarUpdates.stream;
 
@@ -262,6 +265,7 @@ class SessionController extends Notifier<SessionView> {
     _syncingPowerMode = false;
 
     final session = ref.watch(coreSessionProvider);
+    _session = session;
     final subscription = session.events().listen(_onEvent);
     ref.onDispose(subscription.cancel);
     ref.onDispose(_levels.close);
@@ -750,6 +754,17 @@ class SessionController extends Notifier<SessionView> {
             password: password,
           );
     }, passwordPrompt: true);
+  }
+
+  /// 按需订阅模式下聚焦频道时触发单频道订阅；全服订阅生效时后端为空操作。
+  Future<void> subscribeChannel(int channelId) async {
+    final session = _session;
+    if (session == null || !state.connected || channelId <= 0) return;
+    try {
+      await session.subscribeChannel(channelId: channelId);
+    } on CoreError {
+      // 按需订阅尽力而为，权限不足或超限由后端日志与 LRU 状态机处理。
+    }
   }
 
   void selectChatScope(ChatScope scope) {
@@ -1658,7 +1673,7 @@ class SessionController extends Notifier<SessionView> {
       case CoreEvent_Snapshot(:final channels, :final clients):
         state = current.copyWith(
           channels: channels,
-          clients: clients,
+          clients: sortClients(clients),
           accessRevision: current.accessRevision + 1,
         );
       case CoreEvent_History(:final messages):
@@ -1706,10 +1721,10 @@ class SessionController extends Notifier<SessionView> {
         );
       case CoreEvent_ClientJoined(:final client):
         state = current.copyWith(
-          clients: [
+          clients: sortClients([
             ...current.clients.where((existing) => existing.id != client.id),
             client,
-          ],
+          ]),
         );
       case CoreEvent_ClientLeft(:final id):
         state = current.copyWith(
@@ -1726,45 +1741,37 @@ class SessionController extends Notifier<SessionView> {
           );
         }
         state = current.copyWith(
-          clients: [
+          clients: sortClients([
             for (final existing in current.clients)
               if (existing.id == client.id) client else existing,
-          ],
+          ]),
         );
-      case CoreEvent_ClientUpdated(
-        :final id,
-        :final inputMuted,
-        :final outputMuted,
-        :final away,
-        :final awayMessage,
-      ):
-        // 事件只带变化字段，null 表示本次没提，不清除已知值；自身标志由 Rust 在事件里算好。
+      case CoreEvent_ClientUpdated(:final client):
         state = current.copyWith(
-          clients: [
-            for (final client in current.clients)
-              if (client.id == id)
-                ClientView(
-                  id: client.id,
-                  nickname: client.nickname,
-                  uid: client.uid,
-                  channelId: client.channelId,
-                  inputMuted: inputMuted ?? client.inputMuted,
-                  outputMuted: outputMuted ?? client.outputMuted,
-                  away: away ?? client.away,
-                  awayMessage: awayMessage ?? client.awayMessage,
-                  isStreaming: client.isStreaming,
-                  clientType: client.clientType,
-                  appName: client.appName,
-                  appVersion: client.appVersion,
-                  capabilities: client.capabilities,
-                  botCommands: client.botCommands,
-                  botCommandsLoaded: client.botCommandsLoaded,
-                  botCommandPrefix: client.botCommandPrefix,
-                )
-              else
-                client,
-          ],
+          clients: sortClients([
+            for (final existing in current.clients)
+              if (existing.id == client.id) client else existing,
+          ]),
         );
+      case CoreEvent_Kicked(
+        :final kind,
+        :final invokerName,
+        :final reason,
+        :final banDurationMs,
+      ):
+        final text = describeKickedNotice(
+          kind: kind,
+          invokerName: invokerName,
+          reason: reason,
+          banDurationMs: banDurationMs,
+          l10n: ref.read(appLocalizationsProvider),
+        );
+        if (kind == CoreKickKind.channel) {
+          _notify(text);
+        } else {
+          state = current.copyWith(identityUpgradeTarget: null);
+          _notifyFailure(text);
+        }
       case CoreEvent_Voice(state: final voice):
         state = current.copyWith(
           muted: voice.muted,

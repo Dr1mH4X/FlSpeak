@@ -43,7 +43,7 @@ impl ServerTarget {
 }
 
 /// 用户显式录入的服务器档案。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServerProfile {
     /// 归一化后的 `host:port`，同时作为档案主键，天然去重。
     pub id: String,
@@ -56,6 +56,14 @@ pub struct ServerProfile {
     pub default_channel: Option<String>,
     #[serde(default)]
     pub default_channel_password: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub privilege_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meta_data: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<String>,
 }
 
 impl ServerProfile {
@@ -103,9 +111,7 @@ impl ServerRegistry {
             label: label.trim().to_string(),
             host: target.host,
             port: target.port,
-            server_password: None,
-            default_channel: None,
-            default_channel_password: None,
+            ..ServerProfile::default()
         };
         self.profiles.push(profile.clone());
         Ok(profile)
@@ -317,6 +323,10 @@ mod tests {
         registry.profiles[0].server_password = Some("secret".into());
         registry.profiles[0].default_channel = Some("Lobby".into());
         registry.profiles[0].default_channel_password = Some("channel-secret".into());
+        registry.profiles[0].privilege_key = Some("token-123".into());
+        registry.profiles[0].meta_data = Some("meta".into());
+        registry.profiles[0].version = Some("FlSpeak".into());
+        registry.profiles[0].platform = Some("macOS".into());
         let updated = registry
             .update(&original.id, " New ", "[::1]:9999")
             .unwrap();
@@ -328,6 +338,10 @@ mod tests {
             updated.default_channel_password.as_deref(),
             Some("channel-secret")
         );
+        assert_eq!(updated.privilege_key.as_deref(), Some("token-123"));
+        assert_eq!(updated.meta_data.as_deref(), Some("meta"));
+        assert_eq!(updated.version.as_deref(), Some("FlSpeak"));
+        assert_eq!(updated.platform.as_deref(), Some("macOS"));
         assert_eq!(registry.profiles(), &[updated]);
         assert!(registry.require(&original.id).is_err());
     }
