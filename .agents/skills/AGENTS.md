@@ -1,29 +1,6 @@
 # AGENTS.md — Agent 技能
 
-这里的「技能」指 agent 侧自有技能，描述工作流程与判定标准，与代码内的运行期机制无关。技能目录随仓库入库，与它描述的改动一起提交。
+技能描述 agent 侧工作流与判据，随对应改动一并入库。目录、frontmatter 与四段结构顺序由 `tool/check_repo_rules.dart` 校验。
 
-## 目录与 frontmatter
-
-每个技能一个目录 `.agents/skills/<name>/SKILL.md`，需要时可以带 `references/`、`templates/` 等从属文件。`SKILL.md` 的 frontmatter 固定两个字段：
-
-```markdown
----
-name: <ASCII 名>
-description: <触发条件>
----
-```
-
-`name` 只用 ASCII（本仓库统一加 `fls-` 前缀）；`description` 写「什么时候该用这个技能」，供 agent 检索，不写内容摘要。
-
-## 正文结构
-
-正文全中文，四段固定且按序出现：
-
-- sources of truth：读哪些源文件与文档；只引用、不重述其内容，引用代码写模块路径与符号名（如 `core/session` 的 `SessionHandle::spawn`）而不是 `file:line` 行号。
-- 工作流步骤：按序的实操步骤。
-- 验证命令：可执行的验证方式。
-- 报告要求：输出格式与内容约定。
-
-技能正文只放流程与判据。规则本身留在它的归属地（`docs/` 或所在目录的 `AGENTS.md`），技能里链接过去，不重复一遍。
-
-特定 agent 前端（如 `.claude/skills`）如需引用，用符号链接或复制接入，本项目暂不硬性要求。
+- `description` 只写触发条件，不写内容摘要。
+- 正文全中文，只保留流程、命令与判定标准；规则本身留在归属文档并链接引用，不重复复述。

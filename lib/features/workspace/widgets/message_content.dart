@@ -253,9 +253,11 @@ class _MessageContentState extends State<MessageContent> {
         fontSize: (style.fontSize ?? 14) - 1,
       ),
       codeblockPadding: const EdgeInsets.all(8.0),
-      codeblockDecoration: BoxDecoration(
+      codeblockDecoration: ShapeDecoration(
         color: codeBackgroundColor,
-        borderRadius: BorderRadius.circular(Radii.small),
+        shape: RoundedSuperellipseBorder(
+          borderRadius: BorderRadius.circular(Radii.small),
+        ),
       ),
       blockquote: style,
       blockquoteDecoration: BoxDecoration(

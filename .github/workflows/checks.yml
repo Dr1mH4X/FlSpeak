@@ -64,6 +64,12 @@ jobs:
       - name: Analyze
         run: flutter analyze --no-fatal-infos
 
+      - name: Check output language
+        run: dart tool/check_language.dart
+
+      - name: Check repo rules
+        run: dart tool/check_repo_rules.dart
+
   bindings:
     name: Bindings & plugin
     runs-on: ubuntu-latest

@@ -955,17 +955,12 @@ impl Actor {
             )));
             return;
         };
-        if session
-            .watch
-            .as_ref()
-            .is_none_or(|watch| watch.stream_id != stream_id)
-        {
+        let Some(watch) = session.watch.take_if(|watch| watch.stream_id == stream_id) else {
             let _ = reply.send(Err(SessionError::Stream(
                 "not watching this screen share".into(),
             )));
             return;
-        }
-        let watch = session.watch.take().unwrap();
+        };
         let signals = self.signals.clone();
         let epoch = self.connection_epoch;
         match watch.phase {

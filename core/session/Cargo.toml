@@ -31,3 +31,6 @@ sysproxy = { workspace = true }
 
 [target.'cfg(target_os = "android")'.dependencies]
 tracing-android = "0.2"
+
+[lints]
+workspace = true

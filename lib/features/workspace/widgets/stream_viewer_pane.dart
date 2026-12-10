@@ -254,9 +254,11 @@ class _StreamBanner extends StatelessWidget {
                   Container(
                     width: 28,
                     height: 28,
-                    decoration: BoxDecoration(
+                    decoration: ShapeDecoration(
                       color: scheme.primaryContainer,
-                      borderRadius: Radii.smallAll,
+                      shape: RoundedSuperellipseBorder(
+                        borderRadius: Radii.smallAll,
+                      ),
                     ),
                     child: Icon(
                       Icons.screen_share_rounded,
@@ -658,11 +660,13 @@ class _StreamFullscreenStage extends StatelessWidget {
                       padding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
                       child: DecoratedBox(
                         key: const ValueKey('stream-fullscreen-controls'),
-                        decoration: BoxDecoration(
+                        decoration: ShapeDecoration(
                           color: const Color(0xD914181F),
-                          borderRadius: Radii.pillAll,
-                          border: Border.all(
-                            color: Colors.white.withValues(alpha: 0.14),
+                          shape: RoundedSuperellipseBorder(
+                            borderRadius: Radii.pillAll,
+                            side: BorderSide(
+                              color: Colors.white.withValues(alpha: 0.14),
+                            ),
                           ),
                         ),
                         child: Padding(

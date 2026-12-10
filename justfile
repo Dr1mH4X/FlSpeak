@@ -25,6 +25,7 @@ rust-clippy:
 [working-directory: 'plugins/flspeak_ffi/rust']
 rust-test:
     cargo test --workspace --all-features
+    cargo test -p audio --no-default-features
 
 # 只跑档案/协议测试，不碰音频（Opus）依赖
 [group('rust')]
@@ -98,6 +99,15 @@ language-check:
 language-test:
     flutter test tool/check_language_test.dart
 
+# 检查仓库架构边界、平台安全、版本同步与文档格式
+[group('lint')]
+rules-check:
+    dart tool/check_repo_rules.dart
+
+[group('lint')]
+rules-test:
+    flutter test tool/check_repo_rules_test.dart
+
 # 桌面运行，按当前平台自动选设备；显式传 -d 会覆盖（flutter 取最后一个 -d）
 [group('flutter')]
 run *args:
@@ -121,10 +131,10 @@ website-check:
 # ── 聚合 ────────────────────────────────────────────────────────────────────
 
 # 提交前全量验证（AGENTS.md「验证」一节）
-check: fmt rust-clippy rust-test analyze test language-check language-test website-check
+check: fmt rust-clippy rust-test analyze test language-check language-test rules-check rules-test website-check
 
 # 对齐 CI 的静态检查，只读不落盘；生成物一致性另跑 just codegen-check
-ci: fmt-check rust-clippy rust-test analyze analyze-plugin test website-check
+ci: fmt-check rust-clippy rust-test analyze analyze-plugin test language-check rules-check website-check
 
 # 清理构建产物
 clean:

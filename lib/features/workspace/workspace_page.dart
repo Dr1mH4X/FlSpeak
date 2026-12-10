@@ -1013,10 +1013,10 @@ class WorkspaceIdentityBanner extends StatelessWidget {
     return Container(
       margin: const EdgeInsets.fromLTRB(16, 0, 16, 8),
       padding: const EdgeInsets.fromLTRB(14, 8, 8, 8),
-      decoration: BoxDecoration(
+      decoration: ShapeDecoration(
         color: scheme.secondaryContainer,
         // 与页面级横幅同一档圆角。
-        borderRadius: Radii.xxlAll,
+        shape: RoundedSuperellipseBorder(borderRadius: Radii.xxlAll),
       ),
       child: Row(
         children: [
@@ -1099,10 +1099,10 @@ class _DeviceChip extends StatelessWidget {
     final scheme = context.scheme;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-      decoration: BoxDecoration(
+      decoration: ShapeDecoration(
         // container 语义对：透明度叠底在暗色下发浊，正文对比不稳。
         color: scheme.errorContainer,
-        borderRadius: Radii.pillAll,
+        shape: RoundedSuperellipseBorder(borderRadius: Radii.pillAll),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,

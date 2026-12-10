@@ -1004,9 +1004,11 @@ class _UserFooterState extends ConsumerState<_UserFooter> {
                 children: [
                   Expanded(
                     child: DecoratedBox(
-                      decoration: BoxDecoration(
+                      decoration: ShapeDecoration(
                         color: scheme.primaryContainer.withValues(alpha: 0.28),
-                        borderRadius: Radii.mediumAll,
+                        shape: RoundedSuperellipseBorder(
+                          borderRadius: Radii.mediumAll,
+                        ),
                       ),
                       child: const SizedBox(
                         height: 40,

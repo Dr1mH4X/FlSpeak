@@ -1,3 +1,5 @@
+import 'dart:async' show unawaited;
+
 import 'package:flspeak_ffi/flspeak_ffi.dart';
 import 'package:material_ui/material_ui.dart'
     hide
@@ -39,7 +41,7 @@ class _ChannelFilesPaneState extends ConsumerState<ChannelFilesPane> {
   @override
   void initState() {
     super.initState();
-    Future.microtask(_load);
+    unawaited(_load(initial: true));
   }
 
   @override
@@ -53,14 +55,16 @@ class _ChannelFilesPaneState extends ConsumerState<ChannelFilesPane> {
     return view.connected && view.connectionEpoch == _epoch;
   }
 
-  Future<void> _load() async {
+  Future<void> _load({bool initial = false}) async {
     if (!mounted || !_available) return;
     final revision = ++_loadRevision;
     bool current() => mounted && _available && revision == _loadRevision;
-    setState(() {
-      _loading = true;
-      _failed = false;
-    });
+    if (!initial) {
+      setState(() {
+        _loading = true;
+        _failed = false;
+      });
+    }
     try {
       final files = await ref
           .read(coreSessionProvider)

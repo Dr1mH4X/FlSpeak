@@ -1,0 +1,5 @@
+allow-unwrap-in-tests = true
+
+disallowed-methods = [
+  { path = "std::thread::sleep", reason = "use Actor channels, oneshot/watch, or async timers instead of blocking threads" },
+]

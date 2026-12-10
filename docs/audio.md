@@ -1,68 +1,27 @@
 # 音频
 
-## 音频流水线
+## 全双工线程边界
 
-```text
-麦克风 ──cpal──> ArrayQueue ──> capture 线程
-  设备格式 → 48k 目标声道 → RNNoise 降噪（Voice 默认开启）→ VAD/PTT（含 Pre-roll 与淡入淡出）→ 20ms Opus → VoicePacer → actor
-actor ──> Client::send_voice(data, codec)          （发送仍由 actor 独占）
+采集（`voice-capture`）与播放（`voice-playback`）跑在两条独立线程，互不阻塞；cpal 回调只读写无锁环形队列，严禁分配、加锁、IO 或动态格式化（日志只用 `core/audio` 的静态字面量宏，由 `tool/check_repo_rules.dart` 校验）。控制命令与语音帧分走两条有界通道，避免语音洪峰挤掉静音/停采指令；编码后的语音包回交 `session` actor 串行调用 `send_voice`。
 
-on_voice_data ──有界通道──> playback 线程
-  每说话人自适应 jitter（40–160ms）→ Opus 解码（20ms normal/FEC/PLC）→ 10ms 混音 → 软削波
-  → 48k 立体声 → 设备格式（钳位 [-1, 1]）→ ArrayQueue(120ms) ──cpal──> 扬声器
-```
+## 频道 Codec 与上行不变量
 
-- 48kHz 为内部采样率；codec 4（Opus Voice）上行单声道（VoIP、CVBR 64kbps、开启带内 FEC 与默认 15% 预期丢包、关闭 DTX），codec 5（Opus Music）上行立体声（Audio、CVBR 128kbps、关闭 FEC）；下行统一按立体声解码。
-- **频道 codec 决定编码器**：TS3 的 codec 是频道属性，不是客户端全局配置。进 codec 4 频道用单声道 Voip 编码器，进 codec 5 频道重建为立体声 Audio 编码器。Opus 不支持中途切声道数，切频道必须重建 encoder。
-- 全双工边界是两条独立线程：采集/编码/发送与接收/解码/混音/播放互不阻塞。cpal 回调只做 `ArrayQueue` 的 push/pop，零分配、零锁；编码、解码、混音都在工作线程。
+- **频道属性决定编码器**：TeamSpeak 的 codec 属于频道而非客户端全局配置，Opus 不支持中途切换声道数，进入 codec 4（Opus Voice 单声道）与 codec 5（Opus Music 立体声）频道必须重建编码器；RNNoise 降噪仅作用于 codec 4，codec 5 自动旁路。
+- **包体积与过期门控**：TeamSpeak 单包上限 500 字节，编码器与 actor 共用 484 字节载荷预算；actor 发送前丢弃过期包并复核连接、频道、codec、静音与 PTT 状态，状态变更立即使在途旧包失效。
+- **停发与静音语义**：mute/deafen 立即清空采集与待发缓冲并停发（仅在结束活跃发言段时补发单个 0 字节 EOS 尾包），解静音后绝不补发旧音频。
+- **麦克风测试回环**：本地回环锁定 codec 4 并按自由发言拾音以真实经过降噪与 VAD，不向服务器发包、不计入活跃说话人或远端电平；已连接服务器时临时标记 `client_away=1`，退出后原样恢复会话状态。
 
-## 线程
+## 下行与设备策略
 
-| 线程 | 职责 |
-| --- | --- |
-| `session` actor | 独占 `Client`；所有协议调用串行；`send_voice` 也在这里 |
-| `voice-capture` | cpal 输入流、格式转换、VAD/PTT、20ms 分帧、Opus 编码、发送节拍 |
-| `voice-playback` | cpal 输出流、每说话人 jitter/解码/混音、设备格式转换 |
-| cpal 回调 | 只读写 `ArrayQueue` 中的 f32 样本 |
-
-控制命令（mute/deafen/设备/codec/PTT）走独立有界通道；语音帧走另一条有界通道，满了就丢，不会把 mute 之类的控制命令挤掉。
-
-## 设备
-
-- 采集与播放的设备列表由 `cpal` 枚举；切换设备只重建受影响的方向，下次 Start 或再次切设备时重试，不影响会话连接。
-- Android 下 `select_android_device_indices` 过滤虚拟占位、`RemoteSubmix` 虚拟端点与内部未分类系统端点，将多颗内置物理麦克风与重复内置扬声器各自归并为主设备，同时完整保留外接有线/蓝牙/USB 设备。
-
-## 采集
-
-- 设备回调按设备原生格式写入环形队列；capture 线程每 10ms 排空一次，转成 48kHz 单声道或立体声，追加到采集缓冲。
-- 每 20ms 取一帧，在 codec 4（Opus Voice 单声道）且开启 `audio.noiseSuppression`（默认开启）时先经 `nnnoiseless`（RNNoise）降噪，codec 5（Opus Music 立体声）自动旁路；随后由能量 VAD（默认采用 `AudioSettings` 持久化配置：阈值 0.015、15 帧即 300ms 尾音；含 1 帧 Pre-roll、5ms 淡入、7.5ms 淡出与 0 字节 EOS 尾包）判断是否发送。PTT 模式绕过 VAD，按下才发；纯能量阈值对机械键盘这类瞬态噪声仍可能误触发。VAD 实现是可替换的 `Vad` trait。
-- 连续静默超过 2 秒（`SILENCE_RESET_FRAMES` = 100 帧）后再次开口时重置 Opus 编码状态（保留运行时丢包率配置）；mute/deafen 立即清空采集与待发音频缓冲并停发（仅在需要结束已开启发言段时补发单个 0 字节 EOS 尾包），解静音后不补发旧音频。
-- `VoicePacer`：空闲复位、稳态每 20ms 一帧、落后超过 200ms 重定位，禁止倾泻。
-- Opus 编码与 actor 发送检查共用 484 字节载荷预算（TS 单包上限 500 字节，扣除 tag/头/语音头）。编码器以此限制单帧输出，保留完整可解码的包；64kbps 人声、128kbps 音乐是 CVBR 的目标平均码率。
-- 编码包携带单调时钟时间；actor 丢弃等待超过 100ms 的包，并核对连接、频道、codec、采集状态与 mute/deafen/PTT。控制状态或频道变化会使此前排队的包失效。
-- PTT 模式与按下状态由 actor 持有；音频线程的采集状态事件只报告设备就绪情况。
-- 测试麦克风回环（`VoiceEngine::set_loopback_test`）：锁定 codec 4（Opus Voice）并按自由发言、未静音状态拾音以覆盖真实的 RNNoise 降噪与能量 VAD 门控，开启前若有正在外发的发言段则先发完淡出尾帧与单个 0 字节 EOS 尾包，测试期间编码包经 200ms 本地延迟队列（`LOOPBACK_DELAY`）以 `LOOPBACK_CLIENT_ID` 送入播放管道而不外发，退出时清空延迟队列、对已开启回环流补发 EOS 平滑淡出并原样恢复会话编码与门控状态；已连接服务器时 `session` actor 同步上报 `client_away=1` 与当前语言的测试文案，停止时恢复手动离开状态并清空离开文案。
-
-## 播放
-
-- `on_voice_data` 将 `VoiceFrame { client_id, codec, seq, received_at, is_end_of_stream, data }` 塞进有界通道；0 字节结束尾包直达说话人状态机，非空 1 字节控制帧与非 4/5 codec 忽略。
-- 每个说话人独立 `OpusDecoder`、基于 `u16` 有符号回绕差值 `diff = seq.wrapping_sub(expected_seq) as i16` 的 `BTreeMap` 重排缓冲（`diff < 0` 或重复丢弃并统计、`0 <= diff <= 50` 重排等待、`diff > 50` 或超时后重同步）、PCM 余量与平滑包络。
-- 自适应目标延迟：利用包到达时间 `received_at` 与 `seq * 20ms` 的相对偏差做 RFC 3550 风格 EWMA 估算抖动，在 40ms–160ms 之间抬高快、回落慢地调节 `target_delay`；缓冲深度持续超过 `target_delay + 60ms` 时优先裁剪低能量静音帧并按需带 Cross-fade 跳帧追赶。
-- 每 20ms 帧按三层恢复：命中期望序号且为 0 字节尾包时立即结束说话并对尾部做 7.5ms 逐样本平滑淡出（不触发 PLC）；正常帧调用 `decode_normal`；缺失期望帧且下一包非尾包已在缓冲时调用 `decode_fec` 严格恢复单帧 20ms 并保留下一包供后续正常解码；无下一包时调用 `decode_plc` 严格预测单帧 20ms（上限 4 帧即 80ms，自第 2 帧起逐样本指数衰减至静音）；起播、丢包恢复首帧与跳帧边界执行 4ms 逐样本平滑过渡。
-- 5ms 轮询水位驱动吐帧：`PlaybackStream` 按输出设备 `sample_rate * channels` 动态分配约 120ms `ArrayQueue` 并在写入时按声道整帧对齐；目标安全垫水位为 25ms，每次唤醒排空 `incoming` 后仅在队列低于水位时调用 `PlaybackPipeline::tick()`（每次 10ms，单次唤醒最多补 2 帧），达到水位即跳过解码等待声卡消费；混音软削波及重采样输出均钳位到 `[-1.0, 1.0]`。
-- deafen 清空远端说话人解码状态并输出静音（保留 `LOOPBACK_CLIENT_ID` 本地测试回环流，且回环流不计入活跃说话人集合与接收混音电平）；mute/deafen 都会阻止上行。
-- 播放流重建清空说话人与缓冲，保留 deafen 控制状态。
+- 每个远端说话人维护独立 `OpusDecoder` 与自适应 jitter/FEC/PLC 状态机；0 字节 EOS 尾包触发平滑淡出而不走 PLC；deafen 清空远端说话人状态但保留本地测试回环。
+- 切换设备只重建受影响方向，不影响协议会话；Android 端过滤虚拟占位端点并归并内置麦克风/扬声器，完整保留外接有线/蓝牙/USB 设备。
 
 ## 电平
 
-- capture 线程对真正编码发包的帧（含降噪、PTT/VAD 门控与淡入淡出后的 pre-roll、正文与尾帧）算 RMS，playback 线程对远端混音算 RMS；两路都经 -60–0dB 映射、噪声门与快速上升、平滑回落处理，由 playback 线程每 20ms 合成一次。
-- 电平回调写入独立的最新值缓存，不占用协议广播容量，也不等待 actor。`SessionSubscription` 优先交付状态和消息，再合成当前连接代次的 `SessionEvent::Levels { mic, received }`；慢消费者跳过中间电平。
-- 采集与播放的启动命令携带电平代次（已连接使用连接代次，未连接但在测试麦克风时使用独立的 `MIC_TEST_LEVEL_EPOCH`），共享发送电平也带生产代次。断开（非测试态）、停止测试、采集停止和新代次都会清零读数，旧采集值、旧播放包络及迟到回调不会混入当前代次。
-- 事件只带两个 0–1 标量，不携带音频样本；Dart 用独立流接收，50Hz 更新仅重建电平画布。界面直接绘制最新读数，保留约半秒历史，不叠加 UI 插值；切换声源、进出频道和连接时清空历史。
-- 发送电平只在有非 EOS 包离开采集线程时更新；两次发包之间的 10ms 空 tick 保持读数，超过一个 20ms 帧周期没有新包、发出 EOS、静音、聋听或停采时归零。未进频道时界面把发送源显示为平直，接收源不受影响。
-- 进入低占用休眠（`ShallowSleep` / `DeepSleep`）时，Actor 通过 `VoiceEngine::set_meter_active(false)` 与 `LevelPublisher::set_active(false)` 暂停 RMS 电平计算与 50Hz 读数推送，音频采集、编解码、混音与播放线程保持运行；恢复前台后立即重新开启电平发布。
+- 电平通道只传本端发送与远端混音两个 0–1 标量，绝不携带样本；经独立最新值缓存合并到 FFI 事件流，慢消费者直接跳过中间读数。
+- 采集与播放携带电平代次（已连接用连接代次，未连接麦克风测试用独立测试代次）；断连、停测、静音或代次切换立即清零读数，旧代次迟到回调不得污染当前画面。
+- 进入 `ShallowSleep` / `DeepSleep` 时停止 RMS 计算与 50 Hz 推送，但采集、编解码、混音与播放线程保持运行。
 
 ## 失败语义
 
-- 设备打开失败只发 `Voice` 事件并保持连接；聊天、频道、文件传输继续可用。
-- 音频线程 panic 不会拖死 actor；actor 侧事件通道断开后语音功能停止，但协议会话仍在。
+设备打开失败只派发 `Voice` 提示并保持协议会话（聊天、频道、文件传输不受影响）；音频线程 panic 不得拖死 actor。

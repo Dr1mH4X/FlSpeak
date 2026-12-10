@@ -1,0 +1,402 @@
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
+
+import 'check_repo_rules.dart';
+
+void main() {
+  group('scanDartFile', () {
+    test('flags tooltips, SnackBar, flutter/material, arc corners including BoxDecoration(borderRadius:), timing hacks, and controller logging', () {
+      const source = '''
+import 'package:flutter/material.dart';
+
+void demo() {
+  Tooltip(message: 'x', child: const SizedBox());
+  IconButton(tooltip: 'y', onPressed: null, icon: const SizedBox());
+  SnackBar(content: const Text('z'));
+  ClipRRect(child: const SizedBox());
+  RoundedRectangleBorder();
+  BoxDecoration(color: Colors.red, borderRadius: BorderRadius.circular(8));
+  Future.delayed(Duration.zero);
+  Future.microtask(() {});
+  scheduleMicrotask(() {});
+  logInfo('connected');
+}
+''';
+
+      final violations = scanDartFile('lib/core/providers.dart', source);
+      final rules = violations.map((v) => v.rule).toSet();
+
+      expect(rules, contains('dart-no-tooltip'));
+      expect(rules, contains('dart-no-snackbar'));
+      expect(rules, contains('dart-no-flutter-material-import'));
+      expect(rules, contains('dart-no-arc-corners'));
+      expect(
+        violations.where((v) => v.rule == 'dart-no-arc-corners').length,
+        3,
+      );
+      expect(rules, contains('dart-no-timing-hacks'));
+      expect(rules, contains('dart-session-controller-no-logging'));
+    });
+
+    test('handles Dart raw strings ending in backslash without desynchronizing quotes', () {
+      const source = r'''
+const sep = r'\';
+const escaped = r"trailing\";
+void demo() {
+  Tooltip(message: 'bad', child: const SizedBox());
+  BoxDecoration(borderRadius: BorderRadius.circular(4));
+}
+''';
+      final rules = scanDartFile(
+        'lib/features/demo.dart',
+        source,
+      ).map((v) => v.rule).toSet();
+      expect(rules, contains('dart-no-tooltip'));
+      expect(rules, contains('dart-no-arc-corners'));
+    });
+
+    test(
+      'allows BoxDecoration without borderRadius and ignores strings/comments',
+      () {
+        const source = r'''
+// Tooltip SnackBar Future.delayed ClipRRect BoxDecoration(borderRadius: x)
+import 'package:material_ui/material_ui.dart';
+const doc = 'Tooltip(message: "ok") BoxDecoration(borderRadius: 1)';
+final ok = BoxDecoration(border: Border(left: BorderSide(width: 2)));
+''';
+        expect(scanDartFile('lib/features/demo.dart', source), isEmpty);
+
+        expect(
+          scanDartFile(
+            r'lib\widgets\scaffold\scaffold.dart',
+            'IconButtonData(tooltip: localizations.back);',
+          ),
+          isEmpty,
+        );
+
+        expect(
+          scanDartFile(
+            r'lib\widgets\window_header.dart',
+            'const WidgetStatePropertyAll(RoundedRectangleBorder());',
+          ),
+          isEmpty,
+        );
+      },
+    );
+  });
+
+  group('Rust raw strings and scoped #[cfg(test)] stripping', () {
+    test('strips top-level #[cfg(test)] imports without skipping subsequent production code', () {
+      const source = '''
+#[cfg(test)]
+use tsclient_rs::Client;
+
+#[cfg(test)]
+fn helper() {
+    let _ = Some(1).unwrap();
+}
+
+pub fn prod() {
+    let _ = Some(2).unwrap();
+    let _ = tsclient_rs::escape("x");
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn ok() {
+        let _ = Some(3).unwrap();
+    }
+}
+''';
+      final violations = scanRustFfiFile(
+        'plugins/flspeak_ffi/rust/src/api/session.rs',
+        source,
+      );
+      expect(violations.length, 2);
+      expect(
+        violations.map((v) => (v.line, v.rule)).toSet(),
+        equals({(10, 'rust-no-unwrap'), (11, 'rust-ffi-no-tsclient')}),
+      );
+    });
+
+    test('handles Rust raw strings ending in backslash and char literals', () {
+      const source = r'''
+const RAW: &str = r#"\""#;
+const QUOTE_CHAR: char = '"';
+const BAD: &str = r#"voice.teamspeak.com"#;
+''';
+      final violations = scanForbiddenHostLiteralsInSource(
+        'core/session/src/demo.rs',
+        source,
+        isDart: false,
+      );
+      expect(violations.length, 1);
+      expect(violations.single.rule, 'forbidden-hosts-single-source');
+      expect(violations.single.line, 3);
+    });
+  });
+
+  group('scanArbPair', () {
+    test('passes when keys align and fails on drift or orphan metadata', () {
+      expect(
+        scanArbPair(
+          'arb/intl_en.arb',
+          '{"@@locale": "en", "ok": "OK", "@ok": {}}',
+          'arb/intl_zh.arb',
+          '{"@@locale": "zh", "ok": "确定"}',
+        ),
+        isEmpty,
+      );
+
+      final violations = scanArbPair(
+        'arb/intl_en.arb',
+        '{"@@locale": "en", "a": "A", "@ghost": {}}',
+        'arb/intl_zh.arb',
+        '{"@@locale": "zh", "b": "挂机"}',
+      );
+      final rules = violations.map((v) => v.rule).toSet();
+      expect(rules, contains('arb-key-parity'));
+      expect(rules, contains('arb-orphan-metadata'));
+      expect(rules, contains('arb-glossary-avoided-term'));
+    });
+  });
+
+  group('scanReleaseLog', () {
+    test(
+      'validates header format and heading order across path separators',
+      () {
+        const valid = '''
+# 0.2.0 (2026-12-06): Voice update
+
+Summary line.
+
+## 新增
+
+- Item one.
+
+## 修复
+
+- Item two.
+
+## 贡献者
+
+- @alice
+''';
+        expect(scanReleaseLog('docs/release/v0.2.0.md', valid), isEmpty);
+        expect(scanReleaseLog(r'docs\release\v0.2.0.md', valid), isEmpty);
+
+        const invalid = '''
+# 0.2.1 (bad-date): Wrong version
+
+## 修复
+
+## 新增
+''';
+        final violations = scanReleaseLog('docs/release/v0.2.0.md', invalid);
+        expect(violations.length, 2);
+        expect(violations.every((v) => v.rule == 'release-log-format'), isTrue);
+      },
+    );
+  });
+
+  group('scanAgentNote', () {
+    test('validates path, status, and required sections on POSIX and Windows paths', () {
+      const valid = '''
+# Agent Note: Demo
+
+Status: implemented
+
+## Problem
+
+Problem text.
+
+## Decision
+
+Decision text.
+
+## Alternatives considered
+
+- **Other**: rejected.
+''';
+      expect(
+        scanAgentNote(
+          '.agents/notes/implemented/architecture/2026-12-06-demo.md',
+          valid,
+        ),
+        isEmpty,
+      );
+      expect(
+        scanAgentNote(
+          r'.agents\notes\implemented\architecture\2026-12-06-demo.md',
+          valid,
+        ),
+        isEmpty,
+      );
+
+      const bad = '''
+# Agent Note: Demo
+
+Status: proposed
+
+## Problem
+
+## Proposal
+''';
+      final rules = scanAgentNote(
+        '.agents/notes/implemented/architecture/2026-12-06-demo.md',
+        bad,
+      ).map((v) => v.rule).toSet();
+      expect(rules, contains('agent-note-format'));
+    });
+  });
+
+  group('scanSkillFile', () {
+    test(
+      'validates frontmatter and section order on POSIX and Windows paths',
+      () {
+        const valid = '''
+---
+name: fls-demo
+description: Use when testing.
+---
+
+# Demo
+
+## Sources of truth
+
+- Ref
+
+## 工作流步骤
+
+1. Do it
+
+## 验证命令
+
+```sh
+echo ok
+```
+
+## 报告要求
+
+Report.
+''';
+        expect(
+          scanSkillFile('.agents/skills/fls-demo/SKILL.md', valid),
+          isEmpty,
+        );
+        expect(
+          scanSkillFile(r'.agents\skills\fls-demo\SKILL.md', valid),
+          isEmpty,
+        );
+
+        final violations = scanSkillFile(
+          '.agents/skills/fls-demo/SKILL.md',
+          '# No frontmatter\n',
+        );
+        expect(violations, isNotEmpty);
+      },
+    );
+  });
+
+  group('scanDocHygiene', () {
+    test('flags file:line references and CoT leakage markers outside code', () {
+      const bad = '''
+See core/session/src/lib.rs:42 and (decision 7) or 设计稿 §3.
+```text
+core/session/src/lib.rs:99
+```
+''';
+      final rules = scanDocHygiene(
+        'docs/sample.md',
+        bad,
+      ).map((v) => v.rule).toSet();
+      expect(rules, contains('md-no-file-line-refs'));
+      expect(rules, contains('md-no-cot-leakage'));
+    });
+  });
+
+  group('filesystem guards', () {
+    test('catches Rust crate boundary, audio logging, host literal, platform security, and CI version drift', () {
+      final tmp = Directory.systemTemp.createTempSync('flspeak_rules_test_');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+
+      void write(String rel, String content) {
+        final f = File(p.join(tmp.path, rel));
+        f.parent.createSync(recursive: true);
+        f.writeAsStringSync(content);
+      }
+
+      write('core/server/Cargo.toml', '[dependencies]\ntokio = "1"\n');
+      write('core/audio/Cargo.toml', '[dependencies]\nsession = "0.1"\n');
+      write('core/audio/src/capture.rs', 'fn f() { tracing::info!("x"); }\n');
+      write(
+        'core/session/src/logging.rs',
+        'fn init() { NonBlockingBuilder::default().finish(a); }\n',
+      );
+      write(
+        'plugins/flspeak_ffi/rust/src/api/session.rs',
+        'use tsclient_rs::Client;\nfn f() { Some(1).unwrap(); }\n',
+      );
+      write(
+        'core/session/src/demo.rs',
+        'const H: &str = "voice.teamspeak.com";\n',
+      );
+      write(
+        'macos/Runner/Release.entitlements',
+        '<dict><key>com.apple.security.temporary-exception.sbpl</key></dict>',
+      );
+      write(
+        'macos/Runner/MainFlutterWindow.swift',
+        'NSEvent.addGlobalMonitorForEvents(matching: .keyDown)',
+      );
+      write(
+        'android/app/src/main/AndroidManifest.xml',
+        '<uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"/>',
+      );
+      write(
+        'linux/CMakeLists.txt',
+        'pkg_check_modules(APPINDICATOR ayatana-appindicator3-0.1)',
+      );
+      write(
+        '.github/workflows/checks.yml',
+        "FLUTTER_VERSION: '3.50.2'\nFRB_CODEGEN_VERSION: '2.13.0'\n",
+      );
+      write('.github/workflows/ci.yml', "FLUTTER_VERSION: '3.49.0'\n");
+      write(
+        'plugins/flspeak_ffi/pubspec.yaml',
+        'flutter_rust_bridge: 2.12.0\n',
+      );
+      write('rust-toolchain.toml', '[toolchain]\n');
+
+      final rules = scanRepository(tmp).map((v) => v.rule).toSet();
+      expect(rules, contains('rust-server-pure'));
+      expect(rules, contains('rust-audio-isolated'));
+      expect(rules, contains('rust-audio-static-logging'));
+      expect(rules, contains('rust-logging-lossy'));
+      expect(rules, contains('rust-ffi-no-tsclient'));
+      expect(rules, contains('rust-no-unwrap'));
+      expect(rules, contains('forbidden-hosts-single-source'));
+      expect(rules, contains('macos-sandbox-entitlements'));
+      expect(rules, contains('macos-no-global-monitor'));
+      expect(rules, contains('android-permissions-minimal'));
+      expect(rules, contains('linux-no-appindicator'));
+      expect(rules, contains('ci-flutter-version-sync'));
+      expect(rules, contains('ci-frb-version-sync'));
+      expect(rules, contains('rust-toolchain-location'));
+    });
+
+    test('handles multi-backtick inline markdown code spans without false link errors', () {
+      final tmp = Directory.systemTemp.createTempSync('flspeak_md_test_');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+      const sample = '| `` `code` `` / ` ``` ` |\n| `[text](url)` |\n';
+      expect(scanMarkdownLinks(tmp, 'docs/sample.md', sample), isEmpty);
+    });
+  });
+
+  test('repository passes all repo rules', () {
+    expect(scanRepository(Directory.current), isEmpty);
+  });
+}

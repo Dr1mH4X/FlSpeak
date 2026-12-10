@@ -31,7 +31,9 @@ jobs:
           sudo apt-get install -y pkg-config libasound2-dev
 
       - name: Test
-        run: cargo test --workspace --all-features
+        run: |
+          cargo test --workspace --all-features
+          cargo test -p audio --no-default-features
 
   dart-test:
     name: Dart tests
@@ -64,4 +66,6 @@ jobs:
         run: flutter pub get
 
       - name: Test
-        run: flutter test
+        run: |
+          flutter test
+          flutter test tool/check_language_test.dart tool/check_repo_rules_test.dart
