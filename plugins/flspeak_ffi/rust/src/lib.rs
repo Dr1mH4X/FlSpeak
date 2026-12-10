@@ -2,6 +2,8 @@
 
 pub mod api;
 mod frb_generated;
+pub mod headless_ffi;
+pub(crate) mod persistent;
 
 use std::panic::AssertUnwindSafe;
 

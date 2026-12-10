@@ -14,9 +14,12 @@
 
 #include <string.h>
 
+#include <atomic>
+#include <memory>
 #include <utility>
 
 #include "flutter/generated_plugin_registrant.h"
+#include "headless_bridge.h"
 #include "screen_audio/screen_audio_capabilities.h"
 #include "tray_manager.h"
 
@@ -42,6 +45,20 @@ constexpr guint kModifierAlt = 1 << 2;
 constexpr guint kModifierMeta = 1 << 3;
 constexpr guint kMouseCodeNamespace = 0x10000u;
 
+struct HeadlessCallbackState {
+  GMutex mutex;
+  std::atomic<bool> alive;
+  MyApplication* app;
+  guint tray_refresh_idle_id;
+  std::weak_ptr<HeadlessCallbackState> self_weak;
+
+  explicit HeadlessCallbackState(MyApplication* application)
+      : alive(true), app(application), tray_refresh_idle_id(0) {
+    g_mutex_init(&mutex);
+  }
+  ~HeadlessCallbackState() { g_mutex_clear(&mutex); }
+};
+
 }  // namespace
 
 struct _MyApplication {
@@ -50,6 +67,7 @@ struct _MyApplication {
 
   // 窗口状态与可见性通道（最小化、隐藏/撤回与恢复）。
   GtkWindow* main_window;
+  FlView* view;
   FlMethodChannel* window_channel;
   FlMethodCodec* window_codec;
   gboolean window_shown_once;
@@ -67,6 +85,15 @@ struct _MyApplication {
   gboolean close_to_tray;
   gboolean tray_hidden;
   gboolean explicit_quit;
+
+  // 无界面托盘驻留状态（引擎卸载后保留原生进程、托盘与热键监听）。
+  gboolean engine_unloaded;
+  gboolean engine_unloading;
+  gboolean app_held_for_headless;
+  flspeak::HeadlessBridge* headless_bridge;
+  std::shared_ptr<HeadlessCallbackState>* headless_state;
+  guint unload_idle_id;
+  guint reclaim_idle_id;
 
   // Screen-share audio loopback capability query channel.
   FlMethodChannel* screen_audio_channel;
@@ -144,15 +171,27 @@ static void ensure_hotkey_tables(MyApplication* self) {
       g_hash_table_new(g_direct_hash, g_direct_equal);
 }
 
-static void invoke_hotkey_callback(MyApplication* self, const gchar* method,
-                                   const gchar* id) {
-  if (self->hotkey_channel == nullptr || id == nullptr) {
+static void emit_hotkey_event(MyApplication* self, const gchar* id,
+                              gboolean is_down) {
+  if (id == nullptr) {
     return;
   }
-  g_autoptr(FlValue) args = fl_value_new_map();
-  fl_value_set_string_take(args, "id", fl_value_new_string(id));
-  fl_method_channel_invoke_method(self->hotkey_channel, method, args, nullptr,
-                                  nullptr, nullptr);
+  if (self->hotkey_channel != nullptr) {
+    g_autoptr(FlValue) args = fl_value_new_map();
+    fl_value_set_string_take(args, "id", fl_value_new_string(id));
+    fl_method_channel_invoke_method(self->hotkey_channel,
+                                    is_down ? "onKeyDown" : "onKeyUp", args,
+                                    nullptr, nullptr, nullptr);
+    return;
+  }
+  if (self->engine_unloaded && self->headless_bridge != nullptr) {
+    self->headless_bridge->DispatchHotkey(id, is_down != FALSE);
+  }
+}
+
+static gboolean has_pressed_hotkeys(MyApplication* self) {
+  return self->hotkey_pressed != nullptr &&
+         g_hash_table_size(self->hotkey_pressed) > 0;
 }
 
 static void cancel_all_x11_release_timers(MyApplication* self) {
@@ -178,7 +217,7 @@ static void release_pressed_hotkeys(MyApplication* self) {
     gpointer key = nullptr;
     g_hash_table_iter_init(&iter, self->hotkey_pressed);
     while (g_hash_table_iter_next(&iter, &key, nullptr)) {
-      invoke_hotkey_callback(self, "onKeyUp", static_cast<const gchar*>(key));
+      emit_hotkey_event(self, static_cast<const gchar*>(key), FALSE);
     }
     g_hash_table_remove_all(self->hotkey_pressed);
   }
@@ -355,7 +394,7 @@ static gboolean hotkey_x11_release_timer_cb(gpointer user_data) {
       if (self->hotkey_pressed != nullptr) {
         g_hash_table_remove(self->hotkey_pressed, id);
       }
-      invoke_hotkey_callback(self, "onKeyUp", id);
+      emit_hotkey_event(self, id, FALSE);
     }
   }
   return G_SOURCE_REMOVE;
@@ -366,7 +405,8 @@ static GdkFilterReturn hotkey_x11_filter(GdkXEvent* xevent, GdkEvent*,
   auto* self = MY_APPLICATION(data);
   if (self->hotkey_bindings == nullptr ||
       g_hash_table_size(self->hotkey_bindings) == 0 ||
-      self->hotkey_channel == nullptr || self->hotkey_xi_opcode < 0) {
+      (self->hotkey_channel == nullptr && !self->engine_unloaded) ||
+      self->hotkey_xi_opcode < 0) {
     return GDK_FILTER_CONTINUE;
   }
   auto* xev = static_cast<XEvent*>(xevent);
@@ -417,7 +457,7 @@ static GdkFilterReturn hotkey_x11_filter(GdkXEvent* xevent, GdkEvent*,
                                   GINT_TO_POINTER(1));
               g_hash_table_insert(self->hotkey_pressed_by_keycode, code_ptr,
                                   g_strdup(binding->id));
-              invoke_hotkey_callback(self, "onKeyDown", binding->id);
+              emit_hotkey_event(self, binding->id, TRUE);
             }
           }
         } else {
@@ -429,7 +469,7 @@ static GdkFilterReturn hotkey_x11_filter(GdkXEvent* xevent, GdkEvent*,
             if (self->hotkey_pressed != nullptr) {
               g_hash_table_remove(self->hotkey_pressed, id);
             }
-            invoke_hotkey_callback(self, "onKeyUp", id);
+            emit_hotkey_event(self, id, FALSE);
           }
         }
       }
@@ -453,7 +493,7 @@ static GdkFilterReturn hotkey_x11_filter(GdkXEvent* xevent, GdkEvent*,
             g_hash_table_insert(self->hotkey_pressed_by_keycode,
                                 GUINT_TO_POINTER(keycode),
                                 g_strdup(binding->id));
-            invoke_hotkey_callback(self, "onKeyDown", binding->id);
+            emit_hotkey_event(self, binding->id, TRUE);
           }
         }
       } else if (cookie->evtype == XI_RawKeyRelease) {
@@ -759,7 +799,9 @@ static void unregister_portal_hotkey(MyApplication* self,
     self->portal_sync_pending_call = nullptr;
     g_autoptr(FlValue) statuses =
         make_sync_status_map(self, "failed", FALSE, FALSE, 0);
-    respond_hotkey_call(pending, fl_value_ref(statuses));
+    if (!self->engine_unloaded && self->hotkey_channel != nullptr) {
+      respond_hotkey_call(pending, fl_value_ref(statuses));
+    }
     g_object_unref(pending);
   }
   if (self->portal_session_handle != nullptr) {
@@ -808,7 +850,9 @@ static void finish_portal_registration(MyApplication* self, gboolean ok,
         }
       }
     }
-    respond_hotkey_call(sync_pending, fl_value_ref(statuses));
+    if (!self->engine_unloaded && self->hotkey_channel != nullptr) {
+      respond_hotkey_call(sync_pending, fl_value_ref(statuses));
+    }
     g_object_unref(sync_pending);
   }
 }
@@ -850,7 +894,8 @@ static void portal_shortcut_signal_cb(GDBusConnection*, const gchar*,
                                       gpointer user_data) {
   auto* self = MY_APPLICATION(user_data);
   if (self->portal_session_handle == nullptr ||
-      self->hotkey_channel == nullptr || parameters == nullptr ||
+      (self->hotkey_channel == nullptr && !self->engine_unloaded) ||
+      parameters == nullptr ||
       !g_variant_is_of_type(parameters, G_VARIANT_TYPE("(osta{sv})"))) {
     return;
   }
@@ -873,13 +918,13 @@ static void portal_shortcut_signal_cb(GDBusConnection*, const gchar*,
       g_hash_table_insert(self->hotkey_pressed, g_strdup(shortcut_id),
                           GINT_TO_POINTER(1));
     }
-    invoke_hotkey_callback(self, "onKeyDown", shortcut_id);
+    emit_hotkey_event(self, shortcut_id, TRUE);
   } else if (g_strcmp0(signal_name, "Deactivated") == 0) {
     if (self->hotkey_pressed == nullptr ||
         !g_hash_table_remove(self->hotkey_pressed, shortcut_id)) {
       return;
     }
-    invoke_hotkey_callback(self, "onKeyUp", shortcut_id);
+    emit_hotkey_event(self, shortcut_id, FALSE);
   }
 }
 
@@ -1424,19 +1469,242 @@ static void set_linux_tray_hidden(MyApplication* self, gboolean hidden) {
   }
 }
 
-static void emit_linux_tray_action(MyApplication* self,
-                                   const std::string& action_id) {
-  if (self->tray_channel == nullptr || action_id.empty()) {
+static void attach_flutter_view(MyApplication* self);
+static void show_linux_window_from_tray(MyApplication* self);
+
+static void invalidate_headless_tray_callback(MyApplication* self) {
+  if (self->headless_state == nullptr || *self->headless_state == nullptr) {
     return;
   }
-  g_autoptr(FlValue) args = fl_value_new_map();
-  fl_value_set_string_take(args, "id", fl_value_new_string(action_id.c_str()));
-  fl_method_channel_invoke_method(self->tray_channel, "onAction", args, nullptr,
-                                  nullptr, nullptr);
+  auto state = *self->headless_state;
+  g_mutex_lock(&state->mutex);
+  state->alive.store(false, std::memory_order_release);
+  state->app = nullptr;
+  const guint tray_idle = state->tray_refresh_idle_id;
+  state->tray_refresh_idle_id = 0;
+  g_mutex_unlock(&state->mutex);
+  if (tray_idle != 0) {
+    g_source_remove(tray_idle);
+  }
+}
+
+static void clear_method_channel(FlMethodChannel** channel,
+                                 FlMethodCodec** codec) {
+  if (*channel != nullptr) {
+    fl_method_channel_set_method_call_handler(*channel, nullptr, nullptr,
+                                              nullptr);
+    g_clear_object(channel);
+  }
+  g_clear_object(codec);
+}
+
+static void clear_linux_flutter_channels(MyApplication* self) {
+  if (self->screen_audio_cancellable != nullptr) {
+    g_cancellable_cancel(self->screen_audio_cancellable);
+    g_clear_object(&self->screen_audio_cancellable);
+  }
+  clear_method_channel(&self->screen_audio_channel, &self->screen_audio_codec);
+  clear_method_channel(&self->tray_channel, &self->tray_codec);
+  clear_method_channel(&self->window_channel, &self->window_codec);
+  clear_method_channel(&self->hotkey_channel, &self->hotkey_codec);
+}
+
+static void refresh_linux_tray_from_headless(MyApplication* self) {
+  if (!self->engine_unloaded || self->tray_manager == nullptr ||
+      self->headless_bridge == nullptr) {
+    return;
+  }
+  flspeak::HeadlessTraySnapshot snapshot;
+  if (!self->headless_bridge->FetchTraySnapshot(&snapshot)) {
+    return;
+  }
+  self->tray_manager->UpdateIconState(snapshot.icon_state);
+  self->tray_manager->UpdateTooltip(snapshot.tooltip);
+  self->tray_manager->UpdateMenu(std::move(snapshot.items));
+}
+
+static void delete_headless_state_holder(gpointer data) {
+  delete static_cast<std::shared_ptr<HeadlessCallbackState>*>(data);
+}
+
+static gboolean headless_tray_refresh_idle_cb(gpointer user_data) {
+  auto* holder =
+      static_cast<std::shared_ptr<HeadlessCallbackState>*>(user_data);
+  std::shared_ptr<HeadlessCallbackState> state = *holder;
+  MyApplication* self = nullptr;
+  g_mutex_lock(&state->mutex);
+  state->tray_refresh_idle_id = 0;
+  if (state->alive.load(std::memory_order_acquire)) {
+    self = state->app;
+  }
+  g_mutex_unlock(&state->mutex);
+  if (self != nullptr && self->engine_unloaded && !self->explicit_quit) {
+    refresh_linux_tray_from_headless(self);
+  }
+  return G_SOURCE_REMOVE;
+}
+
+static void on_headless_tray_changed(void* user_data) {
+  auto* raw_state = static_cast<HeadlessCallbackState*>(user_data);
+  if (raw_state == nullptr ||
+      !raw_state->alive.load(std::memory_order_acquire)) {
+    return;
+  }
+  g_mutex_lock(&raw_state->mutex);
+  if (!raw_state->alive.load(std::memory_order_acquire) ||
+      raw_state->app == nullptr) {
+    g_mutex_unlock(&raw_state->mutex);
+    return;
+  }
+  if (raw_state->tray_refresh_idle_id != 0) {
+    g_mutex_unlock(&raw_state->mutex);
+    return;
+  }
+  std::shared_ptr<HeadlessCallbackState> locked = raw_state->self_weak.lock();
+  if (!locked) {
+    g_mutex_unlock(&raw_state->mutex);
+    return;
+  }
+  auto* holder = new std::shared_ptr<HeadlessCallbackState>(std::move(locked));
+  raw_state->tray_refresh_idle_id = g_idle_add_full(
+      G_PRIORITY_DEFAULT_IDLE, headless_tray_refresh_idle_cb, holder,
+      delete_headless_state_holder);
+  g_mutex_unlock(&raw_state->mutex);
 }
 
 static gboolean is_linux_tray_available(MyApplication* self) {
   return self->tray_manager != nullptr && self->tray_manager->IsAvailable();
+}
+
+static gboolean can_unload_linux_engine_now(MyApplication* self) {
+  return self->tray_hidden && !self->explicit_quit &&
+         is_linux_tray_available(self) && !self->engine_unloaded &&
+         self->view != nullptr && self->main_window != nullptr &&
+         !has_pressed_hotkeys(self) && self->headless_bridge != nullptr &&
+         self->headless_bridge->EnsureBound();
+}
+
+static gboolean can_unload_linux_engine(MyApplication* self) {
+  return !self->engine_unloading && can_unload_linux_engine_now(self);
+}
+
+static gboolean deferred_reclaim_memory_idle_cb(gpointer user_data) {
+  auto* self = MY_APPLICATION(user_data);
+  self->reclaim_idle_id = 0;
+  if (self->engine_unloaded && !self->explicit_quit &&
+      self->headless_bridge != nullptr) {
+    self->headless_bridge->ReclaimMemory();
+  }
+  return G_SOURCE_REMOVE;
+}
+
+static void perform_linux_engine_unload(MyApplication* self) {
+  if (!self->engine_unloading || !can_unload_linux_engine_now(self)) {
+    self->engine_unloading = FALSE;
+    return;
+  }
+
+  // 持住 GApplication 引用，避免移除 FlView 后主循环认为无活动窗口而退出。
+  if (!self->app_held_for_headless) {
+    g_application_hold(G_APPLICATION(self));
+    self->app_held_for_headless = TRUE;
+  }
+
+  clear_linux_flutter_channels(self);
+
+  FlView* view = self->view;
+  self->view = nullptr;
+  if (view != nullptr && self->main_window != nullptr) {
+    gtk_container_remove(GTK_CONTAINER(self->main_window), GTK_WIDGET(view));
+  }
+
+  self->engine_unloaded = TRUE;
+  self->engine_unloading = FALSE;
+
+  if (self->headless_state != nullptr && *self->headless_state != nullptr) {
+    auto state = *self->headless_state;
+    g_mutex_lock(&state->mutex);
+    state->alive.store(true, std::memory_order_release);
+    state->app = self;
+    g_mutex_unlock(&state->mutex);
+    self->headless_bridge->SetTrayCallback(&on_headless_tray_changed,
+                                           state.get());
+  }
+  self->headless_bridge->SetActive(true);
+  refresh_linux_tray_from_headless(self);
+
+  self->headless_bridge->ReclaimMemory();
+  if (self->reclaim_idle_id != 0) {
+    g_source_remove(self->reclaim_idle_id);
+    self->reclaim_idle_id = 0;
+  }
+  self->reclaim_idle_id = g_idle_add_full(
+      G_PRIORITY_LOW, deferred_reclaim_memory_idle_cb, g_object_ref(self),
+      g_object_unref);
+}
+
+static gboolean perform_linux_engine_unload_idle_cb(gpointer user_data) {
+  auto* self = MY_APPLICATION(user_data);
+  self->unload_idle_id = 0;
+  perform_linux_engine_unload(self);
+  return G_SOURCE_REMOVE;
+}
+
+static void quit_from_linux_headless_tray(MyApplication* self) {
+  self->explicit_quit = TRUE;
+  self->engine_unloading = FALSE;
+  self->engine_unloaded = FALSE;
+  if (self->unload_idle_id != 0) {
+    g_source_remove(self->unload_idle_id);
+    self->unload_idle_id = 0;
+  }
+  if (self->reclaim_idle_id != 0) {
+    g_source_remove(self->reclaim_idle_id);
+    self->reclaim_idle_id = 0;
+  }
+  unregister_hotkey(self);
+  if (self->tray_manager != nullptr) {
+    self->tray_manager->Destroy();
+  }
+  invalidate_headless_tray_callback(self);
+  if (self->headless_bridge != nullptr) {
+    self->headless_bridge->SetTrayCallback(nullptr, nullptr);
+    self->headless_bridge->Shutdown();
+  }
+  if (self->app_held_for_headless) {
+    self->app_held_for_headless = FALSE;
+    g_application_release(G_APPLICATION(self));
+  }
+  g_application_quit(G_APPLICATION(self));
+}
+
+static void emit_linux_tray_action(MyApplication* self,
+                                   std::string action_id) {
+  if (action_id.empty()) {
+    return;
+  }
+  if (self->tray_channel != nullptr) {
+    g_autoptr(FlValue) args = fl_value_new_map();
+    fl_value_set_string_take(args, "id",
+                             fl_value_new_string(action_id.c_str()));
+    fl_method_channel_invoke_method(self->tray_channel, "onAction", args,
+                                    nullptr, nullptr, nullptr);
+    return;
+  }
+  if (!self->engine_unloaded) {
+    return;
+  }
+  if (action_id == "primaryClick" || action_id == "showWindow") {
+    show_linux_window_from_tray(self);
+    return;
+  }
+  if (action_id == "quit") {
+    quit_from_linux_headless_tray(self);
+    return;
+  }
+  if (self->headless_bridge != nullptr) {
+    self->headless_bridge->DispatchTrayAction(action_id);
+  }
 }
 
 static gboolean should_hide_linux_window_on_close(MyApplication* self) {
@@ -1459,6 +1727,11 @@ static void hide_linux_window_to_tray(MyApplication* self) {
 static void show_linux_window_from_tray(MyApplication* self) {
   if (self->main_window == nullptr) {
     return;
+  }
+  if (self->engine_unloaded && self->view == nullptr) {
+    attach_flutter_view(self);
+  } else {
+    self->engine_unloading = FALSE;
   }
   gtk_widget_show(GTK_WIDGET(self->main_window));
   gtk_window_deiconify(self->main_window);
@@ -1607,6 +1880,24 @@ static void tray_method_call_cb(FlMethodChannel*, FlMethodCall* call,
     respond_tray_bool(call, is_linux_tray_available(self));
     return;
   }
+  if (strcmp(name, "canUnloadEngine") == 0) {
+    respond_tray_bool(call, can_unload_linux_engine(self));
+    return;
+  }
+  if (strcmp(name, "unloadEngine") == 0) {
+    if (!can_unload_linux_engine(self)) {
+      respond_tray_bool(call, FALSE);
+      return;
+    }
+    self->engine_unloading = TRUE;
+    if (self->unload_idle_id == 0) {
+      self->unload_idle_id = g_idle_add_full(
+          G_PRIORITY_DEFAULT_IDLE, perform_linux_engine_unload_idle_cb,
+          g_object_ref(self), g_object_unref);
+    }
+    respond_tray_bool(call, TRUE);
+    return;
+  }
   if (strcmp(name, "showWindow") == 0) {
     show_linux_window_from_tray(self);
     respond_tray_bool(call, TRUE);
@@ -1641,6 +1932,9 @@ static gboolean window_delete_event_cb(GtkWidget*, GdkEvent*,
 static void window_map_cb(GtkWidget* widget, gpointer user_data) {
   auto* self = MY_APPLICATION(user_data);
   self->window_shown_once = TRUE;
+  if (self->engine_unloaded && self->view == nullptr) {
+    attach_flutter_view(self);
+  }
   if (self->tray_hidden) {
     set_linux_tray_hidden(self, FALSE);
   }
@@ -1660,10 +1954,18 @@ static void window_visibility_cb(GtkWidget*, gpointer user_data) {
 
 static void window_destroy_cb(GtkWidget*, gpointer user_data) {
   auto* self = MY_APPLICATION(user_data);
+  self->engine_unloaded = FALSE;
+  self->engine_unloading = FALSE;
+  invalidate_headless_tray_callback(self);
   if (self->tray_manager != nullptr) {
     self->tray_manager->Destroy();
   }
+  self->view = nullptr;
   self->main_window = nullptr;
+  if (self->app_held_for_headless) {
+    self->app_held_for_headless = FALSE;
+    g_application_release(G_APPLICATION(self));
+  }
   sync_linux_window_visibility(self);
 }
 
@@ -1733,6 +2035,11 @@ static void screen_audio_caps_thread_cb(GTask* task, gpointer, gpointer,
 static void screen_audio_caps_ready_cb(GObject*, GAsyncResult* res,
                                        gpointer user_data) {
   FlMethodCall* call = FL_METHOD_CALL(user_data);
+  GCancellable* cancellable = g_task_get_cancellable(G_TASK(res));
+  if (cancellable != nullptr && g_cancellable_is_cancelled(cancellable)) {
+    g_object_unref(call);
+    return;
+  }
   g_autoptr(GError) error = nullptr;
   auto* caps = static_cast<flspeak::ScreenAudioCapabilities*>(
       g_task_propagate_pointer(G_TASK(res), &error));
@@ -1795,8 +2102,91 @@ static void screen_audio_method_call_cb(FlMethodChannel*, FlMethodCall* call,
 }
 
 // Called when first Flutter frame received.
-static void first_frame_cb(MyApplication*, FlView* view) {
+static void first_frame_cb(MyApplication* self, FlView* view) {
+  if (self != nullptr && self->tray_hidden) {
+    return;
+  }
   gtk_widget_show(gtk_widget_get_toplevel(GTK_WIDGET(view)));
+}
+
+static void attach_flutter_view(MyApplication* self) {
+  if (self->main_window == nullptr || self->view != nullptr) {
+    return;
+  }
+  self->engine_unloading = FALSE;
+  if (self->unload_idle_id != 0) {
+    g_source_remove(self->unload_idle_id);
+    self->unload_idle_id = 0;
+  }
+  if (self->reclaim_idle_id != 0) {
+    g_source_remove(self->reclaim_idle_id);
+    self->reclaim_idle_id = 0;
+  }
+  invalidate_headless_tray_callback(self);
+  if (self->headless_bridge != nullptr) {
+    self->headless_bridge->SetTrayCallback(nullptr, nullptr);
+    self->headless_bridge->SetActive(false);
+  }
+
+  g_autoptr(FlDartProject) project = fl_dart_project_new();
+  fl_dart_project_set_dart_entrypoint_arguments(
+      project, self->dart_entrypoint_arguments);
+
+  FlView* view = fl_view_new(project);
+  GdkRGBA background_color;
+  // Background defaults to black, override it here if necessary, e.g. #00000000
+  // for transparent.
+  gdk_rgba_parse(&background_color, "#000000");
+  fl_view_set_background_color(view, &background_color);
+  gtk_widget_show(GTK_WIDGET(view));
+  gtk_container_add(GTK_CONTAINER(self->main_window), GTK_WIDGET(view));
+  self->view = view;
+
+  // Show the window when Flutter renders.
+  // Requires the view to be realized so we can start rendering.
+  g_signal_connect_swapped(view, "first-frame", G_CALLBACK(first_frame_cb),
+                           self);
+  gtk_widget_realize(GTK_WIDGET(view));
+
+  fl_register_plugins(FL_PLUGIN_REGISTRY(view));
+
+  // 全局多动作热键通道：纯 X11 走 XInput2 被动观察；Wayland/XWayland 走
+  // GlobalShortcuts Portal，不可用时退回应用内按键。
+  FlEngine* engine = fl_view_get_engine(view);
+  FlBinaryMessenger* messenger = fl_engine_get_binary_messenger(engine);
+
+  self->window_codec = FL_METHOD_CODEC(fl_standard_method_codec_new());
+  self->window_channel = fl_method_channel_new(
+      messenger, "flspeak/window", self->window_codec);
+  fl_method_channel_set_method_call_handler(
+      self->window_channel, window_method_call_cb, self, nullptr);
+
+  self->tray_codec = FL_METHOD_CODEC(fl_standard_method_codec_new());
+  self->tray_channel = fl_method_channel_new(
+      messenger, "flspeak/tray", self->tray_codec);
+  fl_method_channel_set_method_call_handler(
+      self->tray_channel, tray_method_call_cb, self, nullptr);
+
+  self->hotkey_codec = FL_METHOD_CODEC(fl_standard_method_codec_new());
+  self->hotkey_channel = fl_method_channel_new(
+      messenger, "flspeak/global_hotkey", self->hotkey_codec);
+  fl_method_channel_set_method_call_handler(
+      self->hotkey_channel, hotkey_method_call_cb, self, nullptr);
+
+  self->screen_audio_cancellable = g_cancellable_new();
+  self->screen_audio_codec = FL_METHOD_CODEC(fl_standard_method_codec_new());
+  self->screen_audio_channel = fl_method_channel_new(
+      messenger, "flspeak/screen_audio", self->screen_audio_codec);
+  fl_method_channel_set_method_call_handler(
+      self->screen_audio_channel, screen_audio_method_call_cb, self, nullptr);
+
+  gtk_widget_grab_focus(GTK_WIDGET(view));
+
+  if (self->app_held_for_headless) {
+    self->app_held_for_headless = FALSE;
+    g_application_release(G_APPLICATION(self));
+  }
+  self->engine_unloaded = FALSE;
 }
 
 // Implements GApplication::activate.
@@ -1839,27 +2229,6 @@ static void my_application_activate(GApplication* application) {
 
   gtk_window_set_default_size(window, 1280, 720);
 
-  g_autoptr(FlDartProject) project = fl_dart_project_new();
-  fl_dart_project_set_dart_entrypoint_arguments(
-      project, self->dart_entrypoint_arguments);
-
-  FlView* view = fl_view_new(project);
-  GdkRGBA background_color;
-  // Background defaults to black, override it here if necessary, e.g. #00000000
-  // for transparent.
-  gdk_rgba_parse(&background_color, "#000000");
-  fl_view_set_background_color(view, &background_color);
-  gtk_widget_show(GTK_WIDGET(view));
-  gtk_container_add(GTK_CONTAINER(window), GTK_WIDGET(view));
-
-  // Show the window when Flutter renders.
-  // Requires the view to be realized so we can start rendering.
-  g_signal_connect_swapped(view, "first-frame", G_CALLBACK(first_frame_cb),
-                           self);
-  gtk_widget_realize(GTK_WIDGET(view));
-
-  fl_register_plugins(FL_PLUGIN_REGISTRY(view));
-
   self->main_window = window;
   g_signal_connect(window, "delete-event", G_CALLBACK(window_delete_event_cb),
                    self);
@@ -1871,42 +2240,7 @@ static void my_application_activate(GApplication* application) {
   g_signal_connect(window, "unmap", G_CALLBACK(window_visibility_cb), self);
   g_signal_connect(window, "destroy", G_CALLBACK(window_destroy_cb), self);
 
-  // 全局多动作热键通道：纯 X11 走 XInput2 被动观察；Wayland/XWayland 走
-  // GlobalShortcuts Portal，不可用时退回应用内按键。
-  FlEngine* engine = fl_view_get_engine(view);
-  self->window_codec = FL_METHOD_CODEC(fl_standard_method_codec_new());
-  self->window_channel = fl_method_channel_new(
-      fl_engine_get_binary_messenger(engine), "flspeak/window",
-      self->window_codec);
-  fl_method_channel_set_method_call_handler(self->window_channel,
-                                            window_method_call_cb, self,
-                                            nullptr);
-
-  self->tray_codec = FL_METHOD_CODEC(fl_standard_method_codec_new());
-  self->tray_channel = fl_method_channel_new(
-      fl_engine_get_binary_messenger(engine), "flspeak/tray",
-      self->tray_codec);
-  fl_method_channel_set_method_call_handler(self->tray_channel,
-                                            tray_method_call_cb, self, nullptr);
-
-  self->hotkey_codec = FL_METHOD_CODEC(fl_standard_method_codec_new());
-  self->hotkey_channel = fl_method_channel_new(
-      fl_engine_get_binary_messenger(engine), "flspeak/global_hotkey",
-      self->hotkey_codec);
-  fl_method_channel_set_method_call_handler(self->hotkey_channel,
-                                            hotkey_method_call_cb, self,
-                                            nullptr);
-
-  self->screen_audio_cancellable = g_cancellable_new();
-  self->screen_audio_codec = FL_METHOD_CODEC(fl_standard_method_codec_new());
-  self->screen_audio_channel = fl_method_channel_new(
-      fl_engine_get_binary_messenger(engine), "flspeak/screen_audio",
-      self->screen_audio_codec);
-  fl_method_channel_set_method_call_handler(self->screen_audio_channel,
-                                            screen_audio_method_call_cb, self,
-                                            nullptr);
-
-  gtk_widget_grab_focus(GTK_WIDGET(view));
+  attach_flutter_view(self);
 }
 
 // Implements GApplication::local_command_line.
@@ -1943,31 +2277,49 @@ static void my_application_shutdown(GApplication* application) {
 // Implements GObject::dispose.
 static void my_application_dispose(GObject* object) {
   MyApplication* self = MY_APPLICATION(object);
+  self->engine_unloading = FALSE;
+  self->engine_unloaded = FALSE;
+  if (self->unload_idle_id != 0) {
+    g_source_remove(self->unload_idle_id);
+    self->unload_idle_id = 0;
+  }
+  if (self->reclaim_idle_id != 0) {
+    g_source_remove(self->reclaim_idle_id);
+    self->reclaim_idle_id = 0;
+  }
+  invalidate_headless_tray_callback(self);
+  if (self->headless_bridge != nullptr) {
+    self->headless_bridge->SetTrayCallback(nullptr, nullptr);
+    self->headless_bridge->Shutdown();
+    delete self->headless_bridge;
+    self->headless_bridge = nullptr;
+  }
+  if (self->app_held_for_headless) {
+    self->app_held_for_headless = FALSE;
+    g_application_release(G_APPLICATION(self));
+  }
+  self->view = nullptr;
   self->main_window = nullptr;
   if (self->tray_manager != nullptr) {
     delete self->tray_manager;
     self->tray_manager = nullptr;
   }
-  if (self->screen_audio_cancellable != nullptr) {
-    g_cancellable_cancel(self->screen_audio_cancellable);
-    g_clear_object(&self->screen_audio_cancellable);
-  }
-  g_clear_object(&self->screen_audio_channel);
-  g_clear_object(&self->screen_audio_codec);
-  g_clear_object(&self->tray_channel);
-  g_clear_object(&self->tray_codec);
-  g_clear_object(&self->window_channel);
-  g_clear_object(&self->window_codec);
-  g_clear_object(&self->hotkey_channel);
+  clear_linux_flutter_channels(self);
   unregister_hotkey(self);
   g_clear_pointer(&self->hotkey_bindings, g_hash_table_unref);
   g_clear_pointer(&self->hotkey_pressed, g_hash_table_unref);
   g_clear_pointer(&self->hotkey_pressed_by_keycode, g_hash_table_unref);
   g_clear_pointer(&self->hotkey_pending_release, g_hash_table_unref);
   g_clear_pointer(&self->portal_sync_failures, g_hash_table_unref);
-  g_clear_object(&self->hotkey_codec);
   g_clear_pointer(&self->dart_entrypoint_arguments, g_strfreev);
   G_OBJECT_CLASS(my_application_parent_class)->dispose(object);
+}
+
+static void my_application_finalize(GObject* object) {
+  MyApplication* self = MY_APPLICATION(object);
+  delete self->headless_state;
+  self->headless_state = nullptr;
+  G_OBJECT_CLASS(my_application_parent_class)->finalize(object);
 }
 
 static void my_application_class_init(MyApplicationClass* klass) {
@@ -1977,12 +2329,18 @@ static void my_application_class_init(MyApplicationClass* klass) {
   G_APPLICATION_CLASS(klass)->startup = my_application_startup;
   G_APPLICATION_CLASS(klass)->shutdown = my_application_shutdown;
   G_OBJECT_CLASS(klass)->dispose = my_application_dispose;
+  G_OBJECT_CLASS(klass)->finalize = my_application_finalize;
 }
 
 static void my_application_init(MyApplication* self) {
   self->hotkey_xi_opcode = -1;
   self->window_reported_visible = TRUE;
   self->close_to_tray = TRUE;
+  self->headless_bridge = new flspeak::HeadlessBridge();
+  auto state = std::make_shared<HeadlessCallbackState>(self);
+  state->self_weak = state;
+  self->headless_state =
+      new std::shared_ptr<HeadlessCallbackState>(std::move(state));
 }
 
 MyApplication* my_application_new() {

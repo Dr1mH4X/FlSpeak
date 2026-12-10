@@ -23,6 +23,8 @@ const CAPTURE_POLL_MS: u64 = 5;
 const PLAYBACK_POLL_MS: u64 = 5;
 /// 播放管线排空并推完静音后触发硬件流挂起的连续静默时长。
 pub const PLAYBACK_SILENCE_SUSPEND: Duration = Duration::from_secs(3);
+/// 电平归零后继续按 50Hz 推送零值的尾帧数（覆盖前端 24 格历史波形并留出合并余量），推平后彻底停表。
+pub const METER_SILENCE_TAIL_TICKS: u8 = 30;
 /// 禁听前若刚刚混入回环尾音，等待底层输出缓冲排空后再暂停的最大时长。
 const PLAYBACK_DEAFEN_TAIL_DRAIN: Duration =
     Duration::from_millis(crate::device::PLAYBACK_QUEUE_MS);
@@ -560,9 +562,13 @@ impl CaptureLoopState {
     }
 
     fn clear_mic_meter(&mut self) {
+        let was_nonzero = self.last_mic_nonzero;
         self.mic_meter.silence();
         self.meter.clear_mic();
         self.last_mic_nonzero = false;
+        if was_nonzero && self.meter.is_active() {
+            self.notify_playback_meter();
+        }
     }
 
     fn notify_playback_meter(&self) {
@@ -1166,7 +1172,7 @@ struct PlaybackLoopState {
     meter: Arc<SharedMeter>,
     meter_wake_queued: Arc<AtomicBool>,
     meter_sync_pending: bool,
-    has_active_meter: bool,
+    meter_tail_ticks: u8,
     received_meter: LevelMeter,
     received_clock: MeterClock,
     last_received_level: f32,
@@ -1201,7 +1207,7 @@ impl PlaybackLoopState {
             meter,
             meter_wake_queued,
             meter_sync_pending: false,
-            has_active_meter: false,
+            meter_tail_ticks: 0,
             received_meter: LevelMeter::default(),
             received_clock: MeterClock::default(),
             last_received_level: 0.0,
@@ -1220,7 +1226,7 @@ impl PlaybackLoopState {
     fn needs_meter_timer(&self) -> bool {
         self.meter.is_active()
             && self.meter.epoch() != 0
-            && (self.meter_sync_pending || self.has_active_meter)
+            && (self.meter_sync_pending || self.meter_tail_ticks > 0)
     }
 
     fn handle_command(&mut self, command: PlaybackCommand, now: Instant) -> bool {
@@ -1258,7 +1264,7 @@ impl PlaybackLoopState {
                 self.silence_since = None;
                 self.last_audible_at = None;
                 self.meter_sync_pending = false;
-                self.has_active_meter = false;
+                self.meter_tail_ticks = 0;
                 self.last_talkers.clear();
                 self.recovery.reset();
                 drop(self.stream.take());
@@ -1296,7 +1302,7 @@ impl PlaybackLoopState {
                             client_ids: Vec::new(),
                         });
                     }
-                    let had_level = self.last_received_level > 0.0 || self.has_active_meter;
+                    let had_level = self.last_received_level > 0.0 || self.meter_tail_ticks > 0;
                     self.last_received_level = self.received_meter.silence();
                     self.last_audible_at = None;
                     if had_level && self.meter.is_active() && self.meter.epoch() != 0 {
@@ -1316,7 +1322,7 @@ impl PlaybackLoopState {
                     self.meter_sync_pending = true;
                 } else {
                     self.meter_sync_pending = false;
-                    self.has_active_meter = false;
+                    self.meter_tail_ticks = 0;
                 }
             }
             PlaybackCommand::SyncMeter => {
@@ -1438,13 +1444,13 @@ impl PlaybackLoopState {
         if !self.meter.is_active() {
             self.last_received_level = self.received_meter.silence();
             self.meter_sync_pending = false;
-            self.has_active_meter = false;
+            self.meter_tail_ticks = 0;
             return;
         }
         let epoch = self.meter.epoch();
         if epoch == 0 {
             self.meter_sync_pending = false;
-            self.has_active_meter = false;
+            self.meter_tail_ticks = 0;
             return;
         }
         if !self.received_clock.due(now) {
@@ -1457,12 +1463,21 @@ impl PlaybackLoopState {
             0.0
         };
         if let Some(reading) = self.meter.reading(epoch, received) {
-            self.has_active_meter = reading.mic > 0.0 || reading.received > 0.0;
-            self.meter_sync_pending = false;
-            (self.levels)(reading);
+            if reading.mic > 0.0 || reading.received > 0.0 {
+                self.meter_tail_ticks = METER_SILENCE_TAIL_TICKS;
+                self.meter_sync_pending = false;
+                (self.levels)(reading);
+            } else if self.meter_tail_ticks > 0 {
+                self.meter_tail_ticks -= 1;
+                self.meter_sync_pending = false;
+                (self.levels)(reading);
+            } else if self.meter_sync_pending {
+                self.meter_sync_pending = false;
+                (self.levels)(reading);
+            }
         } else {
             self.meter_sync_pending = false;
-            self.has_active_meter = false;
+            self.meter_tail_ticks = 0;
         }
     }
 
@@ -1542,7 +1557,7 @@ impl PlaybackLoopState {
                 self.poll_playback(now);
             }
             self.maybe_suspend_playback(now);
-        } else if self.meter_sync_pending || self.has_active_meter {
+        } else if self.meter_sync_pending || self.meter_tail_ticks > 0 {
             self.publish_levels(now);
         }
     }
@@ -3058,5 +3073,81 @@ mod tests {
 
         assert!(cmd_tx.try_send(PlaybackCommand::Shutdown).is_ok());
         assert!(handle.join().is_ok());
+    }
+
+    #[test]
+    fn suspended_playback_drains_mic_meter_silence_tail_before_parking() {
+        let level_readings = Arc::new(std::sync::Mutex::new(Vec::<LevelReading>::new()));
+        let levels: LevelSink = {
+            let level_readings = Arc::clone(&level_readings);
+            Arc::new(move |reading| {
+                if let Ok(mut guard) = level_readings.lock() {
+                    guard.push(reading);
+                }
+            })
+        };
+        let meter = Arc::new(SharedMeter::default());
+        meter.set_epoch(Some(1));
+        let (opener, opened) =
+            mock_playback_opener(crate::device::TestStreamBehavior::SupportsPause);
+        let mut now = Instant::now();
+        let mut state = PlaybackLoopState::new(
+            Arc::new(|_| {}),
+            levels,
+            Arc::clone(&meter),
+            Arc::new(AtomicBool::new(false)),
+            now,
+            opener,
+        );
+
+        state.handle_command(
+            PlaybackCommand::Start {
+                device: None,
+                epoch: 1,
+            },
+            now,
+        );
+        state.step(now);
+        let play_queue = match opened.lock() {
+            Ok(guard) => guard[0].0.clone(),
+            Err(_) => panic!("opened lock poisoned"),
+        };
+        while play_queue.pop().is_some() {}
+        now += PLAYBACK_SILENCE_SUSPEND;
+        state.step(now);
+        assert!(state.suspended);
+        assert_eq!(next_playback_wait(&state, now), None);
+        if let Ok(mut guard) = level_readings.lock() {
+            guard.clear();
+        }
+
+        // 播放流已静默挂起时，麦克风突发输入随后立刻停止：必须持续推送完整零值尾帧把前端历史波形推平后再回 0 Hz。
+        now += crate::level::METER_INTERVAL;
+        meter.store_mic(1, 0.75);
+        state.handle_command(PlaybackCommand::SyncMeter, now);
+        state.step(now);
+        assert_eq!(state.meter_tail_ticks, METER_SILENCE_TAIL_TICKS);
+
+        meter.store_mic(1, 0.0);
+        for expected_remaining in (0..METER_SILENCE_TAIL_TICKS).rev() {
+            let wait = next_playback_wait(&state, now);
+            assert!(wait.is_some(), "must keep waking until silence tail drains");
+            now += crate::level::METER_INTERVAL;
+            state.step(now);
+            assert_eq!(state.meter_tail_ticks, expected_remaining);
+        }
+
+        assert_eq!(next_playback_wait(&state, now), None);
+        let captured = match level_readings.lock() {
+            Ok(guard) => guard.clone(),
+            Err(_) => panic!("readings lock poisoned"),
+        };
+        assert_eq!(captured.len(), 1 + usize::from(METER_SILENCE_TAIL_TICKS));
+        assert!((captured[0].mic - 0.75).abs() < 1e-6);
+        assert!(
+            captured[1..]
+                .iter()
+                .all(|r| r.mic == 0.0 && r.received == 0.0)
+        );
     }
 }

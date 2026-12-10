@@ -38,6 +38,10 @@ void WindowController::Initialize(HWND hwnd, HWND view) {
   ::ShowWindow(hwnd_, SW_HIDE);
 }
 
+void WindowController::SetView(HWND view) {
+  view_ = view;
+}
+
 double WindowController::DpiScale() const {
   if (hwnd_ == nullptr) {
     return 1.0;
@@ -52,7 +56,8 @@ int WindowController::TopBorderHeight() const {
 void WindowController::PlaceView() const {
   // Minimizing changes the frame too. Fitting the view to the sliver of client
   // area left would lay the app out at mobile width, which a restore then shows.
-  if (hwnd_ == nullptr || view_ == nullptr || IsMinimized()) {
+  if (hwnd_ == nullptr || view_ == nullptr || !::IsWindow(view_) ||
+      IsMinimized()) {
     return;
   }
   RECT client{};

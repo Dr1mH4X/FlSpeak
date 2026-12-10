@@ -3,6 +3,27 @@ use std::collections::{HashSet, VecDeque};
 use super::*;
 
 const TRANSFER_PROGRESS_BYTES: u64 = 256 * 1024;
+
+/// 通过 RAII 守卫跟踪正在进行的普通文件上传/下载任务数量。
+pub(super) struct ActiveTransferGuard(Arc<AtomicUsize>);
+
+impl ActiveTransferGuard {
+    fn enter(counter: &Arc<AtomicUsize>) -> Self {
+        counter.fetch_add(1, Ordering::Relaxed);
+        Self(Arc::clone(counter))
+    }
+}
+
+impl Drop for ActiveTransferGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+pub(super) fn enter_active_transfer_for_test(counter: &Arc<AtomicUsize>) -> ActiveTransferGuard {
+    ActiveTransferGuard::enter(counter)
+}
 const TRANSFER_PROGRESS_INTERVAL: Duration = Duration::from_millis(200);
 pub(crate) const MAX_CHANNEL_ICON_RETRIES: u8 = 5;
 pub(crate) const CHANNEL_ICON_RETRY_STEP: Duration = Duration::from_millis(300);
@@ -1479,8 +1500,10 @@ impl Actor {
             let signals = self.signals.clone();
             let epoch = self.connection_epoch;
             let mut disconnect_rx = self.disconnect_rx.clone();
+            let transfer_guard = ActiveTransferGuard::enter(&self.active_transfers);
             tokio::task::spawn_local(async move {
                 use tokio::io::AsyncReadExt;
+                let _transfer_guard = transfer_guard;
 
                 let mut file = file;
                 let mut data = Vec::with_capacity(usize::try_from(size).unwrap_or(0));
@@ -1564,7 +1587,9 @@ impl Actor {
         });
 
         let events = self.events.clone();
+        let transfer_guard = ActiveTransferGuard::enter(&self.active_transfers);
         tokio::task::spawn_local(async move {
+            let _transfer_guard = transfer_guard;
             let reader = ProgressReader::new(file, id, size, events.clone());
             let outcome = tsclient_rs::upload_file_data(&host, &info, reader).await;
             let _ = events.send(SessionEvent::TransferFinished {
@@ -1655,7 +1680,9 @@ impl Actor {
             let events = self.events.clone();
             let epoch = self.connection_epoch;
             let current = Arc::clone(&self.epoch);
+            let transfer_guard = ActiveTransferGuard::enter(&self.active_transfers);
             tokio::task::spawn_local(async move {
+                let _transfer_guard = transfer_guard;
                 let outcome = crate::downloads::receive_s3(
                     info,
                     PathBuf::from(local_path),
@@ -1705,7 +1732,9 @@ impl Actor {
         let host = target.host.clone();
         let epoch = self.connection_epoch;
         let current = Arc::clone(&self.epoch);
+        let transfer_guard = ActiveTransferGuard::enter(&self.active_transfers);
         tokio::task::spawn_local(async move {
+            let _transfer_guard = transfer_guard;
             let outcome = crate::downloads::receive(
                 host,
                 info,

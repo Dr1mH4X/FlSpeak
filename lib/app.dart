@@ -11,6 +11,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flspeak_ffi/flspeak_ffi.dart' show UpdateStateView;
 
 import 'core/app_shutdown.dart';
+import 'core/headless_tray.dart';
 import 'core/hotkey_runtime.dart';
 import 'core/hotkeys.dart';
 import 'core/identity/identity.dart';
@@ -22,6 +23,7 @@ import 'core/platform/global_hotkey.dart';
 import 'core/power_mode.dart';
 import 'core/preferences.dart';
 import 'core/providers.dart';
+import 'core/session_bootstrap.dart';
 import 'core/update_check.dart';
 import 'l10n/app_localizations.dart';
 import 'localization.dart';
@@ -66,6 +68,8 @@ class _TsClientAppState extends ConsumerState<TsClientApp>
   Map<HotkeyAction, HotkeyBinding>? _lastBindings;
   SessionController? _pttOwner;
   HotkeyStatusesController? _hotkeyStatusesController;
+  HeldPhysicalHotkeyController? _heldPhysicalHotkeyController;
+  bool _isHeadlessUnload = false;
   String? _lastNotifiedHotkeyFailure;
   String? _notifiedUpdateVersion;
 
@@ -73,6 +77,16 @@ class _TsClientAppState extends ConsumerState<TsClientApp>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _heldPhysicalHotkeyController = ref.read(
+      heldPhysicalHotkeyProvider.notifier,
+    );
+    ref.listenManual<bool>(
+      headlessTrayUnloadProvider.select((state) => state.unloading),
+      (previous, unloading) {
+        _isHeadlessUnload = unloading;
+      },
+      fireImmediately: true,
+    );
     ref.listenManual<AppPowerMode>(appPowerModeProvider, (previous, next) {
       if (next == AppPowerMode.deepSleep &&
           previous != AppPowerMode.deepSleep) {
@@ -127,7 +141,9 @@ class _TsClientAppState extends ConsumerState<TsClientApp>
         },
       );
     }
-    if (ref.read(startupUpdateCheckEnabledProvider) &&
+    final reattached = ref.read(sessionBootstrapProvider)?.reattached == true;
+    if (!reattached &&
+        ref.read(startupUpdateCheckEnabledProvider) &&
         ref.read(preferencesProvider).autoCheckUpdate) {
       unawaited(_checkUpdatesOnStartup());
     }
@@ -185,8 +201,10 @@ class _TsClientAppState extends ConsumerState<TsClientApp>
     if (_hotkeysEnabled) {
       _hotkeyStatusesController?.detachRetryHandler(_retryRegistrationIfNeeded);
       _hotkeyStatusesController = null;
-      _setPtt(false);
-      unawaited(_hotkey.unregisterAll());
+      if (!_isHeadlessUnload) {
+        _setPtt(false);
+        unawaited(_hotkey.unregisterAll());
+      }
       HardwareKeyboard.instance.removeHandler(_handleInAppKey);
       GestureBinding.instance.pointerRouter.removeGlobalRoute(
         _handleInAppPointer,
@@ -194,6 +212,7 @@ class _TsClientAppState extends ConsumerState<TsClientApp>
       _pointerButtons.clear();
       _hotkey.setHandler();
     }
+    _heldPhysicalHotkeyController = null;
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -222,11 +241,19 @@ class _TsClientAppState extends ConsumerState<TsClientApp>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.detached) {
-      if (_hotkeysEnabled) {
+      final isHeadlessUnload =
+          _isHeadlessUnload ||
+          (mounted && ref.read(headlessTrayUnloadProvider).unloading);
+      if (!isHeadlessUnload && _hotkeysEnabled) {
         _pointerButtons.clear();
         _setPtt(false);
       }
-      unawaited(shutdownAppPipelines(ref.read(preferencesStoreProvider)));
+      unawaited(
+        shutdownAppPipelines(
+          ref.read(preferencesStoreProvider),
+          shutdownBackend: !isHeadlessUnload,
+        ),
+      );
       return;
     }
     if (!_hotkeysEnabled) {
@@ -401,6 +428,7 @@ class _TsClientAppState extends ConsumerState<TsClientApp>
     if (!active) {
       _pttDown = false;
       _inAppPttKeyId = null;
+      _heldPhysicalHotkeyController?.setHeld(false);
       final owner = _pttOwner;
       _pttOwner = null;
       if (owner != null) unawaited(owner.setPttActive(false));
@@ -419,6 +447,7 @@ class _TsClientAppState extends ConsumerState<TsClientApp>
     if (inAppKeyId != null) {
       _inAppPttKeyId = inAppKeyId;
     }
+    _heldPhysicalHotkeyController?.setHeld(true);
     final owner = ref.read(sessionViewProvider.notifier);
     _pttOwner = owner;
     unawaited(owner.setPttActive(true));

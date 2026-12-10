@@ -8,8 +8,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 part 'session.freezed.dart';
 
-// These functions are ignored because they are not marked as `pub`: `map_avatar_error`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
+// These functions are ignored because they are not marked as `pub`: `cancel_events`, `from_snapshot`, `map_avatar_error`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
 
 /// 抓取第三方图片 URL。myTS 的 `ts.file.myts` 附件不经过这里。
 Future<Uint8List> fetchImage({required String url}) =>
@@ -55,6 +55,14 @@ Future<void> setLogLevel({required String level}) =>
 String getSettingsJson() =>
     RustLib.instance.api.crateApiSessionGetSettingsJson();
 
+/// 查询当前是否已有活跃的桌面持久化会话。
+bool hasPersistentSession() =>
+    RustLib.instance.api.crateApiSessionHasPersistentSession();
+
+/// 关闭并清理桌面持久化会话槽位。
+Future<void> shutdownPersistentSession() =>
+    RustLib.instance.api.crateApiSessionShutdownPersistentSession();
+
 /// 局部更新 UI 设置（确保不覆盖 servers 与其他配置）。
 void updateUiSettingsJson({required String json}) =>
     RustLib.instance.api.crateApiSessionUpdateUiSettingsJson(json: json);
@@ -93,6 +101,15 @@ int defaultMaxStreamViewers() =>
 abstract class CoreSession implements RustOpaqueInterface {
   Future<AccessView> access();
 
+  /// 附着或初始化常驻持久化会话；视图卸载后句柄槽位仍保留在 Rust 侧。
+  static CoreSession attachOrInit({
+    required String storePath,
+    bool? audioEnabled,
+  }) => RustLib.instance.api.crateApiSessionCoreSessionAttachOrInit(
+    storePath: storePath,
+    audioEnabled: audioEnabled,
+  );
+
   Future<void> cancelIdentityUpgrade();
 
   Future<String> channelDescription({required int channelId});
@@ -100,6 +117,9 @@ abstract class CoreSession implements RustOpaqueInterface {
   Future<void> connect({required String id, required String nickname});
 
   Future<void> deleteAvatar();
+
+  /// 主动解除当前前端视图事件转发，不停止后台持久化会话。
+  void detachView();
 
   Future<void> disconnect();
 
@@ -112,8 +132,7 @@ abstract class CoreSession implements RustOpaqueInterface {
 
   /// 订阅事件流。
   ///
-  /// 取消订阅放在 `shutdown()` 之后：会话和音频线程收尾后，订阅结束并释放转发任务。
-  /// 先取消时要等下一次 `add` 失败或会话退出才能收尾。
+  /// 可通过 `detach_view()` / 丢弃句柄立即唤醒退出，或在 `shutdown()` 之后随广播关闭收尾。
   Stream<CoreEvent> events();
 
   Future<Uint8List?> fetchAvatar({required String uid});
@@ -124,6 +143,9 @@ abstract class CoreSession implements RustOpaqueInterface {
   });
 
   Future<Uint8List> fetchIcon({required int iconId});
+
+  /// 单次往返拉取完整会话快照并消费暂存的 UI 瞬态上下文。
+  Future<SessionHydrationView> hydrate();
 
   Future<void> joinStream({required String streamId, required int sourceClid});
 
@@ -198,6 +220,9 @@ abstract class CoreSession implements RustOpaqueInterface {
 
   /// 遥测面板打开时按需查询自身连接统计；关闭面板后调用方停止轮询。
   Future<void> sampleNetwork();
+
+  /// 引擎进入无头卸载前暂存纯文本 UI 上下文（草稿上限 32 条）。
+  void saveUiContext({required UiTransientContextView context});
 
   Future<void> sendPublisherIceCandidate({
     required int viewerClid,
@@ -494,6 +519,55 @@ class ChannelView {
           passwordProtected == other.passwordProtected;
 }
 
+class ChatDraftEntryView {
+  final String? serverId;
+  final int channelId;
+
+  /// `ChatScope` 协议范围：1 = 私聊，2 = 本频道，3 = 整个服务器。
+  final int scope;
+  final String? recipientUid;
+  final int? recipientId;
+  final String text;
+  final int selectionBase;
+  final int selectionExtent;
+
+  const ChatDraftEntryView({
+    this.serverId,
+    required this.channelId,
+    required this.scope,
+    this.recipientUid,
+    this.recipientId,
+    required this.text,
+    this.selectionBase = -1,
+    this.selectionExtent = -1,
+  });
+
+  @override
+  int get hashCode =>
+      serverId.hashCode ^
+      channelId.hashCode ^
+      scope.hashCode ^
+      recipientUid.hashCode ^
+      recipientId.hashCode ^
+      text.hashCode ^
+      selectionBase.hashCode ^
+      selectionExtent.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ChatDraftEntryView &&
+          runtimeType == other.runtimeType &&
+          serverId == other.serverId &&
+          channelId == other.channelId &&
+          scope == other.scope &&
+          recipientUid == other.recipientUid &&
+          recipientId == other.recipientId &&
+          text == other.text &&
+          selectionBase == other.selectionBase &&
+          selectionExtent == other.selectionExtent;
+}
+
 enum ClientType {
   standard,
   flSpeak,
@@ -721,6 +795,7 @@ sealed class CoreEvent with _$CoreEvent {
   const factory CoreEvent.history({required List<CoreMessage> messages}) =
       CoreEvent_History;
   const factory CoreEvent.textMessage({
+    @Default(0) int seq,
     required String from,
     required String fromUid,
     required int fromId,
@@ -838,6 +913,7 @@ sealed class CoreEvent with _$CoreEvent {
 enum CoreKickKind { channel, server, ban }
 
 class CoreMessage {
+  final int seq;
   final String from;
   final String fromUid;
   final int fromId;
@@ -851,6 +927,7 @@ class CoreMessage {
   final int at;
 
   const CoreMessage({
+    this.seq = 0,
     required this.from,
     required this.fromUid,
     required this.fromId,
@@ -864,6 +941,7 @@ class CoreMessage {
 
   @override
   int get hashCode =>
+      seq.hashCode ^
       from.hashCode ^
       fromUid.hashCode ^
       fromId.hashCode ^
@@ -879,6 +957,7 @@ class CoreMessage {
       identical(this, other) ||
       other is CoreMessage &&
           runtimeType == other.runtimeType &&
+          seq == other.seq &&
           from == other.from &&
           fromUid == other.fromUid &&
           fromId == other.fromId &&
@@ -1074,6 +1153,41 @@ sealed class PublisherSignal with _$PublisherSignal {
   }) = PublisherSignal_IceCandidate;
 }
 
+class SelectedMemberContextView {
+  final String? serverId;
+  final int clientId;
+  final String uid;
+  final ClientView snapshot;
+  final int selectionEpoch;
+
+  const SelectedMemberContextView({
+    this.serverId,
+    required this.clientId,
+    required this.uid,
+    required this.snapshot,
+    required this.selectionEpoch,
+  });
+
+  @override
+  int get hashCode =>
+      serverId.hashCode ^
+      clientId.hashCode ^
+      uid.hashCode ^
+      snapshot.hashCode ^
+      selectionEpoch.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SelectedMemberContextView &&
+          runtimeType == other.runtimeType &&
+          serverId == other.serverId &&
+          clientId == other.clientId &&
+          uid == other.uid &&
+          snapshot == other.snapshot &&
+          selectionEpoch == other.selectionEpoch;
+}
+
 class ServerIconView {
   final String serverId;
   final Uint8List bytes;
@@ -1120,6 +1234,97 @@ class ServerProfileView {
           port == other.port;
 }
 
+class SessionHydrationView {
+  final CoreSessionState state;
+  final int connectionEpoch;
+  final String? activeServerId;
+  final List<ServerProfileView> servers;
+  final List<ServerIconView> serverIcons;
+  final List<ChannelView> channels;
+  final List<ClientView> clients;
+  final List<CoreMessage> messages;
+  final int latestMessageSeq;
+  final CoreVoiceState voice;
+  final Int32List speaking;
+  final bool selfSpeaking;
+  final List<StreamView> streams;
+  final String? watchingStreamId;
+  final NetworkTelemetry? network;
+  final int? identityUpgradeTarget;
+  final CorePowerMode powerMode;
+  final int activeTransferCount;
+  final UiTransientContextView? uiContext;
+
+  const SessionHydrationView({
+    required this.state,
+    required this.connectionEpoch,
+    this.activeServerId,
+    required this.servers,
+    required this.serverIcons,
+    required this.channels,
+    required this.clients,
+    required this.messages,
+    required this.latestMessageSeq,
+    required this.voice,
+    required this.speaking,
+    required this.selfSpeaking,
+    required this.streams,
+    this.watchingStreamId,
+    this.network,
+    this.identityUpgradeTarget,
+    required this.powerMode,
+    required this.activeTransferCount,
+    this.uiContext,
+  });
+
+  @override
+  int get hashCode =>
+      state.hashCode ^
+      connectionEpoch.hashCode ^
+      activeServerId.hashCode ^
+      servers.hashCode ^
+      serverIcons.hashCode ^
+      channels.hashCode ^
+      clients.hashCode ^
+      messages.hashCode ^
+      latestMessageSeq.hashCode ^
+      voice.hashCode ^
+      speaking.hashCode ^
+      selfSpeaking.hashCode ^
+      streams.hashCode ^
+      watchingStreamId.hashCode ^
+      network.hashCode ^
+      identityUpgradeTarget.hashCode ^
+      powerMode.hashCode ^
+      activeTransferCount.hashCode ^
+      uiContext.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SessionHydrationView &&
+          runtimeType == other.runtimeType &&
+          state == other.state &&
+          connectionEpoch == other.connectionEpoch &&
+          activeServerId == other.activeServerId &&
+          servers == other.servers &&
+          serverIcons == other.serverIcons &&
+          channels == other.channels &&
+          clients == other.clients &&
+          messages == other.messages &&
+          latestMessageSeq == other.latestMessageSeq &&
+          voice == other.voice &&
+          speaking == other.speaking &&
+          selfSpeaking == other.selfSpeaking &&
+          streams == other.streams &&
+          watchingStreamId == other.watchingStreamId &&
+          network == other.network &&
+          identityUpgradeTarget == other.identityUpgradeTarget &&
+          powerMode == other.powerMode &&
+          activeTransferCount == other.activeTransferCount &&
+          uiContext == other.uiContext;
+}
+
 enum StreamEndReason {
   sourceStopped,
   sourceLeft,
@@ -1157,4 +1362,75 @@ class StreamView {
           clientId == other.clientId &&
           name == other.name &&
           hasAudio == other.hasAudio;
+}
+
+class UiTransientContextView {
+  final String? selectedChannelServerId;
+  final int? selectedChannelId;
+  final SelectedMemberContextView? selectedMember;
+
+  /// 工作区主区域活动页签：`"chat"` / `"media"` / `"files"` / `"details"`。
+  final String mainTab;
+
+  /// `ChatScope` 协议范围：1 = 私聊，2 = 本频道，3 = 整个服务器。
+  final int chatScope;
+  final String? directRecipientUid;
+  final int? directRecipientId;
+
+  /// 未读消息所属范围（如 2 = 本频道，3 = 整个服务器）。
+  final Int32List unreadScopes;
+  final List<String> unreadPeers;
+  final int lastSeenMessageSeq;
+
+  /// 仅存纯文本输入草稿（最多保留 32 条，不存图片字节）。
+  final List<ChatDraftEntryView> textDrafts;
+  final bool networkPanelPinned;
+
+  const UiTransientContextView({
+    this.selectedChannelServerId,
+    this.selectedChannelId,
+    this.selectedMember,
+    required this.mainTab,
+    required this.chatScope,
+    this.directRecipientUid,
+    this.directRecipientId,
+    required this.unreadScopes,
+    required this.unreadPeers,
+    required this.lastSeenMessageSeq,
+    required this.textDrafts,
+    this.networkPanelPinned = false,
+  });
+
+  @override
+  int get hashCode =>
+      selectedChannelServerId.hashCode ^
+      selectedChannelId.hashCode ^
+      selectedMember.hashCode ^
+      mainTab.hashCode ^
+      chatScope.hashCode ^
+      directRecipientUid.hashCode ^
+      directRecipientId.hashCode ^
+      unreadScopes.hashCode ^
+      unreadPeers.hashCode ^
+      lastSeenMessageSeq.hashCode ^
+      textDrafts.hashCode ^
+      networkPanelPinned.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UiTransientContextView &&
+          runtimeType == other.runtimeType &&
+          selectedChannelServerId == other.selectedChannelServerId &&
+          selectedChannelId == other.selectedChannelId &&
+          selectedMember == other.selectedMember &&
+          mainTab == other.mainTab &&
+          chatScope == other.chatScope &&
+          directRecipientUid == other.directRecipientUid &&
+          directRecipientId == other.directRecipientId &&
+          unreadScopes == other.unreadScopes &&
+          unreadPeers == other.unreadPeers &&
+          lastSeenMessageSeq == other.lastSeenMessageSeq &&
+          textDrafts == other.textDrafts &&
+          networkPanelPinned == other.networkPanelPinned;
 }

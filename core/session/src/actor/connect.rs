@@ -44,6 +44,7 @@ pub(super) struct ReconnectState {
     consecutive_timeouts: u32,
     identity_upgrade: Option<Arc<AbortSignal>>,
     identity_upgrading: bool,
+    identity_upgrade_target: Option<i32>,
 }
 
 impl Default for ReconnectState {
@@ -57,6 +58,7 @@ impl Default for ReconnectState {
             consecutive_timeouts: 0,
             identity_upgrade: None,
             identity_upgrading: false,
+            identity_upgrade_target: None,
         }
     }
 }
@@ -68,6 +70,7 @@ impl ReconnectState {
             signal.abort();
         }
         self.identity_upgrading = false;
+        self.identity_upgrade_target = None;
         self.auto_reconnect = true;
         self.reconnect_attempt = 0;
         self.consecutive_timeouts = 0;
@@ -110,6 +113,7 @@ impl ReconnectState {
             signal.abort();
         }
         self.identity_upgrading = false;
+        self.identity_upgrade_target = None;
         self.reconnect_attempt = 0;
         self.consecutive_timeouts = 0;
         self.generation = self.generation.wrapping_add(1);
@@ -154,19 +158,26 @@ impl ReconnectState {
         self.identity_upgrading
     }
 
-    pub(super) fn begin_identity_upgrade(&mut self) -> (Arc<AbortSignal>, u64) {
+    pub(super) fn identity_upgrade_target(&self) -> Option<i32> {
+        self.identity_upgrade_target
+    }
+
+    pub(super) fn begin_identity_upgrade(&mut self, to: i32) -> (Arc<AbortSignal>, u64) {
         let signal = Arc::new(AbortSignal::new());
         self.identity_upgrade = Some(Arc::clone(&signal));
         self.identity_upgrading = true;
+        self.identity_upgrade_target = Some(to);
         (signal, self.generation)
     }
 
     pub(super) fn abort_identity_upgrade_start(&mut self) {
         self.identity_upgrading = false;
+        self.identity_upgrade_target = None;
         self.identity_upgrade = None;
     }
 
-    pub(super) fn cancel_identity_upgrade(&self) {
+    pub(super) fn cancel_identity_upgrade(&mut self) {
+        self.identity_upgrade_target = None;
         if let Some(signal) = self.identity_upgrade.as_ref() {
             signal.abort();
         }
@@ -178,6 +189,7 @@ impl ReconnectState {
         succeeded: bool,
     ) -> IdentityUpgradeFinish {
         self.identity_upgrading = false;
+        self.identity_upgrade_target = None;
         self.identity_upgrade = None;
         if generation != self.generation {
             return IdentityUpgradeFinish::StaleGeneration;
@@ -400,6 +412,8 @@ impl Actor {
         );
         self.init_stream_session(&client);
         if !reconnecting {
+            self.clear_recent_messages();
+            self.active_server_id = Some(profile.id.clone());
             self.set_state(SessionState::Connecting);
         }
 
@@ -496,8 +510,10 @@ impl Actor {
                 // 服务器端自己的标志在（重）连后是重置过的，将本地权威语音状态上报。
                 self.request_state_update().await;
                 self.emit_voice_state();
-                self.emit_history().await;
-                if let Some(welcome) = welcome_message {
+                self.emit_history(reconnecting).await;
+                if let Some(mut welcome) = welcome_message {
+                    welcome.seq = self.alloc_message_seq();
+                    self.push_recent_message(welcome.clone());
                     self.emit(SessionEvent::TextMessage(welcome));
                 }
                 Ok(())
@@ -514,6 +530,8 @@ impl Actor {
                     ),
                 });
                 if !should_retry {
+                    self.active_server_id = None;
+                    self.clear_recent_messages();
                     self.set_state(SessionState::Disconnected);
                     if let tsclient_rs::Error::Removed(ref removed) = err
                         && (removed.reason_id == 5 || removed.reason_id == 6)
@@ -543,6 +561,8 @@ impl Actor {
                         });
                     }
                 } else if !reconnecting {
+                    self.active_server_id = None;
+                    self.clear_recent_messages();
                     self.set_state(SessionState::Disconnected);
                 } else {
                     self.emit(SessionEvent::Failed {
@@ -568,6 +588,8 @@ impl Actor {
                     ),
                 });
                 if !reconnecting {
+                    self.active_server_id = None;
+                    self.clear_recent_messages();
                     self.set_state(SessionState::Disconnected);
                 } else {
                     self.emit(SessionEvent::Failed {
@@ -587,6 +609,8 @@ impl Actor {
     pub(super) async fn disconnect(&mut self) -> Result<(), SessionError> {
         self.reconnect.reset_on_disconnect();
         self.invalidate_handlers();
+        self.network_monitor = None;
+        self.clear_recent_messages();
         self.current_codec = VOICE_CODEC;
         let Some(client) = self.client.take() else {
             self.active_server_id = None;
@@ -623,6 +647,8 @@ impl Actor {
         crate::log_warn!(message = detail; "removed from server");
         self.reconnect.disable_auto_reconnect();
         self.invalidate_handlers();
+        self.network_monitor = None;
+        self.clear_recent_messages();
         self.client = None;
         self.sync_voice_gate();
         self.active_server_id = None;
@@ -650,9 +676,9 @@ impl Actor {
         }
         crate::log_warn!(message = detail; "connection ended");
         self.invalidate_handlers();
+        self.network_monitor = None;
         self.client = None;
         self.sync_voice_gate();
-        self.active_server_id = None;
         self.self_client_id = None;
         self.self_channel_id = 0;
         self.current_codec = VOICE_CODEC;
@@ -661,6 +687,8 @@ impl Actor {
         if will_reconnect {
             self.schedule_reconnect();
         } else {
+            self.active_server_id = None;
+            self.clear_recent_messages();
             self.set_state(SessionState::Disconnected);
         }
         self.emit(SessionEvent::Failed {
@@ -690,7 +718,7 @@ impl Actor {
             return;
         }
         let to = (from + IDENTITY_STEP).min(IDENTITY_MAX_LEVEL);
-        let (signal, generation) = self.reconnect.begin_identity_upgrade();
+        let (signal, generation) = self.reconnect.begin_identity_upgrade(to);
         self.emit(SessionEvent::IdentityUpgrade { from, to });
 
         let commands = self.commands.clone();
@@ -736,6 +764,8 @@ impl Actor {
         match self.reconnect.plan_reconnect() {
             ReconnectPlan::Skip => {}
             ReconnectPlan::Exhausted => {
+                self.active_server_id = None;
+                self.clear_recent_messages();
                 self.set_state(SessionState::Disconnected);
                 self.emit(SessionEvent::Failed {
                     message: crate::notices::SESSION_RECONNECT_EXHAUSTED.into(),
@@ -763,6 +793,8 @@ impl Actor {
         self.stop_mic_test_for_teardown();
         self.reconnect.reset_on_disconnect();
         self.invalidate_handlers();
+        self.active_server_id = None;
+        self.clear_recent_messages();
         if let Some(client) = self.client.take() {
             let _ = tokio::time::timeout(DISCONNECT_TIMEOUT, client.disconnect()).await;
         }
@@ -776,6 +808,7 @@ impl Actor {
         // 旧连接的电平立即作废；测试麦克风仍在进行时改用测试代次继续推送。
         self.apply_level_scope(self.mic_test_level_scope());
         self.transfer_target = None;
+        self.network_monitor = None;
         self.last_network_sample_error = None;
         self.open_protocol.reset(Instant::now());
         self.open_protocol_flood_halted = false;
@@ -831,6 +864,7 @@ fn register_handlers(
             let _ = channel.send(SessionSignal::TextMessage {
                 epoch,
                 message: TextMessageView {
+                    seq: 0,
                     from: message.invoker_name,
                     from_uid: message.invoker_uid,
                     from_id: message.invoker_id,
@@ -1230,34 +1264,41 @@ mod tests {
         assert!(!state.on_connect_timeout());
         assert!(state.on_connect_timeout());
 
-        let (signal, gen1) = state.begin_identity_upgrade();
+        let (signal, gen1) = state.begin_identity_upgrade(13);
         assert!(state.is_identity_upgrading());
+        assert_eq!(state.identity_upgrade_target(), Some(13));
         assert!(!state.can_schedule_reconnect(true));
         assert_eq!(state.plan_reconnect(), ReconnectPlan::Skip);
 
         state.cancel_identity_upgrade();
         assert!(signal.is_aborted());
+        assert_eq!(state.identity_upgrade_target(), None);
 
         assert_eq!(
             state.finish_identity_upgrade(gen1 + 1, true),
             IdentityUpgradeFinish::StaleGeneration
         );
         assert!(!state.is_identity_upgrading());
+        assert_eq!(state.identity_upgrade_target(), None);
         assert_eq!(state.consecutive_timeouts, IDENTITY_TIMEOUTS_BEFORE_UPGRADE);
 
-        let (_signal2, gen2) = state.begin_identity_upgrade();
+        let (_signal2, gen2) = state.begin_identity_upgrade(18);
+        assert_eq!(state.identity_upgrade_target(), Some(18));
         assert_eq!(
             state.finish_identity_upgrade(gen2, false),
             IdentityUpgradeFinish::Failed
         );
+        assert_eq!(state.identity_upgrade_target(), None);
         assert_eq!(state.consecutive_timeouts, IDENTITY_TIMEOUTS_BEFORE_UPGRADE);
 
-        let (_signal3, gen3) = state.begin_identity_upgrade();
+        let (_signal3, gen3) = state.begin_identity_upgrade(23);
+        assert_eq!(state.identity_upgrade_target(), Some(23));
         state.reconnect_attempt = 3;
         assert_eq!(
             state.finish_identity_upgrade(gen3, true),
             IdentityUpgradeFinish::Succeeded
         );
+        assert_eq!(state.identity_upgrade_target(), None);
         assert_eq!(state.consecutive_timeouts, 0);
         assert_eq!(state.reconnect_attempt, 0);
     }
@@ -1268,12 +1309,13 @@ mod tests {
         state.on_connected("srv1", "Bob");
         state.on_connect_timeout();
         state.reconnect_attempt = 2;
-        let (signal, old_gen) = state.begin_identity_upgrade();
+        let (signal, old_gen) = state.begin_identity_upgrade(13);
 
         state.reset_on_disconnect();
         assert!(signal.is_aborted());
         assert!(!state.auto_reconnect);
         assert!(!state.is_identity_upgrading());
+        assert_eq!(state.identity_upgrade_target(), None);
         assert_eq!(state.reconnect_attempt, 0);
         assert_eq!(state.consecutive_timeouts, 0);
         assert!(state.last_nickname().is_none());
@@ -1281,13 +1323,14 @@ mod tests {
         assert_ne!(state.generation, old_gen);
         assert!(!state.can_schedule_reconnect(true));
 
-        let (manual_signal, _) = state.begin_identity_upgrade();
+        let (manual_signal, _) = state.begin_identity_upgrade(18);
         state.reconnect_attempt = 4;
         state.on_connect_timeout();
         state.begin_manual_connect();
         assert!(manual_signal.is_aborted());
         assert!(state.auto_reconnect);
         assert!(!state.is_identity_upgrading());
+        assert_eq!(state.identity_upgrade_target(), None);
         assert_eq!(state.reconnect_attempt, 0);
         assert_eq!(state.consecutive_timeouts, 0);
 

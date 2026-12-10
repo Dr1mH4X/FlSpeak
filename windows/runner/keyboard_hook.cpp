@@ -265,4 +265,8 @@ void KeyboardHook::Stop() {
   g_bindings.clear();
 }
 
+bool KeyboardHook::HasPressedKeys() const {
+  return !g_pressed_by_vk.empty();
+}
+
 }  // namespace flspeak

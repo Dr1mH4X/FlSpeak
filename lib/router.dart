@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import 'core/session_bootstrap.dart';
 import 'features/connect/connect_page.dart';
 import 'features/settings/settings_page.dart';
 import 'features/workspace/workspace_page.dart';
@@ -27,10 +28,12 @@ final rootNavigatorKeyProvider = Provider<GlobalKey<NavigatorState>>((ref) {
 
 final routerProvider = Provider<GoRouter>((ref) {
   final navigatorKey = ref.watch(rootNavigatorKeyProvider);
+  final initialLocation =
+      ref.watch(sessionBootstrapProvider)?.initialRoute ?? AppRoutes.connect;
   late final GoRouter router;
   router = GoRouter(
     navigatorKey: navigatorKey,
-    initialLocation: AppRoutes.connect,
+    initialLocation: initialLocation,
     routes: [
       GoRoute(
         path: AppRoutes.connect,

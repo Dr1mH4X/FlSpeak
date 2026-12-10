@@ -16,12 +16,12 @@ mod transfers;
 mod voice;
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -44,8 +44,8 @@ use crate::store::{self, identity_path};
 use crate::streams::{StreamEndReason, StreamView};
 use crate::{
     AudioDeviceView, AudioDevicesView, AudioSettings, BotCommandView, ChannelView, ClientType,
-    ClientView, PowerMode, SessionCommand, SessionError, SessionEvent, SessionState,
-    SettingsManager, TextMessageView, TransferDirection, VoiceStateView,
+    ClientView, PowerMode, SessionCommand, SessionError, SessionEvent, SessionHydrationSnapshot,
+    SessionState, SettingsManager, TextMessageView, TransferDirection, VoiceStateView,
 };
 
 use connect::{IdentityUpgradeFinish, ReconnectState, validate_port};
@@ -317,6 +317,10 @@ pub(crate) struct Actor {
     voice_report: VoiceReportState,
     power: PowerSleepState,
     media: MediaTransferState,
+    recent_messages: VecDeque<TextMessageView>,
+    recent_messages_server_id: Option<String>,
+    next_message_seq: u64,
+    active_transfers: Arc<AtomicUsize>,
     disconnect_tx: watch::Sender<u64>,
     disconnect_rx: watch::Receiver<u64>,
 }
@@ -410,6 +414,10 @@ impl Actor {
             voice_report: VoiceReportState::default(),
             power: PowerSleepState::default(),
             media,
+            recent_messages: VecDeque::new(),
+            recent_messages_server_id: None,
+            next_message_seq: 1,
+            active_transfers: Arc::new(AtomicUsize::new(0)),
             disconnect_tx,
             disconnect_rx,
         }
@@ -984,6 +992,15 @@ impl Actor {
                 }
                 self.apply_audio_settings(&audio);
             }
+            SessionCommand::Hydrate { reply } => {
+                let _ = reply.send(self.build_hydration_snapshot());
+            }
+            SessionCommand::HandleHeadlessHotkey { action, pressed } => {
+                self.handle_headless_hotkey(action, pressed).await;
+            }
+            SessionCommand::HandleHeadlessTrayAction { action } => {
+                self.handle_headless_tray_action(action).await;
+            }
         }
         true
     }
@@ -997,6 +1014,8 @@ impl Actor {
                     return;
                 }
                 self.resolve_text_message_routing(&mut message);
+                message.seq = self.alloc_message_seq();
+                self.push_recent_message(message.clone());
                 if let Some(server_id) = self.active_server_id.clone() {
                     let path = store::history_path(&self.store_path);
                     if let Err(message) = store::append_history(&path, &server_id, &message).await {
@@ -1600,6 +1619,52 @@ impl Actor {
 
     pub(super) fn emit(&self, event: SessionEvent) {
         emit(&self.events, event);
+    }
+
+    pub(super) fn build_hydration_snapshot(&self) -> SessionHydrationSnapshot {
+        let connected = matches!(self.state, SessionState::Connected { .. });
+        let (channels, clients) = if connected {
+            let (channels, clients) = self.directory.snapshot_slices();
+            (channels.to_vec(), clients.to_vec())
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        let (streams, watching_stream_id) = if connected {
+            self.streams.last_streams_state()
+        } else {
+            (Vec::new(), None)
+        };
+        SessionHydrationSnapshot {
+            state: self.state.clone(),
+            connection_epoch: self.connection_epoch,
+            active_server_id: self.active_server_id.clone(),
+            servers: self.registry.profiles().to_vec(),
+            server_icons: self.media.list_server_icons(),
+            channels,
+            clients,
+            messages: self.recent_messages.iter().cloned().collect(),
+            latest_message_seq: self.next_message_seq.saturating_sub(1),
+            voice: self.voice_state.clone(),
+            speaking: if connected {
+                self.power.latest_talkers().to_vec()
+            } else {
+                Vec::new()
+            },
+            self_speaking: self.power.latest_self_speaking() && self.voice_gate_open(),
+            streams,
+            watching_stream_id,
+            network: if connected {
+                self.network_monitor
+                    .as_ref()
+                    .map(|monitor| monitor.snapshot(now_millis()))
+            } else {
+                None
+            },
+            identity_upgrade_target: self.reconnect.identity_upgrade_target(),
+            power_mode: self.power.mode(),
+            active_transfer_count: u32::try_from(self.active_transfers.load(Ordering::Relaxed))
+                .unwrap_or(u32::MAX),
+        }
     }
 
     fn apply_self_voice_flags_to_row(&mut self, row: &mut ClientView) {

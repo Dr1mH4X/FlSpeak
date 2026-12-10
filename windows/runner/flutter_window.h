@@ -11,6 +11,7 @@
 #include <memory>
 #include <string>
 
+#include "headless_bridge.h"
 #include "keyboard_hook.h"
 #include "tray_manager.h"
 #include "win32_window.h"
@@ -60,6 +61,24 @@ class FlutterWindow : public Win32Window {
   bool tray_hidden_ = false;
   bool restore_maximized_on_show_ = false;
   bool explicit_quit_ = false;
+
+  // 无界面托盘驻留状态：引擎卸载时保留原生窗口与托盘，经动态绑定的 Rust C-ABI 续接状态。
+  flspeak::HeadlessBridge headless_bridge_;
+  bool engine_unloaded_ = false;
+  bool engine_unloading_ = false;
+
+  bool CreateFlutterControllerAndPlugins();
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
+  CreateMethodChannel(const char* name);
+  void ClearMethodChannels();
+  void EmitHotkeyEvent(const std::string& id, bool down);
+  bool CanUnloadEngineNow();
+  bool CanUnloadEngine();
+  void PerformEngineUnload();
+  bool RebuildFlutterEngine();
+  void RefreshTrayFromHeadless();
+  void QuitFromHeadlessTray();
+  static void OnHeadlessTrayChanged(void* user_data);
 
   // 处理 flspeak/global_hotkey 通道调用。
   void HandleHotkeyCall(

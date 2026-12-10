@@ -787,6 +787,8 @@ dependencies = [
  "jni",
  "ndk-context",
  "proto",
+ "serde",
+ "serde_json",
  "server",
  "session",
  "threadpool",

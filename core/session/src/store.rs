@@ -55,6 +55,7 @@ impl HistoryEntry {
 
     fn into_view(self) -> TextMessageView {
         TextMessageView {
+            seq: 0,
             from: self.from,
             from_uid: self.from_uid,
             from_id: self.from_id,
@@ -325,6 +326,7 @@ mod tests {
 
     fn message(at: u64, text: &str) -> TextMessageView {
         TextMessageView {
+            seq: 0,
             from: "alice".into(),
             from_uid: "uid-alice".into(),
             from_id: 8,

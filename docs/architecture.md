@@ -24,7 +24,7 @@ Dart 只负责 UI、纯 UI 偏好、OS 文件/剪贴板/热键/托盘桥接与 W
 
 - **事件与电平**：协议事件经有界广播流收敛为 `SessionView`（慢订阅丢旧事件）；50 Hz 电平走独立最新值缓存合并进事件流，不占协议广播容量（见 [音频](audio.md#电平)）。
 - **版本更新检查**：`check_for_updates` 走 `core/session` 旁路与全局异步锁，不入 Actor 队列，失败不覆盖最近一次成功缓存；构建期 `APP_DISPLAY_VERSION` 只影响展示，更新比较以 `CARGO_PKG_VERSION` 为基准。
-- **低占用休眠与托盘**：桌面宿主经 `flspeak/window` 与 `flspeak/tray` 通道驱动功耗档位，后端分级暂停电平与非关键增量同步（见 [后端核心链路与生命周期](backend.md#低占用休眠与唤醒对齐)）。
+- **低占用休眠与托盘无头驻留**：桌面宿主经 `flspeak/window` 与 `flspeak/tray` 通道驱动功耗档位，后端分级暂停电平与非关键增量同步（见 [后端核心链路与生命周期](backend.md#低占用休眠与唤醒对齐)）；仅隐藏至系统托盘且连续 30 秒无媒体推流/观看、麦克风测试、文件或聊天图片传输、快捷键录制及按住说话按下等阻塞活动时，前端保存纯文本瞬态 UI 上下文、清空图像缓存、排空偏好并仅关闭前端文件日志观察器，随后卸载 Flutter 引擎，由原生宿主经动态绑定的 C-ABI 接管托盘菜单与全局热键。唤醒恢复时经 `CoreSession.attachOrInit` 附着常驻会话，并在 `runApp` 前通过 `SessionBootstrap` 单次拉取水合快照与缓冲事件，首帧直接渲染目标路由（`AppRoutes.workspace` 或 `AppRoutes.connect`）；仅显式退出应用时才停止持久化会话与后端日志管道。
 - **日志**：前后端按 UTC 日期分写 `frontend.YYYY-MM-DD.log` 与 `backend.YYYY-MM-DD.log`，职责边界见 [docs/defensive-patterns/logging.md](defensive-patterns/logging.md)。
 
 ## 与 tsclient-rs 的关系

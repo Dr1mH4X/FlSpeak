@@ -30,14 +30,18 @@ class AppDelegate: FlutterAppDelegate {
         window.teardownTray()
         return .terminateNow
       }
+      if window.isEngineUnloaded {
+        window.prepareForExplicitQuit(fromDart: false)
+        window.shutdownHeadlessForTermination()
+        return .terminateNow
+      }
       window.prepareForExplicitQuit(fromDart: false)
     }
     return super.applicationShouldTerminate(sender)
   }
 
   override func applicationWillTerminate(_ notification: Notification) {
-    flSpeakMainWindow?.teardownScreenShareAudio()
-    flSpeakMainWindow?.teardownTray()
+    flSpeakMainWindow?.shutdownHeadlessForTermination()
     super.applicationWillTerminate(notification)
   }
 

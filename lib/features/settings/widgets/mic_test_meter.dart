@@ -59,18 +59,26 @@ class _MicTestMeterState extends ConsumerState<MicTestMeter> {
           if (levels == null || !mounted) {
             return;
           }
+          final sample = levels.mic.clamp(0.0, 1.0).toDouble();
+          if (sample == 0.0 && !_history.any((value) => value != 0.0)) {
+            return;
+          }
           setState(() {
-            _history = [
-              ..._history.skip(1),
-              levels.mic.clamp(0.0, 1.0).toDouble(),
-            ];
+            _history = [..._history.skip(1), sample];
           });
         },
       );
       return;
     }
+    final hadSub = _levelsSub != null;
     _levelsSub?.close();
     _levelsSub = null;
+    if (_history.any((value) => value != 0.0)) {
+      _history = List.filled(_historyLength, 0);
+      if (hadSub && mounted) {
+        setState(() {});
+      }
+    }
   }
 
   @override

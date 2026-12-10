@@ -1,6 +1,7 @@
 //! Dart 可见的会话 API：只做转发与类型转换，Dart 拿到的类型都在本文件定义。
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use flutter_rust_bridge::for_generated::SseCodec;
 use flutter_rust_bridge::{BaseAsyncRuntime, frb};
@@ -9,9 +10,10 @@ use server::ServerProfile as ServerProfileCore;
 use session::{
     AudioDeviceView as CoreAudioDeviceView, BotCommandView as CoreBotCommandView,
     ChannelView as CoreChannelView, ClientType as CoreClientType, ClientView as CoreClientView,
-    KickKind as CoreSessionKickKind, PowerMode as CoreSessionPowerMode,
-    PublisherSignal as CorePublisherSignal, ServerIconView as CoreServerIconView, SessionError,
-    SessionEvent, SessionHandle, SessionState as SessionStateCore,
+    KickKind as CoreSessionKickKind, NetworkTelemetry as CoreNetworkTelemetry,
+    PowerMode as CoreSessionPowerMode, PublisherSignal as CorePublisherSignal,
+    ServerIconView as CoreServerIconView, SessionError, SessionEvent, SessionHandle,
+    SessionHydrationSnapshot, SessionState as SessionStateCore,
     StreamEndReason as CoreStreamEndReason, StreamView as CoreStreamView,
     TextMessageView as CoreTextMessage, TransferDirection as SessionTransferDirection,
 };
@@ -123,6 +125,8 @@ pub struct ClientView {
 #[frb]
 #[derive(Debug, Clone)]
 pub struct CoreMessage {
+    #[frb(default = "0")]
+    pub seq: u64,
     pub from: String,
     pub from_uid: String,
     pub from_id: i32,
@@ -262,6 +266,8 @@ pub enum CoreEvent {
         messages: Vec<CoreMessage>,
     },
     TextMessage {
+        #[frb(default = "0")]
+        seq: u64,
         from: String,
         from_uid: String,
         from_id: i32,
@@ -470,10 +476,90 @@ pub struct ChannelFileView {
     pub size: u64,
 }
 
+#[frb]
+#[derive(Debug, Clone)]
+pub struct ChatDraftEntryView {
+    pub server_id: Option<String>,
+    pub channel_id: u64,
+    /// `ChatScope` 协议范围：1 = 私聊，2 = 本频道，3 = 整个服务器。
+    pub scope: i32,
+    pub recipient_uid: Option<String>,
+    pub recipient_id: Option<i32>,
+    pub text: String,
+    #[frb(default = "-1")]
+    pub selection_base: i32,
+    #[frb(default = "-1")]
+    pub selection_extent: i32,
+}
+
+#[frb]
+#[derive(Debug, Clone)]
+pub struct SelectedMemberContextView {
+    pub server_id: Option<String>,
+    pub client_id: i32,
+    pub uid: String,
+    pub snapshot: ClientView,
+    pub selection_epoch: u64,
+}
+
+#[frb]
+#[derive(Debug, Clone)]
+pub struct UiTransientContextView {
+    pub selected_channel_server_id: Option<String>,
+    pub selected_channel_id: Option<u64>,
+    pub selected_member: Option<SelectedMemberContextView>,
+    /// 工作区主区域活动页签：`"chat"` / `"media"` / `"files"` / `"details"`。
+    pub main_tab: String,
+    /// `ChatScope` 协议范围：1 = 私聊，2 = 本频道，3 = 整个服务器。
+    pub chat_scope: i32,
+    pub direct_recipient_uid: Option<String>,
+    pub direct_recipient_id: Option<i32>,
+    /// 未读消息所属范围（如 2 = 本频道，3 = 整个服务器）。
+    pub unread_scopes: Vec<i32>,
+    pub unread_peers: Vec<String>,
+    pub last_seen_message_seq: u64,
+    /// 仅存纯文本输入草稿（最多保留 32 条，不存图片字节）。
+    pub text_drafts: Vec<ChatDraftEntryView>,
+    #[frb(default = "false")]
+    pub network_panel_pinned: bool,
+}
+
+#[frb]
+#[derive(Debug, Clone)]
+pub struct SessionHydrationView {
+    pub state: CoreSessionState,
+    pub connection_epoch: u64,
+    pub active_server_id: Option<String>,
+    pub servers: Vec<ServerProfileView>,
+    pub server_icons: Vec<ServerIconView>,
+    pub channels: Vec<ChannelView>,
+    pub clients: Vec<ClientView>,
+    pub messages: Vec<CoreMessage>,
+    pub latest_message_seq: u64,
+    pub voice: CoreVoiceState,
+    pub speaking: Vec<i32>,
+    pub self_speaking: bool,
+    pub streams: Vec<StreamView>,
+    pub watching_stream_id: Option<String>,
+    pub network: Option<NetworkTelemetry>,
+    pub identity_upgrade_target: Option<i32>,
+    pub power_mode: CorePowerMode,
+    pub active_transfer_count: u32,
+    pub ui_context: Option<UiTransientContextView>,
+}
+
 /// Dart 侧持有的核心句柄。
 #[frb(opaque)]
 pub struct CoreSession {
-    handle: SessionHandle,
+    handle: Arc<SessionHandle>,
+    events_cancel: Mutex<Option<tokio::sync::watch::Sender<bool>>>,
+    persistent: bool,
+}
+
+impl Drop for CoreSession {
+    fn drop(&mut self) {
+        self.cancel_events();
+    }
 }
 
 impl From<session::AccessView> for AccessView {
@@ -492,36 +578,118 @@ impl From<session::AccessView> for AccessView {
 }
 
 impl CoreSession {
+    fn cancel_events(&self) {
+        let sender = self
+            .events_cancel
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        if let Some(tx) = sender {
+            let _ = tx.send(true);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn subscribe_for_test(&self) -> session::SessionSubscription {
+        self.handle.subscribe()
+    }
+
     #[frb(sync)]
     pub fn new(store_path: String, audio_enabled: Option<bool>) -> Result<CoreSession, CoreError> {
         Ok(CoreSession {
-            handle: SessionHandle::spawn_with_options(
+            handle: Arc::new(SessionHandle::spawn_with_options(
                 PathBuf::from(store_path),
                 session::SessionOptions {
                     audio: audio_enabled.unwrap_or(true),
                 },
-            )?,
+            )?),
+            events_cancel: Mutex::new(None),
+            persistent: false,
         })
+    }
+
+    /// 附着或初始化常驻持久化会话；视图卸载后句柄槽位仍保留在 Rust 侧。
+    #[frb(sync)]
+    pub fn attach_or_init(
+        store_path: String,
+        audio_enabled: Option<bool>,
+    ) -> Result<CoreSession, CoreError> {
+        let handle = crate::persistent::attach_or_init(
+            PathBuf::from(store_path),
+            audio_enabled.unwrap_or(true),
+        )?;
+        Ok(CoreSession {
+            handle,
+            events_cancel: Mutex::new(None),
+            persistent: true,
+        })
+    }
+
+    /// 主动解除当前前端视图事件转发，不停止后台持久化会话。
+    #[frb(sync)]
+    pub fn detach_view(&self) {
+        self.cancel_events();
+    }
+
+    /// 引擎进入无头卸载前暂存纯文本 UI 上下文（草稿上限 32 条）。
+    #[frb(sync)]
+    pub fn save_ui_context(&self, context: UiTransientContextView) {
+        let mut context = context;
+        if context.text_drafts.len() > crate::persistent::MAX_TEXT_DRAFTS {
+            let excess = context.text_drafts.len() - crate::persistent::MAX_TEXT_DRAFTS;
+            context.text_drafts.drain(..excess);
+        }
+        if self.persistent {
+            crate::persistent::save_ui_context(context);
+        }
+    }
+
+    /// 单次往返拉取完整会话快照并消费暂存的 UI 瞬态上下文。
+    pub async fn hydrate(&self) -> Result<SessionHydrationView, CoreError> {
+        let snapshot = self.handle.hydrate().await?;
+        let ui_context = if self.persistent {
+            crate::persistent::take_ui_context()
+        } else {
+            None
+        };
+        Ok(SessionHydrationView::from_snapshot(snapshot, ui_context))
     }
 
     /// 订阅事件流。
     ///
-    /// 取消订阅放在 `shutdown()` 之后：会话和音频线程收尾后，订阅结束并释放转发任务。
-    /// 先取消时要等下一次 `add` 失败或会话退出才能收尾。
+    /// 可通过 `detach_view()` / 丢弃句柄立即唤醒退出，或在 `shutdown()` 之后随广播关闭收尾。
     pub fn events(&self, sink: StreamSink<CoreEvent, SseCodec>) -> Result<(), CoreError> {
+        let (cancel_tx, mut cancel_rx) = tokio::sync::watch::channel(false);
+        {
+            let mut guard = self
+                .events_cancel
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(prev) = guard.replace(cancel_tx) {
+                let _ = prev.send(true);
+            }
+        }
         let mut events = self.handle.subscribe();
         super::FLUTTER_RUST_BRIDGE_HANDLER
             .async_runtime()
             .spawn(async move {
                 loop {
-                    match events.recv().await {
-                        Ok(event) => {
-                            if sink.add(CoreEvent::from(event)).is_err() {
+                    tokio::select! {
+                        biased;
+                        changed = cancel_rx.changed() => {
+                            if changed.is_err() || *cancel_rx.borrow() {
                                 break;
                             }
                         }
-                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                        recv = events.recv() => match recv {
+                            Ok(event) => {
+                                if sink.add(CoreEvent::from(event)).is_err() {
+                                    break;
+                                }
+                            }
+                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                            Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                        }
                     }
                 }
             });
@@ -566,6 +734,9 @@ impl CoreSession {
     }
 
     pub async fn connect(&self, id: String, nickname: String) -> Result<(), CoreError> {
+        if self.persistent {
+            crate::persistent::note_connecting_server(&self.handle, &id);
+        }
         Ok(self.handle.connect(id, nickname).await?)
     }
 
@@ -982,6 +1153,77 @@ impl From<CorePowerMode> for CoreSessionPowerMode {
     }
 }
 
+impl From<CoreSessionPowerMode> for CorePowerMode {
+    fn from(mode: CoreSessionPowerMode) -> Self {
+        match mode {
+            CoreSessionPowerMode::Foreground => Self::Foreground,
+            CoreSessionPowerMode::ShallowSleep => Self::ShallowSleep,
+            CoreSessionPowerMode::DeepSleep => Self::DeepSleep,
+        }
+    }
+}
+
+impl From<CoreNetworkTelemetry> for NetworkTelemetry {
+    fn from(telemetry: CoreNetworkTelemetry) -> Self {
+        Self {
+            round_trip_ms: telemetry.round_trip_ms,
+            jitter_ms: telemetry.jitter_ms,
+            recent_failure_percent: telemetry.recent_failure_percent,
+            probes_sent: telemetry.probes_sent,
+            probes_failed: telemetry.probes_failed,
+            connected_seconds: telemetry.connected_seconds,
+            loss_in_percent: telemetry.loss_in_percent,
+            loss_out_percent: telemetry.loss_out_percent,
+            sampled_at: telemetry.sampled_at,
+        }
+    }
+}
+
+impl SessionHydrationView {
+    fn from_snapshot(
+        snapshot: SessionHydrationSnapshot,
+        ui_context: Option<UiTransientContextView>,
+    ) -> Self {
+        Self {
+            state: snapshot.state.into(),
+            connection_epoch: snapshot.connection_epoch,
+            active_server_id: snapshot.active_server_id,
+            servers: snapshot
+                .servers
+                .into_iter()
+                .map(ServerProfileView::from)
+                .collect(),
+            server_icons: snapshot
+                .server_icons
+                .into_iter()
+                .map(ServerIconView::from)
+                .collect(),
+            channels: snapshot
+                .channels
+                .into_iter()
+                .map(ChannelView::from)
+                .collect(),
+            clients: snapshot.clients.into_iter().map(ClientView::from).collect(),
+            messages: snapshot
+                .messages
+                .into_iter()
+                .map(CoreMessage::from)
+                .collect(),
+            latest_message_seq: snapshot.latest_message_seq,
+            voice: snapshot.voice.into(),
+            speaking: snapshot.speaking,
+            self_speaking: snapshot.self_speaking,
+            streams: snapshot.streams.into_iter().map(StreamView::from).collect(),
+            watching_stream_id: snapshot.watching_stream_id,
+            network: snapshot.network.map(NetworkTelemetry::from),
+            identity_upgrade_target: snapshot.identity_upgrade_target,
+            power_mode: snapshot.power_mode.into(),
+            active_transfer_count: snapshot.active_transfer_count,
+            ui_context,
+        }
+    }
+}
+
 impl From<ServerProfileCore> for ServerProfileView {
     fn from(profile: ServerProfileCore) -> Self {
         Self {
@@ -1089,6 +1331,7 @@ impl From<CoreClientView> for ClientView {
 impl From<CoreTextMessage> for CoreMessage {
     fn from(message: CoreTextMessage) -> Self {
         Self {
+            seq: message.seq,
             from: message.from,
             from_uid: message.from_uid,
             from_id: message.from_id,
@@ -1208,17 +1451,7 @@ impl From<SessionEvent> for CoreEvent {
     fn from(event: SessionEvent) -> Self {
         match event {
             SessionEvent::Network(telemetry) => CoreEvent::Network {
-                telemetry: NetworkTelemetry {
-                    round_trip_ms: telemetry.round_trip_ms,
-                    jitter_ms: telemetry.jitter_ms,
-                    recent_failure_percent: telemetry.recent_failure_percent,
-                    probes_sent: telemetry.probes_sent,
-                    probes_failed: telemetry.probes_failed,
-                    connected_seconds: telemetry.connected_seconds,
-                    loss_in_percent: telemetry.loss_in_percent,
-                    loss_out_percent: telemetry.loss_out_percent,
-                    sampled_at: telemetry.sampled_at,
-                },
+                telemetry: telemetry.into(),
             },
             SessionEvent::AccessChanged => CoreEvent::AccessChanged,
             SessionEvent::State { state, .. } => CoreEvent::State {
@@ -1239,6 +1472,7 @@ impl From<SessionEvent> for CoreEvent {
                 messages: messages.into_iter().map(CoreMessage::from).collect(),
             },
             SessionEvent::TextMessage(message) => CoreEvent::TextMessage {
+                seq: message.seq,
                 from: message.from,
                 from_uid: message.from_uid,
                 from_id: message.from_id,
@@ -1466,12 +1700,26 @@ pub fn get_settings_json() -> Result<String, CoreError> {
     })
 }
 
+/// 查询当前是否已有活跃的桌面持久化会话。
+#[frb(sync)]
+pub fn has_persistent_session() -> bool {
+    crate::persistent::has_persistent_session()
+}
+
+/// 关闭并清理桌面持久化会话槽位。
+pub async fn shutdown_persistent_session() -> Result<(), CoreError> {
+    crate::persistent::shutdown_persistent_session_async().await;
+    Ok(())
+}
+
 /// 局部更新 UI 设置（确保不覆盖 servers 与其他配置）。
 #[frb(sync)]
 pub fn update_ui_settings_json(json: String) -> Result<(), CoreError> {
     session::SettingsManager::update_ui_from_json(&json).map_err(|e| CoreError::Internal {
         message: format!("update_ui_settings_json failed: {e}"),
-    })
+    })?;
+    crate::persistent::notify_tray_changed_if_headless();
+    Ok(())
 }
 
 /// 局部更新音频设置。
@@ -1620,6 +1868,7 @@ mod tests {
     #[test]
     fn text_message_and_audio_devices_preserve_new_fields() {
         let text = CoreTextMessage {
+            seq: 7,
             from: "Me".into(),
             from_uid: "self-uid".into(),
             from_id: 1,
@@ -1630,10 +1879,13 @@ mod tests {
             from_self: true,
             at: 42,
         };
-        assert!(CoreMessage::from(text.clone()).from_self);
+        let mapped = CoreMessage::from(text.clone());
+        assert_eq!(mapped.seq, 7);
+        assert!(mapped.from_self);
         assert!(matches!(
             CoreEvent::from(SessionEvent::TextMessage(text)),
             CoreEvent::TextMessage {
+                seq: 7,
                 from_self: true,
                 ..
             }
@@ -1729,5 +1981,180 @@ mod tests {
         let budget = session::MAX_COMMAND_LINE_BYTES - session::STREAM_OFFER_COMMAND_OVERHEAD_BYTES;
         assert!(stream_offer_fits_command("a".repeat(budget)));
         assert!(!stream_offer_fits_command("a".repeat(budget + 1)));
+    }
+
+    fn unique_test_dir(prefix: &str) -> PathBuf {
+        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        std::env::temp_dir().join(format!("{prefix}-{}-{seq}", std::process::id()))
+    }
+
+    #[tokio::test]
+    async fn persistent_session_attach_and_drop_cycles_keep_actor_alive_until_shutdown() {
+        let _guard = crate::persistent::TEST_PERSISTENT_LOCK.lock().await;
+        shutdown_persistent_session().await.unwrap();
+        assert!(!has_persistent_session());
+
+        let dir = unique_test_dir("flspeak-persistent-lifecycle");
+        let _ = tokio::fs::remove_dir_all(&dir).await;
+        tokio::fs::create_dir_all(&dir).await.unwrap();
+        let store_path = dir.join("preferences.json");
+
+        let session1 =
+            CoreSession::attach_or_init(store_path.to_string_lossy().into_owned(), Some(false))
+                .unwrap();
+        assert!(has_persistent_session());
+        let mut retained_events = session1.handle.subscribe();
+
+        let created = session1
+            .register_server("Home".into(), "ts.example.com:9987".into())
+            .await
+            .unwrap();
+        session1.detach_view();
+        drop(session1);
+
+        assert!(has_persistent_session());
+        // 视图卸载后广播订阅仍保持存活，未收到 Closed。
+        assert!(matches!(
+            tokio::time::timeout(std::time::Duration::from_millis(50), retained_events.recv())
+                .await,
+            Err(_) | Ok(Ok(_))
+        ));
+
+        // 传入不同目录路径应显式报错，防止静默混用会话槽位。
+        let mismatch = CoreSession::attach_or_init(
+            dir.join("other/preferences.json")
+                .to_string_lossy()
+                .into_owned(),
+            Some(false),
+        );
+        assert!(matches!(mismatch, Err(CoreError::Internal { .. })));
+
+        // 再次附着同一路径仍复用同一个运行中的 actor。
+        let session2 =
+            CoreSession::attach_or_init(store_path.to_string_lossy().into_owned(), Some(false))
+                .unwrap();
+        let servers = session2.list_servers().await.unwrap();
+        assert_eq!(servers.len(), 1);
+        assert_eq!(servers[0].id, created.id);
+        drop(session2);
+
+        shutdown_persistent_session().await.unwrap();
+        assert!(!has_persistent_session());
+
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                match retained_events.recv().await {
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) | Ok(_) => {}
+                }
+            }
+        })
+        .await
+        .unwrap();
+
+        let _ = tokio::fs::remove_dir_all(&dir).await;
+    }
+
+    #[tokio::test]
+    async fn standalone_core_session_drop_triggers_shutdown_cleanly() {
+        let _guard = crate::persistent::TEST_PERSISTENT_LOCK.lock().await;
+        let dir = unique_test_dir("flspeak-standalone-drop");
+        let _ = tokio::fs::remove_dir_all(&dir).await;
+        tokio::fs::create_dir_all(&dir).await.unwrap();
+        let session = CoreSession::new(
+            dir.join("preferences.json").to_string_lossy().into_owned(),
+            Some(false),
+        )
+        .unwrap();
+        let mut events = session.handle.subscribe();
+        session.list_servers().await.unwrap();
+        drop(session);
+
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                match events.recv().await {
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) | Ok(_) => {}
+                }
+            }
+        })
+        .await
+        .unwrap();
+
+        let _ = tokio::fs::remove_dir_all(&dir).await;
+    }
+
+    #[tokio::test]
+    async fn hydrate_returns_snapshot_and_consumes_ui_context_with_draft_cap() {
+        let _guard = crate::persistent::TEST_PERSISTENT_LOCK.lock().await;
+        shutdown_persistent_session().await.unwrap();
+
+        let dir = unique_test_dir("flspeak-hydrate-context");
+        let _ = tokio::fs::remove_dir_all(&dir).await;
+        tokio::fs::create_dir_all(&dir).await.unwrap();
+        let store_path = dir.join("preferences.json");
+
+        let session =
+            CoreSession::attach_or_init(store_path.to_string_lossy().into_owned(), Some(false))
+                .unwrap();
+        session
+            .register_server("Guild".into(), "guild.example.com:9987".into())
+            .await
+            .unwrap();
+        session
+            .set_power_mode(CorePowerMode::DeepSleep)
+            .await
+            .unwrap();
+
+        let drafts: Vec<ChatDraftEntryView> = (0..40)
+            .map(|idx| ChatDraftEntryView {
+                server_id: Some("guild.example.com:9987".into()),
+                channel_id: idx as u64 + 1,
+                scope: 2,
+                recipient_uid: None,
+                recipient_id: None,
+                text: format!("draft-{idx}"),
+                selection_base: 0,
+                selection_extent: 5,
+            })
+            .collect();
+
+        session.save_ui_context(UiTransientContextView {
+            selected_channel_server_id: Some("guild.example.com:9987".into()),
+            selected_channel_id: Some(9),
+            selected_member: None,
+            main_tab: "chat".into(),
+            chat_scope: 2,
+            direct_recipient_uid: None,
+            direct_recipient_id: None,
+            unread_scopes: vec![3],
+            unread_peers: vec!["peer-uid".into()],
+            last_seen_message_seq: 4,
+            text_drafts: drafts,
+            network_panel_pinned: true,
+        });
+
+        let hydrated = session.hydrate().await.unwrap();
+        assert_eq!(hydrated.servers.len(), 1);
+        assert_eq!(hydrated.servers[0].label, "Guild");
+        assert_eq!(hydrated.power_mode, CorePowerMode::DeepSleep);
+        assert_eq!(hydrated.latest_message_seq, 0);
+        let ctx = hydrated.ui_context.expect("ui_context should be returned");
+        assert_eq!(ctx.selected_channel_id, Some(9));
+        assert_eq!(ctx.main_tab, "chat");
+        assert_eq!(ctx.unread_scopes, vec![3]);
+        assert_eq!(ctx.unread_peers, vec!["peer-uid"]);
+        assert!(ctx.network_panel_pinned);
+        assert_eq!(ctx.text_drafts.len(), 32);
+        assert_eq!(ctx.text_drafts[0].text, "draft-8");
+        assert_eq!(ctx.text_drafts[31].text, "draft-39");
+
+        // 第二次 hydrate 时瞬态上下文已被消费。
+        let second = session.hydrate().await.unwrap();
+        assert!(second.ui_context.is_none());
+
+        shutdown_persistent_session().await.unwrap();
+        let _ = tokio::fs::remove_dir_all(&dir).await;
     }
 }
