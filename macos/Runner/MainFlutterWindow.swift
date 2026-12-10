@@ -36,6 +36,7 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
 
   private var windowChannel: FlutterMethodChannel?
   private var trayChannel: FlutterMethodChannel?
+  private var screenShareAudioPlugin: ScreenShareAudioPlugin?
   private var statusItem: NSStatusItem?
   private var statusMenu: NSMenu?
   private var currentTrayIconState: TrayIconState = .disconnected
@@ -69,6 +70,8 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
     self.styleMask.insert(.fullSizeContentView)
 
     RegisterGeneratedPlugins(registry: flutterViewController)
+    screenShareAudioPlugin = ScreenShareAudioPlugin.register(
+      with: flutterViewController.engine.binaryMessenger)
     DesktopCaptureFocusGuard.installIfNeeded()
     self.delegate = self
     setupGlobalHotkey(flutterViewController)
@@ -114,6 +117,7 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
   }
 
   deinit {
+    teardownScreenShareAudio()
     teardownTray()
     unregisterHotkey()
     NotificationCenter.default.removeObserver(self)
@@ -205,6 +209,11 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
     if fromDart {
       explicitQuitFromDart = true
     }
+  }
+
+  func teardownScreenShareAudio() {
+    screenShareAudioPlugin?.shutdown()
+    screenShareAudioPlugin = nil
   }
 
   func teardownTray() {
@@ -518,6 +527,7 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
         result(true)
       case "quit":
         self.prepareForExplicitQuit(fromDart: true)
+        self.teardownScreenShareAudio()
         self.teardownTray()
         result(true)
         DispatchQueue.main.async {

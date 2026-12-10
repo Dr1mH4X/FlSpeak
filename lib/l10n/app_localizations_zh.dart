@@ -910,6 +910,15 @@ class AppLocalizationsZh extends AppLocalizations {
   String get noticeActorStartFailed => '会话引擎启动失败。';
 
   @override
+  String get noticeScreenShareAudioEchoWarning => '系统声音可能包含频道语音并产生回声。';
+
+  @override
+  String get noticeScreenShareWindowAudioUnavailable => '无法采集该窗口声音，当前仅共享画面。';
+
+  @override
+  String get noticeScreenShareAudioEnded => '共享声音已中断，画面继续共享。';
+
+  @override
   String get noticeUnknown => '操作失败。';
 
   @override
@@ -1052,6 +1061,15 @@ class AppLocalizationsZh extends AppLocalizations {
   String get streamUnmute => '取消静音画面';
 
   @override
+  String get streamVolume => '共享音量';
+
+  @override
+  String get streamPublisherMuteAudio => '静音共享声音';
+
+  @override
+  String get streamPublisherUnmuteAudio => '取消静音共享声音';
+
+  @override
   String get streamExpand => '展开画面';
 
   @override
@@ -1121,6 +1139,27 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get streamPickerFrameRate => '帧率';
+
+  @override
+  String get streamPickerShareAudio => '共享声音';
+
+  @override
+  String get streamPickerAudioScopeWindow => '仅该窗口的声音';
+
+  @override
+  String get streamPickerAudioScopeSystem => '系统声音';
+
+  @override
+  String get streamPickerAudioScopeSystemWithEcho => '系统声音（可能包含频道语音）';
+
+  @override
+  String get streamPickerWindowAudioUnsupportedSession => '当前桌面会话不支持采集窗口声音';
+
+  @override
+  String get streamPickerWindowAudioUnsupportedSystem => '当前系统不支持采集窗口声音';
+
+  @override
+  String get streamPickerScreenAudioUnsupportedSystem => '当前系统不支持采集系统声音';
 
   @override
   String get streamPickerStart => '开始共享';

@@ -17,6 +17,7 @@
 #include <utility>
 
 #include "flutter/generated_plugin_registrant.h"
+#include "screen_audio/screen_audio_capabilities.h"
 #include "tray_manager.h"
 
 namespace {
@@ -66,6 +67,11 @@ struct _MyApplication {
   gboolean close_to_tray;
   gboolean tray_hidden;
   gboolean explicit_quit;
+
+  // Screen-share audio loopback capability query channel.
+  FlMethodChannel* screen_audio_channel;
+  FlMethodCodec* screen_audio_codec;
+  GCancellable* screen_audio_cancellable;
 
   // 全局多动作热键：纯 X11 使用 XInput2（被动只观察）；Wayland / XWayland
   // 使用 org.freedesktop.portal.GlobalShortcuts。
@@ -1713,6 +1719,81 @@ static void window_method_call_cb(FlMethodChannel*, FlMethodCall* call,
   }
 }
 
+static void screen_audio_caps_free(gpointer data) {
+  delete static_cast<flspeak::ScreenAudioCapabilities*>(data);
+}
+
+static void screen_audio_caps_thread_cb(GTask* task, gpointer, gpointer,
+                                        GCancellable*) {
+  auto* caps =
+      new flspeak::ScreenAudioCapabilities(flspeak::GetScreenAudioCapabilities());
+  g_task_return_pointer(task, caps, screen_audio_caps_free);
+}
+
+static void screen_audio_caps_ready_cb(GObject*, GAsyncResult* res,
+                                       gpointer user_data) {
+  FlMethodCall* call = FL_METHOD_CALL(user_data);
+  g_autoptr(GError) error = nullptr;
+  auto* caps = static_cast<flspeak::ScreenAudioCapabilities*>(
+      g_task_propagate_pointer(G_TASK(res), &error));
+  if (caps == nullptr) {
+    g_object_unref(call);
+    return;
+  }
+
+  g_autoptr(FlValue) map = fl_value_new_map();
+  fl_value_set_string_take(map, "screenAudioSupported",
+                           fl_value_new_bool(caps->screen_audio_supported));
+  fl_value_set_string_take(map, "screenAudioExcludesSelf",
+                           fl_value_new_bool(caps->screen_audio_excludes_self));
+  fl_value_set_string_take(map, "windowAudioSupported",
+                           fl_value_new_bool(caps->window_audio_supported));
+  fl_value_set_string_take(map, "windowAudioExcludesSelf",
+                           fl_value_new_bool(caps->window_audio_excludes_self));
+  fl_value_set_string_take(
+      map, "unsupportedReason",
+      caps->unsupported_reason.empty()
+          ? fl_value_new_null()
+          : fl_value_new_string(caps->unsupported_reason.c_str()));
+  fl_value_set_string_take(
+      map, "windowUnsupportedReason",
+      caps->window_unsupported_reason.empty()
+          ? fl_value_new_null()
+          : fl_value_new_string(caps->window_unsupported_reason.c_str()));
+  fl_value_set_string_take(
+      map, "hasAppCaptureRestriction",
+      fl_value_new_bool(caps->has_app_capture_restriction));
+  fl_value_set_string_take(map, "backend",
+                           fl_value_new_string(caps->backend.c_str()));
+  delete caps;
+
+  g_autoptr(FlMethodResponse) response =
+      FL_METHOD_RESPONSE(fl_method_success_response_new(map));
+  if (!fl_method_call_respond(call, response, nullptr)) {
+    g_warning("flspeak/screen_audio: failed to respond to method call");
+  }
+  g_object_unref(call);
+}
+
+static void screen_audio_method_call_cb(FlMethodChannel*, FlMethodCall* call,
+                                        gpointer data) {
+  auto* self = MY_APPLICATION(data);
+  const gchar* name = fl_method_call_get_name(call);
+  if (strcmp(name, "getScreenAudioCapabilities") == 0) {
+    GTask* task = g_task_new(nullptr, self->screen_audio_cancellable,
+                             screen_audio_caps_ready_cb,
+                             FL_METHOD_CALL(g_object_ref(call)));
+    g_task_run_in_thread(task, screen_audio_caps_thread_cb);
+    g_object_unref(task);
+    return;
+  }
+  g_autoptr(FlMethodResponse) response =
+      FL_METHOD_RESPONSE(fl_method_not_implemented_response_new());
+  if (!fl_method_call_respond(call, response, nullptr)) {
+    g_warning("flspeak/screen_audio: failed to respond to method call");
+  }
+}
+
 // Called when first Flutter frame received.
 static void first_frame_cb(MyApplication*, FlView* view) {
   gtk_widget_show(gtk_widget_get_toplevel(GTK_WIDGET(view)));
@@ -1816,6 +1897,15 @@ static void my_application_activate(GApplication* application) {
                                             hotkey_method_call_cb, self,
                                             nullptr);
 
+  self->screen_audio_cancellable = g_cancellable_new();
+  self->screen_audio_codec = FL_METHOD_CODEC(fl_standard_method_codec_new());
+  self->screen_audio_channel = fl_method_channel_new(
+      fl_engine_get_binary_messenger(engine), "flspeak/screen_audio",
+      self->screen_audio_codec);
+  fl_method_channel_set_method_call_handler(self->screen_audio_channel,
+                                            screen_audio_method_call_cb, self,
+                                            nullptr);
+
   gtk_widget_grab_focus(GTK_WIDGET(view));
 }
 
@@ -1858,6 +1948,12 @@ static void my_application_dispose(GObject* object) {
     delete self->tray_manager;
     self->tray_manager = nullptr;
   }
+  if (self->screen_audio_cancellable != nullptr) {
+    g_cancellable_cancel(self->screen_audio_cancellable);
+    g_clear_object(&self->screen_audio_cancellable);
+  }
+  g_clear_object(&self->screen_audio_channel);
+  g_clear_object(&self->screen_audio_codec);
   g_clear_object(&self->tray_channel);
   g_clear_object(&self->tray_codec);
   g_clear_object(&self->window_channel);

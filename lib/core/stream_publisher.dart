@@ -6,9 +6,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 import 'logging/logger.dart';
+import 'notices.dart';
 import 'preferences.dart';
 import 'providers.dart';
 import 'stream_viewer.dart';
+
+export 'stream_viewer.dart' show ScreenAudioCapabilities;
 
 /// Lightweight, testable representation of a desktop screen or window source.
 class DesktopSourceEntry extends DesktopCapturerSource {
@@ -58,6 +61,8 @@ class StreamPublisherState {
     this.resolution = ScreenShareResolutionPreset.p720,
     this.frameRate = ScreenShareFrameRatePreset.fps30,
     this.hasAudio = false,
+    this.isAudioMuted = false,
+    this.isAudioEnded = false,
     this.isStarting = false,
     this.isSharing = false,
     this.isPreviewExpanded = false,
@@ -71,6 +76,8 @@ class StreamPublisherState {
   final ScreenShareResolutionPreset resolution;
   final ScreenShareFrameRatePreset frameRate;
   final bool hasAudio;
+  final bool isAudioMuted;
+  final bool isAudioEnded;
   final bool isStarting;
   final bool isSharing;
   final bool isPreviewExpanded;
@@ -91,6 +98,8 @@ class StreamPublisherState {
     ScreenShareResolutionPreset? resolution,
     ScreenShareFrameRatePreset? frameRate,
     bool? hasAudio,
+    bool? isAudioMuted,
+    bool? isAudioEnded,
     bool? isStarting,
     bool? isSharing,
     bool? isPreviewExpanded,
@@ -105,6 +114,8 @@ class StreamPublisherState {
       resolution: resolution ?? this.resolution,
       frameRate: frameRate ?? this.frameRate,
       hasAudio: hasAudio ?? this.hasAudio,
+      isAudioMuted: isAudioMuted ?? this.isAudioMuted,
+      isAudioEnded: isAudioEnded ?? this.isAudioEnded,
       isStarting: isStarting ?? this.isStarting,
       isSharing: isSharing ?? this.isSharing,
       isPreviewExpanded: isPreviewExpanded ?? this.isPreviewExpanded,
@@ -165,10 +176,13 @@ class _ViewerPeerSession {
 class StreamPublisherController extends Notifier<StreamPublisherState> {
   MediaStream? _localStream;
   RTCVideoRenderer? _previewRenderer;
+  WebRtcBindings? _activeBindings;
+  String? _hostAudioTrackId;
   final Map<int, _ViewerPeerSession> _viewerSessions = {};
   int _generation = 0;
   int _peerGenerationCounter = 0;
   bool _stopping = false;
+  bool _enableStereoOpus = true;
   bool _androidMediaProjectionUpgraded = false;
   Future<bool> Function(bool active)? _androidMediaProjectionHandler;
 
@@ -198,21 +212,29 @@ class StreamPublisherController extends Notifier<StreamPublisherState> {
     );
   }
 
-  /// Captures the selected desktop source via `getDisplayMedia`, binds the OS
-  /// banner stop callback (`videoTrack.onEnded`), and registers the stream on
-  /// the TS6 server via FFI `startScreenShare`.
+  /// Queries native screen-share audio loopback capabilities for this host.
+  Future<ScreenAudioCapabilities> getScreenAudioCapabilities() {
+    return ref.read(webRtcBindingsProvider).getScreenAudioCapabilities();
+  }
+
+  /// Captures the selected desktop or mobile source via `getDisplayMedia`,
+  /// binds track end callbacks, and registers the stream on the TS6 server via
+  /// FFI `startScreenShare`.
   Future<bool> startScreenShare({
     required String sourceId,
     required String sourceName,
+    SourceType sourceType = SourceType.Screen,
     ScreenShareResolutionPreset? resolution,
     ScreenShareFrameRatePreset? frameRate,
     bool audio = false,
     int? maxViewers,
     Future<bool> Function(bool active)? onAndroidMediaProjectionChanged,
+    bool enableStereoOpus = true,
   }) async {
     await _disposeAllResources();
     final currentGeneration = ++_generation;
     _stopping = false;
+    _enableStereoOpus = enableStereoOpus;
 
     final viewerLimit = maxViewers ?? defaultMaxStreamViewers();
     final prefs = ref.read(preferencesProvider);
@@ -223,11 +245,30 @@ class StreamPublisherController extends Notifier<StreamPublisherState> {
         : sourceName.trim();
 
     final bindings = ref.read(webRtcBindingsProvider);
+    _activeBindings = bindings;
     final coreSession = ref.read(coreSessionProvider);
     final isAndroidCapture = ref
         .read(androidSessionServiceProvider)
         .isSupported;
-    final effectiveAudio = isAndroidCapture ? false : audio;
+    final isMacOsCapture =
+        !kIsWeb &&
+        !isAndroidCapture &&
+        defaultTargetPlatform == TargetPlatform.macOS;
+    final effectiveSourceType = isAndroidCapture
+        ? SourceType.Screen
+        : sourceType;
+
+    // Android screen-share publishing stays video-only under the zero-fork
+    // host-override architecture; only desktop hosts expose screen audio.
+    final capabilities = isAndroidCapture
+        ? ScreenAudioCapabilities.unsupported
+        : await bindings.getScreenAudioCapabilities();
+    if (!_isCurrentGeneration(currentGeneration)) return false;
+
+    final effectiveAudio =
+        !isAndroidCapture &&
+        audio &&
+        capabilities.supportsSourceType(effectiveSourceType);
 
     state = StreamPublisherState(
       sourceId: sourceId,
@@ -278,7 +319,19 @@ class StreamPublisherController extends Notifier<StreamPublisherState> {
                   'frameRate': selectedFrameRate.fps,
                 },
               },
-              'audio': effectiveAudio,
+              // On macOS, official flutter_webrtc owns video capture while
+              // screen/window audio is attached via flspeak/screen_audio.
+              'audio': !isMacOsCapture && effectiveAudio
+                  ? <String, dynamic>{
+                      'sourceType': effectiveSourceType == SourceType.Window
+                          ? 'window'
+                          : 'screen',
+                      'echoCancellation': false,
+                      'autoGainControl': false,
+                      'noiseSuppression': false,
+                      'highpassFilter': false,
+                    }
+                  : false,
             };
 
       final stream = await bindings.getDisplayMedia(mediaConstraints);
@@ -317,6 +370,42 @@ class StreamPublisherController extends Notifier<StreamPublisherState> {
         unawaited(stopScreenShare());
       };
 
+      if (isMacOsCapture && effectiveAudio) {
+        final hostAudioTrack = await bindings.startHostScreenAudioCapture(
+          sourceId: sourceId,
+          sourceType: effectiveSourceType,
+          streamId: stream.id,
+        );
+        if (!_isCurrentGeneration(currentGeneration)) {
+          if (hostAudioTrack != null) {
+            await _stopHostAudioCaptureQuietly(
+              bindings,
+              trackId: hostAudioTrack.id,
+            );
+          }
+          return false;
+        }
+        if (hostAudioTrack != null) {
+          _hostAudioTrackId = hostAudioTrack.id;
+          bindings.setHostScreenAudioEndedHandler((endedTrackId) {
+            if (!_isCurrentGeneration(currentGeneration)) return;
+            if (_hostAudioTrackId != endedTrackId) return;
+            _handleLocalAudioTrackEnded(currentGeneration);
+          });
+          await stream.addTrack(hostAudioTrack, addToNative: false);
+          if (!_isCurrentGeneration(currentGeneration)) return false;
+        }
+      }
+
+      final audioTracks = stream.getAudioTracks();
+      final hasAudioTrack = effectiveAudio && audioTracks.isNotEmpty;
+      if (hasAudioTrack) {
+        final audioTrack = audioTracks.first;
+        audioTrack.onEnded = () {
+          _handleLocalAudioTrackEnded(currentGeneration);
+        };
+      }
+
       final renderer = bindings.createVideoRenderer();
       _previewRenderer = renderer;
       await renderer.initialize();
@@ -327,10 +416,10 @@ class StreamPublisherController extends Notifier<StreamPublisherState> {
       };
       renderer.srcObject = stream;
 
-      final hasAudioTrack =
-          effectiveAudio && stream.getAudioTracks().isNotEmpty;
       state = state.copyWith(
         hasAudio: hasAudioTrack,
+        isAudioMuted: false,
+        isAudioEnded: false,
         isStarting: true,
         isSharing: true,
         renderer: renderer,
@@ -345,6 +434,27 @@ class StreamPublisherController extends Notifier<StreamPublisherState> {
       if (!_isCurrentGeneration(currentGeneration)) return false;
 
       state = state.copyWith(isStarting: false, isSharing: true);
+
+      if (effectiveAudio &&
+          hasAudioTrack &&
+          !capabilities.excludesSelfForSourceType(effectiveSourceType)) {
+        ref
+            .read(noticeCenterProvider.notifier)
+            .showCode(
+              NoticeCode.screenShareAudioEchoWarning,
+              tone: NoticeTone.info,
+            );
+      } else if (!isAndroidCapture &&
+          audio &&
+          !hasAudioTrack &&
+          effectiveSourceType == SourceType.Window) {
+        ref
+            .read(noticeCenterProvider.notifier)
+            .showCode(
+              NoticeCode.screenShareWindowAudioUnavailable,
+              tone: NoticeTone.info,
+            );
+      }
       return true;
     } catch (_) {
       if (_isCurrentGeneration(currentGeneration)) {
@@ -352,6 +462,45 @@ class StreamPublisherController extends Notifier<StreamPublisherState> {
       }
       rethrow;
     }
+  }
+
+  void _handleLocalAudioTrackEnded(int generation) {
+    if (!_isCurrentGeneration(generation) || !ref.mounted) return;
+    if (!state.isActive || state.isAudioEnded) return;
+    state = state.copyWith(isAudioEnded: true);
+    ref
+        .read(noticeCenterProvider.notifier)
+        .showCode(NoticeCode.screenShareAudioEnded, tone: NoticeTone.info);
+  }
+
+  Future<void> _stopHostAudioCaptureQuietly(
+    WebRtcBindings bindings, {
+    String? trackId,
+  }) async {
+    try {
+      await bindings.stopHostScreenAudioCapture(trackId: trackId);
+    } catch (_) {
+      // Ignore host cleanup errors during teardown.
+    }
+  }
+
+  /// Mutes or unmutes the local shared audio track mid-stream without
+  /// renegotiating or calling `setupstream` again.
+  void setAudioMuted(bool muted) {
+    if (!state.isActive || !state.hasAudio || state.isAudioEnded) return;
+    if (state.isAudioMuted == muted) return;
+    final audioTracks = _localStream?.getAudioTracks();
+    if (audioTracks != null) {
+      for (final track in audioTracks) {
+        track.enabled = !muted;
+      }
+    }
+    state = state.copyWith(isAudioMuted: muted);
+  }
+
+  /// Toggles local mute on the shared screen audio track.
+  void toggleAudioMute() {
+    setAudioMuted(!state.isAudioMuted);
   }
 
   /// Handles `CoreEvent_ScreenSharePublished` from the Rust session actor.
@@ -467,9 +616,17 @@ class StreamPublisherController extends Notifier<StreamPublisherState> {
         return;
       }
 
-      // 1. Strict MID order: add video track FIRST so MID 0 is video.
+      // 1. Strict MID order: add video transceiver FIRST (MID 0, SendOnly).
+      // Setting SendOnly in addTransceiver avoids calling setDirection before
+      // negotiation (where Darwin maps blank MIDs to index 0).
       final videoTrack = videoTracks.first;
-      final videoSender = await peer.addTrack(videoTrack, localStream);
+      final videoTransceiver = await peer.addTransceiver(
+        track: videoTrack,
+        init: RTCRtpTransceiverInit(
+          direction: TransceiverDirection.SendOnly,
+          streams: [localStream],
+        ),
+      );
       if (!_isViewerSessionValid(
         currentGeneration,
         viewerClid,
@@ -478,11 +635,17 @@ class StreamPublisherController extends Notifier<StreamPublisherState> {
         return;
       }
 
-      // 2. Add audio track or SendOnly audio transceiver SECOND so MID 1 is audio.
+      // 2. Add audio track or trackless SendOnly audio transceiver SECOND (MID 1).
       // Never omit m=audio or TS6 official clients will reject the Offer.
       final audioTracks = localStream.getAudioTracks();
-      if (state.hasAudio && audioTracks.isNotEmpty) {
-        await peer.addTrack(audioTracks.first, localStream);
+      if (state.hasAudio && !state.isAudioEnded && audioTracks.isNotEmpty) {
+        await peer.addTransceiver(
+          track: audioTracks.first,
+          init: RTCRtpTransceiverInit(
+            direction: TransceiverDirection.SendOnly,
+            streams: [localStream],
+          ),
+        );
       } else {
         await peer.addTransceiver(
           kind: RTCRtpMediaType.RTCRtpMediaTypeAudio,
@@ -497,10 +660,18 @@ class StreamPublisherController extends Notifier<StreamPublisherState> {
         return;
       }
 
-      // Configure transceiver directions and preferred video codec.
-      await _configurePublisherTransceivers(
-        bindings: bindings,
-        peer: peer,
+      // Configure preferred video codecs directly on the video transceiver.
+      final videoCapabilities = await bindings.getVideoSenderCapabilities();
+      if (!_isViewerSessionValid(
+        currentGeneration,
+        viewerClid,
+        peerGeneration,
+      )) {
+        return;
+      }
+      await _preferPrimaryVideoCodecs(
+        capabilities: videoCapabilities,
+        transceiver: videoTransceiver,
         preferredMimeType: preferredMime,
       );
       if (!_isViewerSessionValid(
@@ -513,7 +684,7 @@ class StreamPublisherController extends Notifier<StreamPublisherState> {
 
       // Configure video RtpSender degradationPreference & encoding limits.
       await _configureVideoSenderParameters(
-        videoSender: videoSender,
+        videoSender: videoTransceiver.sender,
         resolution: state.resolution,
         frameRate: state.frameRate,
         degradationPreference: prefs.screenShareDegradation,
@@ -631,13 +802,17 @@ class StreamPublisherController extends Notifier<StreamPublisherState> {
       }
 
       final rawSdp = rawOffer.sdp ?? '';
-      // Both known-working TS6 implementations hand libwebrtc's own offer to the
-      // viewer unchanged and only narrow codecs through `setCodecPreferences`.
-      // Rewriting the SDP is a last resort for the server's command-line limit.
-      var appliedSdp = streamOfferFitsCommand(sdp: rawSdp)
-          ? rawSdp
+      // Keep libwebrtc's own offer intact when it fits the command budget,
+      // fixing trackless a=inactive -> a=sendonly (required by TS6) and
+      // enabling stereo Opus parameters when audio is active.
+      var candidateSdp = ensureAudioDirectionInSdp(rawSdp, 'sendonly');
+      if (_enableStereoOpus && state.hasAudio && !state.isAudioEnded) {
+        candidateSdp = enableStereoOpusInSdp(candidateSdp);
+      }
+      var appliedSdp = streamOfferFitsCommand(sdp: candidateSdp)
+          ? candidateSdp
           : normalizeSdpForTs6(
-              rawSdp,
+              candidateSdp,
               preferredVideoCodec: preferredCodec,
               fallbackAudioDirection: 'sendonly',
             );
@@ -883,36 +1058,6 @@ class StreamPublisherController extends Notifier<StreamPublisherState> {
     if (_generation != generation) return false;
     final current = _viewerSessions[viewerClid];
     return current != null && current.peerGeneration == peerGeneration;
-  }
-
-  Future<void> _configurePublisherTransceivers({
-    required WebRtcBindings bindings,
-    required RTCPeerConnection peer,
-    required String preferredMimeType,
-  }) async {
-    List<RTCRtpTransceiver> transceivers;
-    try {
-      transceivers = await peer.getTransceivers();
-    } catch (_) {
-      return;
-    }
-    if (transceivers.isEmpty) return;
-
-    final capabilities = await bindings.getVideoSenderCapabilities();
-    for (var i = 0; i < transceivers.length; i++) {
-      final transceiver = transceivers[i];
-      try {
-        await transceiver.setDirection(TransceiverDirection.SendOnly);
-      } catch (_) {}
-      // Video transceiver is always added first (index 0 / MID 0).
-      if (i == 0) {
-        await _preferPrimaryVideoCodecs(
-          capabilities: capabilities,
-          transceiver: transceiver,
-          preferredMimeType: preferredMimeType,
-        );
-      }
-    }
   }
 
   /// Restricts the publisher's offer to H.264 and VP8 with the configured codec
@@ -1204,11 +1349,15 @@ class StreamPublisherController extends Notifier<StreamPublisherState> {
     peer.onAddStream = null;
     peer.onConnectionState = null;
     peer.onIceConnectionState = null;
-    try {
-      await peer.close();
-    } catch (_) {}
+    // Upstream flutter_webrtc C++ erases `peerconnections_` on `close()` and
+    // looks it up before erasing `peerconnection_observers_` in `dispose()`.
+    // Disposing first then closing clears both maps cleanly across Windows,
+    // Linux, macOS, and Android.
     try {
       await peer.dispose();
+    } catch (_) {}
+    try {
+      await peer.close();
     } catch (_) {}
   }
 
@@ -1256,6 +1405,11 @@ class StreamPublisherController extends Notifier<StreamPublisherState> {
     final projectionHandler = _androidMediaProjectionHandler;
     _androidMediaProjectionUpgraded = false;
     _androidMediaProjectionHandler = null;
+    final activeBindings = _activeBindings;
+    final hostAudioTrackId = _hostAudioTrackId;
+    _activeBindings = null;
+    _hostAudioTrackId = null;
+    activeBindings?.setHostScreenAudioEndedHandler(null);
     final sessions = _viewerSessions.values.toList(growable: false);
     _viewerSessions.clear();
     for (final session in sessions) {
@@ -1289,6 +1443,13 @@ class StreamPublisherController extends Notifier<StreamPublisherState> {
       try {
         await previewRenderer.dispose();
       } catch (_) {}
+    }
+
+    if (hostAudioTrackId != null && activeBindings != null) {
+      await _stopHostAudioCaptureQuietly(
+        activeBindings,
+        trackId: hostAudioTrackId,
+      );
     }
 
     if (localStream != null) {

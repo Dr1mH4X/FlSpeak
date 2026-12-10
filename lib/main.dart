@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
@@ -11,11 +13,13 @@ import 'core/platform/android_dns_sync.dart';
 import 'core/platform/desktop_window.dart';
 import 'core/preferences.dart';
 import 'core/providers.dart';
+import 'core/stream_viewer.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   WindowChrome.attach();
   if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+    unawaited(ensureWebRtcInitialized().catchError((Object _) {}));
     // Android 15 起系统强制 edge-to-edge；旧版本也统一成同一套 inset 行为，
     // 页面里的 SafeArea 才能在所有版本上对齐。
     await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);

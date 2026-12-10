@@ -2,6 +2,8 @@
 
 Status: implemented
 
+Archived: 2026-12-07
+
 ## Problem
 
 TeamSpeak 6 官方客户端在接收屏幕共享时，通过 WebRTC 协商获取远端音视频轨道。屏幕共享时将音频一并传输能够提供完整的直播或协作体验，但各操作系统底层音频捕获接口与 `flutter_webrtc` 原生实现的能力差异极大：

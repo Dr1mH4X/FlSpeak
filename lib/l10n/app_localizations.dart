@@ -1793,6 +1793,24 @@ abstract class AppLocalizations {
   /// **'The session engine failed to start.'**
   String get noticeActorStartFailed;
 
+  /// No description provided for @noticeScreenShareAudioEchoWarning.
+  ///
+  /// In en, this message translates to:
+  /// **'System audio may include channel voice and cause echo.'**
+  String get noticeScreenShareAudioEchoWarning;
+
+  /// No description provided for @noticeScreenShareWindowAudioUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not capture this window\'s audio; sharing video only.'**
+  String get noticeScreenShareWindowAudioUnavailable;
+
+  /// No description provided for @noticeScreenShareAudioEnded.
+  ///
+  /// In en, this message translates to:
+  /// **'Shared audio stopped; continuing with video only.'**
+  String get noticeScreenShareAudioEnded;
+
   /// No description provided for @noticeUnknown.
   ///
   /// In en, this message translates to:
@@ -2057,6 +2075,24 @@ abstract class AppLocalizations {
   /// **'Unmute stream'**
   String get streamUnmute;
 
+  /// No description provided for @streamVolume.
+  ///
+  /// In en, this message translates to:
+  /// **'Stream volume'**
+  String get streamVolume;
+
+  /// No description provided for @streamPublisherMuteAudio.
+  ///
+  /// In en, this message translates to:
+  /// **'Mute shared audio'**
+  String get streamPublisherMuteAudio;
+
+  /// No description provided for @streamPublisherUnmuteAudio.
+  ///
+  /// In en, this message translates to:
+  /// **'Unmute shared audio'**
+  String get streamPublisherUnmuteAudio;
+
   /// No description provided for @streamExpand.
   ///
   /// In en, this message translates to:
@@ -2194,6 +2230,48 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Frame rate'**
   String get streamPickerFrameRate;
+
+  /// No description provided for @streamPickerShareAudio.
+  ///
+  /// In en, this message translates to:
+  /// **'Share audio'**
+  String get streamPickerShareAudio;
+
+  /// No description provided for @streamPickerAudioScopeWindow.
+  ///
+  /// In en, this message translates to:
+  /// **'Only this window\'s audio'**
+  String get streamPickerAudioScopeWindow;
+
+  /// No description provided for @streamPickerAudioScopeSystem.
+  ///
+  /// In en, this message translates to:
+  /// **'System audio'**
+  String get streamPickerAudioScopeSystem;
+
+  /// No description provided for @streamPickerAudioScopeSystemWithEcho.
+  ///
+  /// In en, this message translates to:
+  /// **'System audio (may include channel voice)'**
+  String get streamPickerAudioScopeSystemWithEcho;
+
+  /// No description provided for @streamPickerWindowAudioUnsupportedSession.
+  ///
+  /// In en, this message translates to:
+  /// **'Current desktop session does not support window audio'**
+  String get streamPickerWindowAudioUnsupportedSession;
+
+  /// No description provided for @streamPickerWindowAudioUnsupportedSystem.
+  ///
+  /// In en, this message translates to:
+  /// **'Current system does not support window audio'**
+  String get streamPickerWindowAudioUnsupportedSystem;
+
+  /// No description provided for @streamPickerScreenAudioUnsupportedSystem.
+  ///
+  /// In en, this message translates to:
+  /// **'Current system does not support system audio'**
+  String get streamPickerScreenAudioUnsupportedSystem;
 
   /// No description provided for @streamPickerStart.
   ///

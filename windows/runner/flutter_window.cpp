@@ -9,6 +9,7 @@
 
 #include "flutter/generated_plugin_registrant.h"
 #include "running_instance.h"
+#include "screen_audio/screen_audio_capabilities.h"
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
     : project_(project),
@@ -74,6 +75,16 @@ bool FlutterWindow::OnCreate() {
         HandleTrayCall(call, std::move(result));
       });
 
+  // flspeak/screen_audio capability query channel.
+  screen_audio_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          flutter_controller_->engine()->messenger(), "flspeak/screen_audio",
+          &flutter::StandardMethodCodec::GetInstance());
+  screen_audio_channel_->SetMethodCallHandler(
+      [this](const auto& call, auto result) {
+        HandleScreenAudioCall(call, std::move(result));
+      });
+
   SetChildContent(view);
   window::AllowRelaunchMessagesThroughUipi(hwnd);
 
@@ -95,6 +106,7 @@ void FlutterWindow::OnDestroy() {
   hotkey_channel_ = nullptr;
   window_channel_ = nullptr;
   tray_channel_ = nullptr;
+  screen_audio_channel_ = nullptr;
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }
@@ -456,6 +468,39 @@ void FlutterWindow::HandleTrayCall(
   } else {
     result->NotImplemented();
   }
+}
+
+void FlutterWindow::HandleScreenAudioCall(
+    const flutter::MethodCall<flutter::EncodableValue>& call,
+    std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
+  if (call.method_name() == "getScreenAudioCapabilities") {
+    const flspeak::ScreenAudioCapabilities caps =
+        flspeak::GetScreenAudioCapabilities();
+    flutter::EncodableMap response;
+    response[flutter::EncodableValue("screenAudioSupported")] =
+        flutter::EncodableValue(caps.screen_audio_supported);
+    response[flutter::EncodableValue("screenAudioExcludesSelf")] =
+        flutter::EncodableValue(caps.screen_audio_excludes_self);
+    response[flutter::EncodableValue("windowAudioSupported")] =
+        flutter::EncodableValue(caps.window_audio_supported);
+    response[flutter::EncodableValue("windowAudioExcludesSelf")] =
+        flutter::EncodableValue(caps.window_audio_excludes_self);
+    response[flutter::EncodableValue("unsupportedReason")] =
+        caps.unsupported_reason.empty()
+            ? flutter::EncodableValue()
+            : flutter::EncodableValue(caps.unsupported_reason);
+    response[flutter::EncodableValue("windowUnsupportedReason")] =
+        caps.window_unsupported_reason.empty()
+            ? flutter::EncodableValue()
+            : flutter::EncodableValue(caps.window_unsupported_reason);
+    response[flutter::EncodableValue("hasAppCaptureRestriction")] =
+        flutter::EncodableValue(caps.has_app_capture_restriction);
+    response[flutter::EncodableValue("backend")] =
+        flutter::EncodableValue(caps.backend);
+    result->Success(flutter::EncodableValue(response));
+    return;
+  }
+  result->NotImplemented();
 }
 
 LRESULT

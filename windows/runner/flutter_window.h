@@ -53,6 +53,9 @@ class FlutterWindow : public Win32Window {
   flspeak::TrayManager tray_manager_;
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
       tray_channel_;
+  // Screen-share audio loopback capability query channel.
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
+      screen_audio_channel_;
   bool close_to_tray_ = true;
   bool tray_hidden_ = false;
   bool restore_maximized_on_show_ = false;
@@ -70,6 +73,11 @@ class FlutterWindow : public Win32Window {
 
   // 处理 flspeak/tray 通道调用。
   void HandleTrayCall(
+      const flutter::MethodCall<flutter::EncodableValue>& call,
+      std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result);
+
+  // Handles flspeak/screen_audio method channel calls.
+  void HandleScreenAudioCall(
       const flutter::MethodCall<flutter::EncodableValue>& call,
       std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result);
 

@@ -1,8 +1,12 @@
 import 'dart:async';
 
+import 'package:flspeak/core/power_mode.dart';
 import 'package:flspeak/core/providers.dart';
 import 'package:flspeak/core/stream_viewer.dart';
 import 'package:flspeak_ffi/flspeak_ffi.dart';
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, debugDefaultTargetPlatformOverride;
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
@@ -164,9 +168,13 @@ class _FakeMediaStream extends Fake implements MediaStream {
 }
 
 class _FakeVideoRenderer extends RTCVideoRenderer {
+  _FakeVideoRenderer({this.onInitialize});
+
+  final void Function()? onInitialize;
   bool initialized = false;
   bool isDisposed = false;
   MediaStream? attachedStream;
+  final List<({String? streamId, int videoTracks})> srcObjectAssignments = [];
 
   @override
   int? get textureId => initialized && !isDisposed ? 1 : null;
@@ -180,6 +188,10 @@ class _FakeVideoRenderer extends RTCVideoRenderer {
   @override
   set srcObject(MediaStream? stream) {
     attachedStream = stream;
+    srcObjectAssignments.add((
+      streamId: stream?.id,
+      videoTracks: stream?.getVideoTracks().length ?? 0,
+    ));
     value = stream == null
         ? RTCVideoValue.empty
         : value.copyWith(width: 1920, height: 1080, renderVideo: true);
@@ -188,6 +200,7 @@ class _FakeVideoRenderer extends RTCVideoRenderer {
   @override
   Future<void> initialize() async {
     initialized = true;
+    onInitialize?.call();
   }
 
   @override
@@ -206,11 +219,13 @@ class _FakePeerConnection extends Fake implements RTCPeerConnection {
     required this.configuration,
     required this.answerSdp,
     this.remoteDescriptionGate,
+    this.throwOnModifiedSetLocalDescription = false,
   });
 
   final Map<String, dynamic> configuration;
   final String answerSdp;
   final Completer<void>? remoteDescriptionGate;
+  final bool throwOnModifiedSetLocalDescription;
 
   final List<_FakeTransceiver> addedTransceivers = [];
   final List<String> callOrder = [];
@@ -275,6 +290,9 @@ class _FakePeerConnection extends Fake implements RTCPeerConnection {
 
   @override
   Future<void> setLocalDescription(RTCSessionDescription description) async {
+    if (throwOnModifiedSetLocalDescription && description.sdp != answerSdp) {
+      throw Exception('INVALID_MODIFICATION: modified local answer');
+    }
     localDescription = description;
     callOrder.add('setLocalDescription');
   }
@@ -293,22 +311,36 @@ class _FakePeerConnection extends Fake implements RTCPeerConnection {
 }
 
 class _FakeWebRtcBindings extends WebRtcBindings {
-  _FakeWebRtcBindings({this.remoteDescriptionGate});
+  _FakeWebRtcBindings({
+    this.remoteDescriptionGate,
+    this.answerSdp,
+    this.throwOnModifiedSetLocalDescription = false,
+  });
 
   final Completer<void>? remoteDescriptionGate;
+  final String? answerSdp;
+  final bool throwOnModifiedSetLocalDescription;
   final List<_FakePeerConnection> createdPeers = [];
   final List<_FakeVideoRenderer> createdRenderers = [];
   final List<({double volume, String? trackId})> volumeUpdates = [];
+  final List<String> lifecycleEvents = [];
+
+  @override
+  Future<void> ensureInitialized() async {
+    lifecycleEvents.add('ensureInitialized');
+  }
 
   @override
   Future<RTCPeerConnection> createPeer(
     Map<String, dynamic> configuration, [
     Map<String, dynamic> constraints = const {},
   ]) async {
+    lifecycleEvents.add('createPeer');
     final peer = _FakePeerConnection(
       configuration: configuration,
-      answerSdp: _sampleNonVp8FirstAnswerSdp,
+      answerSdp: answerSdp ?? _sampleNonVp8FirstAnswerSdp,
       remoteDescriptionGate: remoteDescriptionGate,
+      throwOnModifiedSetLocalDescription: throwOnModifiedSetLocalDescription,
     );
     createdPeers.add(peer);
     return peer;
@@ -316,7 +348,9 @@ class _FakeWebRtcBindings extends WebRtcBindings {
 
   @override
   RTCVideoRenderer createVideoRenderer() {
-    final renderer = _FakeVideoRenderer();
+    final renderer = _FakeVideoRenderer(
+      onInitialize: () => lifecycleEvents.add('rendererInitialize'),
+    );
     createdRenderers.add(renderer);
     return renderer;
   }
@@ -842,6 +876,10 @@ void main() {
       expect(renderer.isDisposed, isTrue);
       expect(peer.closed, isTrue);
       expect(peer.disposed, isTrue);
+      expect(
+        peer.callOrder.indexOf('dispose'),
+        lessThan(peer.callOrder.indexOf('close')),
+      );
     });
 
     test('destroys RTCPeerConnection and RTCVideoRenderer on StreamEnded and channel switch', () async {
@@ -1263,6 +1301,1135 @@ void main() {
           mid: '1',
           mLine: 1,
         ),
+      ]);
+    });
+
+    test('handleOffer preserves remote Offer a=sendonly and emits a=recvonly Answer', () async {
+      final events = StreamController<CoreEvent>.broadcast();
+      final core = _FakeCoreSession(events);
+      final bindings = _FakeWebRtcBindings();
+
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(core),
+          webRtcBindingsProvider.overrideWithValue(bindings),
+        ],
+      );
+      addTearDown(() async {
+        await events.close();
+        container.dispose();
+      });
+
+      container.read(sessionViewProvider);
+      events.add(
+        const CoreEvent.state(
+          state: CoreSessionState.connected(clientId: 1, channelId: 5),
+        ),
+      );
+      await _pumpEventQueue();
+
+      events.add(
+        const CoreEvent.streamOffer(
+          streamId: 'stream-audio-1',
+          sourceClientId: 7,
+          sdp: _sampleOfferSdp,
+        ),
+      );
+      await _pumpEventQueue();
+
+      final peer = bindings.createdPeers.single;
+      // Remote Offer must NOT be rewritten from a=sendonly to a=recvonly.
+      expect(peer.remoteDescription?.type, 'offer');
+      expect(peer.remoteDescription?.sdp, _sampleOfferSdp);
+      expect(
+        inspectAudioDirectionInSdp(peer.remoteDescription!.sdp!),
+        'sendonly',
+      );
+
+      // Outgoing Answer negotiates recvonly audio against the sendonly offer.
+      expect(core.sentAnswers, hasLength(1));
+      expect(
+        inspectAudioDirectionInSdp(core.sentAnswers.single.sdp),
+        'recvonly',
+      );
+    });
+
+    test('handleOffer preserves a=inactive in Answer when remote Offer audio is inactive', () async {
+      final events = StreamController<CoreEvent>.broadcast();
+      final core = _FakeCoreSession(events);
+      final bindings = _FakeWebRtcBindings();
+
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(core),
+          webRtcBindingsProvider.overrideWithValue(bindings),
+        ],
+      );
+      addTearDown(() async {
+        await events.close();
+        container.dispose();
+      });
+
+      container.read(sessionViewProvider);
+      events.add(
+        const CoreEvent.state(
+          state: CoreSessionState.connected(clientId: 1, channelId: 5),
+        ),
+      );
+      await _pumpEventQueue();
+
+      final inactiveOffer = _sampleOfferSdp.replaceFirst(
+        'a=mid:1\r\na=sendonly\r\n',
+        'a=mid:1\r\na=inactive\r\n',
+      );
+      events.add(
+        CoreEvent.streamOffer(
+          streamId: 'stream-audio-inactive',
+          sourceClientId: 7,
+          sdp: inactiveOffer,
+        ),
+      );
+      await _pumpEventQueue();
+
+      final peer = bindings.createdPeers.single;
+      expect(peer.remoteDescription?.sdp, inactiveOffer);
+      expect(
+        inspectAudioDirectionInSdp(peer.remoteDescription!.sdp!),
+        'inactive',
+      );
+      expect(
+        inspectAudioDirectionInSdp(core.sentAnswers.single.sdp),
+        'inactive',
+      );
+    });
+
+    test('continuous volume slider and toggleMute restore previous non-zero volume across tracks and sessions', () async {
+      final events = StreamController<CoreEvent>.broadcast();
+      final core = _FakeCoreSession(events);
+      final bindings = _FakeWebRtcBindings();
+
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(core),
+          webRtcBindingsProvider.overrideWithValue(bindings),
+        ],
+      );
+      addTearDown(() async {
+        await events.close();
+        container.dispose();
+      });
+
+      container.read(sessionViewProvider);
+      events.add(
+        const CoreEvent.state(
+          state: CoreSessionState.connected(clientId: 1, channelId: 5),
+        ),
+      );
+      await _pumpEventQueue();
+
+      events.add(
+        const CoreEvent.streamOffer(
+          streamId: 'stream-vol',
+          sourceClientId: 7,
+          sdp: _sampleOfferSdp,
+        ),
+      );
+      await _pumpEventQueue();
+
+      final peer = bindings.createdPeers.single;
+      final audioTrack = _FakeMediaStreamTrack(
+        trackId: 'audio-vol-1',
+        trackKind: 'audio',
+      );
+      final videoTrack = _FakeMediaStreamTrack(
+        trackId: 'video-vol-1',
+        trackKind: 'video',
+      );
+      final remoteStream = _FakeMediaStream(
+        'remote-vol-ms',
+        audioTracks: [audioTrack],
+        videoTracks: [videoTrack],
+      );
+      peer.onTrack?.call(
+        RTCTrackEvent(
+          receiver: _FakeRtpReceiver(),
+          streams: [remoteStream],
+          track: audioTrack,
+          transceiver: peer.addedTransceivers[1],
+        ),
+      );
+      await _pumpEventQueue();
+
+      final viewerNotifier = container.read(streamViewerProvider.notifier);
+      expect(container.read(streamViewerProvider).volume, 1.0);
+      expect(container.read(streamViewerProvider).isMuted, isFalse);
+
+      await viewerNotifier.setVolume(0.35);
+      expect(container.read(streamViewerProvider).volume, closeTo(0.35, 1e-6));
+      expect(container.read(streamViewerProvider).isMuted, isFalse);
+      expect(audioTrack.enabled, isTrue);
+      expect(bindings.volumeUpdates.last, (
+        volume: 0.35,
+        trackId: 'audio-vol-1',
+      ));
+
+      // Clamping checks.
+      await viewerNotifier.setVolume(2.5);
+      expect(container.read(streamViewerProvider).volume, 1.0);
+      await viewerNotifier.setVolume(0.45);
+      await viewerNotifier.setVolume(-0.2);
+      expect(container.read(streamViewerProvider).volume, 0.0);
+      expect(container.read(streamViewerProvider).isMuted, isTrue);
+      expect(audioTrack.enabled, isFalse);
+
+      // Unmuting restores previous non-zero volume (0.45), not hardcoded 1.0.
+      await viewerNotifier.toggleMute();
+      expect(container.read(streamViewerProvider).volume, closeTo(0.45, 1e-6));
+      expect(container.read(streamViewerProvider).isMuted, isFalse);
+      expect(audioTrack.enabled, isTrue);
+      expect(bindings.volumeUpdates.last, (
+        volume: 0.45,
+        trackId: 'audio-vol-1',
+      ));
+
+      // Closing session mutes, disables, and stops remote audio track while
+      // preserving the user's volume preference for the next watch session.
+      await viewerNotifier.closeSession();
+      expect(audioTrack.enabled, isFalse);
+      expect(audioTrack.isStopped, isTrue);
+      expect(bindings.volumeUpdates.last, (
+        volume: 0.0,
+        trackId: 'audio-vol-1',
+      ));
+      expect(container.read(streamViewerProvider).volume, closeTo(0.45, 1e-6));
+    });
+
+    test('audio-only track arrival before video does not falsely set hasVideo and onAddStream registers audio tracks', () async {
+      final events = StreamController<CoreEvent>.broadcast();
+      final core = _FakeCoreSession(events);
+      final bindings = _FakeWebRtcBindings();
+
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(core),
+          webRtcBindingsProvider.overrideWithValue(bindings),
+        ],
+      );
+      addTearDown(() async {
+        await events.close();
+        container.dispose();
+      });
+
+      container.read(sessionViewProvider);
+      events.add(
+        const CoreEvent.state(
+          state: CoreSessionState.connected(clientId: 1, channelId: 5),
+        ),
+      );
+      await _pumpEventQueue();
+
+      await container.read(streamViewerProvider.notifier).setVolume(0.6);
+      events.add(
+        const CoreEvent.streamOffer(
+          streamId: 'stream-audio-first',
+          sourceClientId: 7,
+          sdp: _sampleOfferSdp,
+        ),
+      );
+      await _pumpEventQueue();
+
+      final peer = bindings.createdPeers.single;
+      final audioTrack = _FakeMediaStreamTrack(
+        trackId: 'audio-first-1',
+        trackKind: 'audio',
+      );
+      final audioOnlyStream = _FakeMediaStream(
+        'remote-audio-only',
+        audioTracks: [audioTrack],
+      );
+      peer.onTrack?.call(
+        RTCTrackEvent(
+          receiver: _FakeRtpReceiver(),
+          streams: [audioOnlyStream],
+          track: audioTrack,
+          transceiver: peer.addedTransceivers[1],
+        ),
+      );
+      await _pumpEventQueue();
+
+      expect(container.read(streamViewerProvider).hasVideo, isFalse);
+      expect(container.read(streamViewerProvider).isConnecting, isTrue);
+      expect(bindings.volumeUpdates.last, (
+        volume: 0.6,
+        trackId: 'audio-first-1',
+      ));
+
+      // Legacy onAddStream delivers both video and an additional audio track.
+      final legacyAudio = _FakeMediaStreamTrack(
+        trackId: 'audio-legacy-2',
+        trackKind: 'audio',
+      );
+      final videoTrack = _FakeMediaStreamTrack(
+        trackId: 'video-arrived-1',
+        trackKind: 'video',
+      );
+      final combinedStream = _FakeMediaStream(
+        'remote-combined',
+        audioTracks: [legacyAudio],
+        videoTracks: [videoTrack],
+      );
+      peer.onAddStream?.call(combinedStream);
+      await _pumpEventQueue();
+
+      expect(container.read(streamViewerProvider).hasVideo, isTrue);
+      expect(container.read(streamViewerProvider).isConnecting, isFalse);
+      expect(bindings.volumeUpdates.last, (
+        volume: 0.6,
+        trackId: 'audio-legacy-2',
+      ));
+
+      await container.read(streamViewerProvider.notifier).setVolume(0.2);
+      expect(
+        bindings.volumeUpdates.where((u) => u.trackId == 'audio-legacy-2').last,
+        (volume: 0.2, trackId: 'audio-legacy-2'),
+      );
+    });
+  });
+
+  group('ScreenAudioCapabilities & stereo Opus SDP helpers', () {
+    test('parses platform capability maps and evaluates source-type support and self-exclusion', () {
+      // Windows 10 19041+ (Process Loopback)
+      final winModern = ScreenAudioCapabilities.fromMap(const {
+        'screenAudioSupported': true,
+        'screenAudioExcludesSelf': true,
+        'windowAudioSupported': true,
+        'windowAudioExcludesSelf': true,
+        'unsupportedReason': null,
+        'windowUnsupportedReason': null,
+        'hasAppCaptureRestriction': false,
+        'backend': 'wasapi_process_loopback',
+      });
+      expect(winModern.isAnyAudioSupported, isTrue);
+      expect(winModern.supportsSourceType(SourceType.Screen), isTrue);
+      expect(winModern.supportsSourceType(SourceType.Window), isTrue);
+      expect(winModern.excludesSelfForSourceType(SourceType.Screen), isTrue);
+      expect(winModern.excludesSelfForSourceType(SourceType.Window), isTrue);
+      expect(winModern.backend, 'wasapi_process_loopback');
+
+      // Windows <19041 (standard WASAPI loopback)
+      final winLegacy = ScreenAudioCapabilities.fromMap(const {
+        'screenAudioSupported': true,
+        'screenAudioExcludesSelf': false,
+        'windowAudioSupported': false,
+        'windowAudioExcludesSelf': false,
+        'unsupportedReason': null,
+        'windowUnsupportedReason': 'os_version_too_old',
+        'hasAppCaptureRestriction': false,
+        'backend': 'wasapi_loopback',
+      });
+      expect(winLegacy.supportsSourceType(SourceType.Screen), isTrue);
+      expect(winLegacy.excludesSelfForSourceType(SourceType.Screen), isFalse);
+      expect(winLegacy.supportsSourceType(SourceType.Window), isFalse);
+      expect(
+        winLegacy.unsupportedReasonForSourceType(SourceType.Window),
+        'os_version_too_old',
+      );
+
+      // macOS 13+ (ScreenCaptureKit) & macOS <13
+      final macModern = ScreenAudioCapabilities.fromMap(const {
+        'screenAudioSupported': true,
+        'screenAudioExcludesSelf': true,
+        'windowAudioSupported': true,
+        'windowAudioExcludesSelf': true,
+        'unsupportedReason': null,
+        'windowUnsupportedReason': null,
+        'hasAppCaptureRestriction': false,
+        'backend': 'screencapturekit',
+      });
+      expect(macModern.supportsSourceType(SourceType.Window), isTrue);
+      expect(macModern.excludesSelfForSourceType(SourceType.Screen), isTrue);
+
+      final macOld = ScreenAudioCapabilities.fromMap(const {
+        'screenAudioSupported': false,
+        'screenAudioExcludesSelf': false,
+        'windowAudioSupported': false,
+        'windowAudioExcludesSelf': false,
+        'unsupportedReason': 'os_version_too_old',
+        'windowUnsupportedReason': 'os_version_too_old',
+        'hasAppCaptureRestriction': false,
+        'backend': 'none',
+      });
+      expect(macOld.isAnyAudioSupported, isFalse);
+      expect(
+        macOld.unsupportedReasonForSourceType(SourceType.Screen),
+        'os_version_too_old',
+      );
+
+      // Linux PipeWire X11, PipeWire Wayland, and pure PulseAudio
+      final linuxX11 = ScreenAudioCapabilities.fromMap(const {
+        'screenAudioSupported': true,
+        'screenAudioExcludesSelf': true,
+        'windowAudioSupported': true,
+        'windowAudioExcludesSelf': true,
+        'backend': 'pipewire',
+      });
+      expect(linuxX11.supportsSourceType(SourceType.Window), isTrue);
+
+      final linuxWayland = ScreenAudioCapabilities.fromMap(const {
+        'screenAudioSupported': true,
+        'screenAudioExcludesSelf': true,
+        'windowAudioSupported': false,
+        'windowAudioExcludesSelf': false,
+        'windowUnsupportedReason': 'wayland_portal',
+        'backend': 'pipewire',
+      });
+      expect(linuxWayland.supportsSourceType(SourceType.Screen), isTrue);
+      expect(linuxWayland.supportsSourceType(SourceType.Window), isFalse);
+      expect(linuxWayland.windowUnsupportedReason, 'wayland_portal');
+
+      final linuxPulse = ScreenAudioCapabilities.fromMap(const {
+        'screenAudioSupported': true,
+        'screenAudioExcludesSelf': false,
+        'windowAudioSupported': false,
+        'windowAudioExcludesSelf': false,
+        'windowUnsupportedReason': 'no_pipewire',
+        'backend': 'pulseaudio',
+      });
+      expect(linuxPulse.supportsSourceType(SourceType.Screen), isTrue);
+      expect(linuxPulse.excludesSelfForSourceType(SourceType.Screen), isFalse);
+      expect(linuxPulse.supportsSourceType(SourceType.Window), isFalse);
+
+      // Android publishing degrades to video-only (unsupported_platform).
+      expect(ScreenAudioCapabilities.unsupported.isAnyAudioSupported, isFalse);
+      expect(
+        ScreenAudioCapabilities.unsupported.unsupportedReasonForSourceType(
+          SourceType.Screen,
+        ),
+        'unsupported_platform',
+      );
+      expect(ScreenAudioCapabilities.unsupported.backend, 'none');
+    });
+
+    test('ensureWebRtcInitialized configures 48 kHz stereo bypass and Android media playback attributes idempotently', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+
+      const webRtcChannel = MethodChannel('FlutterWebRTC.Method');
+      final calls = <MethodCall>[];
+      resetWebRtcInitializeForTest();
+      WebRTC.initialized = false;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(webRtcChannel, (call) async {
+            calls.add(call);
+            return null;
+          });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(webRtcChannel, null);
+        resetWebRtcInitializeForTest();
+        WebRTC.initialized = false;
+      });
+
+      await ensureWebRtcInitialized();
+      await ensureWebRtcInitialized();
+
+      expect(calls, hasLength(1));
+      expect(calls.single.method, 'initialize');
+      expect(calls.single.arguments, <String, dynamic>{
+        'options': <String, dynamic>{
+          'bypassVoiceProcessing': true,
+          'audioSampleRate': 48000,
+          'audioOutputSampleRate': 48000,
+          'androidAudioConfiguration': <String, dynamic>{
+            'androidAudioAttributesUsageType': 'media',
+            'androidAudioAttributesContentType': 'music',
+          },
+        },
+      });
+    });
+
+    test('ensureWebRtcInitialized rethrows on failure and retries cleanly on the next call', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+
+      const webRtcChannel = MethodChannel('FlutterWebRTC.Method');
+      final calls = <MethodCall>[];
+      var failFirst = true;
+      resetWebRtcInitializeForTest();
+      WebRTC.initialized = false;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(webRtcChannel, (call) async {
+            calls.add(call);
+            if (failFirst) {
+              failFirst = false;
+              throw PlatformException(
+                code: 'init_failed',
+                message: 'temporary init failure',
+              );
+            }
+            return null;
+          });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(webRtcChannel, null);
+        resetWebRtcInitializeForTest();
+        WebRTC.initialized = false;
+      });
+
+      await expectLater(
+        ensureWebRtcInitialized(),
+        throwsA(isA<PlatformException>()),
+      );
+      expect(calls, hasLength(1));
+
+      // Second call retries after cached future was cleared, third call is idempotent.
+      await ensureWebRtcInitialized();
+      await ensureWebRtcInitialized();
+      expect(calls, hasLength(2));
+      expect(calls.last.method, 'initialize');
+      expect(calls.last.arguments, <String, dynamic>{
+        'options': <String, dynamic>{
+          'bypassVoiceProcessing': true,
+          'audioSampleRate': 48000,
+          'audioOutputSampleRate': 48000,
+          'androidAudioConfiguration': <String, dynamic>{
+            'androidAudioAttributesUsageType': 'media',
+            'androidAudioAttributesContentType': 'music',
+          },
+        },
+      });
+    });
+
+    test('enableStereoOpusInSdp appends, upgrades, or inserts stereo parameters on Opus idempotently', () {
+      const withFmtp =
+          'v=0\r\n'
+          'm=video 9 UDP/TLS/RTP/SAVPF 96 111\r\n'
+          'a=rtpmap:96 VP8/90000\r\n'
+          'a=rtpmap:111 H264/90000\r\n'
+          'a=fmtp:111 profile-level-id=42e01f\r\n'
+          'm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n'
+          'a=mid:1\r\n'
+          'a=sendonly\r\n'
+          'a=rtpmap:111 opus/48000/2\r\n'
+          'a=fmtp:111 minptime=10;useinbandfec=1\r\n'
+          'a=rtpmap:112 opus/48000/2\r\n'
+          'a=fmtp:112 minptime=10\r\n';
+      final updated = enableStereoOpusInSdp(
+        withFmtp,
+        maxAverageBitrate: 128000,
+      );
+      expect(
+        updated,
+        contains(
+          'a=fmtp:111 minptime=10;useinbandfec=1;stereo=1;sprop-stereo=1;maxaveragebitrate=128000\r\n',
+        ),
+      );
+      // Must not touch m=video fmtp with same payload type or unlisted audio PT.
+      expect(updated, contains('a=fmtp:111 profile-level-id=42e01f\r\n'));
+      expect(updated, contains('a=fmtp:112 minptime=10\r\n'));
+      // Idempotent when called again.
+      expect(
+        enableStereoOpusInSdp(updated, maxAverageBitrate: 128000),
+        updated,
+      );
+
+      // Viewer Answer mode (includeSpropStereo: false) injects stereo=1 only.
+      final viewerUpdated = enableStereoOpusInSdp(
+        withFmtp,
+        includeSpropStereo: false,
+      );
+      expect(
+        viewerUpdated,
+        contains('a=fmtp:111 minptime=10;useinbandfec=1;stereo=1\r\n'),
+      );
+      expect(viewerUpdated, isNot(contains('sprop-stereo')));
+      expect(
+        enableStereoOpusInSdp(viewerUpdated, includeSpropStereo: false),
+        viewerUpdated,
+      );
+
+      // Existing stereo=0 / duplicate keys are upgraded cleanly in place.
+      const withMonoFlags =
+          'v=0\r\n'
+          'm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n'
+          'a=rtpmap:111 opus/48000/2\r\n'
+          'a=fmtp:111 minptime=10;stereo=0;sprop-stereo=0;stereo=0;useinbandfec=1\r\n';
+      final upgradedOffer = enableStereoOpusInSdp(withMonoFlags);
+      expect(
+        upgradedOffer,
+        contains(
+          'a=fmtp:111 minptime=10;stereo=1;sprop-stereo=1;useinbandfec=1\r\n',
+        ),
+      );
+      expect(enableStereoOpusInSdp(upgradedOffer), upgradedOffer);
+
+      final upgradedAnswer = enableStereoOpusInSdp(
+        'v=0\r\n'
+        'm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n'
+        'a=rtpmap:111 opus/48000/2\r\n'
+        'a=fmtp:111 minptime=10;stereo=0;useinbandfec=1\r\n',
+        includeSpropStereo: false,
+      );
+      expect(
+        upgradedAnswer,
+        contains('a=fmtp:111 minptime=10;stereo=1;useinbandfec=1\r\n'),
+      );
+      expect(upgradedAnswer, isNot(contains('sprop-stereo')));
+
+      // Missing or bare a=fmtp line inserts valid syntax.
+      const withoutFmtp =
+          'v=0\r\n'
+          'm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n'
+          'a=mid:1\r\n'
+          'a=sendonly\r\n'
+          'a=rtpmap:111 opus/48000/2\r\n';
+      final inserted = enableStereoOpusInSdp(withoutFmtp);
+      expect(
+        inserted,
+        contains(
+          'a=rtpmap:111 opus/48000/2\r\na=fmtp:111 stereo=1;sprop-stereo=1\r\n',
+        ),
+      );
+      expect(enableStereoOpusInSdp(inserted), inserted);
+
+      final insertedViewer = enableStereoOpusInSdp(
+        withoutFmtp,
+        includeSpropStereo: false,
+      );
+      expect(
+        insertedViewer,
+        contains('a=rtpmap:111 opus/48000/2\r\na=fmtp:111 stereo=1\r\n'),
+      );
+      expect(
+        enableStereoOpusInSdp(insertedViewer, includeSpropStereo: false),
+        insertedViewer,
+      );
+
+      const bareFmtp =
+          'v=0\r\n'
+          'm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n'
+          'a=rtpmap:111 opus/48000/2\r\n'
+          'a=fmtp:111\r\n';
+      expect(
+        enableStereoOpusInSdp(bareFmtp, includeSpropStereo: false),
+        contains('a=fmtp:111 stereo=1\r\n'),
+      );
+    });
+
+    test('over-limit multi-NIC stereo Offer prunes below 9150-byte budget while preserving Opus stereo fmtp', () {
+      final candidateLines = StringBuffer();
+      for (var i = 0; i < 12; i++) {
+        candidateLines.write(
+          'a=candidate:${1000000000 + i} 1 udp 2122260223 192.168.${i + 1}.42 '
+          '${50000 + i} typ host generation 0 ufrag abcd network-id ${i + 1} network-cost 10\r\n',
+        );
+      }
+      final multiNicOffer = _realLibwebrtcOfferSdp
+          .replaceFirst('m=audio ', '${candidateLines}m=audio ')
+          .replaceFirst(
+            'a=fmtp:111 minptime=10;useinbandfec=1\r\n',
+            'a=fmtp:111 minptime=10;useinbandfec=1\r\n$candidateLines',
+          );
+
+      final stereoOffer = enableStereoOpusInSdp(
+        ensureAudioDirectionInSdp(multiNicOffer, 'sendonly'),
+      );
+      expect(
+        streamOfferFitsCommand(sdp: stereoOffer),
+        isFalse,
+        reason:
+            'Multi-NIC unpruned Offer should exceed 9150-byte command limit',
+      );
+
+      final pruned = normalizeSdpForTs6(
+        stereoOffer,
+        preferredVideoCodec: 'VP8',
+        fallbackAudioDirection: 'sendonly',
+      );
+      expect(
+        streamOfferFitsCommand(sdp: pruned),
+        isTrue,
+        reason: 'Pruned stereo Offer must fit safely under 9150-byte limit',
+      );
+      expect(tsEscapedLen(text: pruned), lessThan(9000));
+      _expectSelfConsistentSdp(pruned);
+      expect(
+        pruned,
+        contains(
+          'a=fmtp:111 minptime=10;useinbandfec=1;stereo=1;sprop-stereo=1\r\n',
+        ),
+      );
+      expect(pruned, isNot(contains(';;')));
+    });
+
+    test('handleOffer injects stereo=1 only on recvonly audio Answers and falls back to raw Answer if rejected', () async {
+      final events = StreamController<CoreEvent>.broadcast();
+      final core = _FakeCoreSession(events);
+      const answerWithFmtp =
+          'v=0\r\n'
+          'o=- 3 4 IN IP4 127.0.0.1\r\n'
+          's=-\r\n'
+          't=0 0\r\n'
+          'a=group:BUNDLE 0 1\r\n'
+          'm=video 9 UDP/TLS/RTP/SAVPF 102 103 96 97\r\n'
+          'c=IN IP4 0.0.0.0\r\n'
+          'a=mid:0\r\n'
+          'a=recvonly\r\n'
+          'a=rtpmap:102 H264/90000\r\n'
+          'a=rtpmap:103 rtx/90000\r\n'
+          'a=fmtp:103 apt=102\r\n'
+          'a=rtpmap:96 VP8/90000\r\n'
+          'a=rtpmap:97 rtx/90000\r\n'
+          'a=fmtp:97 apt=96\r\n'
+          'm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n'
+          'c=IN IP4 0.0.0.0\r\n'
+          'a=mid:1\r\n'
+          'a=recvonly\r\n'
+          'a=rtpmap:111 opus/48000/2\r\n'
+          'a=fmtp:111 minptime=10;useinbandfec=1\r\n';
+      final bindings = _FakeWebRtcBindings(answerSdp: answerWithFmtp);
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(core),
+          webRtcBindingsProvider.overrideWithValue(bindings),
+        ],
+      );
+      addTearDown(() async {
+        await events.close();
+        container.dispose();
+      });
+
+      final viewer = container.read(streamViewerProvider.notifier);
+
+      // 1. Active sendonly audio Offer -> Answer gets stereo=1 (and not sprop-stereo).
+      await viewer.handleOffer(
+        streamId: 'stream-stereo-recvonly',
+        sourceClientId: 7,
+        sdp: _sampleOfferSdp,
+      );
+      final activePeer = bindings.createdPeers.last;
+      expect(
+        activePeer.localDescription?.sdp,
+        contains('a=fmtp:111 minptime=10;useinbandfec=1;stereo=1\r\n'),
+      );
+      expect(activePeer.localDescription?.sdp, isNot(contains('sprop-stereo')));
+      expect(core.sentAnswers.last.sdp, activePeer.localDescription?.sdp);
+
+      // 2. Inactive audio Offer -> Answer stays a=inactive without stereo=1.
+      final inactiveOffer = _sampleOfferSdp.replaceFirst(
+        'a=mid:1\r\na=sendonly\r\n',
+        'a=mid:1\r\na=inactive\r\n',
+      );
+      await viewer.handleOffer(
+        streamId: 'stream-stereo-inactive',
+        sourceClientId: 7,
+        sdp: inactiveOffer,
+      );
+      final inactivePeer = bindings.createdPeers.last;
+      expect(
+        inspectAudioDirectionInSdp(inactivePeer.localDescription!.sdp!),
+        'inactive',
+      );
+      expect(inactivePeer.localDescription?.sdp, isNot(contains('stereo=1')));
+      expect(core.sentAnswers.last.sdp, isNot(contains('stereo=1')));
+
+      // 3. Video-only Offer (no m=audio) -> no stereo=1 injected.
+      const videoOnlyOffer =
+          'v=0\r\n'
+          'o=- 1 2 IN IP4 127.0.0.1\r\n'
+          's=-\r\n'
+          't=0 0\r\n'
+          'a=group:BUNDLE 0\r\n'
+          'm=video 9 UDP/TLS/RTP/SAVPF 96\r\n'
+          'c=IN IP4 0.0.0.0\r\n'
+          'a=mid:0\r\n'
+          'a=sendonly\r\n'
+          'a=rtpmap:96 VP8/90000\r\n';
+      await viewer.handleOffer(
+        streamId: 'stream-stereo-video-only',
+        sourceClientId: 7,
+        sdp: videoOnlyOffer,
+      );
+      expect(core.sentAnswers.last.sdp, isNot(contains('stereo=1')));
+
+      // 4. If setLocalDescription rejects the rewritten stereo Answer, viewer
+      // falls back to the raw Answer and sends the exact locally applied SDP.
+      final fallbackCore = _FakeCoreSession(events);
+      final fallbackBindings = _FakeWebRtcBindings(
+        answerSdp: answerWithFmtp,
+        throwOnModifiedSetLocalDescription: true,
+      );
+      final fallbackContainer = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(fallbackCore),
+          webRtcBindingsProvider.overrideWithValue(fallbackBindings),
+        ],
+      );
+      addTearDown(fallbackContainer.dispose);
+
+      await fallbackContainer
+          .read(streamViewerProvider.notifier)
+          .handleOffer(
+            streamId: 'stream-stereo-fallback',
+            sourceClientId: 9,
+            sdp: _sampleOfferSdp,
+          );
+      final fallbackPeer = fallbackBindings.createdPeers.single;
+      expect(fallbackPeer.localDescription?.sdp, answerWithFmtp);
+      expect(fallbackCore.sentAnswers.single.sdp, answerWithFmtp);
+    });
+
+    test('handleOffer ensures WebRTC initialization before renderer.initialize and createPeer', () async {
+      final events = StreamController<CoreEvent>.broadcast();
+      final fakeSession = _FakeCoreSession(events);
+      final fakeBindings = _FakeWebRtcBindings();
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(fakeSession),
+          webRtcBindingsProvider.overrideWithValue(fakeBindings),
+        ],
+      );
+      addTearDown(() async {
+        await events.close();
+        container.dispose();
+      });
+
+      await container
+          .read(streamViewerProvider.notifier)
+          .handleOffer(
+            streamId: 'stream-init-order',
+            sourceClientId: 77,
+            sdp: _sampleOfferSdp,
+          );
+
+      expect(fakeBindings.lifecycleEvents, [
+        'ensureInitialized',
+        'rendererInitialize',
+        'createPeer',
+      ]);
+    });
+
+    test('defers renderer.srcObject until video arrives when audio and video share the same MSID stream ID', () async {
+      final events = StreamController<CoreEvent>.broadcast();
+      final fakeSession = _FakeCoreSession(events);
+      final fakeBindings = _FakeWebRtcBindings();
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(fakeSession),
+          webRtcBindingsProvider.overrideWithValue(fakeBindings),
+        ],
+      );
+      addTearDown(() async {
+        await events.close();
+        container.dispose();
+      });
+
+      await container.read(streamViewerProvider.notifier).setVolume(0.7);
+      await container
+          .read(streamViewerProvider.notifier)
+          .handleOffer(
+            streamId: 'stream-same-msid',
+            sourceClientId: 88,
+            sdp: _sampleOfferSdp,
+          );
+
+      final peer = fakeBindings.createdPeers.single;
+      final renderer = fakeBindings.createdRenderers.single;
+      final audioTrack = _FakeMediaStreamTrack(
+        trackId: 'msid-audio-1',
+        trackKind: 'audio',
+      );
+      final sharedStream = _FakeMediaStream(
+        'shared-msid-stream',
+        audioTracks: [audioTrack],
+      );
+
+      // Audio arrives first on shared-msid-stream before any video track exists.
+      peer.onTrack?.call(
+        RTCTrackEvent(
+          receiver: _FakeRtpReceiver(),
+          streams: [sharedStream],
+          track: audioTrack,
+          transceiver: peer.addedTransceivers[1],
+        ),
+      );
+      await _pumpEventQueue();
+
+      expect(renderer.srcObject, isNull);
+      expect(renderer.srcObjectAssignments, isEmpty);
+      expect(container.read(streamViewerProvider).hasVideo, isFalse);
+      expect(container.read(streamViewerProvider).isConnecting, isTrue);
+      expect(fakeBindings.volumeUpdates.last, (
+        volume: 0.7,
+        trackId: 'msid-audio-1',
+      ));
+
+      // Video then arrives on the exact same stream.id.
+      final videoTrack = _FakeMediaStreamTrack(
+        trackId: 'msid-video-1',
+        trackKind: 'video',
+      );
+      await sharedStream.addTrack(videoTrack);
+      peer.onTrack?.call(
+        RTCTrackEvent(
+          receiver: _FakeRtpReceiver(),
+          streams: [sharedStream],
+          track: videoTrack,
+          transceiver: peer.addedTransceivers[0],
+        ),
+      );
+      await _pumpEventQueue();
+
+      expect(renderer.srcObject, same(sharedStream));
+      expect(renderer.srcObjectAssignments, [
+        (streamId: 'shared-msid-stream', videoTracks: 1),
+      ]);
+      expect(container.read(streamViewerProvider).hasVideo, isTrue);
+      expect(container.read(streamViewerProvider).isConnecting, isFalse);
+    });
+
+    test('defers renderer.srcObject until video arrives on the MSID-less fallback stream', () async {
+      final events = StreamController<CoreEvent>.broadcast();
+      final fakeSession = _FakeCoreSession(events);
+      final fakeBindings = _FakeWebRtcBindings();
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(fakeSession),
+          webRtcBindingsProvider.overrideWithValue(fakeBindings),
+        ],
+      );
+      addTearDown(() async {
+        await events.close();
+        container.dispose();
+      });
+
+      await container.read(streamViewerProvider.notifier).setVolume(0.4);
+      await container
+          .read(streamViewerProvider.notifier)
+          .handleOffer(
+            streamId: 'stream-fallback-order',
+            sourceClientId: 89,
+            sdp: _sampleOfferSdp,
+          );
+
+      final peer = fakeBindings.createdPeers.single;
+      final renderer = fakeBindings.createdRenderers.single;
+      final audioTrack = _FakeMediaStreamTrack(
+        trackId: 'fallback-audio-1',
+        trackKind: 'audio',
+      );
+
+      // Audio arrives first with no MSID stream container.
+      peer.onTrack?.call(
+        RTCTrackEvent(
+          receiver: _FakeRtpReceiver(),
+          streams: const [],
+          track: audioTrack,
+          transceiver: peer.addedTransceivers[1],
+        ),
+      );
+      await _pumpEventQueue();
+
+      expect(renderer.srcObject, isNull);
+      expect(renderer.srcObjectAssignments, isEmpty);
+      expect(container.read(streamViewerProvider).hasVideo, isFalse);
+      expect(container.read(streamViewerProvider).isConnecting, isTrue);
+      expect(fakeBindings.volumeUpdates.last, (
+        volume: 0.4,
+        trackId: 'fallback-audio-1',
+      ));
+
+      // Video then arrives on the same MSID-less fallback stream.
+      final videoTrack = _FakeMediaStreamTrack(
+        trackId: 'fallback-video-1',
+        trackKind: 'video',
+      );
+      peer.onTrack?.call(
+        RTCTrackEvent(
+          receiver: _FakeRtpReceiver(),
+          streams: const [],
+          track: videoTrack,
+          transceiver: peer.addedTransceivers[0],
+        ),
+      );
+      await _pumpEventQueue();
+
+      expect(renderer.srcObject, isNotNull);
+      expect(renderer.srcObjectAssignments, [
+        (streamId: 'flspeak-remote-stream-fallback-order', videoTracks: 1),
+      ]);
+      expect(container.read(streamViewerProvider).hasVideo, isTrue);
+      expect(container.read(streamViewerProvider).isConnecting, isFalse);
+    });
+
+    test('suspends video rendering in deepSleep while keeping peer and audio active, then reattaches on wakeup', () async {
+      final events = StreamController<CoreEvent>.broadcast();
+      final fakeSession = _FakeCoreSession(events);
+      final fakeBindings = _FakeWebRtcBindings();
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(fakeSession),
+          webRtcBindingsProvider.overrideWithValue(fakeBindings),
+          deepSleepDelayProvider.overrideWithValue(Duration.zero),
+        ],
+      );
+      addTearDown(() async {
+        await events.close();
+        container.dispose();
+      });
+
+      await container.read(streamViewerProvider.notifier).setVolume(0.8);
+      await container
+          .read(streamViewerProvider.notifier)
+          .handleOffer(
+            streamId: 'stream-bg-audio',
+            sourceClientId: 42,
+            sdp: _sampleOfferSdp,
+          );
+
+      final peer = fakeBindings.createdPeers.single;
+      final renderer = fakeBindings.createdRenderers.single;
+      final audioTrack = _FakeMediaStreamTrack(
+        trackId: 'bg-audio-track',
+        trackKind: 'audio',
+      );
+      final videoTrack = _FakeMediaStreamTrack(
+        trackId: 'bg-video-track',
+        trackKind: 'video',
+      );
+      final remoteStream = _FakeMediaStream(
+        'remote-bg-stream',
+        audioTracks: [audioTrack],
+        videoTracks: [videoTrack],
+      );
+      peer.onAddStream?.call(remoteStream);
+      await _pumpEventQueue();
+
+      expect(renderer.srcObject, same(remoteStream));
+      expect(audioTrack.enabled, isTrue);
+      expect(audioTrack.isStopped, isFalse);
+
+      // Enter deep sleep: video renderer detaches, peer & audio stay alive.
+      container
+          .read(appPowerModeProvider.notifier)
+          .updateWindowState(minimized: true);
+      await _pumpEventQueue();
+      expect(container.read(appPowerModeProvider), AppPowerMode.deepSleep);
+      expect(
+        container
+            .read(streamViewerProvider.notifier)
+            .isBackgroundVideoSuspended,
+        isTrue,
+      );
+      expect(renderer.srcObject, isNull);
+      expect(peer.closed, isFalse);
+      expect(renderer.isDisposed, isFalse);
+      expect(audioTrack.enabled, isTrue);
+      expect(audioTrack.isStopped, isFalse);
+      expect(container.read(streamViewerProvider).isActive, isTrue);
+      expect(container.read(streamViewerProvider).hasVideo, isTrue);
+
+      // Wake up to foreground: video renderer reattaches to the same remote stream.
+      container
+          .read(appPowerModeProvider.notifier)
+          .updateWindowState(minimized: false);
+      await _pumpEventQueue();
+      expect(container.read(appPowerModeProvider), AppPowerMode.foreground);
+      expect(
+        container
+            .read(streamViewerProvider.notifier)
+            .isBackgroundVideoSuspended,
+        isFalse,
+      );
+      expect(renderer.srcObject, same(remoteStream));
+      expect(audioTrack.enabled, isTrue);
+
+      // Stream ending during deep sleep still tears down cleanly.
+      container
+          .read(appPowerModeProvider.notifier)
+          .updateWindowState(minimized: true);
+      await _pumpEventQueue();
+      expect(renderer.srcObject, isNull);
+      await container
+          .read(streamViewerProvider.notifier)
+          .handleStreamEnded(
+            streamId: 'stream-bg-audio',
+            reason: StreamEndReason.sourceStopped,
+          );
+      expect(peer.closed, isTrue);
+      expect(renderer.isDisposed, isTrue);
+      expect(audioTrack.isStopped, isTrue);
+      expect(container.read(streamViewerProvider).isActive, isFalse);
+    });
+
+    test('defers renderer attachment when offer and media arrive while already in deepSleep', () async {
+      final events = StreamController<CoreEvent>.broadcast();
+      final fakeSession = _FakeCoreSession(events);
+      final fakeBindings = _FakeWebRtcBindings();
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(fakeSession),
+          webRtcBindingsProvider.overrideWithValue(fakeBindings),
+          deepSleepDelayProvider.overrideWithValue(Duration.zero),
+        ],
+      );
+      addTearDown(() async {
+        await events.close();
+        container.dispose();
+      });
+
+      container
+          .read(appPowerModeProvider.notifier)
+          .updateWindowState(minimized: true);
+      expect(container.read(appPowerModeProvider), AppPowerMode.deepSleep);
+
+      await container.read(streamViewerProvider.notifier).setVolume(0.6);
+      await container
+          .read(streamViewerProvider.notifier)
+          .handleOffer(
+            streamId: 'stream-started-in-sleep',
+            sourceClientId: 77,
+            sdp: _sampleOfferSdp,
+          );
+
+      final peer = fakeBindings.createdPeers.single;
+      final renderer = fakeBindings.createdRenderers.single;
+      final audioTrack = _FakeMediaStreamTrack(
+        trackId: 'sleep-audio-1',
+        trackKind: 'audio',
+      );
+      final videoTrack = _FakeMediaStreamTrack(
+        trackId: 'sleep-video-1',
+        trackKind: 'video',
+      );
+      final remoteStream = _FakeMediaStream(
+        'remote-sleep-stream',
+        audioTracks: [audioTrack],
+        videoTracks: [videoTrack],
+      );
+      peer.onAddStream?.call(remoteStream);
+      await _pumpEventQueue();
+
+      expect(fakeSession.sentAnswers, hasLength(1));
+      expect(renderer.srcObject, isNull);
+      expect(renderer.srcObjectAssignments, isEmpty);
+      expect(audioTrack.enabled, isTrue);
+      expect(fakeBindings.volumeUpdates.last, (
+        volume: 0.6,
+        trackId: 'sleep-audio-1',
+      ));
+      expect(container.read(streamViewerProvider).hasVideo, isTrue);
+      expect(container.read(streamViewerProvider).isConnecting, isFalse);
+
+      container
+          .read(appPowerModeProvider.notifier)
+          .updateWindowState(minimized: false);
+      await _pumpEventQueue();
+      expect(renderer.srcObject, same(remoteStream));
+      expect(renderer.srcObjectAssignments, [
+        (streamId: 'remote-sleep-stream', videoTracks: 1),
       ]);
     });
   });

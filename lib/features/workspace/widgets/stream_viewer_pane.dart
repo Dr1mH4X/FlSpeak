@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart'
         FilledButton,
         IconButton,
         OutlinedButton,
+        Slider,
         Switch,
         TextButton;
 import 'package:flutter/services.dart';
@@ -121,12 +122,23 @@ class StreamViewerSection extends ConsumerWidget {
       }
 
       if (hasRemoteWatching && !hasActiveRemoteInList) {
-        final fallbackStream = StreamView(
-          id: activeStreamId ?? viewer.streamId ?? '',
-          clientId: viewer.sourceClientId ?? 0,
-          name: '',
-          hasAudio: true,
-        );
+        StreamView? knownStream;
+        if (activeStreamId != null) {
+          for (final stream in view.streams) {
+            if (stream.id == activeStreamId) {
+              knownStream = stream;
+              break;
+            }
+          }
+        }
+        final fallbackStream =
+            knownStream ??
+            StreamView(
+              id: activeStreamId ?? viewer.streamId ?? '',
+              clientId: viewer.sourceClientId ?? 0,
+              name: '',
+              hasAudio: false,
+            );
         children.add(
           _RemoteStreamBanner(
             key: ValueKey('stream-remote-${fallbackStream.id}'),
@@ -330,6 +342,27 @@ class _StreamPublisherBanner extends ConsumerWidget {
         label: l10n.streamViewerCount(publisher.viewerCount),
       ),
       actions: [
+        if (publisher.isSharing &&
+            publisher.hasAudio &&
+            !publisher.isAudioEnded)
+          ElasticButton(
+            child: IconButton(
+              key: const ValueKey('stream-publisher-audio-mute-toggle'),
+              onPressed: publisherController.toggleAudioMute,
+              icon: Icon(
+                publisher.isAudioMuted
+                    ? Icons.volume_off_rounded
+                    : Icons.volume_up_rounded,
+                size: IconSizes.medium,
+                color: publisher.isAudioMuted
+                    ? scheme.error
+                    : scheme.onSurfaceVariant,
+                semanticLabel: publisher.isAudioMuted
+                    ? l10n.streamPublisherUnmuteAudio
+                    : l10n.streamPublisherMuteAudio,
+              ),
+            ),
+          ),
         if (renderer != null)
           IconButton(
             key: const ValueKey('stream-publisher-preview-toggle'),
@@ -439,7 +472,9 @@ class _RemoteStreamBannerState extends ConsumerState<_RemoteStreamBanner> {
       fallbackClientId: viewer.sourceClientId,
     );
 
-    final viewportHeight = MediaQuery.sizeOf(context).height;
+    final viewportSize = MediaQuery.sizeOf(context);
+    final viewportHeight = viewportSize.height;
+    final compact = viewportSize.width < Breakpoints.compact;
     final stageHeight =
         widget.stageHeight ??
         math.min(216.0, math.max(100.0, (viewportHeight - 290.0) * 0.45));
@@ -450,24 +485,18 @@ class _RemoteStreamBannerState extends ConsumerState<_RemoteStreamBanner> {
 
     final actions = isWatching
         ? <Widget>[
-            ElasticButton(
-              child: IconButton(
-                key: const ValueKey('stream-mute-toggle'),
-                onPressed: viewerController.toggleMuted,
-                icon: Icon(
-                  viewer.isMuted
-                      ? Icons.volume_off_rounded
-                      : Icons.volume_up_rounded,
-                  size: IconSizes.medium,
-                  color: viewer.isMuted
-                      ? scheme.error
-                      : scheme.onSurfaceVariant,
-                  semanticLabel: viewer.isMuted
-                      ? l10n.streamUnmute
-                      : l10n.streamMute,
-                ),
+            if (stream.hasAudio)
+              _StreamVolumeControl(
+                muteButtonKey: const ValueKey('stream-mute-toggle'),
+                sliderKey: const ValueKey('stream-volume-slider'),
+                volume: viewer.volume,
+                isMuted: viewer.isMuted,
+                sliderWidth: compact ? 64.0 : 88.0,
+                useElasticMuteButton: true,
+                onToggleMute: () => unawaited(viewerController.toggleMute()),
+                onVolumeChanged: (value) =>
+                    unawaited(viewerController.setVolume(value)),
               ),
-            ),
             ElasticButton(
               child: IconButton(
                 key: const ValueKey('stream-fullscreen-toggle'),
@@ -534,8 +563,11 @@ class _RemoteStreamBannerState extends ConsumerState<_RemoteStreamBanner> {
       overlayLocation: OverlayChildLocation.rootOverlay,
       overlayChildBuilder: (overlayContext) => _StreamFullscreenStage(
         viewer: viewer,
+        hasAudio: stream.hasAudio,
         publisherName: publisherName,
-        onToggleMute: () => unawaited(viewerController.toggleMuted()),
+        onToggleMute: () => unawaited(viewerController.toggleMute()),
+        onVolumeChanged: (value) =>
+            unawaited(viewerController.setVolume(value)),
         onExitFullScreen: () =>
             unawaited(viewerController.setFullScreen(false)),
         onCloseStream: () => unawaited(
@@ -618,15 +650,19 @@ class _StreamVideoCanvas extends StatelessWidget {
 class _StreamFullscreenStage extends StatelessWidget {
   const _StreamFullscreenStage({
     required this.viewer,
+    required this.hasAudio,
     required this.publisherName,
     required this.onToggleMute,
+    required this.onVolumeChanged,
     required this.onExitFullScreen,
     required this.onCloseStream,
   });
 
   final StreamViewerState viewer;
+  final bool hasAudio;
   final String publisherName;
   final VoidCallback onToggleMute;
+  final ValueChanged<double> onVolumeChanged;
   final VoidCallback onExitFullScreen;
   final VoidCallback onCloseStream;
 
@@ -634,6 +670,7 @@ class _StreamFullscreenStage extends StatelessWidget {
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     final scheme = context.scheme;
+    final compact = MediaQuery.sizeOf(context).width < Breakpoints.compact;
 
     return Positioned.fill(
       child: CallbackShortcuts(
@@ -657,7 +694,12 @@ class _StreamFullscreenStage extends StatelessWidget {
                   child: Align(
                     alignment: Alignment.bottomCenter,
                     child: Padding(
-                      padding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
+                      padding: EdgeInsets.fromLTRB(
+                        compact ? 12 : 24,
+                        0,
+                        compact ? 12 : 24,
+                        24,
+                      ),
                       child: DecoratedBox(
                         key: const ValueKey('stream-fullscreen-controls'),
                         decoration: ShapeDecoration(
@@ -706,24 +748,21 @@ class _StreamFullscreenStage extends StatelessWidget {
                                 color: Colors.white24,
                               ),
                               const SizedBox(width: 4),
-                              IconButton(
-                                key: const ValueKey(
-                                  'stream-fullscreen-mute-toggle',
+                              if (hasAudio)
+                                _StreamVolumeControl(
+                                  muteButtonKey: const ValueKey(
+                                    'stream-fullscreen-mute-toggle',
+                                  ),
+                                  sliderKey: const ValueKey(
+                                    'stream-fullscreen-volume-slider',
+                                  ),
+                                  volume: viewer.volume,
+                                  isMuted: viewer.isMuted,
+                                  sliderWidth: compact ? 68.0 : 96.0,
+                                  onDarkOverlay: true,
+                                  onToggleMute: onToggleMute,
+                                  onVolumeChanged: onVolumeChanged,
                                 ),
-                                onPressed: onToggleMute,
-                                icon: Icon(
-                                  viewer.isMuted
-                                      ? Icons.volume_off_rounded
-                                      : Icons.volume_up_rounded,
-                                  size: IconSizes.medium,
-                                  color: viewer.isMuted
-                                      ? scheme.error
-                                      : Colors.white70,
-                                  semanticLabel: viewer.isMuted
-                                      ? l10n.streamUnmute
-                                      : l10n.streamMute,
-                                ),
-                              ),
                               IconButton(
                                 key: const ValueKey(
                                   'stream-fullscreen-exit-button',
@@ -762,6 +801,187 @@ class _StreamFullscreenStage extends StatelessWidget {
       ),
     );
   }
+}
+
+class _StreamVolumeControl extends StatelessWidget {
+  const _StreamVolumeControl({
+    required this.muteButtonKey,
+    required this.sliderKey,
+    required this.volume,
+    required this.isMuted,
+    required this.sliderWidth,
+    required this.onToggleMute,
+    required this.onVolumeChanged,
+    this.useElasticMuteButton = false,
+    this.onDarkOverlay = false,
+  });
+
+  final Key muteButtonKey;
+  final Key sliderKey;
+  final double volume;
+  final bool isMuted;
+  final double sliderWidth;
+  final VoidCallback onToggleMute;
+  final ValueChanged<double> onVolumeChanged;
+  final bool useElasticMuteButton;
+  final bool onDarkOverlay;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
+    final scheme = context.scheme;
+    final clampedVolume = volume.clamp(0.0, 1.0).toDouble();
+    final volumeIcon = isMuted
+        ? Icons.volume_off_rounded
+        : clampedVolume < 0.5
+        ? Icons.volume_down_rounded
+        : Icons.volume_up_rounded;
+
+    Widget muteButton = IconButton(
+      key: muteButtonKey,
+      onPressed: onToggleMute,
+      icon: Icon(
+        volumeIcon,
+        size: IconSizes.medium,
+        color: isMuted
+            ? scheme.error
+            : onDarkOverlay
+            ? Colors.white70
+            : scheme.onSurfaceVariant,
+        semanticLabel: isMuted ? l10n.streamUnmute : l10n.streamMute,
+      ),
+    );
+    if (useElasticMuteButton) {
+      muteButton = ElasticButton(child: muteButton);
+    }
+
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        muteButton,
+        const SizedBox(width: 2),
+        SizedBox(
+          width: sliderWidth,
+          child: MergeSemantics(
+            child: Semantics(
+              label: l10n.streamVolume,
+              child: Slider(
+                key: sliderKey,
+                value: clampedVolume,
+                min: 0.0,
+                max: 1.0,
+                shape: _CompactVolumeSliderShape(
+                  activeColor: onDarkOverlay ? Colors.white : scheme.primary,
+                  inactiveColor: onDarkOverlay
+                      ? Colors.white.withValues(alpha: 0.24)
+                      : scheme.onSurface.withValues(alpha: 0.16),
+                  mutedThumbColor: onDarkOverlay
+                      ? Colors.white60
+                      : scheme.onSurfaceVariant,
+                ),
+                onChanged: onVolumeChanged,
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(width: 4),
+      ],
+    );
+  }
+}
+
+class _CompactVolumeSliderShape extends SliderShape {
+  const _CompactVolumeSliderShape({
+    required this.activeColor,
+    required this.inactiveColor,
+    required this.mutedThumbColor,
+  });
+
+  final Color activeColor;
+  final Color inactiveColor;
+  final Color mutedThumbColor;
+
+  static const _trackHeight = 4.0;
+  static const _restThumb = 10.0;
+  static const _activeThumb = 12.0;
+
+  @override
+  double get height => 28.0;
+
+  @override
+  double get thumbInset => _activeThumb / 2;
+
+  @override
+  void paint(
+    Canvas canvas,
+    Size size, {
+    required double value,
+    required double activation,
+    required bool enabled,
+    required int? divisions,
+    required TextDirection textDirection,
+  }) {
+    final ltr = textDirection == TextDirection.ltr;
+    final centerY = size.height / 2;
+    final trackLeft = thumbInset;
+    final trackRight = size.width - thumbInset;
+    final travel = math.max(0.0, trackRight - trackLeft);
+    final thumbX = trackLeft + travel * (ltr ? value : 1.0 - value);
+
+    final trackRect = Rect.fromLTRB(
+      trackLeft,
+      centerY - _trackHeight / 2,
+      trackRight,
+      centerY + _trackHeight / 2,
+    );
+    const pillRadius = Radius.circular(AppCorner.full);
+    canvas.drawRSuperellipse(
+      RSuperellipse.fromRectAndRadius(trackRect, pillRadius),
+      Paint()..color = inactiveColor,
+    );
+
+    final activeRect = ltr
+        ? Rect.fromLTRB(
+            trackLeft,
+            centerY - _trackHeight / 2,
+            thumbX,
+            centerY + _trackHeight / 2,
+          )
+        : Rect.fromLTRB(
+            thumbX,
+            centerY - _trackHeight / 2,
+            trackRight,
+            centerY + _trackHeight / 2,
+          );
+    if (activeRect.width > 0.0) {
+      canvas.drawRSuperellipse(
+        RSuperellipse.fromRectAndRadius(activeRect, pillRadius),
+        Paint()..color = activeColor,
+      );
+    }
+
+    final thumbSize = _restThumb + (_activeThumb - _restThumb) * activation;
+    final thumbRect = Rect.fromCenter(
+      center: Offset(thumbX, centerY),
+      width: thumbSize,
+      height: thumbSize,
+    );
+    canvas.drawRSuperellipse(
+      RSuperellipse.fromRectAndRadius(thumbRect, pillRadius),
+      Paint()..color = value <= 0.0 ? mutedThumbColor : activeColor,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is _CompactVolumeSliderShape &&
+          other.activeColor == activeColor &&
+          other.inactiveColor == inactiveColor &&
+          other.mutedThumbColor == mutedThumbColor;
+
+  @override
+  int get hashCode => Object.hash(activeColor, inactiveColor, mutedThumbColor);
 }
 
 class _ConnectingPlaceholder extends StatelessWidget {

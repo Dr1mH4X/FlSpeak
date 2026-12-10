@@ -58,6 +58,25 @@ add_subdirectory("runner")
 include(flutter/generated_plugins.cmake)
 
 if(TARGET flutter_webrtc_plugin)
+  get_target_property(_flspeak_webrtc_sources flutter_webrtc_plugin SOURCES)
+  list(FILTER _flspeak_webrtc_sources EXCLUDE REGEX
+    "(^|[/\\\\])(application_loopback_capturer|loopback_capturer_factory|flutter_screen_capture)\\.cc$")
+  set_target_properties(flutter_webrtc_plugin PROPERTIES
+    SOURCES "${_flspeak_webrtc_sources}")
+  target_sources(flutter_webrtc_plugin PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/runner/screen_audio/application_loopback_capturer.cc"
+    "${CMAKE_CURRENT_SOURCE_DIR}/runner/screen_audio/loopback_capturer_factory.cc"
+    "${CMAKE_CURRENT_SOURCE_DIR}/runner/screen_audio/flutter_screen_capture_override.cc"
+  )
+  target_link_libraries(flutter_webrtc_plugin PRIVATE
+    avrt.lib
+    ksuser.lib
+    mmdevapi.lib
+    ole32.lib
+    runtimeobject.lib
+    uuid.lib
+    winmm.lib
+  )
   target_compile_options(flutter_webrtc_plugin PRIVATE
     "/FI${CMAKE_CURRENT_SOURCE_DIR}/runner/webrtc_desktop_capture_override.h"
   )

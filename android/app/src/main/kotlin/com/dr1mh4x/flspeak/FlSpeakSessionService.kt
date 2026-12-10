@@ -239,6 +239,7 @@ class FlSpeakSessionService : Service() {
     }
 
     override fun onDestroy() {
+        AndroidAudioRouteController.resetSystemAudioMode(applicationContext)
         if (activeInstance === this) {
             activeInstance = null
         }
@@ -417,6 +418,7 @@ class FlSpeakSessionService : Service() {
         isForegroundActive = false
         activeSessionEpoch = null
         sessionStartedAtMs = 0L
+        AndroidAudioRouteController.resetSystemAudioMode(applicationContext)
         try {
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         } catch (error: RuntimeException) {

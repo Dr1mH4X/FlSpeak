@@ -903,18 +903,37 @@ class _NoticeBannerBridgeState extends ConsumerState<_NoticeBannerBridge> {
     }
   }
 
+  static String _resolveMessage(AppLocalizations l10n, AppNotice notice) {
+    final code = notice.code;
+    if (code == null) {
+      return notice.message;
+    }
+    return switch (code) {
+      NoticeCode.screenShareAudioEchoWarning =>
+        l10n.noticeScreenShareAudioEchoWarning,
+      NoticeCode.screenShareWindowAudioUnavailable =>
+        l10n.noticeScreenShareWindowAudioUnavailable,
+      NoticeCode.screenShareAudioEnded => l10n.noticeScreenShareAudioEnded,
+    };
+  }
+
   void _forwardNew(List<AppNotice> notices) {
     final host = BannerHost.maybeOf(context);
     if (host == null) {
       return;
     }
+    final l10n = AppLocalizations.of(context);
     final pending =
         notices.where((notice) => notice.id > _lastForwardedId).toList()
           ..sort((a, b) => a.id.compareTo(b.id));
     for (final notice in pending) {
       _lastForwardedId = notice.id;
+      final message = _resolveMessage(l10n, notice);
+      if (message.isEmpty) {
+        continue;
+      }
       host.show(
-        notice.message,
+        message,
         level: switch (notice.tone) {
           NoticeTone.error => BannerLevel.error,
           NoticeTone.info => BannerLevel.info,
