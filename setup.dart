@@ -193,6 +193,31 @@ String renderInnoSetupScript(
   return result;
 }
 
+/// 组装 `flutter build <platform> --release` 命令参数。
+///
+/// 统一开启图标树摇与 AOT 调试符号剥离（符号输出到 `build/symbols/<platform>-<arch>`，
+/// 仅留在 `build/` 下不打入 `dist/` 发布归档），不开启 `--obfuscate` 以保留可读 Dart 堆栈。
+List<String> buildFlutterReleaseArgs({
+  required String platform,
+  required String arch,
+  required String buildName,
+  required String buildNumber,
+}) {
+  final subcommand = platform == 'android' ? 'apk' : platform;
+  return [
+    'build',
+    subcommand,
+    '--release',
+    if (platform == 'android') '--split-per-abi',
+    '--tree-shake-icons',
+    '--split-debug-info=build/symbols/$platform-$arch',
+    '--build-name',
+    buildName,
+    '--build-number',
+    buildNumber,
+  ];
+}
+
 Future<void> main(List<String> args) async {
   late final SetupArgs parsed;
   try {
@@ -212,18 +237,16 @@ Future<void> main(List<String> args) async {
 
   final buildNumber = version.contains('+') ? version.split('+').last : '1';
   final buildName = version.split('+').first;
-  final subcommand = platform == 'android' ? 'apk' : platform;
 
-  await _run('flutter', [
-    'build',
-    subcommand,
-    '--release',
-    if (platform == 'android') '--split-per-abi',
-    '--build-name',
-    buildName,
-    '--build-number',
-    buildNumber,
-  ]);
+  await _run(
+    'flutter',
+    buildFlutterReleaseArgs(
+      platform: platform,
+      arch: arch,
+      buildName: buildName,
+      buildNumber: buildNumber,
+    ),
+  );
 
   final artifacts = await _collect(platform, buildName, arch, parsed.targets);
   if (artifacts.isEmpty) {

@@ -52,6 +52,55 @@ void main() {
     });
   });
 
+  group('buildFlutterReleaseArgs', () {
+    test('includes icon tree-shaking and split debug info for android', () {
+      final args = setup.buildFlutterReleaseArgs(
+        platform: 'android',
+        arch: 'arm64',
+        buildName: '0.2.0',
+        buildNumber: '3',
+      );
+
+      expect(args, [
+        'build',
+        'apk',
+        '--release',
+        '--split-per-abi',
+        '--tree-shake-icons',
+        '--split-debug-info=build/symbols/android-arm64',
+        '--build-name',
+        '0.2.0',
+        '--build-number',
+        '3',
+      ]);
+      expect(args, isNot(contains('--obfuscate')));
+    });
+
+    test('omits --split-per-abi and keeps readable stacks on desktop', () {
+      for (final (platform, arch) in [
+        ('macos', 'arm64'),
+        ('linux', 'amd64'),
+        ('windows', 'amd64'),
+      ]) {
+        final args = setup.buildFlutterReleaseArgs(
+          platform: platform,
+          arch: arch,
+          buildName: '0.2.0',
+          buildNumber: '1',
+        );
+
+        expect(args.take(3), ['build', platform, '--release']);
+        expect(args, isNot(contains('--split-per-abi')));
+        expect(args, contains('--tree-shake-icons'));
+        expect(
+          args,
+          contains('--split-debug-info=build/symbols/$platform-$arch'),
+        );
+        expect(args, isNot(contains('--obfuscate')));
+      }
+    });
+  });
+
   group('packaging config', () {
     test('macos dmg config targets FlSpeak.app and /Applications', () {
       final raw = jsonDecode(

@@ -43,6 +43,14 @@ proto = { path = "core/proto" }
 server = { path = "core/server" }
 session = { path = "core/session" }
 
+# 开发态仅保留行号表，第三方依赖关闭调试信息并开启轻度优化以收敛 target 体积。
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+opt-level = 1
+
 [profile.release]
 strip = true
 opt-level = "z"
