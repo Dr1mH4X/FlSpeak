@@ -37,6 +37,7 @@ class WindowController {
   WindowController& operator=(const WindowController&) = delete;
 
   void Initialize(HWND hwnd, HWND view);
+  void SetView(HWND view);
   HWND GetWindow() const { return hwnd_; }
   void SetStyle(const WindowStyle* style) { style_ = style; }
 

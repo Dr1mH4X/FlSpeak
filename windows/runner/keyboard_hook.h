@@ -42,6 +42,9 @@ class KeyboardHook {
 
   // 卸载钩子。没安装时是空操作。
   void Stop();
+
+  // 当前是否存在仍处于按下状态的按住说话或全局热键。
+  bool HasPressedKeys() const;
 };
 
 }  // namespace flspeak

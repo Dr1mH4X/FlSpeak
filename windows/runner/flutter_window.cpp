@@ -4,12 +4,20 @@
 
 #include <flutter/standard_method_codec.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <optional>
 
 #include "flutter/generated_plugin_registrant.h"
 #include "running_instance.h"
 #include "screen_audio/screen_audio_capabilities.h"
+
+namespace {
+
+constexpr UINT kUnloadEngineMessage = WM_APP + 0x43;
+constexpr UINT kHeadlessTrayRefreshMessage = WM_APP + 0x44;
+
+}  // namespace
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
     : project_(project),
@@ -26,19 +34,55 @@ FlutterWindow::FlutterWindow(const flutter::DartProject& project)
 
 FlutterWindow::~FlutterWindow() {}
 
+bool FlutterWindow::CreateFlutterControllerAndPlugins() {
+  RECT frame = GetClientArea();
+  const int width = std::max<int>(1, static_cast<int>(frame.right - frame.left));
+  const int height =
+      std::max<int>(1, static_cast<int>(frame.bottom - frame.top));
+  flutter_controller_ =
+      std::make_unique<flutter::FlutterViewController>(width, height, project_);
+  if (!flutter_controller_->engine() || !flutter_controller_->view()) {
+    flutter_controller_.reset();
+    return false;
+  }
+  RegisterPlugins(flutter_controller_->engine());
+  return true;
+}
+
+std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
+FlutterWindow::CreateMethodChannel(const char* name) {
+  return std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+      flutter_controller_->engine()->messenger(), name,
+      &flutter::StandardMethodCodec::GetInstance());
+}
+
+void FlutterWindow::ClearMethodChannels() {
+  if (hotkey_channel_) {
+    hotkey_channel_->SetMethodCallHandler(nullptr);
+    hotkey_channel_.reset();
+  }
+  if (window_channel_) {
+    window_channel_->SetMethodCallHandler(nullptr);
+    window_channel_.reset();
+  }
+  if (tray_channel_) {
+    tray_channel_->SetMethodCallHandler(nullptr);
+    tray_channel_.reset();
+  }
+  if (screen_audio_channel_) {
+    screen_audio_channel_->SetMethodCallHandler(nullptr);
+    screen_audio_channel_.reset();
+  }
+}
+
 bool FlutterWindow::OnCreate() {
   if (!Win32Window::OnCreate()) {
     return false;
   }
 
-  RECT frame = GetClientArea();
-
-  flutter_controller_ = std::make_unique<flutter::FlutterViewController>(
-      frame.right - frame.left, frame.bottom - frame.top, project_);
-  if (!flutter_controller_->engine() || !flutter_controller_->view()) {
+  if (!CreateFlutterControllerAndPlugins()) {
     return false;
   }
-  RegisterPlugins(flutter_controller_->engine());
 
   HWND hwnd = GetHandle();
   HWND view = flutter_controller_->view()->GetNativeWindow();
@@ -46,40 +90,28 @@ bool FlutterWindow::OnCreate() {
 
   // 尽早注册所有原生通道，避免启动期 Dart 侧调用时撞上 MissingPluginException。
   // 全局多动作热键。低级键盘与鼠标侧键钩子按需安装，只观察不吞输入。
-  hotkey_channel_ =
-      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
-          flutter_controller_->engine()->messenger(), "flspeak/global_hotkey",
-          &flutter::StandardMethodCodec::GetInstance());
+  hotkey_channel_ = CreateMethodChannel("flspeak/global_hotkey");
   hotkey_channel_->SetMethodCallHandler(
       [this](const auto& call, auto result) {
         HandleHotkeyCall(call, std::move(result));
       });
 
   // flspeak/window 窗口控制通道
-  window_channel_ =
-      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
-          flutter_controller_->engine()->messenger(), "flspeak/window",
-          &flutter::StandardMethodCodec::GetInstance());
+  window_channel_ = CreateMethodChannel("flspeak/window");
   window_channel_->SetMethodCallHandler(
       [this](const auto& call, auto result) {
         HandleWindowCall(call, std::move(result));
       });
 
   // flspeak/tray 系统托盘与关闭至托盘通道
-  tray_channel_ =
-      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
-          flutter_controller_->engine()->messenger(), "flspeak/tray",
-          &flutter::StandardMethodCodec::GetInstance());
+  tray_channel_ = CreateMethodChannel("flspeak/tray");
   tray_channel_->SetMethodCallHandler(
       [this](const auto& call, auto result) {
         HandleTrayCall(call, std::move(result));
       });
 
   // flspeak/screen_audio capability query channel.
-  screen_audio_channel_ =
-      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
-          flutter_controller_->engine()->messenger(), "flspeak/screen_audio",
-          &flutter::StandardMethodCodec::GetInstance());
+  screen_audio_channel_ = CreateMethodChannel("flspeak/screen_audio");
   screen_audio_channel_->SetMethodCallHandler(
       [this](const auto& call, auto result) {
         HandleScreenAudioCall(call, std::move(result));
@@ -91,7 +123,7 @@ bool FlutterWindow::OnCreate() {
   // 默认开启沉浸式隐藏标题栏
   window_style_.SetTitleBarStyle(window::TitleBarStyle::kHidden, false, hwnd);
 
-  flutter_controller_->engine()->SetNextFrameCallback([&]() {
+  flutter_controller_->engine()->SetNextFrameCallback([this]() {
     this->Show();
   });
 
@@ -101,12 +133,14 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  engine_unloading_ = false;
+  headless_bridge_.SetTrayCallback(nullptr, nullptr);
+  headless_bridge_.Shutdown();
   tray_manager_.Destroy();
   keyboard_hook_.Stop();
-  hotkey_channel_ = nullptr;
-  window_channel_ = nullptr;
-  tray_channel_ = nullptr;
-  screen_audio_channel_ = nullptr;
+  ClearMethodChannels();
+  window_controller_.SetView(nullptr);
+  ClearChildContent();
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }
@@ -169,13 +203,7 @@ void FlutterWindow::HandleHotkeyCall(
     const auto start_result = keyboard_hook_.Start(
         std::move(bindings),
         [this](const std::string& id, bool down) {
-          if (hotkey_channel_) {
-            flutter::EncodableMap args;
-            args[flutter::EncodableValue("id")] = flutter::EncodableValue(id);
-            hotkey_channel_->InvokeMethod(
-                down ? "onKeyDown" : "onKeyUp",
-                std::make_unique<flutter::EncodableValue>(args));
-          }
+          EmitHotkeyEvent(id, down);
         });
 
     flutter::EncodableMap response;
@@ -307,7 +335,133 @@ void FlutterWindow::HideToTray() {
   SetTrayHidden(true);
 }
 
+void FlutterWindow::EmitHotkeyEvent(const std::string& id, bool down) {
+  if (hotkey_channel_) {
+    flutter::EncodableMap args;
+    args[flutter::EncodableValue("id")] = flutter::EncodableValue(id);
+    hotkey_channel_->InvokeMethod(
+        down ? "onKeyDown" : "onKeyUp",
+        std::make_unique<flutter::EncodableValue>(args));
+    return;
+  }
+  if (engine_unloaded_) {
+    headless_bridge_.DispatchHotkey(id, down);
+  }
+}
+
+bool FlutterWindow::CanUnloadEngineNow() {
+  return tray_hidden_ && !explicit_quit_ && tray_manager_.IsAvailable() &&
+         !engine_unloaded_ && !keyboard_hook_.HasPressedKeys() &&
+         headless_bridge_.EnsureBound();
+}
+
+bool FlutterWindow::CanUnloadEngine() {
+  return !engine_unloading_ && CanUnloadEngineNow();
+}
+
+// static
+void FlutterWindow::OnHeadlessTrayChanged(void* user_data) {
+  HWND hwnd = static_cast<HWND>(user_data);
+  if (hwnd != nullptr && ::IsWindow(hwnd)) {
+    ::PostMessageW(hwnd, kHeadlessTrayRefreshMessage, 0, 0);
+  }
+}
+
+void FlutterWindow::RefreshTrayFromHeadless() {
+  if (!engine_unloaded_) {
+    return;
+  }
+  flspeak::HeadlessTraySnapshot snapshot;
+  if (!headless_bridge_.FetchTraySnapshot(&snapshot)) {
+    return;
+  }
+  tray_manager_.UpdateIconState(snapshot.icon_state);
+  tray_manager_.UpdateTooltip(snapshot.tooltip);
+  tray_manager_.UpdateMenu(std::move(snapshot.items));
+}
+
+void FlutterWindow::PerformEngineUnload() {
+  if (!engine_unloading_ || !CanUnloadEngineNow()) {
+    engine_unloading_ = false;
+    return;
+  }
+
+  ClearMethodChannels();
+  window_controller_.SetView(nullptr);
+  ClearChildContent();
+  flutter_controller_.reset();
+
+  engine_unloaded_ = true;
+  engine_unloading_ = false;
+
+  // 传递 HWND 而非 this 指针，确保窗口销毁后后台线程回调不会触发悬垂指针解引用。
+  headless_bridge_.SetTrayCallback(&FlutterWindow::OnHeadlessTrayChanged,
+                                   GetHandle());
+  headless_bridge_.SetActive(true);
+  RefreshTrayFromHeadless();
+  headless_bridge_.ReclaimMemory();
+}
+
+bool FlutterWindow::RebuildFlutterEngine() {
+  headless_bridge_.SetTrayCallback(nullptr, nullptr);
+  headless_bridge_.SetActive(false);
+
+  if (!CreateFlutterControllerAndPlugins()) {
+    return false;
+  }
+
+  HWND view = flutter_controller_->view()->GetNativeWindow();
+  window_controller_.SetView(view);
+
+  hotkey_channel_ = CreateMethodChannel("flspeak/global_hotkey");
+  hotkey_channel_->SetMethodCallHandler(
+      [this](const auto& call, auto result) {
+        HandleHotkeyCall(call, std::move(result));
+      });
+
+  window_channel_ = CreateMethodChannel("flspeak/window");
+  window_channel_->SetMethodCallHandler(
+      [this](const auto& call, auto result) {
+        HandleWindowCall(call, std::move(result));
+      });
+
+  tray_channel_ = CreateMethodChannel("flspeak/tray");
+  tray_channel_->SetMethodCallHandler(
+      [this](const auto& call, auto result) {
+        HandleTrayCall(call, std::move(result));
+      });
+
+  screen_audio_channel_ = CreateMethodChannel("flspeak/screen_audio");
+  screen_audio_channel_->SetMethodCallHandler(
+      [this](const auto& call, auto result) {
+        HandleScreenAudioCall(call, std::move(result));
+      });
+
+  SetChildContent(view);
+  flutter_controller_->ForceRedraw();
+  engine_unloaded_ = false;
+  return true;
+}
+
+void FlutterWindow::QuitFromHeadlessTray() {
+  explicit_quit_ = true;
+  engine_unloading_ = false;
+  keyboard_hook_.Stop();
+  tray_manager_.Destroy();
+  headless_bridge_.SetTrayCallback(nullptr, nullptr);
+  headless_bridge_.Shutdown();
+  if (HWND hwnd = GetHandle()) {
+    ::PostMessageW(hwnd, WM_CLOSE, 0, 0);
+  }
+}
+
 void FlutterWindow::ShowFromTray() {
+  engine_unloading_ = false;
+  if (engine_unloaded_) {
+    if (!RebuildFlutterEngine()) {
+      return;
+    }
+  }
   window_controller_.RestoreAndShow();
   if (restore_maximized_on_show_) {
     restore_maximized_on_show_ = false;
@@ -334,13 +488,28 @@ void FlutterWindow::SetTrayHidden(bool hidden) {
 }
 
 void FlutterWindow::EmitTrayAction(const std::string& action_id) {
-  if (!tray_channel_ || action_id.empty()) {
+  if (action_id.empty()) {
     return;
   }
-  flutter::EncodableMap args;
-  args[flutter::EncodableValue("id")] = flutter::EncodableValue(action_id);
-  tray_channel_->InvokeMethod(
-      "onAction", std::make_unique<flutter::EncodableValue>(args));
+  if (tray_channel_) {
+    flutter::EncodableMap args;
+    args[flutter::EncodableValue("id")] = flutter::EncodableValue(action_id);
+    tray_channel_->InvokeMethod(
+        "onAction", std::make_unique<flutter::EncodableValue>(args));
+    return;
+  }
+  if (!engine_unloaded_) {
+    return;
+  }
+  if (action_id == "primaryClick" || action_id == "showWindow") {
+    ShowFromTray();
+    return;
+  }
+  if (action_id == "quit") {
+    QuitFromHeadlessTray();
+    return;
+  }
+  headless_bridge_.DispatchTrayAction(action_id);
 }
 
 void FlutterWindow::EmitTrayAvailability(bool available) {
@@ -455,6 +624,25 @@ void FlutterWindow::HandleTrayCall(
     result->Success(flutter::EncodableValue(true));
   } else if (method == "isAvailable") {
     result->Success(flutter::EncodableValue(tray_manager_.IsAvailable()));
+  } else if (method == "canUnloadEngine") {
+    result->Success(flutter::EncodableValue(CanUnloadEngine()));
+  } else if (method == "unloadEngine") {
+    if (!CanUnloadEngine()) {
+      result->Success(flutter::EncodableValue(false));
+      return;
+    }
+    HWND hwnd = GetHandle();
+    if (hwnd == nullptr) {
+      result->Success(flutter::EncodableValue(false));
+      return;
+    }
+    engine_unloading_ = true;
+    if (!::PostMessageW(hwnd, kUnloadEngineMessage, 0, 0)) {
+      engine_unloading_ = false;
+      result->Success(flutter::EncodableValue(false));
+      return;
+    }
+    result->Success(flutter::EncodableValue(true));
   } else if (method == "showWindow") {
     ShowFromTray();
     result->Success(flutter::EncodableValue(true));
@@ -507,12 +695,26 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (message == kUnloadEngineMessage) {
+    PerformEngineUnload();
+    return 0;
+  }
+  if (message == kHeadlessTrayRefreshMessage) {
+    if (engine_unloaded_ && !explicit_quit_) {
+      RefreshTrayFromHeadless();
+    }
+    return 0;
+  }
   if (message == WM_QUERYENDSESSION) {
     return TRUE;
   }
   if (message == WM_ENDSESSION) {
     if (wparam != FALSE) {
       explicit_quit_ = true;
+      engine_unloading_ = false;
+      keyboard_hook_.Stop();
+      headless_bridge_.SetTrayCallback(nullptr, nullptr);
+      headless_bridge_.Shutdown();
       tray_manager_.Destroy();
       ::DestroyWindow(hwnd);
     }
@@ -555,7 +757,8 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
 
   // Give Flutter, including plugins, an opportunity to handle window messages.
   if (flutter_controller_) {
-    if (message == WM_SHOWWINDOW || message == WM_SIZE) {
+    if ((message == WM_SHOWWINDOW || message == WM_SIZE) &&
+        flutter_controller_->engine() && flutter_controller_->view()) {
       flutter_controller_->engine()->ProcessExternalWindowMessage(
           flutter_controller_->view()->GetNativeWindow(), message, wparam,
           lparam);
@@ -570,6 +773,9 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
 
   if (message == WM_SHOWWINDOW && lparam == 0 && wparam == TRUE &&
       tray_hidden_) {
+    if (engine_unloaded_) {
+      RebuildFlutterEngine();
+    }
     SetTrayHidden(false);
   }
 
@@ -580,7 +786,9 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
 
   switch (message) {
     case WM_FONTCHANGE:
-      flutter_controller_->engine()->ReloadSystemFonts();
+      if (flutter_controller_ && flutter_controller_->engine()) {
+        flutter_controller_->engine()->ReloadSystemFonts();
+      }
       break;
   }
 
