@@ -254,7 +254,7 @@ pub(crate) enum SessionSignal {
     AccessChanged {
         epoch: u64,
     },
-    /// 深休眠期间跳过了周期目录轮询，唤醒前台后执行一次确定性权威快照同步。
+    /// 休眠期间跳过了周期目录轮询，唤醒前台后执行一次确定性权威快照同步。
     WakeupDirectorySync {
         epoch: u64,
     },
@@ -504,20 +504,25 @@ impl Actor {
                     self.finish_server_image(result, reply);
                 }
                 _ = snapshots.tick() => {
-                    if self.power.is_deep_sleep() {
-                        if matches!(self.state, SessionState::Connected { .. }) {
-                            self.power.mark_directory_poll_skipped();
-                        }
-                    } else {
-                        self.media.interrupt_active_image();
-                        self.poll_snapshot().await;
-                    }
+                    self.handle_snapshot_tick().await;
                 }
             }
         }
         let _ = stop_audio_tx.send(());
         let _ = audio_pump.await;
         self.teardown().await;
+    }
+
+    pub(super) async fn handle_snapshot_tick(&mut self) {
+        if !matches!(self.state, SessionState::Connected { .. }) {
+            return;
+        }
+        if self.power.is_sleeping() {
+            self.power.mark_directory_poll_skipped();
+            return;
+        }
+        self.media.interrupt_active_image();
+        self.poll_snapshot().await;
     }
 
     pub(super) async fn handle(&mut self, command: SessionCommand) -> bool {
@@ -1553,9 +1558,13 @@ impl Actor {
                 }
             }
             SessionSignal::WakeupDirectorySync { epoch } => {
-                if epoch == self.connection_epoch && !self.power.is_deep_sleep() {
-                    self.media.interrupt_active_image();
-                    self.poll_snapshot().await;
+                if epoch == self.connection_epoch {
+                    if self.power.is_sleeping() {
+                        self.power.mark_directory_poll_skipped();
+                    } else {
+                        self.media.interrupt_active_image();
+                        self.poll_snapshot().await;
+                    }
                 }
             }
             SessionSignal::AudioControl(event) => {
