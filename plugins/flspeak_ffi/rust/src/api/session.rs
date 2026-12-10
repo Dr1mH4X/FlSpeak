@@ -1,10 +1,9 @@
 //! Dart 可见的会话 API：只做转发与类型转换，Dart 拿到的类型都在本文件定义。
 
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 
 use flutter_rust_bridge::for_generated::SseCodec;
-use flutter_rust_bridge::frb;
+use flutter_rust_bridge::{BaseAsyncRuntime, frb};
 use proto::ConnectError;
 use server::ServerProfile as ServerProfileCore;
 use session::{
@@ -16,7 +15,6 @@ use session::{
     StreamEndReason as CoreStreamEndReason, StreamView as CoreStreamView,
     TextMessageView as CoreTextMessage, TransferDirection as SessionTransferDirection,
 };
-use tokio::runtime::{Builder, Runtime};
 
 use crate::frb_generated::StreamSink;
 
@@ -512,19 +510,21 @@ impl CoreSession {
     /// 先取消时要等下一次 `add` 失败或会话退出才能收尾。
     pub fn events(&self, sink: StreamSink<CoreEvent, SseCodec>) -> Result<(), CoreError> {
         let mut events = self.handle.subscribe();
-        runtime()?.spawn(async move {
-            loop {
-                match events.recv().await {
-                    Ok(event) => {
-                        if sink.add(CoreEvent::from(event)).is_err() {
-                            break;
+        super::FLUTTER_RUST_BRIDGE_HANDLER
+            .async_runtime()
+            .spawn(async move {
+                loop {
+                    match events.recv().await {
+                        Ok(event) => {
+                            if sink.add(CoreEvent::from(event)).is_err() {
+                                break;
+                            }
                         }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                     }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 }
-            }
-        });
+            });
         Ok(())
     }
 
@@ -970,25 +970,6 @@ impl From<session::ImageError> for CoreError {
             },
         }
     }
-}
-
-fn runtime() -> Result<&'static Runtime, CoreError> {
-    static RUNTIME: OnceLock<Runtime> = OnceLock::new();
-    if let Some(runtime) = RUNTIME.get() {
-        return Ok(runtime);
-    }
-    let built = Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .thread_name("flspeak-core")
-        .build()
-        .map_err(|err| CoreError::Internal {
-            message: format!("tokio runtime: {err}"),
-        })?;
-    let _ = RUNTIME.set(built);
-    RUNTIME.get().ok_or(CoreError::Internal {
-        message: "tokio runtime initialization race".into(),
-    })
 }
 
 impl From<CorePowerMode> for CoreSessionPowerMode {
