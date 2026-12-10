@@ -121,10 +121,12 @@ static NSArray<RTCVideoCodecInfo *> *FlSpeakNormalizeH264ProfileLevelId(
 
 - (FlutterWebRTCPlugin * _Nullable)webRTCPlugin {
   NSObject<FlutterBinaryMessenger> *messenger = self.messenger;
-  FlutterWebRTCPlugin *plugin = nil;
-  if (messenger != nil) {
-    plugin = [FlutterWebRTCPlugin instanceForMessenger:messenger];
+  if (messenger == nil) {
+    return nil;
   }
+  NSObject<FlutterBinaryMessenger> * _Nonnull nonnullMessenger =
+      (NSObject<FlutterBinaryMessenger> * _Nonnull)messenger;
+  FlutterWebRTCPlugin *plugin = [FlutterWebRTCPlugin instanceForMessenger:nonnullMessenger];
   if (plugin == nil) {
     plugin = [FlutterWebRTCPlugin sharedSingleton];
   }
@@ -166,6 +168,35 @@ static NSArray<RTCVideoCodecInfo *> *FlSpeakNormalizeH264ProfileLevelId(
   [self stopActiveCaptureAndRemoveTrack:YES];
   [self.channel setMethodCallHandler:nil];
   self.channel = nil;
+
+  NSObject<FlutterBinaryMessenger> *messenger = self.messenger;
+  self.messenger = nil;
+  if (messenger != nil) {
+    NSObject<FlutterBinaryMessenger> * _Nonnull nonnullMessenger =
+        (NSObject<FlutterBinaryMessenger> * _Nonnull)messenger;
+    FlutterWebRTCPlugin *plugin = [FlutterWebRTCPlugin instanceForMessenger:nonnullMessenger];
+    if (plugin != nil) {
+      // macOS 的 FlutterEngine 销毁时不会主动派发 detachFromEngineForRegistrar:，
+      // 在此显式解绑当前引擎对应的插件实例并释放共享工厂，防止残留句柄与内存泄漏。
+      SEL detachSelector = NSSelectorFromString(@"detachFromEngineForRegistrar:");
+      if ([plugin respondsToSelector:detachSelector]) {
+        typedef void (*FlSpeakDetachFromEngineIMP)(id, SEL, id _Nullable);
+        IMP imp = [plugin methodForSelector:detachSelector];
+        if (imp != NULL) {
+          ((FlSpeakDetachFromEngineIMP)imp)(plugin, detachSelector, nil);
+        }
+      }
+      for (RTCPeerConnection *peerConnection in [plugin.peerConnections.allValues copy]) {
+        peerConnection.delegate = nil;
+        [peerConnection close];
+      }
+      [plugin.peerConnections removeAllObjects];
+      [plugin.localTracks removeAllObjects];
+      [plugin.localStreams removeAllObjects];
+      plugin.peerConnectionFactory = nil;
+    }
+  }
+  [self.audioDevice terminateDevice];
 }
 
 #pragma mark - MethodChannel dispatch

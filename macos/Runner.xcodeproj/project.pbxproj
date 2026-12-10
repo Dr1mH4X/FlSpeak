@@ -35,6 +35,7 @@
 		F15E00022E00000100000006 /* CoreAudio.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F15E00012E0000010000000A /* CoreAudio.framework */; };
 		F15E00022E00000100000007 /* CoreMedia.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F15E00012E0000010000000B /* CoreMedia.framework */; };
 		F15E00022E00000100000008 /* ScreenCaptureKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F15E00012E0000010000000C /* ScreenCaptureKit.framework */; settings = {ATTRIBUTES = (Weak, ); }; };
+		F15E00022E00000100000009 /* HeadlessBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = F15E00012E0000010000000D /* HeadlessBridge.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -90,6 +91,7 @@
 		F15E00012E0000010000000A /* CoreAudio.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreAudio.framework; path = System/Library/Frameworks/CoreAudio.framework; sourceTree = SDKROOT; };
 		F15E00012E0000010000000B /* CoreMedia.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreMedia.framework; path = System/Library/Frameworks/CoreMedia.framework; sourceTree = SDKROOT; };
 		F15E00012E0000010000000C /* ScreenCaptureKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = ScreenCaptureKit.framework; path = System/Library/Frameworks/ScreenCaptureKit.framework; sourceTree = SDKROOT; };
+		F15E00012E0000010000000D /* HeadlessBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HeadlessBridge.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -166,6 +168,7 @@
 			children = (
 				33CC10F02044A3C60003C045 /* AppDelegate.swift */,
 				33CC11122044BFA00003C045 /* MainFlutterWindow.swift */,
+				F15E00012E0000010000000D /* HeadlessBridge.swift */,
 				F15E00012E00000100000001 /* Runner-Bridging-Header.h */,
 				F15E00012E00000100000002 /* ScreenShareAudioDevice.h */,
 				F15E00012E00000100000003 /* ScreenShareAudioDevice.m */,
@@ -327,6 +330,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				33CC11132044BFA00003C045 /* MainFlutterWindow.swift in Sources */,
+				F15E00022E00000100000009 /* HeadlessBridge.swift in Sources */,
 				33CC10F12044A3C60003C045 /* AppDelegate.swift in Sources */,
 				335BBD1B22A9A15E00E9071D /* GeneratedPluginRegistrant.swift in Sources */,
 				F15E00022E00000100000001 /* ScreenShareAudioDevice.m in Sources */,

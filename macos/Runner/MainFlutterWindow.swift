@@ -49,6 +49,9 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
   private var hasShownOnce = false
   private var lastReportedMinimized = false
   private var lastReportedVisible = true
+  private(set) var isEngineUnloaded = false
+  private var isEngineUnloading = false
+  private let headlessBridge = HeadlessBridge()
 
   var shouldKeepRunningInTray: Bool {
     closeToTrayEnabled && isTrayAvailable && !isExplicitlyTerminating
@@ -59,24 +62,8 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
   }
 
   override func awakeFromNib() {
-    let flutterViewController = FlutterViewController()
-    let windowFrame = self.frame
-    self.contentViewController = flutterViewController
-    self.setFrame(windowFrame, display: true)
-    // FlClash 的隐藏标题栏组合：标题文字不画、标题栏透明、内容铺满窗口。
-    // 系统红绿灯保留，由 Dart 侧按 78×32 的区域让位。
-    self.titleVisibility = .hidden
-    self.titlebarAppearsTransparent = true
-    self.styleMask.insert(.fullSizeContentView)
-
-    RegisterGeneratedPlugins(registry: flutterViewController)
-    screenShareAudioPlugin = ScreenShareAudioPlugin.register(
-      with: flutterViewController.engine.binaryMessenger)
-    DesktopCaptureFocusGuard.installIfNeeded()
     self.delegate = self
-    setupGlobalHotkey(flutterViewController)
-    setupWindowChannel(flutterViewController)
-    setupTrayChannel(flutterViewController)
+    attachFlutterEngine(preserveFrame: true)
     NotificationCenter.default.addObserver(
       self,
       selector: #selector(fullScreenStateChanged(_:)),
@@ -117,10 +104,46 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
   }
 
   deinit {
+    headlessBridge.setTrayCallback(nil, userData: nil)
     teardownScreenShareAudio()
     teardownTray()
     unregisterHotkey()
     NotificationCenter.default.removeObserver(self)
+  }
+
+  private func attachFlutterEngine(preserveFrame: Bool) {
+    if isEngineUnloaded && !pressedByKeyCode.isEmpty {
+      releaseAllHotkeys()
+    }
+    teardownScreenShareAudio()
+
+    let windowFrame = self.frame
+    let shouldDisplay = !isEngineUnloaded
+    let flutterViewController = FlutterViewController()
+    self.contentViewController = flutterViewController
+    if preserveFrame {
+      self.setFrame(windowFrame, display: shouldDisplay)
+    }
+    if !styleMask.contains(.fullScreen) {
+      // FlClash 的隐藏标题栏组合：标题文字不画、标题栏透明、内容铺满窗口。
+      // 系统红绿灯保留，由 Dart 侧按 78×32 的区域让位。
+      self.titleVisibility = .hidden
+      self.titlebarAppearsTransparent = true
+      self.styleMask.insert(.fullSizeContentView)
+    }
+
+    RegisterGeneratedPlugins(registry: flutterViewController)
+    screenShareAudioPlugin = ScreenShareAudioPlugin.register(
+      with: flutterViewController.engine.binaryMessenger)
+    DesktopCaptureFocusGuard.installIfNeeded()
+    setupGlobalHotkey(flutterViewController)
+    setupWindowChannel(flutterViewController)
+    setupTrayChannel(flutterViewController)
+
+    headlessBridge.setTrayCallback(nil, userData: nil)
+    headlessBridge.setActive(false)
+    isEngineUnloaded = false
+    isEngineUnloading = false
   }
 
   override func performKeyEquivalent(with event: NSEvent) -> Bool {
@@ -241,6 +264,10 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
 
   func showFromTray() {
     pendingHideAfterExitFullScreen = false
+    isEngineUnloading = false
+    if isEngineUnloaded {
+      attachFlutterEngine(preserveFrame: true)
+    }
     if NSApplication.shared.isHidden {
       NSApplication.shared.unhide(nil)
     }
@@ -481,7 +508,105 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
     guard let actionId = sender.representedObject as? String, !actionId.isEmpty else {
       return
     }
+    if isEngineUnloaded {
+      switch actionId {
+      case "showWindow", "primaryClick":
+        showFromTray()
+      case "quit":
+        performHeadlessQuit()
+      case "toggleMic", "toggleSpeaker", "toggleAway", "disconnect":
+        _ = headlessBridge.dispatchTrayAction(actionId)
+      default:
+        break
+      }
+      return
+    }
     trayChannel?.invokeMethod("onAction", arguments: ["id": actionId])
+  }
+
+  private func isEligibleForEngineUnload(allowingInProgress: Bool) -> Bool {
+    let unloadingStateOk = allowingInProgress ? isEngineUnloading : !isEngineUnloading
+    return isHiddenToTray
+      && isTrayAvailable
+      && !isExplicitlyTerminating
+      && !isEngineUnloaded
+      && unloadingStateOk
+      && pressedByKeyCode.isEmpty
+      && headlessBridge.ensureBound()
+  }
+
+  private func performEngineUnload() {
+    guard isEligibleForEngineUnload(allowingInProgress: true) else {
+      isEngineUnloading = false
+      return
+    }
+
+    teardownScreenShareAudio()
+
+    windowChannel?.setMethodCallHandler(nil)
+    trayChannel?.setMethodCallHandler(nil)
+    hotkeyChannel?.setMethodCallHandler(nil)
+    windowChannel = nil
+    trayChannel = nil
+    hotkeyChannel = nil
+
+    let savedFrame = self.frame
+    autoreleasepool {
+      if let controller = self.contentViewController as? FlutterViewController {
+        let engine = controller.engine
+        self.contentViewController = nil
+        engine.shutDownEngine()
+      }
+    }
+    self.setFrame(savedFrame, display: false)
+
+    isEngineUnloaded = true
+    isEngineUnloading = false
+
+    let userData = Unmanaged.passUnretained(self).toOpaque()
+    headlessBridge.setTrayCallback({ rawUserData in
+      guard let rawUserData else {
+        return
+      }
+      DispatchQueue.main.async {
+        Unmanaged<MainFlutterWindow>.fromOpaque(rawUserData)
+          .takeUnretainedValue()
+          .refreshTrayFromHeadless()
+      }
+    }, userData: userData)
+    headlessBridge.setActive(true)
+    refreshTrayFromHeadless()
+
+    headlessBridge.reclaimMemory()
+    DispatchQueue.main.async { [weak self] in
+      self?.headlessBridge.reclaimMemory()
+    }
+  }
+
+  private func refreshTrayFromHeadless() {
+    guard isEngineUnloaded, !isExplicitlyTerminating else {
+      return
+    }
+    guard let payload = headlessBridge.fetchTraySnapshotPayload() else {
+      return
+    }
+    applyTrayMenuPayload(payload)
+  }
+
+  private func performHeadlessQuit() {
+    prepareForExplicitQuit(fromDart: false)
+    shutdownHeadlessForTermination()
+    DispatchQueue.main.async {
+      NSApplication.shared.terminate(nil)
+    }
+  }
+
+  func shutdownHeadlessForTermination() {
+    headlessBridge.setTrayCallback(nil, userData: nil)
+    unregisterHotkey()
+    teardownScreenShareAudio()
+    teardownTray()
+    _ = headlessBridge.shutdown()
   }
 
   private func setupTrayChannel(_ controller: FlutterViewController) {
@@ -522,6 +647,18 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
         result(true)
       case "isAvailable":
         result(self.isTrayAvailable)
+      case "canUnloadEngine":
+        result(self.isEligibleForEngineUnload(allowingInProgress: false))
+      case "unloadEngine":
+        guard self.isEligibleForEngineUnload(allowingInProgress: false) else {
+          result(false)
+          return
+        }
+        self.isEngineUnloading = true
+        result(true)
+        DispatchQueue.main.async { [weak self] in
+          self?.performEngineUnload()
+        }
       case "showWindow":
         self.showFromTray()
         result(true)
@@ -739,9 +876,23 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
     }
   }
 
+  private func emitHotkeyEvent(id: String, pressed: Bool) {
+    if let channel = hotkeyChannel {
+      if pressed {
+        channel.invokeMethod("onKeyDown", arguments: ["id": id])
+      } else {
+        channel.invokeMethod("onKeyUp", arguments: ["id": id])
+      }
+      return
+    }
+    if isEngineUnloaded {
+      _ = headlessBridge.dispatchHotkey(id, pressed: pressed)
+    }
+  }
+
   private func releaseAllHotkeys() {
     for id in pressedByKeyCode.values {
-      hotkeyChannel?.invokeMethod("onKeyUp", arguments: ["id": id])
+      emitHotkeyEvent(id: id, pressed: false)
     }
     pressedByKeyCode.removeAll()
   }
@@ -770,12 +921,12 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
             $0.code == code && $0.modifiers == modifiers
           }) {
             pressedByKeyCode[code] = binding.id
-            hotkeyChannel?.invokeMethod("onKeyDown", arguments: ["id": binding.id])
+            emitHotkeyEvent(id: binding.id, pressed: true)
           }
         }
       } else {
         if let pressedId = pressedByKeyCode.removeValue(forKey: code) {
-          hotkeyChannel?.invokeMethod("onKeyUp", arguments: ["id": pressedId])
+          emitHotkeyEvent(id: pressedId, pressed: false)
         }
       }
       return Unmanaged.passUnretained(event)
@@ -796,7 +947,7 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
       if let pressedId = pressedByKeyCode[keyCode] {
         if !isDown {
           pressedByKeyCode.removeValue(forKey: keyCode)
-          hotkeyChannel?.invokeMethod("onKeyUp", arguments: ["id": pressedId])
+          emitHotkeyEvent(id: pressedId, pressed: false)
         }
         return Unmanaged.passUnretained(event)
       }
@@ -806,7 +957,7 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
           $0.code == keyCode && $0.modifiers == otherModifiers
         }) {
           pressedByKeyCode[keyCode] = binding.id
-          hotkeyChannel?.invokeMethod("onKeyDown", arguments: ["id": binding.id])
+          emitHotkeyEvent(id: binding.id, pressed: true)
         }
       }
       return Unmanaged.passUnretained(event)
@@ -823,11 +974,11 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
         $0.code == keyCode && $0.modifiers == modifiers
       }) {
         pressedByKeyCode[keyCode] = binding.id
-        hotkeyChannel?.invokeMethod("onKeyDown", arguments: ["id": binding.id])
+        emitHotkeyEvent(id: binding.id, pressed: true)
       }
     case .keyUp:
       if let pressedId = pressedByKeyCode.removeValue(forKey: keyCode) {
-        hotkeyChannel?.invokeMethod("onKeyUp", arguments: ["id": pressedId])
+        emitHotkeyEvent(id: pressedId, pressed: false)
       }
     default:
       break
