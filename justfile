@@ -141,4 +141,5 @@ clean:
     flutter clean
     cd plugins/flspeak_ffi && flutter clean
     cd plugins/flspeak_ffi/rust && cargo clean
+    rm -rf .dart_tool/hooks_runner plugins/flspeak_ffi/.dart_tool/hooks_runner
 
