@@ -1,0 +1,412 @@
+/* ==========================================================================
+   02 Changelog Section (Search, Year Dividers, Version Nodes & Highlights)
+   ========================================================================== */
+
+.cl-search-box {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: 42px;
+  padding: 0 12px;
+  border-radius: 12px;
+  background: var(--m3-surface-low);
+  border: 1px solid var(--subtle-border);
+  transition:
+    border-color 150ms ease,
+    box-shadow 150ms ease;
+}
+
+.cl-search-box:focus-within {
+  border-color: var(--m3-primary);
+  box-shadow: 0 0 0 3px rgba(85, 86, 201, 0.16);
+}
+
+.cl-search-icon {
+  display: inline-flex;
+  color: var(--m3-on-surface-variant);
+  margin-right: 9px;
+}
+
+.cl-search-input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  color: var(--m3-on-surface);
+  font-size: 0.85rem;
+  outline: none;
+}
+
+.cl-search-input::placeholder {
+  color: var(--m3-on-surface-variant);
+}
+
+.cl-search-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 6px;
+  background: var(--m3-surface-high);
+  color: var(--m3-on-surface-variant);
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+}
+
+.cl-search-clear-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  border: none;
+  background: var(--m3-surface-high);
+  color: var(--m3-on-surface-variant);
+  cursor: pointer;
+}
+
+.cl-search-stats {
+  margin-top: 10px;
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  color: var(--m3-primary);
+}
+
+/* Timeline Right Column */
+.cl-timeline {
+  position: relative;
+  padding-left: 24px;
+  border-left: 1.5px solid var(--subtle-border);
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
+}
+
+.cl-year-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-left: -24px;
+  padding-left: 24px;
+}
+
+.cl-year-pill {
+  padding: 3px 10px;
+  border-radius: 99px;
+  background: var(--m3-surface-high);
+  color: var(--m3-on-surface-variant);
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  font-weight: 700;
+}
+
+.cl-year-line {
+  flex: 1;
+  height: 1px;
+  background: var(--subtle-border);
+}
+
+.cl-version-node {
+  position: relative;
+  padding: 20px 22px;
+  border-radius: 18px;
+  background: var(--m3-surface-low);
+  border: 1px solid var(--subtle-border);
+  scroll-margin-top: 90px;
+}
+
+.cl-version-node.is-latest {
+  border-color: var(--card-border);
+}
+
+.cl-version-head {
+  position: sticky;
+  top: 64px;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: -20px -22px 16px;
+  padding: 14px 22px;
+  border-radius: 18px 18px 0 0;
+  background: var(--m3-surface-low);
+  border-bottom: 1px solid var(--subtle-border);
+}
+
+.cl-timeline-dot {
+  position: absolute;
+  left: -31px;
+  top: 20px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--page-bg);
+  border: 2.5px solid var(--m3-outline-variant);
+}
+
+.cl-timeline-dot.is-latest {
+  background: var(--m3-primary);
+  border-color: var(--m3-primary);
+  box-shadow: 0 0 0 4px rgba(85, 86, 201, 0.22);
+}
+
+.cl-version-title-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.cl-version-tag {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: var(--m3-on-surface);
+}
+
+.cl-version-anchor {
+  opacity: 0;
+  font-family: var(--font-mono);
+  font-size: 0.92rem;
+  color: var(--m3-primary);
+  transition: opacity 140ms ease;
+}
+
+.cl-version-node:hover .cl-version-anchor,
+.cl-version-anchor:focus-visible {
+  opacity: 1;
+}
+
+.cl-badge-latest {
+  padding: 2px 8px;
+  border-radius: 99px;
+  background: var(--m3-primary-container);
+  color: var(--m3-on-primary-container);
+  font-size: 0.69rem;
+  font-weight: 650;
+}
+
+.cl-badge-snapshot {
+  padding: 2px 8px;
+  border-radius: 99px;
+  background: var(--m3-surface-high);
+  color: var(--m3-on-surface-variant);
+  font-size: 0.69rem;
+  font-weight: 550;
+}
+
+.cl-version-meta {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.cl-version-date {
+  font-family: var(--font-mono);
+  font-size: 0.77rem;
+  color: var(--m3-on-surface-variant);
+}
+
+.cl-date-relative {
+  opacity: 0.75;
+}
+
+.cl-github-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 7px;
+  background: var(--m3-surface-container);
+  color: var(--m3-on-surface-variant);
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 600;
+  transition:
+    color 140ms ease,
+    background-color 140ms ease;
+}
+
+.cl-github-link:hover {
+  background: var(--m3-surface-high);
+  color: var(--m3-on-surface);
+}
+
+.cl-sections-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.cl-group-title {
+  margin: 0 0 8px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--m3-on-surface-variant);
+}
+
+.cl-cat-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.cl-cat-dot.is-breaking {
+  background: var(--m3-status-deny);
+}
+.cl-cat-dot.is-feat {
+  background: var(--m3-primary);
+}
+.cl-cat-dot.is-fix {
+  background: var(--m3-status-live);
+}
+.cl-cat-dot.is-perf {
+  background: var(--m3-status-warn);
+}
+.cl-cat-dot.is-revert {
+  background: var(--m3-on-surface-variant);
+}
+
+.cl-group-count {
+  padding: 1px 6px;
+  border-radius: 99px;
+  background: var(--m3-surface-container);
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+}
+
+.cl-items-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cl-item {
+  position: relative;
+  padding-left: 14px;
+  font-size: 0.87rem;
+  line-height: 1.55;
+  color: var(--m3-on-surface);
+}
+
+.cl-item::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 9px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--m3-outline-variant);
+}
+
+.cl-item-content {
+  display: inline;
+}
+
+.cl-item-scope {
+  display: inline-block;
+  margin-right: 7px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--m3-surface-high);
+  color: var(--m3-primary);
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  font-weight: 600;
+}
+
+.cl-item-desc {
+  margin-right: 8px;
+}
+
+.cl-commit-hash {
+  display: inline-block;
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  color: var(--m3-on-surface-variant);
+  text-decoration: underline;
+  text-decoration-color: var(--subtle-border);
+  text-underline-offset: 3px;
+  transition:
+    color 140ms ease,
+    transform 140ms ease;
+}
+
+.cl-commit-hash:hover {
+  color: var(--m3-primary);
+  transform: translate(1px, -1px);
+}
+
+.cl-search-mark {
+  padding: 0 3px;
+  border-radius: 4px;
+  background: var(--mark-bg);
+  color: var(--mark-fg);
+  font-weight: 600;
+}
+
+.cl-load-more-wrap {
+  padding-top: 4px;
+}
+
+.cl-load-more-btn,
+.cl-reset-search-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 18px;
+  border-radius: 12px;
+  border: 1px solid var(--card-border);
+  background: var(--m3-surface-low);
+  color: var(--m3-on-surface);
+  font-size: 0.84rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    background-color 150ms ease,
+    border-color 150ms ease;
+}
+
+.cl-load-more-btn:hover,
+.cl-reset-search-btn:hover {
+  background: var(--m3-surface-high);
+  border-color: var(--m3-primary);
+}
+
+.cl-empty-card {
+  padding: 28px 24px;
+  border-radius: 18px;
+  background: var(--m3-surface-low);
+  border: 1px solid var(--subtle-border);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.cl-empty-title {
+  margin: 0;
+  font-size: 0.98rem;
+  font-weight: 650;
+}
+
+.cl-empty-body {
+  margin: 0;
+  font-size: 0.85rem;
+  color: var(--m3-on-surface-variant);
+}

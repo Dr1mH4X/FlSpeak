@@ -1,0 +1,353 @@
+/* ==========================================================================
+   FlSpeak Official Landing Page & Release Hub — Rose Prism Design System
+   Aligned with Flutter Prism Theme (seed 0xFFC44D78) & prism_ui LiquidGlass
+   ========================================================================== */
+
+:root,
+[data-theme='dark'] {
+  color-scheme: dark;
+
+  /* Rose Prism Dark ColorScheme tokens (default seed 0xFFC44D78) */
+  --m3-primary: #e889ab;
+  --m3-on-primary: #4c1129;
+  --m3-primary-container: #722f47;
+  --m3-on-primary-container: #ffd9e4;
+  --m3-secondary-container: #352c2f;
+  --m3-on-secondary-container: #efe3e6;
+
+  --m3-surface: #151213;
+  --m3-surface-lowest: #110d0e;
+  --m3-surface-low: #1d191a;
+  --m3-surface-container: #262123;
+  --m3-surface-high: #302a2c;
+  --m3-surface-highest: #3b3437;
+
+  --m3-on-surface: #f4eff1;
+  --m3-on-surface-variant: #c6b6bb;
+  --m3-outline-variant: #44393d;
+
+  --m3-error: #ffb4ab;
+  --m3-error-container: #93000a;
+  --m3-on-error-container: #ffdad6;
+
+  --m3-status-live: #3fbf87;
+  --m3-status-deny: #e0574f;
+  --m3-status-warn: #f59e0b;
+
+  /* Demo window tokens (dark) */
+  --dm-surface: #151213;
+  --dm-rail: #110d0e;
+  --dm-card: #242021;
+  --dm-chip: #2d2729;
+  --dm-primary: #af5474;
+  --dm-on-primary: #ffffff;
+  --dm-pc: #62283d;
+  --dm-pc-soft: rgba(175, 84, 116, 0.2);
+  --dm-on: #f4eff1;
+  --dm-on-v: #ccb8be;
+  --dm-outline: #98868b;
+  --dm-line: rgba(255, 255, 255, 0.08);
+  --dm-hover: rgba(255, 255, 255, 0.06);
+  --dm-live: #3fbf87;
+  --dm-hangup: #c72c24;
+
+  /* Architectural frame & derived tokens */
+  --page-bg: #110e0f;
+  --navbar-bg: rgba(17, 14, 15, 0.84);
+  --frame-line: rgba(244, 239, 241, 0.085);
+  --hatch-line: rgba(244, 239, 241, 0.055);
+  --card-border: rgba(232, 137, 171, 0.16);
+  --subtle-border: rgba(244, 239, 241, 0.095);
+  --border-subtle: rgba(244, 239, 241, 0.095);
+  --elevated-shadow:
+    0 28px 72px -18px rgba(0, 0, 0, 0.78),
+    0 0 0 1px rgba(255, 255, 255, 0.08);
+  --popup-shadow:
+    0 24px 54px -10px rgba(0, 0, 0, 0.72),
+    0 0 0 1px rgba(232, 137, 171, 0.18);
+  --cta-bg: #e889ab;
+  --cta-fg: #3b0d20;
+  --cta-shadow: 0 14px 34px -10px rgba(232, 137, 171, 0.34);
+  --mark-bg: rgba(232, 137, 171, 0.25);
+  --mark-fg: #ffffff;
+}
+
+[data-theme='light'] {
+  color-scheme: light;
+
+  /* Rose Prism Light ColorScheme tokens (default seed 0xFFC44D78) */
+  --m3-primary: #b05373;
+  --m3-on-primary: #ffffff;
+  --m3-primary-container: #f9dbe1;
+  --m3-on-primary-container: #3e1022;
+  --m3-secondary-container: #eee5e7;
+  --m3-on-secondary-container: #2b2124;
+
+  --m3-surface: #f4ebed;
+  --m3-surface-lowest: #ffffff;
+  --m3-surface-low: #fefafa;
+  --m3-surface-container: #f1e9eb;
+  --m3-surface-high: #ebe0e3;
+  --m3-surface-highest: #e4d7da;
+
+  --m3-on-surface: #1f1a1c;
+  --m3-on-surface-variant: #5a4b4f;
+  --m3-outline-variant: #d9ccd0;
+
+  --m3-error: #ba1a1a;
+  --m3-error-container: #ffdad6;
+  --m3-on-error-container: #410002;
+
+  --m3-status-live: #17724b;
+  --m3-status-deny: #c0392f;
+  --m3-status-warn: #d97706;
+
+  /* Demo window tokens (light — matched 1:1 to real Flutter screenshots) */
+  --dm-surface: #f4ebed;
+  --dm-rail: #ffffff;
+  --dm-card: #fef8f8;
+  --dm-chip: #eee7e7;
+  --dm-primary: #b05373;
+  --dm-on-primary: #ffffff;
+  --dm-pc: #f9dbe1;
+  --dm-pc-soft: #fae5ea;
+  --dm-on: #1f1a1c;
+  --dm-on-v: #55464a;
+  --dm-outline: #867a7e;
+  --dm-line: rgba(31, 26, 28, 0.09);
+  --dm-hover: rgba(31, 26, 28, 0.055);
+  --dm-live: #17724b;
+  --dm-hangup: #b91c1c;
+
+  /* Architectural frame & derived tokens */
+  --page-bg: #f9f5f6;
+  --navbar-bg: rgba(249, 245, 246, 0.86);
+  --frame-line: rgba(31, 26, 28, 0.085);
+  --hatch-line: rgba(31, 26, 28, 0.06);
+  --card-border: rgba(176, 83, 115, 0.18);
+  --subtle-border: rgba(31, 26, 28, 0.09);
+  --border-subtle: rgba(31, 26, 28, 0.09);
+  --elevated-shadow:
+    0 28px 72px -20px rgba(72, 28, 44, 0.22),
+    0 0 0 1px rgba(31, 26, 28, 0.07);
+  --popup-shadow:
+    0 22px 48px -12px rgba(31, 26, 28, 0.16),
+    0 0 0 1px rgba(176, 83, 115, 0.16);
+  --cta-bg: #b05373;
+  --cta-fg: #ffffff;
+  --cta-shadow: 0 14px 34px -10px rgba(176, 83, 115, 0.36);
+  --mark-bg: rgba(176, 83, 115, 0.18);
+  --mark-fg: #3e1022;
+}
+
+/* ==========================================================================
+   Prism Seed Color Swatch Overrides (Blue / Green / Orange / Mono)
+   ========================================================================== */
+
+[data-seed='blue'][data-theme='light'] {
+  --m3-primary: #2563c9;
+  --m3-primary-container: #dbe8ff;
+  --m3-on-primary-container: #0c234d;
+  --m3-surface: #edf1f6;
+  --m3-surface-low: #f8fafd;
+  --m3-surface-container: #e8eef6;
+  --page-bg: #f5f7fa;
+  --navbar-bg: rgba(245, 247, 250, 0.86);
+  --card-border: rgba(37, 99, 201, 0.18);
+  --cta-bg: #2563c9;
+  --cta-shadow: 0 14px 34px -10px rgba(37, 99, 201, 0.34);
+  --dm-surface: #edf1f6;
+  --dm-card: #f9fbfe;
+  --dm-chip: #e5ebf3;
+  --dm-primary: #2563c9;
+  --dm-pc: #dbe8ff;
+  --dm-pc-soft: #e6f0ff;
+}
+
+[data-seed='blue'][data-theme='dark'] {
+  --m3-primary: #8ab8ff;
+  --m3-on-primary: #0a2550;
+  --m3-primary-container: #1f447d;
+  --m3-on-primary-container: #dbe8ff;
+  --m3-surface: #111418;
+  --m3-surface-lowest: #0d1014;
+  --m3-surface-low: #171b21;
+  --m3-surface-container: #20262f;
+  --page-bg: #0e1014;
+  --navbar-bg: rgba(14, 16, 20, 0.84);
+  --card-border: rgba(138, 184, 255, 0.18);
+  --cta-bg: #8ab8ff;
+  --cta-fg: #0a2550;
+  --cta-shadow: 0 14px 34px -10px rgba(138, 184, 255, 0.3);
+  --dm-surface: #111418;
+  --dm-rail: #0d1014;
+  --dm-card: #1d222a;
+  --dm-chip: #252b35;
+  --dm-primary: #4e89e8;
+  --dm-pc: #1f447d;
+  --dm-pc-soft: rgba(78, 137, 232, 0.2);
+}
+
+[data-seed='green'][data-theme='light'] {
+  --m3-primary: #217a48;
+  --m3-primary-container: #d7f2e0;
+  --m3-on-primary-container: #0b331d;
+  --m3-surface: #edf4ef;
+  --m3-surface-low: #f8fcf9;
+  --m3-surface-container: #e6efe9;
+  --page-bg: #f4f8f5;
+  --navbar-bg: rgba(244, 248, 245, 0.86);
+  --card-border: rgba(33, 122, 72, 0.18);
+  --cta-bg: #217a48;
+  --cta-shadow: 0 14px 34px -10px rgba(33, 122, 72, 0.34);
+  --dm-surface: #edf4ef;
+  --dm-card: #f9fcfa;
+  --dm-chip: #e4ede7;
+  --dm-primary: #217a48;
+  --dm-pc: #d7f2e0;
+  --dm-pc-soft: #e4f6ea;
+}
+
+[data-seed='green'][data-theme='dark'] {
+  --m3-primary: #7cd89d;
+  --m3-on-primary: #09351b;
+  --m3-primary-container: #1e5735;
+  --m3-on-primary-container: #d7f2e0;
+  --m3-surface: #111613;
+  --m3-surface-lowest: #0d110e;
+  --m3-surface-low: #171d19;
+  --m3-surface-container: #202923;
+  --page-bg: #0d110f;
+  --navbar-bg: rgba(13, 17, 15, 0.84);
+  --card-border: rgba(124, 216, 157, 0.18);
+  --cta-bg: #7cd89d;
+  --cta-fg: #09351b;
+  --cta-shadow: 0 14px 34px -10px rgba(124, 216, 157, 0.28);
+  --dm-surface: #111613;
+  --dm-rail: #0d110e;
+  --dm-card: #1c241f;
+  --dm-chip: #252f29;
+  --dm-primary: #3ea567;
+  --dm-pc: #1e5735;
+  --dm-pc-soft: rgba(62, 165, 103, 0.2);
+}
+
+[data-seed='orange'][data-theme='light'] {
+  --m3-primary: #b85c14;
+  --m3-primary-container: #fde3cc;
+  --m3-on-primary-container: #421d04;
+  --m3-surface: #f6efe9;
+  --m3-surface-low: #fdfaf7;
+  --m3-surface-container: #f0e7df;
+  --page-bg: #faf6f3;
+  --navbar-bg: rgba(250, 246, 243, 0.86);
+  --card-border: rgba(184, 92, 20, 0.18);
+  --cta-bg: #b85c14;
+  --cta-shadow: 0 14px 34px -10px rgba(184, 92, 20, 0.34);
+  --dm-surface: #f6efe9;
+  --dm-card: #fefaf7;
+  --dm-chip: #efe6de;
+  --dm-primary: #b85c14;
+  --dm-pc: #fde3cc;
+  --dm-pc-soft: #feeddd;
+}
+
+[data-seed='orange'][data-theme='dark'] {
+  --m3-primary: #f6b073;
+  --m3-on-primary: #4c2104;
+  --m3-primary-container: #743a0c;
+  --m3-on-primary-container: #fde3cc;
+  --m3-surface: #171310;
+  --m3-surface-lowest: #120f0c;
+  --m3-surface-low: #1f1a16;
+  --m3-surface-container: #2a241f;
+  --page-bg: #120f0d;
+  --navbar-bg: rgba(18, 15, 13, 0.84);
+  --card-border: rgba(246, 176, 115, 0.18);
+  --cta-bg: #f6b073;
+  --cta-fg: #4c2104;
+  --cta-shadow: 0 14px 34px -10px rgba(246, 176, 115, 0.28);
+  --dm-surface: #171310;
+  --dm-rail: #120f0c;
+  --dm-card: #251f1b;
+  --dm-chip: #2f2822;
+  --dm-primary: #d1742c;
+  --dm-pc: #743a0c;
+  --dm-pc-soft: rgba(209, 116, 44, 0.22);
+}
+
+[data-seed='mono'][data-theme='light'] {
+  --m3-primary: #3b3b3f;
+  --m3-primary-container: #e5e5e8;
+  --m3-on-primary-container: #18181b;
+  --m3-surface: #f1f1f2;
+  --m3-surface-low: #fafafa;
+  --m3-surface-container: #e9e9ec;
+  --page-bg: #f7f7f8;
+  --navbar-bg: rgba(247, 247, 248, 0.86);
+  --card-border: rgba(59, 59, 63, 0.18);
+  --cta-bg: #27272a;
+  --cta-shadow: 0 14px 34px -10px rgba(24, 24, 27, 0.26);
+  --dm-surface: #f1f1f2;
+  --dm-card: #fcfcfc;
+  --dm-chip: #e8e8ea;
+  --dm-primary: #3b3b3f;
+  --dm-pc: #e5e5e8;
+  --dm-pc-soft: #ededef;
+}
+
+[data-seed='mono'][data-theme='dark'] {
+  --m3-primary: #d4d4d8;
+  --m3-on-primary: #18181b;
+  --m3-primary-container: #3a3a40;
+  --m3-on-primary-container: #f4f4f5;
+  --m3-surface: #141416;
+  --m3-surface-lowest: #101012;
+  --m3-surface-low: #1b1b1e;
+  --m3-surface-container: #252529;
+  --page-bg: #101012;
+  --navbar-bg: rgba(16, 16, 18, 0.84);
+  --card-border: rgba(212, 212, 216, 0.18);
+  --cta-bg: #e4e4e7;
+  --cta-fg: #18181b;
+  --cta-shadow: 0 14px 34px -10px rgba(0, 0, 0, 0.45);
+  --dm-surface: #141416;
+  --dm-rail: #101012;
+  --dm-card: #222226;
+  --dm-chip: #2b2b30;
+  --dm-primary: #71717a;
+  --dm-pc: #3a3a40;
+  --dm-pc-soft: rgba(161, 161, 170, 0.18);
+}
+
+/* Motion Curves & Typography (with clean system-ui fallback) */
+:root {
+  --ease-effects-fast: cubic-bezier(0.31, 0.94, 0.34, 1);
+  --ease-effects-default: cubic-bezier(0.34, 0.8, 0.34, 1);
+  --ease-spatial: cubic-bezier(0.27, 1.06, 0.18, 1);
+  --ease-expressive: cubic-bezier(0.42, 1.67, 0.21, 0.9);
+  --ease-out-quart: cubic-bezier(0.22, 1, 0.36, 1);
+
+  --font-sans:
+    'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI',
+    'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC',
+    sans-serif;
+  --font-mono:
+    'JetBrains Mono', ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas,
+    monospace;
+}
+
+/* View Transitions API Circular Theme Reveal */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+::view-transition-old(root) {
+  z-index: 1;
+}
+
+::view-transition-new(root) {
+  z-index: 9999;
+}

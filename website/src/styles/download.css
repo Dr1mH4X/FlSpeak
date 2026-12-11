@@ -1,0 +1,419 @@
+/* ==========================================================================
+   01 Download Section Controls, Build Rows & CLI Card
+   ========================================================================== */
+
+.download-controls-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.platform-segmented-control {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  padding: 4px;
+  border-radius: 14px;
+  background: var(--m3-surface-low);
+  border: 1px solid var(--subtle-border);
+}
+
+.segmented-active-pill {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  left: 0;
+  border-radius: 10px;
+  background: var(--m3-primary-container);
+  pointer-events: none;
+  transition:
+    transform 280ms var(--ease-spatial),
+    width 280ms var(--ease-spatial);
+}
+
+.segmented-active-pill.is-jelly {
+  transform-origin: center;
+  filter: brightness(1.05);
+}
+
+.platform-seg-btn {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 10px;
+  border: none;
+  background: transparent;
+  color: var(--m3-on-surface-variant);
+  font-size: 0.85rem;
+  font-weight: 550;
+  cursor: pointer;
+  transition: color 150ms ease;
+}
+
+.platform-seg-btn.is-selected {
+  color: var(--m3-on-primary-container);
+  font-weight: 650;
+}
+
+.platform-seg-count {
+  padding: 1px 6px;
+  border-radius: 99px;
+  background: rgba(0, 0, 0, 0.16);
+  font-size: 0.7rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.arch-segmented-control {
+  display: inline-flex;
+  padding: 3px;
+  border-radius: 11px;
+  background: var(--m3-surface-low);
+  border: 1px solid var(--subtle-border);
+}
+
+.arch-seg-btn {
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 8px;
+  border: none;
+  background: transparent;
+  color: var(--m3-on-surface-variant);
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  font-weight: 550;
+  cursor: pointer;
+  transition:
+    background-color 150ms ease,
+    color 150ms ease;
+}
+
+.arch-seg-btn.is-selected {
+  background: var(--m3-secondary-container);
+  color: var(--m3-on-secondary-container);
+  font-weight: 650;
+}
+
+.platform-hint-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 15px;
+  margin-bottom: 16px;
+  border-radius: 13px;
+  background: var(--m3-surface-low);
+  border: 1px solid var(--subtle-border);
+}
+
+.platform-hint-icon {
+  display: inline-flex;
+  color: var(--m3-primary);
+  flex-shrink: 0;
+}
+
+.platform-hint-text {
+  margin: 0;
+  font-size: 0.84rem;
+  color: var(--m3-on-surface-variant);
+}
+
+/* Build Asset Rows */
+.build-assets-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 20px;
+}
+
+.build-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 16px 18px;
+  border-radius: 16px;
+  background: var(--m3-surface-low);
+  border: 1px solid var(--subtle-border);
+  transition:
+    border-color 180ms ease,
+    background-color 180ms ease;
+}
+
+.build-row:hover {
+  background: var(--m3-surface-container);
+  border-color: var(--card-border);
+}
+
+.build-row.is-recommended {
+  border-color: var(--card-border);
+}
+
+.build-row-left {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  min-width: 0;
+  flex: 1;
+}
+
+.build-format-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 54px;
+  padding: 6px 8px;
+  border-radius: 9px;
+  background: var(--m3-primary-container);
+  color: var(--m3-on-primary-container);
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.build-row-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.build-row-title-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.build-row-title {
+  font-size: 0.95rem;
+  font-weight: 650;
+  color: var(--m3-on-surface);
+}
+
+.build-recommended-pill {
+  padding: 2px 8px;
+  border-radius: 99px;
+  background: rgba(63, 191, 135, 0.16);
+  color: var(--m3-status-live);
+  font-size: 0.7rem;
+  font-weight: 650;
+}
+
+.build-row-desc {
+  font-size: 0.82rem;
+  color: var(--m3-on-surface-variant);
+}
+
+.build-row-filename {
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  color: var(--m3-on-surface-variant);
+  opacity: 0.8;
+  word-break: break-all;
+}
+
+.build-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.build-row-size {
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--m3-on-surface-variant);
+}
+
+.build-sha-btn,
+.cli-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 11px;
+  border-radius: 9px;
+  border: 1px solid var(--subtle-border);
+  background: var(--m3-surface-container);
+  color: var(--m3-on-surface-variant);
+  font-size: 0.76rem;
+  font-weight: 550;
+  cursor: pointer;
+  transition:
+    background-color 150ms ease,
+    color 150ms ease,
+    border-color 150ms ease;
+}
+
+.build-sha-btn:hover,
+.cli-copy-btn:hover {
+  background: var(--m3-surface-high);
+  color: var(--m3-on-surface);
+}
+
+.build-sha-btn.is-copied,
+.cli-copy-btn.is-copied {
+  border-color: var(--m3-status-live);
+  color: var(--m3-status-live);
+}
+
+/* Copy Icon -> Checkmark Rotation Transition */
+.copy-icon-stack {
+  position: relative;
+  display: inline-flex;
+  width: 15px;
+  height: 15px;
+}
+
+.copy-icon-stack svg {
+  position: absolute;
+  inset: 0;
+  transition:
+    transform 220ms var(--ease-spatial),
+    opacity 160ms ease;
+}
+
+.copy-icon-stack .icon-copy-default {
+  opacity: 1;
+  transform: scale(1) rotate(0deg);
+}
+
+.copy-icon-stack .icon-copy-check {
+  opacity: 0;
+  transform: scale(0.4) rotate(-45deg);
+}
+
+.is-copied .copy-icon-stack .icon-copy-default {
+  opacity: 0;
+  transform: scale(0.4) rotate(45deg);
+}
+
+.is-copied .copy-icon-stack .icon-copy-check {
+  opacity: 1;
+  transform: scale(1) rotate(0deg);
+}
+
+.build-download-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 10px;
+  background: var(--m3-primary);
+  color: var(--m3-on-primary);
+  font-size: 0.8rem;
+  font-weight: 650;
+  transition: filter 150ms ease;
+}
+
+.build-download-btn:hover {
+  filter: brightness(1.06);
+}
+
+/* Honest Empty State Card */
+.build-empty-state {
+  padding: 28px 24px;
+  margin-bottom: 18px;
+  border-radius: 18px;
+  background: var(--m3-surface-low);
+  border: 1px dashed var(--m3-outline-variant);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.build-empty-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 13px;
+  background: var(--m3-primary-container);
+  color: var(--m3-on-primary-container);
+  margin-bottom: 4px;
+}
+
+.build-empty-title {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 650;
+  color: var(--m3-on-surface);
+}
+
+.build-empty-body {
+  margin: 0 0 6px;
+  max-width: 620px;
+  font-size: 0.86rem;
+  line-height: 1.6;
+  color: var(--m3-on-surface-variant);
+}
+
+.build-empty-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px;
+  border-radius: 10px;
+  background: var(--m3-primary-container);
+  color: var(--m3-on-primary-container);
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+
+/* Platform Extra & CLI Card */
+.platform-extra-card {
+  padding: 18px 20px;
+  border-radius: 16px;
+  background: var(--m3-surface-low);
+  border: 1px solid var(--subtle-border);
+}
+
+.platform-extra-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.platform-extra-title {
+  margin: 0 0 4px;
+  font-size: 0.9rem;
+  font-weight: 650;
+  color: var(--m3-on-surface);
+}
+
+.platform-extra-note {
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--m3-on-surface-variant);
+}
+
+.platform-cli-pre {
+  margin: 0;
+  padding: 12px 14px;
+  border-radius: 11px;
+  background: var(--m3-surface-lowest);
+  border: 1px solid var(--subtle-border);
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  line-height: 1.5;
+  color: var(--m3-on-surface);
+  overflow-x: auto;
+}
+
+.cli-prompt {
+  color: var(--m3-primary);
+  user-select: none;
+}

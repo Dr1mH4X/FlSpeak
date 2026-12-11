@@ -1,0 +1,371 @@
+/* ==========================================================================
+   Hero Section + Staggered Brand Typography + PlatformPopup (1:1 Dart Popup)
+   ========================================================================== */
+
+.hero-section {
+  padding: 52px 0 64px;
+}
+
+.hero-header-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  max-width: 820px;
+  margin: 0 auto 44px;
+}
+
+.hero-eyebrow-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 14px;
+  margin-bottom: 24px;
+  border-radius: 999px;
+  background: var(--m3-surface-low);
+  border: 1px solid var(--card-border);
+  color: var(--m3-on-surface-variant);
+  font-size: 0.82rem;
+  font-weight: 500;
+  transition:
+    background-color 180ms var(--ease-effects-fast),
+    border-color 180ms var(--ease-effects-fast),
+    color 180ms var(--ease-effects-fast),
+    transform 180ms var(--ease-effects-fast);
+}
+
+.hero-eyebrow-pill:hover {
+  background: var(--m3-surface-container);
+  border-color: var(--m3-primary);
+  color: var(--m3-on-surface);
+  transform: translateY(-1px);
+}
+
+.eyebrow-pulse-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--m3-status-live);
+  box-shadow: 0 0 0 3px rgba(63, 191, 135, 0.2);
+}
+
+.hero-display-title {
+  margin: 0 0 18px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  font-size: clamp(2.5rem, 5.4vw, 4.35rem);
+  line-height: 1.08;
+  font-weight: 750;
+  letter-spacing: -0.035em;
+}
+
+.hero-brand-line {
+  display: inline-flex;
+  align-items: baseline;
+}
+
+@keyframes charEnter {
+  from {
+    opacity: 0;
+    transform: translateY(16px) scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.hero-brand-char {
+  display: inline-block;
+  animation: charEnter 520ms var(--ease-out-quart) backwards;
+  animation-delay: calc(var(--char-idx, 0) * 38ms);
+  transition:
+    transform 220ms var(--ease-spatial),
+    color 180ms ease;
+}
+
+.hero-brand-char:hover {
+  transform: translateY(-4px) rotate(-3deg);
+  color: var(--m3-primary);
+}
+
+.hero-platform-line {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 14px;
+  font-size: clamp(1.75rem, 3.6vw, 2.85rem);
+  font-weight: 650;
+  color: var(--m3-on-surface-variant);
+}
+
+.hero-for-word {
+  font-weight: 500;
+}
+
+/* 1:1 Replica of Flutter CommonPopupBox & CommonPopupMenu (lib/widgets/popup.dart) */
+.fls-popup-anchor {
+  position: relative;
+  display: inline-flex;
+  vertical-align: middle;
+}
+
+.fls-popup-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 16px 7px 14px;
+  border-radius: 18px;
+  border: 1px solid var(--card-border);
+  background: var(--m3-surface-low);
+  color: var(--m3-primary);
+  font-size: inherit;
+  font-weight: 680;
+  letter-spacing: -0.02em;
+  cursor: pointer;
+  transition:
+    background-color 150ms var(--ease-effects-fast),
+    border-color 150ms var(--ease-effects-fast),
+    transform 150ms var(--ease-effects-fast),
+    box-shadow 200ms var(--ease-effects-default);
+}
+
+.fls-popup-trigger:hover,
+.fls-popup-trigger.is-open {
+  background: var(--m3-surface-high);
+  border-color: var(--m3-primary);
+  box-shadow: 0 8px 24px -8px color-mix(in srgb, var(--m3-primary) 28%, transparent);
+}
+
+.fls-popup-trigger:active {
+  transform: scale(0.98);
+}
+
+.fls-popup-trigger-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.fls-popup-chevron {
+  display: inline-flex;
+  color: var(--m3-on-surface-variant);
+  transition: transform 200ms var(--ease-effects-default);
+}
+
+.fls-popup-chevron.is-open {
+  transform: rotate(180deg);
+  color: var(--m3-primary);
+}
+
+/* Concentric corner geometry: outer 24px, padding 8px, inner option 16px */
+.fls-popup-surface {
+  position: absolute;
+  top: calc(100% + 10px);
+  left: 50%;
+  z-index: 120;
+  width: 312px;
+  padding: 8px;
+  border-radius: 24px;
+  background: var(--m3-surface-container);
+  box-shadow: var(--popup-shadow);
+  transform-origin: 50% 0%;
+  opacity: 0;
+  pointer-events: none;
+  filter: blur(6px);
+  transform: translateX(-50%) scale(0.88) translateY(-6px);
+  transition:
+    opacity 180ms var(--ease-effects-fast),
+    filter 220ms var(--ease-effects-default),
+    transform 350ms var(--ease-spatial);
+}
+
+.fls-popup-surface.is-open {
+  opacity: 1;
+  pointer-events: auto;
+  filter: blur(0px);
+  transform: translateX(-50%) scale(1) translateY(0);
+}
+
+.fls-popup-inner {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.fls-popup-option {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 10px 14px;
+  border-radius: 16px;
+  border: none;
+  background: transparent;
+  color: var(--m3-on-surface);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color 150ms var(--ease-effects-fast),
+    color 150ms var(--ease-effects-fast),
+    transform 240ms var(--ease-spatial);
+}
+
+.fls-popup-option:hover {
+  background: var(--m3-surface-high);
+}
+
+.fls-popup-option.is-selected {
+  background: var(--m3-primary-container);
+  color: var(--m3-on-primary-container);
+}
+
+.fls-popup-option-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 11px;
+  background: var(--m3-surface-lowest);
+  color: var(--m3-primary);
+  flex-shrink: 0;
+}
+
+.fls-popup-option.is-selected .fls-popup-option-icon {
+  background: rgba(255, 255, 255, 0.12);
+  color: var(--m3-on-primary-container);
+}
+
+.fls-popup-option-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.fls-popup-option-title {
+  font-size: 0.94rem;
+  font-weight: 600;
+  line-height: 1.25;
+}
+
+.fls-popup-option-sub {
+  font-size: 0.75rem;
+  font-weight: 450;
+  color: var(--m3-on-surface-variant);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fls-popup-option.is-selected .fls-popup-option-sub {
+  color: var(--m3-on-primary-container);
+  opacity: 0.82;
+}
+
+.fls-popup-option-check {
+  display: inline-flex;
+  opacity: 0;
+  transform: scale(0.6);
+  transition:
+    opacity 150ms var(--ease-effects-fast),
+    transform 240ms var(--ease-spatial);
+}
+
+.fls-popup-option-check.is-visible {
+  opacity: 1;
+  transform: scale(1);
+}
+
+/* Hero Lede & Primary Magnetic CTA */
+.hero-lede {
+  margin: 0 0 30px;
+  max-width: 580px;
+  font-size: clamp(1.04rem, 1.5vw, 1.2rem);
+  line-height: 1.6;
+  color: var(--m3-on-surface-variant);
+  font-weight: 450;
+}
+
+.hero-cta-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+
+.hero-primary-cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 14px;
+  padding: 13px 24px 13px 20px;
+  border-radius: 18px;
+  background: var(--cta-bg);
+  color: var(--cta-fg);
+  box-shadow: var(--cta-shadow);
+  transition:
+    transform 220ms var(--ease-out-quart),
+    box-shadow 220ms var(--ease-effects-default),
+    filter 150ms ease;
+}
+
+.hero-primary-cta:hover {
+  filter: brightness(1.04);
+  box-shadow: 0 18px 42px -10px color-mix(in srgb, var(--m3-primary) 42%, transparent);
+}
+
+.hero-cta-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  background: rgba(0, 0, 0, 0.12);
+}
+
+[data-theme='light'] .hero-cta-icon {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.hero-cta-copy {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  text-align: left;
+  gap: 2px;
+}
+
+.hero-cta-main {
+  font-size: 1rem;
+  font-weight: 680;
+  line-height: 1.2;
+}
+
+.hero-cta-sub {
+  font-size: 0.76rem;
+  font-weight: 500;
+  opacity: 0.82;
+}
+
+.hero-cta-arrow {
+  display: inline-flex;
+  margin-left: 4px;
+  transition: transform 200ms var(--ease-spatial);
+}
+
+.hero-primary-cta:hover .hero-cta-arrow {
+  transform: translateY(2px);
+}
+
+.hero-device-notice {
+  margin: 4px 0 0;
+  max-width: 520px;
+  font-size: 0.82rem;
+  color: var(--m3-on-surface-variant);
+}

@@ -1,0 +1,152 @@
+/* ==========================================================================
+   Responsive Breakpoints & Reduced Motion
+   ========================================================================== */
+
+@media (max-width: 1100px) {
+  .facts-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .fls-members-pane {
+    display: none;
+  }
+}
+
+@media (max-width: 960px) {
+  .section-two-col {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 32px;
+  }
+
+  .section-left-rail.is-sticky-rail {
+    position: static;
+  }
+
+  .fls-workspace-shell {
+    height: 540px;
+  }
+
+  .fls-channel-pane {
+    width: 210px;
+  }
+}
+
+@media (max-width: 680px) {
+  .page-container,
+  .footer-inner {
+    padding: 0 16px;
+  }
+
+  .navbar-inner {
+    padding: 0 16px;
+    gap: 8px;
+  }
+
+  .nav-actions-group {
+    gap: 2px;
+  }
+
+  .nav-item-link,
+  .nav-icon-btn {
+    padding: 0 8px;
+    font-size: 0.84rem;
+    gap: 5px;
+  }
+
+  .nav-divider {
+    margin: 0 2px;
+  }
+
+  .nav-github-text {
+    display: none;
+  }
+
+  .facts-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .fls-workspace-shell {
+    height: auto;
+    min-height: 520px;
+    flex-direction: column;
+    padding: 6px;
+  }
+
+  .fls-nav-sidebar,
+  .fls-nav-sidebar.is-expanded {
+    width: 100%;
+    flex-direction: row;
+    align-items: center;
+    padding: 4px;
+  }
+
+  .fls-nav-top,
+  .fls-sidebar-servers,
+  .fls-nav-bottom {
+    flex-direction: row;
+  }
+
+  .fls-sidebar-divider {
+    width: 1px;
+    height: 20px;
+    margin: 0 4px;
+  }
+
+  .fls-workspace-card {
+    flex-direction: column;
+  }
+
+  .fls-channel-pane {
+    width: 100%;
+    max-height: 230px;
+    border-right: none;
+    border-bottom: 1px solid var(--subtle-border);
+  }
+
+  .fls-main-header {
+    flex-direction: column;
+    align-items: flex-start;
+    height: auto;
+    padding: 10px 12px;
+  }
+
+  .fls-media-grid,
+  .fls-details-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .build-row {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .build-row-actions {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .platform-segmented-control {
+    width: 100%;
+    overflow-x: auto;
+  }
+}
+
+@media (max-width: 440px) {
+  .navbar-inner {
+    padding: 0 10px;
+  }
+
+  .brand-wordmark {
+    font-size: 1rem;
+  }
+
+  .nav-item-link,
+  .nav-icon-btn {
+    padding: 0 6px;
+    font-size: 0.82rem;
+  }
+
+  .nav-star-pill {
+    display: none;
+  }
+}

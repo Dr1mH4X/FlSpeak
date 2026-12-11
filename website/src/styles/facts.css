@@ -1,0 +1,528 @@
+/* ==========================================================================
+   Scroll-Revealed 4-Card Asymmetric Bento Showcase (Winc-inspired)
+   ========================================================================== */
+
+.bento-section {
+  padding: 72px 0 88px;
+}
+
+.bento-header {
+  margin-bottom: 36px;
+  max-width: 620px;
+}
+
+.bento-eyebrow {
+  display: inline-block;
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--m3-primary);
+  margin-bottom: 10px;
+}
+
+.bento-heading {
+  margin: 0;
+  font-size: clamp(1.75rem, 3vw, 2.4rem);
+  font-weight: 720;
+  letter-spacing: -0.03em;
+  line-height: 1.15;
+  color: var(--m3-on-surface);
+}
+
+[data-reveal] {
+  opacity: 0;
+  transform: translateY(20px);
+  transition:
+    opacity 540ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 540ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition-delay: var(--reveal-delay, 0ms);
+}
+
+[data-reveal].is-visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.bento-grid {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: 20px;
+}
+
+.bento-card {
+  display: flex;
+  flex-direction: column;
+  border-radius: 22px;
+  background: var(--m3-surface-low);
+  border: 1px solid var(--subtle-border);
+  overflow: hidden;
+  transition:
+    border-color 200ms ease,
+    box-shadow 220ms ease;
+}
+
+.bento-card:hover {
+  border-color: var(--card-border);
+}
+
+.bento-card.is-wide {
+  grid-column: span 7;
+}
+
+.bento-card.is-medium {
+  grid-column: span 5;
+}
+
+.bento-stage {
+  height: 220px;
+  padding: 20px 22px;
+  background: var(--m3-surface);
+  border-bottom: 1px solid var(--subtle-border);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  position: relative;
+  overflow: hidden;
+}
+
+.bento-copy {
+  padding: 22px 24px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.bento-title {
+  margin: 0;
+  font-size: 1.06rem;
+  font-weight: 680;
+  letter-spacing: -0.015em;
+  color: var(--m3-on-surface);
+}
+
+.bento-body {
+  margin: 0;
+  font-size: 0.87rem;
+  line-height: 1.62;
+  color: var(--m3-on-surface-variant);
+}
+
+.bento-footnote {
+  margin: 4px 0 0;
+  font-size: 0.77rem;
+  line-height: 1.5;
+  color: var(--m3-on-surface-variant);
+  opacity: 0.88;
+}
+
+.bento-footnote-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  color: var(--m3-primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+/* Vignette 1: Headless Tray (~8 MB) */
+.bento-stage-tray {
+  justify-content: flex-start;
+  padding-top: 16px;
+  gap: 12px;
+}
+
+.tray-menubar {
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 10px;
+  background: var(--m3-surface-low);
+  border: 1px solid var(--subtle-border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.tray-menubar-left,
+.tray-menubar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.tray-menu-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--m3-outline-variant);
+}
+
+.tray-menu-pill {
+  width: 34px;
+  height: 6px;
+  border-radius: 99px;
+  background: var(--m3-outline-variant);
+  opacity: 0.65;
+}
+
+.tray-icon-active {
+  position: relative;
+  width: 22px;
+  height: 18px;
+  border-radius: 5px;
+  background: var(--m3-primary-container);
+  display: grid;
+  place-items: center;
+}
+
+.tray-glyph {
+  width: 8px;
+  height: 8px;
+  border-radius: 3px;
+  background: var(--m3-primary);
+}
+
+.tray-live-dot {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--m3-status-live);
+  border: 1.5px solid var(--m3-surface-low);
+}
+
+.tray-clock {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--m3-on-surface-variant);
+}
+
+.tray-popover {
+  margin-left: auto;
+  width: 100%;
+  max-width: 340px;
+  padding: 14px 16px;
+  border-radius: 16px;
+  background: var(--m3-surface-low);
+  border: 1px solid var(--subtle-border);
+  box-shadow: 0 10px 26px -12px rgba(0, 0, 0, 0.22);
+}
+
+.tray-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  margin-bottom: 12px;
+}
+
+.tray-pop-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 650;
+  color: var(--m3-status-live);
+}
+
+.tray-pulse {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--m3-status-live);
+}
+
+.tray-pop-room {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--m3-on-surface-variant);
+}
+
+.tray-mem-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin-bottom: 7px;
+}
+
+.tray-mem-label {
+  font-size: 12px;
+  color: var(--m3-on-surface-variant);
+}
+
+.tray-mem-val {
+  font-family: var(--font-mono);
+  font-size: 16px;
+  font-weight: 720;
+  color: var(--m3-on-surface);
+}
+
+.tray-mem-track {
+  height: 8px;
+  border-radius: 99px;
+  background: var(--m3-surface-container);
+  overflow: hidden;
+}
+
+.tray-mem-fill.is-tray {
+  height: 100%;
+  width: 14%;
+  border-radius: 99px;
+  background: var(--m3-primary);
+  transform-origin: left center;
+  transform: scaleX(0);
+  transition: transform 760ms cubic-bezier(0.22, 1, 0.36, 1) 240ms;
+}
+
+.bento-card.is-visible .tray-mem-fill.is-tray {
+  transform: scaleX(1);
+}
+
+.tray-mem-meta {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 8px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--m3-on-surface-variant);
+}
+
+/* Vignette 2: Powered by tsclient-rs */
+.rust-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+  max-width: 310px;
+  margin: 0 auto;
+  width: 100%;
+}
+
+.rust-node {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 10px 13px;
+  border-radius: 13px;
+  background: var(--m3-surface-low);
+  border: 1px solid var(--subtle-border);
+  color: var(--m3-on-surface);
+}
+
+.rust-node.is-core {
+  border-color: var(--card-border);
+}
+
+.rust-mono {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  flex: 1;
+}
+
+.rust-badge {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 650;
+  padding: 2px 7px;
+  border-radius: 99px;
+  background: var(--m3-surface-container);
+  color: var(--m3-on-surface-variant);
+}
+
+.rust-badge.is-live {
+  background: color-mix(in srgb, var(--m3-status-live) 16%, transparent);
+  color: var(--m3-status-live);
+}
+
+.rust-connector {
+  width: 1.5px;
+  height: 16px;
+  margin-left: 20px;
+  background: var(--m3-primary);
+  opacity: 0.5;
+}
+
+.rust-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 14px;
+}
+
+.rust-pills span {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 4px 10px;
+  border-radius: 99px;
+  background: var(--m3-surface-low);
+  border: 1px solid var(--subtle-border);
+  color: var(--m3-on-surface-variant);
+}
+
+/* Vignette 3: Open Source · AGPL-3.0 */
+.oss-card-inner {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  max-width: 310px;
+  margin: 0 auto;
+  width: 100%;
+}
+
+.oss-license-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  border-radius: 13px;
+  background: var(--m3-surface-low);
+  border: 1px solid var(--subtle-border);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--m3-on-surface);
+}
+
+.oss-license-row svg {
+  color: var(--m3-status-live);
+}
+
+.oss-sha {
+  margin-left: auto;
+  font-size: 10.5px;
+  padding: 2px 7px;
+  border-radius: 99px;
+  background: var(--m3-primary-container);
+  color: var(--m3-on-primary-container);
+}
+
+.oss-platforms {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.oss-platforms span {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: 12px;
+  background: var(--m3-surface-low);
+  border: 1px solid var(--subtle-border);
+  font-size: 12.5px;
+  font-weight: 550;
+  color: var(--m3-on-surface-variant);
+}
+
+/* Vignette 4: OpenProtocol */
+.proto-vignette {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-width: 440px;
+  width: 100%;
+  margin: 0 auto;
+}
+
+.proto-peers {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.proto-peer {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 11px 6px 7px;
+  border-radius: 99px;
+  background: var(--m3-surface-low);
+  border: 1px solid var(--subtle-border);
+  font-size: 12.5px;
+}
+
+.proto-av {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 9.5px;
+  font-weight: 700;
+  color: #ffffff;
+}
+
+.proto-av.is-self {
+  background: var(--dm-primary);
+}
+
+.proto-av.is-bot {
+  background: #b07a2e;
+}
+
+.proto-name {
+  font-weight: 600;
+  color: var(--m3-on-surface);
+}
+
+.proto-role {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--m3-on-surface-variant);
+}
+
+.proto-cmd-card {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  border-radius: 16px;
+  font-size: 12.5px;
+  transform: translateY(6px);
+  opacity: 0.7;
+  transition:
+    transform 460ms var(--ease-spatial) 240ms,
+    opacity 320ms ease 240ms;
+}
+
+.bento-card.is-visible .proto-cmd-card {
+  transform: translateY(0);
+  opacity: 1;
+}
+
+.proto-composer {
+  height: 38px;
+  padding: 0 16px;
+  border-radius: 999px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.proto-bang {
+  font-family: var(--font-mono);
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--m3-on-surface);
+}
+
+.proto-caret {
+  width: 1.8px;
+  height: 14px;
+  background: var(--m3-primary);
+  animation: dmBlink 1.05s step-end infinite;
+}
+
+@media (max-width: 900px) {
+  .bento-card.is-wide,
+  .bento-card.is-medium {
+    grid-column: span 12;
+  }
+}

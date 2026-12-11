@@ -1,0 +1,59 @@
+/* ==========================================================================
+   Architectural Hatch Frame Rails & Horizontal Dividers (Winc-inspired)
+   ========================================================================== */
+
+.arch-frame-rails {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  display: flex;
+  justify-content: center;
+}
+
+.arch-rail {
+  position: fixed;
+  top: 0;
+  bottom: 0;
+  width: 28px;
+  border-left: 1px solid var(--frame-line);
+  border-right: 1px solid var(--frame-line);
+  background-image: repeating-linear-gradient(
+    -45deg,
+    transparent 0 7px,
+    var(--hatch-line) 7px 8px
+  );
+}
+
+.arch-rail-left {
+  left: calc(50% - 608px);
+}
+
+.arch-rail-right {
+  right: calc(50% - 608px);
+}
+
+@media (max-width: 1240px) {
+  .arch-frame-rails {
+    display: none;
+  }
+}
+
+.hatch-band {
+  height: 24px;
+  margin: 0 -28px;
+  border-top: 1px solid var(--frame-line);
+  border-bottom: 1px solid var(--frame-line);
+  background-image: repeating-linear-gradient(
+    -45deg,
+    transparent 0 7px,
+    var(--hatch-line) 7px 8px
+  );
+}
+
+@media (max-width: 680px) {
+  .hatch-band {
+    margin: 0 -16px;
+    height: 18px;
+  }
+}

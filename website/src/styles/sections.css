@@ -1,0 +1,83 @@
+/* ==========================================================================
+   Two-Column Section Layout (01 Download & 02 Changelog)
+   ========================================================================== */
+
+.section-block {
+  padding: 76px 0;
+  border-top: 1px solid var(--subtle-border);
+}
+
+.section-two-col {
+  display: grid;
+  grid-template-columns: 320px minmax(0, 1fr);
+  gap: 52px;
+  align-items: start;
+}
+
+.section-left-rail.is-sticky-rail {
+  position: sticky;
+  top: 92px;
+}
+
+.section-index-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.section-index-num {
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--m3-primary);
+}
+
+.section-index-line {
+  width: 32px;
+  height: 1px;
+  background: var(--m3-primary);
+  opacity: 0.5;
+}
+
+.section-heading {
+  margin: 0 0 10px;
+  font-size: clamp(1.75rem, 2.6vw, 2.25rem);
+  font-weight: 720;
+  letter-spacing: -0.025em;
+  color: var(--m3-on-surface);
+}
+
+.section-meta-badge {
+  margin: 0 0 14px;
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  color: var(--m3-primary);
+}
+
+.section-lead {
+  margin: 0 0 22px;
+  font-size: 0.9rem;
+  line-height: 1.62;
+  color: var(--m3-on-surface-variant);
+}
+
+.section-rail-links {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.rail-ext-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 0.84rem;
+  font-weight: 550;
+  color: var(--m3-on-surface);
+  transition: color 150ms ease;
+}
+
+.rail-ext-link:hover {
+  color: var(--m3-primary);
+}
