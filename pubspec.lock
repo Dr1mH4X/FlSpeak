@@ -215,7 +215,7 @@ packages:
       path: "plugins/flspeak_ffi"
       relative: true
     source: path
-    version: "0.1.19"
+    version: "0.1.20"
   flutter:
     dependency: "direct main"
     description: flutter

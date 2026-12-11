@@ -1,6 +1,6 @@
 name: flspeak_ffi
 description: "Flutter Rust Bridge FFI package built through Native Assets."
-version: 0.1.19
+version: 0.1.20
 publish_to: none
 
 environment:
