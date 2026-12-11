@@ -1,6 +1,8 @@
 name: capture-preview
 
 # 手动重建 README 用的官网预览 GIF。Chromium 只在 runner 上安装，产物由本工作流提交回触发分支。
+# main 有「必须走 PR」的分支规则，在本工作流在 main 上触发时提交步骤会被拒绝；
+# 因此从 dev 触发，产物提交到 dev 后再快进合入 main。
 on:
   workflow_dispatch:
 
