@@ -85,15 +85,19 @@ export const translations = {
     previewJoinChannel: '进入语音频道',
     previewInCurrentChannel: '当前所在房间',
 
-    // FactsGrid
-    fact1Title: 'tsclient-rs 驱动',
-    fact1Body: 'Rust语言移植的底层实现。',
-    fact2Title: 'N/A',
-    fact2Body: '',
-    fact3Title: 'N/A',
-    fact3Body: '',
-    fact4Title: '开源',
-    fact4Body: '以 AGPL-3.0 协议开源。',
+    // FactsGrid (Bento Showcase)
+    featuresEyebrow: '设计细节',
+    featuresHeading: '克制，轻量，但该有的都在',
+    fact1Title: '无头托盘 · ~8 MB 内存',
+    fact1Body: '隐藏至系统托盘 30 秒后自动卸载 Flutter 界面引擎，仅保留 Rust 音频与协议核心驻留后台，实测占用 5–10 MB。',
+    fact2Title: 'tsclient-rs 驱动',
+    fact2Body: '基于 tsclient-rs 强力驱动，补齐低占用的最后一块拼图。',
+    fact3Title: '开源 · AGPL-3.0',
+    fact3Body: '以 AGPL-3.0 协议完整开源，覆盖 Windows、macOS、Linux 与 Android。',
+    fact4Title: 'OpenProtocol',
+    fact4Body: '客户端间开放扩展协议：自动识别对端客户端与机器人身份，并在输入框原生弹出机器人指令补全。',
+    fact4FootnotePrefix: '原生适配 TSClaw，同样支持 ',
+    fact4FootnoteLink: 'teamspeak-music-bot',
 
     // Download Section
     downloadIndex: '01',
@@ -284,15 +288,19 @@ export const translations = {
     previewJoinChannel: 'Join voice channel',
     previewInCurrentChannel: 'Active voice room',
 
-    // FactsGrid
-    fact1Title: 'Powered by tsclient-rs',
-    fact1Body: 'Underlying protocol implementation ported to Rust.',
-    fact2Title: 'N/A',
-    fact2Body: '',
-    fact3Title: 'N/A',
-    fact3Body: '',
-    fact4Title: 'Open Source',
-    fact4Body: 'Open source under the AGPL-3.0 license.',
+    // FactsGrid (Bento Showcase)
+    featuresEyebrow: 'Built for everyday voice',
+    featuresHeading: 'Light in the tray, sharp in the room',
+    fact1Title: '~8 MB in Tray',
+    fact1Body: 'Hide FlSpeak to the system tray and it unloads the Flutter UI engine after 30s, keeping the Rust voice core live at ~5–10 MB RAM.',
+    fact2Title: 'Powered by tsclient-rs',
+    fact2Body: 'Powered by tsclient-rs — the final piece of a truly lightweight footprint.',
+    fact3Title: 'Open Source · AGPL-3.0',
+    fact3Body: 'Fully open source under AGPL-3.0 across Windows, macOS, Linux, and Android.',
+    fact4Title: 'OpenProtocol',
+    fact4Body: 'Open peer and bot discovery built on tsclient-rs — surface client badges and native command autocomplete right above the composer.',
+    fact4FootnotePrefix: 'Built with TSClaw, and also supports ',
+    fact4FootnoteLink: 'teamspeak-music-bot',
 
     // Download Section
     downloadIndex: '01',

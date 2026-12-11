@@ -39,98 +39,58 @@ class IdentityCard extends StatelessWidget {
 
     return SurfaceCard(
       clip: true,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Container(
-            height: 100,
-            color: scheme.primaryContainer,
-            child: Center(
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.center,
-                children: [
-                  for (final height in [
-                    12.0,
-                    24.0,
-                    42.0,
-                    58.0,
-                    34.0,
-                    18.0,
-                    44.0,
-                    66.0,
-                    42.0,
-                    24.0,
-                    12.0,
-                  ])
-                    Container(
-                      width: 5,
-                      height: height,
-                      margin: const EdgeInsets.symmetric(horizontal: 3),
-                      decoration: ShapeDecoration(
-                        color: scheme.onPrimaryContainer.withValues(alpha: 0.3),
-                        shape: AppShape.full,
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: onAvatarTap == null
+                  ? IdentityAvatar(
+                      nickname: nickname,
+                      size: 56,
+                      image: avatarBytes,
+                    )
+                  : Semantics(
+                      button: true,
+                      label: l10n.avatarManage,
+                      child: AnimatedInkWell(
+                        customBorder: AppShape.circle,
+                        onTap: onAvatarTap,
+                        child: IdentityAvatar(
+                          nickname: nickname,
+                          size: 56,
+                          image: avatarBytes,
+                        ),
                       ),
                     ),
-                ],
+            ),
+            const SizedBox(height: 20),
+            Text(
+              l10n.identityCurrent,
+              style: context.texts.labelMedium?.copyWith(
+                color: scheme.onSurfaceVariant,
               ),
             ),
-          ),
-          Padding(
-            padding: const EdgeInsets.all(24),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                if (onAvatarTap == null)
-                  IdentityAvatar(
-                    nickname: nickname,
-                    size: 56,
-                    image: avatarBytes,
-                  )
-                else
-                  Semantics(
-                    button: true,
-                    label: l10n.avatarManage,
-                    child: AnimatedInkWell(
-                      customBorder: AppShape.circle,
-                      onTap: onAvatarTap,
-                      child: IdentityAvatar(
-                        nickname: nickname,
-                        size: 56,
-                        image: avatarBytes,
-                      ),
-                    ),
-                  ),
-                const SizedBox(height: 20),
-                Text(
-                  l10n.identityCurrent,
-                  style: context.texts.labelMedium?.copyWith(
-                    color: scheme.onSurfaceVariant,
-                  ),
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  nickname,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: context.texts.titleLarge,
-                ),
-                const SizedBox(height: 20),
-                OutlinedButton.icon(
-                  onPressed: onManage,
-                  style: ButtonStyle.from(
-                    minimumSize: const Size.fromHeight(Sizes.touch),
-                  ),
-                  icon: const Icon(
-                    Icons.badge_outlined,
-                    size: IconSizes.medium,
-                  ),
-                  label: Text(l10n.identityManage),
-                ),
-              ],
+            const SizedBox(height: 6),
+            Text(
+              nickname,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: context.texts.titleLarge,
             ),
-          ),
-        ],
+            const SizedBox(height: 20),
+            OutlinedButton.icon(
+              onPressed: onManage,
+              style: ButtonStyle.from(
+                minimumSize: const Size.fromHeight(Sizes.touch),
+              ),
+              icon: const Icon(Icons.badge_outlined, size: IconSizes.medium),
+              label: Text(l10n.identityManage),
+            ),
+          ],
+        ),
       ),
     );
   }

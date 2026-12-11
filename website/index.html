@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN" data-theme="dark">
+<html lang="en" data-theme="dark" data-seed="rose">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -42,10 +42,11 @@
           var lang =
             savedLang === 'zh' || savedLang === 'en'
               ? savedLang
-              : navLang.startsWith('en')
-                ? 'en'
-                : 'zh';
+              : navLang.startsWith('zh')
+                ? 'zh'
+                : 'en';
           document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+          document.documentElement.setAttribute('data-seed', 'rose');
         } catch (_) {}
       })();
     </script>
