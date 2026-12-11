@@ -59,6 +59,14 @@ jobs:
       - name: Typecheck
         run: pnpm --dir website run typecheck
 
+      - name: Install Chromium
+        if: github.event_name != 'pull_request'
+        run: pnpm --dir website exec playwright install --with-deps chromium
+
+      - name: Capture preview GIFs
+        if: github.event_name != 'pull_request'
+        run: pnpm --dir website run capture-preview
+
       - name: Build website
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -21,9 +21,9 @@ _Yet another teamspeak client, multi-platform and open-source._
   <img src="https://img.shields.io/badge/TeamSpeak-2580C3?style=for-the-badge&logo=teamspeak&logoColor=white" alt="TeamSpeak Support">
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="website/public/readme-preview-dark.gif">
-  <source media="(prefers-color-scheme: light)" srcset="website/public/readme-preview-light.gif">
-  <img alt="FlSpeak App Preview" src="website/public/readme-preview-light.gif" width="90%">
+  <source media="(prefers-color-scheme: dark)" srcset="https://dr1mh4x.github.io/FlSpeak/readme-preview-dark.gif">
+  <source media="(prefers-color-scheme: light)" srcset="https://dr1mh4x.github.io/FlSpeak/readme-preview-light.gif">
+  <img alt="FlSpeak App Preview" src="https://dr1mh4x.github.io/FlSpeak/readme-preview-light.gif" width="90%">
 </picture>
 
 Powered by [tsclient-rs](https://github.com/Dr1mH4X/tsclient-rs) · Supports [OpenProtocol](https://github.com/Dr1mH4X/tsclient-rs/blob/master/docs/open-protocol.md)
