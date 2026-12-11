@@ -63,6 +63,10 @@ jobs:
         if: github.event_name != 'pull_request'
         run: pnpm --dir website exec playwright install --with-deps chromium
 
+      - name: Install ffmpeg
+        if: github.event_name != 'pull_request'
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+
       - name: Capture preview GIFs
         if: github.event_name != 'pull_request'
         run: pnpm --dir website run capture-preview
