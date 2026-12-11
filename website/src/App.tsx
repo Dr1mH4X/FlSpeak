@@ -1,15 +1,16 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AmbientBackground } from './components/AmbientBackground';
 import { ChangelogSection } from './components/ChangelogSection';
+import { FactsGrid } from './components/FactsGrid';
 import { Footer } from './components/Footer';
 import { Hero } from './components/Hero';
-import { LatestReleaseSection } from './components/LatestReleaseSection';
 import { Navbar } from './components/Navbar';
 import { useI18n } from './hooks/useI18n';
 import { useReleaseData } from './hooks/useReleaseData';
 import { useTheme } from './hooks/useTheme';
 import { type SiteView, useUrlState } from './hooks/useUrlState';
 import type { ArchId, DetectedOs, PlatformId } from './types/release';
+import type { PrismSeedId } from './types/theme';
 import { detectDevice } from './utils/detectDevice';
 
 export const App: React.FC = () => {
@@ -17,6 +18,7 @@ export const App: React.FC = () => {
   const { locale, toggleLocale, t, formatDate, formatRelativeTime } = useI18n();
   const { manifest, classifiedAssets, changelogVersions } = useReleaseData();
 
+  const [seed, setSeed] = useState<PrismSeedId>('rose');
   const [currentView, setCurrentView] = useState<SiteView>('home');
   const [selectedPlatform, setSelectedPlatform] =
     useState<PlatformId>('windows');
@@ -82,6 +84,11 @@ export const App: React.FC = () => {
     };
   }, []);
 
+  // Sync Prism seed color to document root
+  useEffect(() => {
+    document.documentElement.setAttribute('data-seed', seed);
+  }, [seed]);
+
   // Scroll to top when view changes without version anchor target
   useEffect(() => {
     if (!targetVersionHash) {
@@ -127,16 +134,15 @@ export const App: React.FC = () => {
               hasChangelog={changelogVersions.length > 0}
               classifiedAssets={classifiedAssets}
               repoSlug={repoSlug}
+              theme={theme}
+              seed={seed}
+              onSelectSeed={setSeed}
               t={t}
             />
 
-            <LatestReleaseSection
-              versions={changelogVersions}
-              repoSlug={repoSlug}
-              formatDate={formatDate}
-              formatRelativeTime={formatRelativeTime}
-              t={t}
-            />
+            <div className="hatch-band" aria-hidden="true" />
+
+            <FactsGrid t={t} />
           </>
         ) : (
           <ChangelogSection

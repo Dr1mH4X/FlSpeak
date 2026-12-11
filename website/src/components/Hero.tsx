@@ -1,5 +1,6 @@
 import React, { useMemo } from 'react';
 import { LuArrowDown, LuChevronRight } from 'react-icons/lu';
+import type { ThemeMode } from '../hooks/useTheme';
 import type { TranslationKey } from '../i18n/translations';
 import type {
   ArchId,
@@ -7,6 +8,7 @@ import type {
   DetectedOs,
   PlatformId,
 } from '../types/release';
+import type { PrismSeedId } from '../types/theme';
 import { findRecommendedAsset } from '../utils/detectDevice';
 import {
   getPlatformLabelKey,
@@ -14,7 +16,6 @@ import {
   PlatformPopup,
 } from './PlatformPopup';
 import { WorkspacePreview } from './WorkspacePreview';
-import { FactsGrid } from './FactsGrid';
 
 interface HeroProps {
   selectedPlatform: PlatformId;
@@ -25,6 +26,9 @@ interface HeroProps {
   hasChangelog: boolean;
   classifiedAssets: ClassifiedAsset[];
   repoSlug?: string;
+  theme: ThemeMode;
+  seed: PrismSeedId;
+  onSelectSeed: (seed: PrismSeedId) => void;
   t: (key: TranslationKey, vars?: Record<string, string | number>) => string;
 }
 
@@ -58,6 +62,9 @@ export const Hero: React.FC<HeroProps> = ({
   hasChangelog,
   classifiedAssets,
   repoSlug = 'Dr1mH4X/FlSpeak',
+  theme,
+  seed,
+  onSelectSeed,
   t,
 }) => {
   const recommendedAsset = useMemo(() => {
@@ -114,7 +121,7 @@ export const Hero: React.FC<HeroProps> = ({
     <section className="hero-section">
       <div className="hero-header-stack">
         {(releaseTag || hasChangelog) && (
-          <a href="#latest-release" className="hero-eyebrow-pill">
+          <a href="#/changelog" className="hero-eyebrow-pill">
             <span className="eyebrow-pulse-dot" aria-hidden="true" />
             <span>{t('eyebrowReleased', { tag: displayTag })}</span>
             <LuChevronRight size={13} strokeWidth={2} aria-hidden="true" />
@@ -174,9 +181,11 @@ export const Hero: React.FC<HeroProps> = ({
         </div>
       </div>
 
-      <WorkspacePreview />
-
-      <FactsGrid t={t} />
+      <WorkspacePreview
+        theme={theme}
+        seed={seed}
+        onSelectSeed={onSelectSeed}
+      />
     </section>
   );
 };

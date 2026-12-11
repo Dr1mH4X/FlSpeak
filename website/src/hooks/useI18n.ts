@@ -26,7 +26,7 @@ function getInitialLocale(): Locale {
     if (navLang.startsWith('zh')) return 'zh';
     if (navLang.startsWith('en')) return 'en';
   }
-  return 'zh';
+  return 'en';
 }
 
 export function useI18n() {
