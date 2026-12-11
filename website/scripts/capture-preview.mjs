@@ -15,10 +15,10 @@ const outDir = path.join(root, 'public');
 const PORT = 4173;
 // 与 WorkspacePreview 的演示循环一致：整段循环录制成 GIF 才能无缝衔接。
 const LOOP_MS = 19200;
-const STEP_MS = 80;
+const STEP_MS = 60;
 const FRAME_COUNT = Math.round(LOOP_MS / STEP_MS);
-// 两倍速播放：80ms 的采样间隔压到 40ms。
-const GIF_FPS = 1000 / (STEP_MS / 2);
+// 原速播放：一帧对应一个采样间隔（60ms ≈ 16.7fps）。
+const GIF_FPS = 1000 / STEP_MS;
 // 输出分辨率取窗口的 0.8 倍，兼顾清晰度与文件体积。
 const GIF_WIDTH = 704;
 const GIF_HEIGHT = 472;
