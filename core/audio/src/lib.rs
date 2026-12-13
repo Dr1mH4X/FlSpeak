@@ -2,6 +2,7 @@
 
 pub mod convert;
 pub mod format;
+pub mod gain;
 pub mod level;
 pub mod logging;
 pub mod recovery;

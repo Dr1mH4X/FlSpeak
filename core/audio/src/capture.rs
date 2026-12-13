@@ -13,6 +13,7 @@ use crate::format::{
     AudioFormat, FRAME_SAMPLES_PER_CHANNEL, MAX_PACKET_BYTES, VOICE_CODEC, codec_format,
     frame_samples,
 };
+use crate::gain::{MicConditioner, soft_ceiling_frame};
 use crate::vad::{EnergyVad, Vad};
 use crate::{AudioError, CodecError};
 
@@ -135,6 +136,7 @@ fn apply_fade_out(samples: &mut [f32], channels: u16) {
 pub struct CapturePipeline {
     codec: i32,
     encoder: OpusEncoder,
+    conditioner: MicConditioner,
     denoiser: Box<DenoiseState<'static>>,
     noise_suppression: bool,
     target: AudioFormat,
@@ -173,6 +175,7 @@ impl CapturePipeline {
         Ok(Self {
             codec,
             encoder: OpusEncoder::new(codec)?,
+            conditioner: MicConditioner::new(),
             denoiser: DenoiseState::new(),
             noise_suppression: true,
             target,
@@ -224,6 +227,14 @@ impl CapturePipeline {
         self.noise_suppression
     }
 
+    pub fn set_mic_gain_db(&mut self, gain_db: i32) {
+        self.conditioner.set_gain_db(gain_db);
+    }
+
+    pub fn mic_gain_db(&self) -> i32 {
+        self.conditioner.gain_db()
+    }
+
     pub fn encoder_reset_count(&self) -> u64 {
         self.encoder.reset_count()
     }
@@ -261,6 +272,7 @@ impl CapturePipeline {
         self.preroll.clear();
         self.pending_packets.clear();
         self.last_sent_frame.clear();
+        self.conditioner.reset();
         self.vad.reset();
         self.denoiser = DenoiseState::new();
         if self.encoder_dirty {
@@ -301,6 +313,7 @@ impl CapturePipeline {
     fn reset_talkspurt_state(&mut self) {
         self.pcm.clear();
         self.preroll.clear();
+        self.conditioner.reset();
         self.vad.reset();
         self.speaking = false;
         self.silent_frames = 0;
@@ -321,6 +334,7 @@ impl CapturePipeline {
             }
         }
         self.encoder = next_encoder;
+        self.conditioner.reset();
         self.denoiser = DenoiseState::new();
         self.codec = codec;
         self.target = target;
@@ -479,9 +493,7 @@ impl CapturePipeline {
             self.fail_next_encode = false;
             return Err(CodecError::Opus("injected encode failure".into()).into());
         }
-        for sample in frame.iter_mut() {
-            *sample = sample.clamp(-1.0, 1.0);
-        }
+        soft_ceiling_frame(frame, self.target.channels);
         let mut packet = [0u8; MAX_PACKET_BYTES];
         let written = match self.encoder.encode(frame, &mut packet) {
             Ok(written) => {
@@ -573,6 +585,7 @@ impl CapturePipeline {
         }
         self.pcm.clear();
         self.preroll.clear();
+        self.conditioner.reset();
         self.vad.reset();
         self.speaking = false;
         self.silent_frames = 0;
@@ -599,6 +612,7 @@ impl CapturePipeline {
             for idx in 0..full_frames {
                 tail.clear();
                 tail.extend(self.pcm.drain(..needed));
+                self.conditioner.process(&mut tail, self.target.channels);
                 self.denoise_frame(&mut tail);
                 if idx + 1 == full_frames && rem_frames == 0 {
                     apply_fade_out(&mut tail, self.target.channels);
@@ -616,6 +630,8 @@ impl CapturePipeline {
                 for (dst, sample) in tail[..count].iter_mut().zip(self.pcm.drain(..count)) {
                     *dst = sample;
                 }
+                self.conditioner
+                    .process(&mut tail[..count], self.target.channels);
                 self.denoise_frame(&mut tail);
                 tail[count..].fill(0.0);
                 apply_fade_out(&mut tail[..count], self.target.channels);
@@ -677,6 +693,7 @@ impl CapturePipeline {
         let mut frame = std::mem::take(&mut self.frame);
         frame.clear();
         frame.extend(self.pcm.drain(..needed));
+        self.conditioner.process(&mut frame, self.target.channels);
         self.denoise_frame(&mut frame);
 
         let should_send = if self.ptt_mode {
@@ -1458,5 +1475,81 @@ mod tests {
         assert!(pipeline.preroll.is_empty());
         pipeline.set_deafened(false);
         assert!(pipeline.take_packet().unwrap().is_none());
+    }
+
+    #[test]
+    fn upstream_mic_gain_unlocks_vad_for_quiet_speech_and_blocks_boosted_dc_bias() {
+        let quiet_speech: Vec<f32> = (0..FRAME_SAMPLES_PER_CHANNEL)
+            .map(|i| {
+                let t = i as f32 / 48_000.0;
+                (std::f32::consts::TAU * 220.0 * t).sin() * 0.004
+                    + (std::f32::consts::TAU * 440.0 * t).sin() * 0.002
+            })
+            .collect();
+
+        // 0 dB 下微弱人声幅值低于默认 VAD 门限，自由发言无法触发发包。
+        let mut unboosted = CapturePipeline::new(VOICE_CODEC).unwrap();
+        unboosted.begin();
+        for _ in 0..4 {
+            unboosted.push_capture(&quiet_speech, OPUS_MONO);
+            assert!(unboosted.take_packet().unwrap().is_none());
+        }
+
+        // +18 dB 前置增益将微弱人声送入 RNNoise 识别区间并越过 EnergyVad 门限。
+        let mut boosted = CapturePipeline::new(VOICE_CODEC).unwrap();
+        boosted.set_mic_gain_db(18);
+        assert_eq!(boosted.mic_gain_db(), 18);
+        boosted.begin();
+        let mut emitted = false;
+        for _ in 0..4 {
+            boosted.push_capture(&quiet_speech, OPUS_MONO);
+            if let Some(pkt) = boosted.take_packet().unwrap()
+                && !pkt.data.is_empty()
+            {
+                emitted = true;
+            }
+        }
+        assert!(
+            emitted,
+            "+18 dB quiet speech should pass RNNoise and open EnergyVad"
+        );
+
+        // 关闭降噪时，+20 dB 增益不得把声卡稳态直流偏置放大越过 VAD 门限。
+        let mut dc_pipeline = CapturePipeline::new(VOICE_CODEC).unwrap();
+        dc_pipeline.set_noise_suppression(false);
+        dc_pipeline.set_mic_gain_db(20);
+        dc_pipeline.begin();
+        let dc_bias = vec![0.01_f32; FRAME_SAMPLES_PER_CHANNEL];
+        for _ in 0..4 {
+            dc_pipeline.push_capture(&dc_bias, OPUS_MONO);
+            assert!(
+                dc_pipeline.take_packet().unwrap().is_none(),
+                "boosted DC offset must not falsely trigger VAD"
+            );
+        }
+
+        // MUSIC_CODEC 立体声在 +20 dB 过载下同样生效且保持左右 2:1 声像比与 [-1, 1] 边界。
+        let mut music = CapturePipeline::new(MUSIC_CODEC).unwrap();
+        music.set_mic_gain_db(20);
+        music.begin();
+        music.set_ptt_mode(true);
+        music.set_ptt_active(true);
+        let mut stereo = Vec::with_capacity(FRAME_SAMPLES_PER_CHANNEL * 2);
+        for i in 0..FRAME_SAMPLES_PER_CHANNEL {
+            let wave = (std::f32::consts::TAU * 300.0 * i as f32 / 48_000.0).sin();
+            stereo.push(wave * 0.36);
+            stereo.push(wave * 0.18);
+        }
+        // 首帧含 5ms 线性淡入，推第二帧验证稳态双声道联动限幅。
+        music.push_capture(&stereo, OPUS_STEREO);
+        assert!(music.take_packet().unwrap().is_some());
+        music.push_capture(&stereo, OPUS_STEREO);
+        assert!(music.take_packet().unwrap().is_some());
+        for &[l, r] in music.last_encoded_pcm().as_chunks::<2>().0 {
+            assert!(l.abs() <= 1.0 && r.abs() <= 1.0);
+            if r.abs() > 1e-4 {
+                assert!(((l / r) - 2.0).abs() < 1e-3);
+            }
+        }
     }
 }

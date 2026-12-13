@@ -64,6 +64,7 @@ impl HeadlessMirror {
                 output_ready: false,
                 message: None,
                 testing_mic: false,
+                mic_gain_db: 0,
             },
         }
     }

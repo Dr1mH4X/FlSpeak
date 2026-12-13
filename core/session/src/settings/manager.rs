@@ -165,6 +165,19 @@ impl SettingsManager {
         )
     }
 
+    /// 由会话 Actor 更新隐式按设备记忆的麦克风增益表并原子写盘，不反向触发监听循环。
+    pub(crate) fn update_mic_gains(
+        mic_gains: Vec<super::schema::DeviceMicGain>,
+    ) -> Result<(), String> {
+        Self::update_with_notify(
+            |settings| {
+                settings.audio.mic_gains = mic_gains;
+                settings.audio.normalize_mic_gains();
+            },
+            false,
+        )
+    }
+
     /// 获取当前完整配置的 JSON 字符串（严格由 manager 内部序列化）。
     pub fn get_json() -> Result<String, String> {
         let settings = Self::get()?;
@@ -182,16 +195,18 @@ impl SettingsManager {
         })
     }
 
-    /// 从 JSON 字符串更新音频设置并原子写盘（保留 Actor 管理的设备 ID）。
+    /// 从 JSON 字符串更新音频设置并原子写盘（保留 Actor 管理的设备 ID 与设备增益记忆）。
     pub fn update_audio_from_json(json: &str) -> Result<(), String> {
         let audio: AudioSettings = serde_json::from_str(json)
             .map_err(|e| format!("failed to deserialize audio settings: {e}"))?;
         Self::update_audio(|current| {
             let input_device_id = current.input_device_id.clone();
             let output_device_id = current.output_device_id.clone();
+            let mic_gains = current.mic_gains.clone();
             *current = audio;
             current.input_device_id = input_device_id;
             current.output_device_id = output_device_id;
+            current.mic_gains = mic_gains;
         })
     }
 
@@ -277,9 +292,10 @@ impl SettingsManager {
             serde_json::from_value(parsed).unwrap_or_default()
         };
 
-        // 规范化 UI 设置（例如空昵称自动回退为默认昵称，对齐热键与遗留 pttHotkey）
+        // 规范化 UI 与音频设置（例如空昵称自动回退为默认昵称，对齐热键与遗留 pttHotkey，清洗设备增益表）
         settings.ui.normalize_nickname();
         settings.ui.normalize_hotkeys();
+        settings.audio.normalize_mic_gains();
 
         // 统一保持最新的 schema 版本并迁移存量配置
         if settings.schema_version < 5 {

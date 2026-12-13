@@ -218,6 +218,7 @@ HydratedBootstrapData buildHydratedBootstrapData(
     selfSpeaking: hasSession && hydration.selfSpeaking,
     pttMode: hydration.voice.pttMode,
     testingMic: hydration.voice.testingMic,
+    micGainDb: hydration.voice.micGainDb,
     identityUpgradeTarget: hydration.identityUpgradeTarget,
     hydratedActiveTransferCount: hydration.activeTransferCount,
     streams: hasSession

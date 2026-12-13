@@ -268,6 +268,8 @@ abstract class CoreSession implements RustOpaqueInterface {
     required bool enabled,
   });
 
+  Future<void> setMicGain({required int gainDb, required bool persist});
+
   /// 开关测试麦克风；`away_message` 为当前语言的离开文案，测试中切换语言时再次下发。
   Future<void> setMicTest({required bool enabled, String? awayMessage});
 
@@ -1002,6 +1004,9 @@ class CoreVoiceState {
   /// 是否正在测试麦克风。
   final bool testingMic;
 
+  /// 当前生效输入设备的麦克风增益（dB，范围 -20..=20）。
+  final int micGainDb;
+
   const CoreVoiceState({
     required this.muted,
     required this.deafened,
@@ -1012,6 +1017,7 @@ class CoreVoiceState {
     required this.outputReady,
     this.message,
     this.testingMic = false,
+    this.micGainDb = 0,
   });
 
   @override
@@ -1024,7 +1030,8 @@ class CoreVoiceState {
       inputReady.hashCode ^
       outputReady.hashCode ^
       message.hashCode ^
-      testingMic.hashCode;
+      testingMic.hashCode ^
+      micGainDb.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1039,7 +1046,8 @@ class CoreVoiceState {
           inputReady == other.inputReady &&
           outputReady == other.outputReady &&
           message == other.message &&
-          testingMic == other.testingMic;
+          testingMic == other.testingMic &&
+          micGainDb == other.micGainDb;
 }
 
 enum GroupKind { server, channel }

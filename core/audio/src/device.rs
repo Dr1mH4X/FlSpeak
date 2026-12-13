@@ -14,8 +14,8 @@ use crate::recovery::{
     AndroidDeviceCandidate, DeviceInterfaceKind, DeviceKind, select_android_device_indices,
 };
 use crate::recovery::{
-    DeviceCandidate, StreamError, StreamErrorKind, is_virtual_default_device_id,
-    pick_fallback_default_index,
+    DEFAULT_DEVICE_MEMORY_KEY, DeviceCandidate, StreamError, StreamErrorKind,
+    is_virtual_default_device_id, pick_fallback_default_index, stable_device_memory_key,
 };
 
 /// 采集环形队列容量：2 秒 48kHz 立体声 f32。
@@ -36,6 +36,7 @@ pub struct DeviceInfo {
     pub id: String,
     pub name: String,
     pub is_default: bool,
+    pub stable_key: String,
 }
 
 #[derive(Clone, Default)]
@@ -237,6 +238,7 @@ fn clear_queue(queue: &ArrayQueue<f32>) {
 /// 采集流。持有 cpal stream 保证它不被销毁；工作线程用 `drain_into` 取样本。
 pub struct CaptureStream {
     pub format: AudioFormat,
+    pub stable_key: Option<String>,
     samples: Arc<ArrayQueue<f32>>,
     errors: ErrorSlot,
     handle: StreamHandle,
@@ -249,6 +251,16 @@ impl CaptureStream {
     }
 
     #[cfg(test)]
+    pub(crate) fn new_for_test_with_stable_key(
+        format: AudioFormat,
+        stable_key: impl Into<String>,
+    ) -> (Self, Arc<ArrayQueue<f32>>) {
+        let (mut stream, samples) = Self::new_for_test(format);
+        stream.stable_key = Some(stable_key.into());
+        (stream, samples)
+    }
+
+    #[cfg(test)]
     pub(crate) fn new_for_test_with_behavior(
         format: AudioFormat,
         behavior: TestStreamBehavior,
@@ -257,6 +269,7 @@ impl CaptureStream {
         let samples = Arc::new(ArrayQueue::new(CAPTURE_QUEUE_CAPACITY));
         let stream = Self {
             format,
+            stable_key: None,
             samples: Arc::clone(&samples),
             errors: ErrorSlot::default(),
             handle: StreamHandle::for_test(behavior, stats),
@@ -385,8 +398,85 @@ impl PlaybackStream {
     }
 }
 
+fn device_type_tag(kind: DeviceType) -> &'static str {
+    match kind {
+        DeviceType::Speaker => "speaker",
+        DeviceType::Microphone => "microphone",
+        DeviceType::Headphones => "headphones",
+        DeviceType::Headset => "headset",
+        DeviceType::Earpiece => "earpiece",
+        DeviceType::Handset => "handset",
+        DeviceType::HearingAid => "hearing_aid",
+        DeviceType::Dock => "dock",
+        DeviceType::Tuner => "tuner",
+        DeviceType::Virtual => "virtual",
+        DeviceType::Unknown => "unknown",
+        _ => "other",
+    }
+}
+
+fn interface_type_tag(interface: InterfaceType) -> &'static str {
+    match interface {
+        InterfaceType::BuiltIn => "builtin",
+        InterfaceType::Usb => "usb",
+        InterfaceType::Bluetooth => "bluetooth",
+        InterfaceType::Pci => "pci",
+        InterfaceType::FireWire => "firewire",
+        InterfaceType::Thunderbolt => "thunderbolt",
+        InterfaceType::Hdmi => "hdmi",
+        InterfaceType::Line => "line",
+        InterfaceType::Spdif => "spdif",
+        InterfaceType::Virtual => "virtual",
+        InterfaceType::Unknown => "unknown",
+        _ => "other",
+    }
+}
+
+fn compute_device_stable_key(
+    id: &str,
+    name: &str,
+    description: Option<&cpal::DeviceDescription>,
+) -> String {
+    let (kind_tag, interface_tag, address) = match description {
+        Some(desc) => (
+            Some(device_type_tag(desc.device_type())),
+            Some(interface_type_tag(desc.interface_type())),
+            desc.address(),
+        ),
+        None => (None, None, None),
+    };
+    stable_device_memory_key(id, name, kind_tag, interface_tag, address)
+}
+
+/// 解析当前系统默认输入设备的稳定记忆键；无可用输入设备时返回 `None`。
+pub fn default_input_stable_key() -> Option<String> {
+    let entries = input_devices().ok()?;
+    entries
+        .iter()
+        .find(|entry| entry.is_default)
+        .or_else(|| entries.first())
+        .map(|entry| entry.stable_key.clone())
+        .filter(|key| !key.is_empty() && key != DEFAULT_DEVICE_MEMORY_KEY)
+}
+
+fn resolve_opened_capture_stable_key(device: &cpal::Device) -> String {
+    let raw_id = device.id().map(|id| id.to_string()).unwrap_or_default();
+    let description = device.description().ok();
+    let name = description
+        .as_ref()
+        .map(|desc| desc.name().to_string())
+        .unwrap_or_else(|| raw_id.clone());
+    let key = compute_device_stable_key(&raw_id, &name, description.as_ref());
+    if key == DEFAULT_DEVICE_MEMORY_KEY {
+        default_input_stable_key().unwrap_or_else(|| DEFAULT_DEVICE_MEMORY_KEY.to_string())
+    } else {
+        key
+    }
+}
+
 pub fn start_capture(device_id: Option<&str>) -> Result<CaptureStream, AudioError> {
     let device = select_device(true, device_id)?;
+    let stable_key = Some(resolve_opened_capture_stable_key(&device));
     let supported = device.default_input_config().map_err(device_error)?;
     let format = AudioFormat {
         sample_rate_hz: supported.sample_rate(),
@@ -404,6 +494,7 @@ pub fn start_capture(device_id: Option<&str>) -> Result<CaptureStream, AudioErro
     stream.play().map_err(device_error)?;
     Ok(CaptureStream {
         format,
+        stable_key,
         samples,
         errors,
         handle: StreamHandle::from_cpal(stream),
@@ -475,11 +566,13 @@ fn list_devices(input: bool) -> Result<Vec<DeviceInfo>, AudioError> {
             },
         );
         let is_default = default_id.as_deref() == Some(id.as_str());
+        let stable_key = compute_device_stable_key(&id, &name, description.as_ref());
         candidates.push(candidate);
         entries.push(DeviceInfo {
             id,
             name,
             is_default,
+            stable_key,
         });
         #[cfg(target_os = "android")]
         descriptions.push(description);

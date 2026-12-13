@@ -197,6 +197,8 @@ pub struct VoiceStateView {
     pub message: Option<String>,
     /// 是否正在测试麦克风（本地回环试听，不向服务器发送语音）。
     pub testing_mic: bool,
+    /// 当前生效输入设备的麦克风增益（dB，范围 -20..=20）。
+    pub mic_gain_db: i32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -527,6 +529,11 @@ pub enum SessionCommand {
     SetAudioDevices {
         input: Option<String>,
         output: Option<String>,
+        reply: oneshot::Sender<Result<(), SessionError>>,
+    },
+    SetMicGain {
+        gain_db: i32,
+        persist: bool,
         reply: oneshot::Sender<Result<(), SessionError>>,
     },
     SetMicPermitted {
@@ -1090,6 +1097,16 @@ impl SessionHandle {
         self.send(SessionCommand::SetAudioDevices {
             input,
             output,
+            reply,
+        })?;
+        rx.await.map_err(|_| SessionError::Closed)?
+    }
+
+    pub async fn set_mic_gain(&self, gain_db: i32, persist: bool) -> Result<(), SessionError> {
+        let (reply, rx) = oneshot::channel();
+        self.send(SessionCommand::SetMicGain {
+            gain_db,
+            persist,
             reply,
         })?;
         rx.await.map_err(|_| SessionError::Closed)?

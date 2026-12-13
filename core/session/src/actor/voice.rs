@@ -776,6 +776,15 @@ impl Actor {
             self.output_device = prev_output;
             return Err(err);
         }
+        if self.input_device != prev_input {
+            if self.input_device.is_none()
+                && self.audio_enabled
+                && self.default_input_stable_key.is_none()
+            {
+                self.default_input_stable_key = audio::device::default_input_stable_key();
+            }
+            self.sync_active_input_key_and_gain(true);
+        }
         if self.audio_enabled && self.voice_engine_active() {
             if self.input_device != prev_input {
                 self.voice.set_input_device(self.input_device.clone())?;
@@ -785,6 +794,70 @@ impl Actor {
             }
         }
         Ok(())
+    }
+
+    pub(super) fn set_mic_gain(&mut self, gain_db: i32, persist: bool) -> Result<(), SessionError> {
+        let clamped = audio::gain::clamp_mic_gain_db(gain_db);
+        let prev_gains = self.mic_gains.clone();
+        let prev_dirty = self.mic_gain_dirty;
+        let prev_gain_db = self.voice_state.mic_gain_db;
+
+        AudioSettings::upsert_mic_gain(&mut self.mic_gains, &self.active_input_stable_key, clamped);
+        if persist {
+            if !self.store_path.as_os_str().is_empty()
+                && let Err(err) = SettingsManager::update_mic_gains(self.mic_gains.clone())
+                    .map_err(SessionError::Storage)
+            {
+                self.mic_gains = prev_gains;
+                self.mic_gain_dirty = prev_dirty;
+                return Err(err);
+            }
+            self.mic_gain_dirty = false;
+        } else {
+            self.mic_gain_dirty = true;
+        }
+
+        self.voice_state.mic_gain_db = clamped;
+        let _ = self.voice.set_mic_gain_db(clamped);
+        if prev_gain_db != clamped || persist {
+            self.emit_voice_state();
+        }
+        Ok(())
+    }
+
+    fn resolve_selected_input_stable_key(&self) -> String {
+        match self.input_device.as_deref() {
+            Some(id) => self.known_input_keys.get(id).cloned().unwrap_or_else(|| {
+                audio::recovery::stable_device_memory_key(id, id, None, None, None)
+            }),
+            None => self
+                .default_input_stable_key
+                .clone()
+                .unwrap_or_else(|| audio::recovery::DEFAULT_DEVICE_MEMORY_KEY.to_string()),
+        }
+    }
+
+    fn sync_active_input_key_and_gain(&mut self, emit_event: bool) {
+        let next_key = self.resolve_selected_input_stable_key();
+        self.apply_resolved_input_stable_key(next_key, emit_event);
+    }
+
+    fn apply_resolved_input_stable_key(&mut self, next_key: String, emit_event: bool) {
+        let normalized = AudioSettings::normalize_device_key(&next_key).to_string();
+        let next_gain = AudioSettings::lookup_mic_gain(&self.mic_gains, &normalized);
+        let gain_changed = self.voice_state.mic_gain_db != next_gain;
+        let key_changed = self.active_input_stable_key != normalized;
+        if key_changed {
+            self.active_input_stable_key = normalized;
+            self.mic_gain_dirty = false;
+        }
+        if gain_changed || key_changed {
+            self.voice_state.mic_gain_db = next_gain;
+            let _ = self.voice.set_mic_gain_db(next_gain);
+        }
+        if emit_event && gain_changed {
+            self.emit_voice_state();
+        }
     }
 
     fn persist_audio_devices(&self) -> Result<(), SessionError> {
@@ -837,12 +910,48 @@ impl Actor {
         });
     }
 
+    #[cfg(test)]
     pub(super) fn finish_list_audio_devices(
         &mut self,
         inputs: Vec<AudioDeviceView>,
         outputs: Vec<AudioDeviceView>,
     ) -> AudioDevicesView {
+        let keyed_inputs: Vec<(AudioDeviceView, String)> = inputs
+            .into_iter()
+            .map(|view| {
+                let key = audio::recovery::stable_device_memory_key(
+                    &view.id, &view.name, None, None, None,
+                );
+                (view, key)
+            })
+            .collect();
+        self.finish_list_audio_devices_with_keys(keyed_inputs, outputs)
+    }
+
+    pub(super) fn finish_list_audio_devices_with_keys(
+        &mut self,
+        keyed_inputs: Vec<(AudioDeviceView, String)>,
+        outputs: Vec<AudioDeviceView>,
+    ) -> AudioDevicesView {
+        self.known_input_keys.clear();
+        let mut default_key: Option<String> = None;
+        let mut first_key: Option<String> = None;
+        let mut inputs = Vec::with_capacity(keyed_inputs.len());
+        for (view, key) in keyed_inputs {
+            let normalized_key = AudioSettings::normalize_device_key(&key).to_string();
+            if first_key.is_none() && normalized_key != audio::recovery::DEFAULT_DEVICE_MEMORY_KEY {
+                first_key = Some(normalized_key.clone());
+            }
+            if view.is_default && normalized_key != audio::recovery::DEFAULT_DEVICE_MEMORY_KEY {
+                default_key = Some(normalized_key.clone());
+            }
+            self.known_input_keys
+                .insert(view.id.clone(), normalized_key);
+            inputs.push(view);
+        }
+        self.default_input_stable_key = default_key.or(first_key);
         self.reconcile_audio_devices(&inputs, &outputs);
+        self.sync_active_input_key_and_gain(true);
         AudioDevicesView {
             inputs,
             outputs,
@@ -852,17 +961,20 @@ impl Actor {
     }
 
     pub(super) fn list_audio_devices(&mut self) -> Result<AudioDevicesView, SessionError> {
-        let inputs: Vec<AudioDeviceView> = audio::device::input_devices()
+        let keyed_inputs: Vec<(AudioDeviceView, String)> = audio::device::input_devices()
             .map_err(SessionError::Audio)?
             .into_iter()
-            .map(AudioDeviceView::from)
+            .map(|info| {
+                let key = info.stable_key.clone();
+                (AudioDeviceView::from(info), key)
+            })
             .collect();
         let outputs: Vec<AudioDeviceView> = audio::device::output_devices()
             .map_err(SessionError::Audio)?
             .into_iter()
             .map(AudioDeviceView::from)
             .collect();
-        Ok(self.finish_list_audio_devices(inputs, outputs))
+        Ok(self.finish_list_audio_devices_with_keys(keyed_inputs, outputs))
     }
 
     pub(super) fn apply_self_channel(&mut self, channel_id: u64, codec: Option<i32>) {
@@ -1008,6 +1120,29 @@ impl Actor {
                     false
                 }
             }
+            AudioEvent::CaptureDeviceChanged { stable_key } => {
+                match stable_key {
+                    Some(key) => {
+                        let normalized = AudioSettings::normalize_device_key(&key).to_string();
+                        if let Some(id) = self.input_device.as_ref() {
+                            self.known_input_keys.insert(id.clone(), normalized.clone());
+                        } else if normalized != audio::recovery::DEFAULT_DEVICE_MEMORY_KEY {
+                            self.default_input_stable_key = Some(normalized.clone());
+                        }
+                        self.apply_resolved_input_stable_key(normalized, true);
+                    }
+                    None => {
+                        if self.input_device.is_none() {
+                            if self.audio_enabled {
+                                self.default_input_stable_key =
+                                    audio::device::default_input_stable_key();
+                            }
+                            self.sync_active_input_key_and_gain(true);
+                        }
+                    }
+                }
+                false
+            }
             AudioEvent::PlaybackState { ready } => {
                 let prev = self.voice_state.output_ready || self.playback_active;
                 self.voice_state.output_ready = ready;
@@ -1034,6 +1169,11 @@ impl Actor {
                                 "failed to persist fallback input device"
                             );
                         }
+                        if self.audio_enabled {
+                            self.default_input_stable_key =
+                                audio::device::default_input_stable_key();
+                        }
+                        self.sync_active_input_key_and_gain(true);
                         self.emit(SessionEvent::AudioDevicesReset {
                             input: true,
                             output: false,
@@ -1115,6 +1255,12 @@ impl Actor {
         let _ = self.voice.set_noise_suppression(audio.noise_suppression);
         self.input_device = normalize_device_id(audio.input_device_id.clone());
         self.output_device = normalize_device_id(audio.output_device_id.clone());
+        if !self.mic_gain_dirty {
+            let mut normalized = audio.clone();
+            normalized.normalize_mic_gains();
+            self.mic_gains = normalized.mic_gains;
+            self.sync_active_input_key_and_gain(true);
+        }
     }
 
     pub(super) fn sync_persisted_vad(&mut self) {
@@ -2807,6 +2953,124 @@ mod tests {
         })
         .unwrap();
         assert_eq!(reconciled, (Some("mic-1".into()), None));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn per_device_mic_gain_tracks_default_device_android_renumbering_and_persists_cleanly() {
+        let dir =
+            std::env::temp_dir().join(format!("flspeak-mic-gain-{:x}", rand::random::<u64>()));
+        let store_path = dir.join("preferences.json");
+        let _ = std::fs::create_dir_all(&dir);
+
+        SettingsManager::init(store_path.clone()).unwrap();
+
+        let make_actor = |path: PathBuf| {
+            let (events, _) = broadcast::channel(64);
+            let (commands, cmd_rx) = mpsc::unbounded_channel();
+            let (_audio_tx, audio_rx) = mpsc::channel(16);
+            let voice = VoiceEngine::spawn(|_| {}, |_| {}).unwrap();
+            let (levels, _, _) = crate::events::level_channel();
+            let actor = Actor::new(
+                path,
+                ServerRegistry::new(),
+                events,
+                commands,
+                SessionAudio {
+                    voice,
+                    events: audio_rx,
+                    levels,
+                    enabled: false,
+                },
+            );
+            (actor, cmd_rx)
+        };
+
+        let (mut actor, _rx1) = make_actor(store_path.clone());
+        // 1. 处于「系统默认」(None) 时，枚举到的默认物理麦克风为内置麦，拖动增益（persist=false）实时作用于引擎但不写盘。
+        actor.finish_list_audio_devices_with_keys(
+            vec![
+                (
+                    AudioDeviceView {
+                        id: "builtin-mic".into(),
+                        name: "Built-in Mic".into(),
+                        is_default: true,
+                    },
+                    "builtin-mic".into(),
+                ),
+                (
+                    AudioDeviceView {
+                        id: "usb-mic".into(),
+                        name: "USB Condenser".into(),
+                        is_default: false,
+                    },
+                    "usb-mic".into(),
+                ),
+            ],
+            Vec::new(),
+        );
+        actor.set_mic_gain(6, false).unwrap();
+        assert_eq!(actor.voice_state.mic_gain_db, 6);
+        assert_eq!(actor.voice.mic_gain_db().unwrap(), 6);
+        assert!(
+            SettingsManager::with(|s| s.audio.mic_gains.is_empty()).unwrap(),
+            "live drag with persist=false must not write to disk yet"
+        );
+
+        // 松手持久化（persist=true），随后前端经 update_audio_from_json 切换降噪开关不得覆盖增益表。
+        actor.set_mic_gain(8, true).unwrap();
+        SettingsManager::update_audio_from_json(r#"{"noiseSuppression":false}"#).unwrap();
+        assert_eq!(
+            SettingsManager::with(|s| s.audio.mic_gain_for("builtin-mic")).unwrap(),
+            8
+        );
+
+        // 2. 显式选中内置麦时复用同一物理设备记忆（+8 dB）；切到 USB 电容麦则自动回 0 dB 并可单独记为 -10 dB。
+        actor
+            .set_audio_devices(Some("builtin-mic".into()), None)
+            .unwrap();
+        assert_eq!(actor.voice_state.mic_gain_db, 8);
+
+        actor
+            .set_audio_devices(Some("usb-mic".into()), None)
+            .unwrap();
+        assert_eq!(actor.voice_state.mic_gain_db, 0);
+        assert_eq!(actor.voice.mic_gain_db().unwrap(), 0);
+        actor.set_mic_gain(-10, true).unwrap();
+        assert_eq!(actor.voice_state.mic_gain_db, -10);
+
+        // 3. USB 麦拔出触发 DeviceFallback 回退至系统默认（内置麦）：立即切回内置麦的 +8 dB，且保留 USB 麦记忆。
+        actor.handle_audio(AudioEvent::DeviceFallback {
+            stage: AudioStage::Capture,
+        });
+        assert_eq!(actor.input_device, None);
+        assert_eq!(actor.voice_state.mic_gain_db, 8);
+        assert_eq!(actor.voice.mic_gain_db().unwrap(), 8);
+
+        // 4. Android 蓝牙耳麦以 `aaudio:14` 接入并设 +14 dB，重连后变为 `aaudio:27` 但稳定指纹相同，记忆自动命中。
+        let bt_key = "android:bluetooth:headset:AA:BB:CC:AirPods".to_string();
+        actor.handle_audio(AudioEvent::CaptureDeviceChanged {
+            stable_key: Some(bt_key.clone()),
+        });
+        assert_eq!(actor.voice_state.mic_gain_db, 0);
+        actor.set_mic_gain(14, true).unwrap();
+        drop(actor);
+
+        let (mut restarted, _rx2) = make_actor(store_path);
+        restarted.finish_list_audio_devices_with_keys(
+            vec![(
+                AudioDeviceView {
+                    id: "aaudio:27".into(),
+                    name: "AirPods".into(),
+                    is_default: true,
+                },
+                bt_key,
+            )],
+            Vec::new(),
+        );
+        assert_eq!(restarted.voice_state.mic_gain_db, 14);
+        assert_eq!(restarted.voice.mic_gain_db().unwrap(), 14);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

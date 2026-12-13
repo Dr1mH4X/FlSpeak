@@ -4,7 +4,7 @@ import 'package:flspeak_ffi/flspeak_ffi.dart';
 import 'package:flutter/foundation.dart'
     show TargetPlatform, defaultTargetPlatform;
 import 'package:material_ui/material_ui.dart'
-    hide IconButton, Scaffold, Switch, TextButton;
+    hide IconButton, Scaffold, Slider, Switch, TextButton;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -473,6 +473,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                             .read(preferencesProvider.notifier)
                             .setNoiseSuppression(!preferences.noiseSuppression),
                       ),
+                      const _MicGainTile(),
                       SettingsTile(
                         icon: Icons.hearing_rounded,
                         title: l10n.settingsMicTest,
@@ -840,6 +841,155 @@ String _voiceMeterLabel(AppLocalizations l10n, VoiceMeterSource source) =>
       VoiceMeterSource.microphone => l10n.settingsVoiceMeterMic,
       VoiceMeterSource.received => l10n.settingsVoiceMeterReceived,
     };
+
+String formatMicGainDb(int gainDb) {
+  final clamped = gainDb.clamp(-20, 20);
+  return clamped > 0 ? '+$clamped dB' : '$clamped dB';
+}
+
+class _MicGainTile extends ConsumerStatefulWidget {
+  const _MicGainTile();
+
+  @override
+  ConsumerState<_MicGainTile> createState() => _MicGainTileState();
+}
+
+class _MicGainTileState extends ConsumerState<_MicGainTile> {
+  static const int _minGainDb = -20;
+  static const int _maxGainDb = 20;
+  static const int _divisions = _maxGainDb - _minGainDb;
+
+  int? _draggingGainDb;
+  SessionController? _controller;
+  StreamSubscription<({bool input, bool output})>? _resetSub;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = ref.read(sessionViewProvider.notifier);
+    _resetSub = ref.read(audioDeviceResetBusProvider).stream.listen((event) {
+      if (event.input && _draggingGainDb != null && mounted) {
+        setState(() => _draggingGainDb = null);
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _resetSub?.cancel();
+    if (_draggingGainDb case final pending?) {
+      final controller = _controller;
+      if (controller != null) {
+        unawaited(controller.setMicGain(pending, persist: true));
+      }
+    }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
+    final scheme = Theme.of(context).colorScheme;
+    final committedGainDb = ref.watch(
+      sessionViewProvider.select((view) => view.micGainDb),
+    );
+    final effectiveGainDb = (_draggingGainDb ?? committedGainDb).clamp(
+      _minGainDb,
+      _maxGainDb,
+    );
+    final formatted = formatMicGainDb(effectiveGainDb);
+
+    return DecorationListItem(
+      leading: Icon(
+        Icons.tune_rounded,
+        size: IconSizes.standard,
+        color: scheme.onSurfaceVariant,
+      ),
+      contentPadding: const EdgeInsets.fromLTRB(16, 6, 16, 4),
+      title: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  l10n.settingsMicGain,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppTextStyle.subheadline
+                      .of(context)
+                      .copyWith(color: scheme.onSurface),
+                ),
+              ),
+              if (effectiveGainDb != 0) ...[
+                TonalButtonTheme(
+                  size: TonalButtonSize.section,
+                  child: ElasticPress(
+                    child: IconButton(
+                      onPressed: () {
+                        setState(() => _draggingGainDb = null);
+                        unawaited(
+                          ref
+                              .read(sessionViewProvider.notifier)
+                              .setMicGain(0, persist: true),
+                        );
+                      },
+                      icon: Semantics(
+                        label: l10n.settingsMicGainReset,
+                        child: const GlyphIcon(AppGlyphs.reset),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 4),
+              ],
+              Text(
+                formatted,
+                style: AppTextStyle.subheadline
+                    .of(context, emphasized: effectiveGainDb != 0)
+                    .copyWith(
+                      color: scheme.onSurfaceVariant,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+              ),
+            ],
+          ),
+          MergeSemantics(
+            child: Semantics(
+              label: l10n.settingsMicGain,
+              child: Slider(
+                min: _minGainDb.toDouble(),
+                max: _maxGainDb.toDouble(),
+                divisions: _divisions,
+                value: effectiveGainDb.toDouble(),
+                label: formatted,
+                onChanged: (value) {
+                  final next = value.round().clamp(_minGainDb, _maxGainDb);
+                  setState(() => _draggingGainDb = next);
+                  unawaited(
+                    ref
+                        .read(sessionViewProvider.notifier)
+                        .setMicGain(next, persist: false),
+                  );
+                },
+                onChangeEnd: (value) {
+                  final next = value.round().clamp(_minGainDb, _maxGainDb);
+                  setState(() => _draggingGainDb = null);
+                  unawaited(
+                    ref
+                        .read(sessionViewProvider.notifier)
+                        .setMicGain(next, persist: true),
+                  );
+                },
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
 
 String _screenShareResolutionLabel(
   AppLocalizations l10n,

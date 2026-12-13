@@ -115,6 +115,7 @@ class SessionView {
     this.selfSpeaking = false,
     this.pttMode = false,
     this.testingMic = false,
+    this.micGainDb = 0,
     this.identityUpgradeTarget,
     this.transfers = const {},
     this.activeFileDownloads = const {},
@@ -224,6 +225,9 @@ class SessionView {
 
   /// 是否正在测试麦克风；未连接时也据此放行电平。
   final bool testingMic;
+
+  /// 当前生效输入设备的麦克风增益（dB，范围 -20..=20）。
+  final int micGainDb;
 
   /// 非空表示正在提升身份等级，值为目标等级。
   final int? identityUpgradeTarget;
@@ -400,6 +404,7 @@ class SessionView {
     bool? selfSpeaking,
     bool? pttMode,
     bool? testingMic,
+    int? micGainDb,
     Object? identityUpgradeTarget = _unset,
     bool? networkPanelPinned,
   }) => SessionView(
@@ -446,6 +451,7 @@ class SessionView {
     selfSpeaking: selfSpeaking ?? this.selfSpeaking,
     pttMode: pttMode ?? this.pttMode,
     testingMic: testingMic ?? this.testingMic,
+    micGainDb: micGainDb ?? this.micGainDb,
     identityUpgradeTarget: identical(identityUpgradeTarget, _unset)
         ? this.identityUpgradeTarget
         : identityUpgradeTarget as int?,

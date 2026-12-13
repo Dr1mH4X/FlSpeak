@@ -296,6 +296,11 @@ pub(crate) struct Actor {
     mic_test_away_message: String,
     input_device: Option<String>,
     output_device: Option<String>,
+    mic_gains: Vec<crate::settings::schema::DeviceMicGain>,
+    known_input_keys: HashMap<String, String>,
+    default_input_stable_key: Option<String>,
+    active_input_stable_key: String,
+    mic_gain_dirty: bool,
     capture_active: bool,
     playback_active: bool,
     mic_permitted: bool,
@@ -350,24 +355,36 @@ impl Actor {
             .map(|profile| profile.id.as_str())
             .collect();
         let media = MediaTransferState::new(&store_path, &active_server_ids);
-        let initial_audio = if store_path.as_os_str().is_empty() {
+        let mut initial_audio = if store_path.as_os_str().is_empty() {
             AudioSettings::default()
         } else {
             SettingsManager::with(|s| s.audio.clone()).unwrap_or_default()
         };
+        initial_audio.normalize_mic_gains();
         let initial_input_device = normalize_device_id(initial_audio.input_device_id.clone());
         let initial_output_device = normalize_device_id(initial_audio.output_device_id.clone());
+        let initial_active_input_key = match initial_input_device.as_deref() {
+            Some(id) => audio::recovery::stable_device_memory_key(id, id, None, None, None),
+            None => audio::recovery::DEFAULT_DEVICE_MEMORY_KEY.to_string(),
+        };
+        let initial_mic_gain_db = initial_audio.mic_gain_for(&initial_active_input_key);
+        let initial_mic_gains = initial_audio.mic_gains;
         let _ = voice.set_vad_config(
             initial_audio.vad_threshold,
             initial_audio.vad_hangover_frames,
         );
         let _ = voice.set_noise_suppression(initial_audio.noise_suppression);
+        let _ = voice.set_mic_gain_db(initial_mic_gain_db);
         let audio_sync_tx = commands.clone();
         SettingsManager::subscribe_audio(move |audio| {
             audio_sync_tx
                 .send(SessionCommand::SyncAudioSettings(audio.clone()))
                 .is_ok()
         });
+        let initial_voice_state = VoiceStateView {
+            mic_gain_db: initial_mic_gain_db,
+            ..VoiceStateView::default()
+        };
         Self {
             registry,
             store_path,
@@ -388,11 +405,16 @@ impl Actor {
             transfer_target: None,
             dns_resolver: proto::HickoryDnsResolver::new(),
             reconnect: ReconnectState::default(),
-            voice_state: VoiceStateView::default(),
+            voice_state: initial_voice_state,
             manual_away: false,
             mic_test_away_message: String::new(),
             input_device: initial_input_device,
             output_device: initial_output_device,
+            mic_gains: initial_mic_gains,
+            known_input_keys: HashMap::new(),
+            default_input_stable_key: None,
+            active_input_stable_key: initial_active_input_key,
+            mic_gain_dirty: false,
             capture_active: false,
             playback_active: false,
             mic_permitted: true,
@@ -858,6 +880,13 @@ impl Actor {
             } => {
                 let _ = reply.send(self.set_audio_devices(input, output));
             }
+            SessionCommand::SetMicGain {
+                gain_db,
+                persist,
+                reply,
+            } => {
+                let _ = reply.send(self.set_mic_gain(gain_db, persist));
+            }
             SessionCommand::SetMicPermitted { granted, reply } => {
                 let changed = self.mic_permitted != granted;
                 let res = self.set_mic_permitted(granted);
@@ -980,15 +1009,17 @@ impl Actor {
             }
             SessionCommand::SyncAudioSettings(mut audio) => {
                 if !self.store_path.as_os_str().is_empty()
-                    && let Ok((input, output)) = SettingsManager::with(|s| {
+                    && let Ok((input, output, mic_gains)) = SettingsManager::with(|s| {
                         (
                             s.audio.input_device_id.clone(),
                             s.audio.output_device_id.clone(),
+                            s.audio.mic_gains.clone(),
                         )
                     })
                 {
                     audio.input_device_id = input;
                     audio.output_device_id = output;
+                    audio.mic_gains = mic_gains;
                 }
                 self.apply_audio_settings(&audio);
             }

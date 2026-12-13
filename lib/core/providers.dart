@@ -239,6 +239,8 @@ class SessionController extends Notifier<SessionView> {
   int? _androidAudioRoutePendingRefreshGen;
   AppPowerMode? _pendingPowerMode;
   bool _syncingPowerMode = false;
+  ({int gainDb, bool persist})? _pendingMicGain;
+  bool _syncingMicGain = false;
 
   /// 最近一次已提示的语音错误；Voice 事件重复带同一句时不再刷新提示。
   String? _lastVoiceNotice;
@@ -279,6 +281,8 @@ class SessionController extends Notifier<SessionView> {
     _androidAudioRoutePendingRefreshGen = null;
     _pendingPowerMode = null;
     _syncingPowerMode = false;
+    _pendingMicGain = null;
+    _syncingMicGain = false;
     _postHydrationTransferIds.clear();
 
     final session = ref.watch(coreSessionProvider);
@@ -1048,6 +1052,37 @@ class SessionController extends Notifier<SessionView> {
       await ref.read(coreSessionProvider).setPttMode(enabled: enabled);
     } on CoreError catch (error) {
       _notifyCoreError(error);
+    }
+  }
+
+  /// 调整当前输入设备的麦克风增益（dB，-20..=20）；拖动时 `persist: false` 仅实时下发引擎，松手或重置时 `persist: true` 写盘。
+  Future<void> setMicGain(int gainDb, {required bool persist}) async {
+    final clamped = gainDb.clamp(-20, 20);
+    if (ref.mounted && state.micGainDb != clamped) {
+      state = state.copyWith(micGainDb: clamped);
+    }
+    final existing = _pendingMicGain;
+    _pendingMicGain = (
+      gainDb: clamped,
+      persist: (existing?.persist ?? false) || persist,
+    );
+    if (_syncingMicGain) return;
+    _syncingMicGain = true;
+    try {
+      while (_pendingMicGain != null) {
+        final next = _pendingMicGain!;
+        _pendingMicGain = null;
+        final session =
+            _session ?? (ref.mounted ? ref.read(coreSessionProvider) : null);
+        if (session == null) break;
+        try {
+          await session.setMicGain(gainDb: next.gainDb, persist: next.persist);
+        } on CoreError catch (error) {
+          if (ref.mounted) _notifyCoreError(error);
+        }
+      }
+    } finally {
+      _syncingMicGain = false;
     }
   }
 
@@ -1872,6 +1907,7 @@ class SessionController extends Notifier<SessionView> {
           away: voice.away,
           pttMode: voice.pttMode,
           testingMic: voice.testingMic,
+          micGainDb: voice.micGainDb,
           voiceInputReady: voice.inputReady,
           voiceOutputReady: voice.outputReady,
         );

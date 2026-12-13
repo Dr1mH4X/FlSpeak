@@ -995,6 +995,18 @@ abstract class AppLocalizations {
   /// **'Noise suppression'**
   String get settingsNoiseSuppression;
 
+  /// No description provided for @settingsMicGain.
+  ///
+  /// In en, this message translates to:
+  /// **'Microphone gain'**
+  String get settingsMicGain;
+
+  /// No description provided for @settingsMicGainReset.
+  ///
+  /// In en, this message translates to:
+  /// **'Reset microphone gain'**
+  String get settingsMicGainReset;
+
   /// No description provided for @settingsMicTest.
   ///
   /// In en, this message translates to:

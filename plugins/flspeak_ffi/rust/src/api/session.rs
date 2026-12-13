@@ -154,6 +154,9 @@ pub struct CoreVoiceState {
     /// 是否正在测试麦克风。
     #[frb(default = "false")]
     pub testing_mic: bool,
+    /// 当前生效输入设备的麦克风增益（dB，范围 -20..=20）。
+    #[frb(default = "0")]
+    pub mic_gain_db: i32,
 }
 
 #[derive(Debug, Clone)]
@@ -850,6 +853,10 @@ impl CoreSession {
         Ok(self.handle.set_audio_devices(input, output).await?)
     }
 
+    pub async fn set_mic_gain(&self, gain_db: i32, persist: bool) -> Result<(), CoreError> {
+        Ok(self.handle.set_mic_gain(gain_db, persist).await?)
+    }
+
     pub async fn set_microphone_permission(&self, granted: bool) -> Result<(), CoreError> {
         Ok(self.handle.set_mic_permitted(granted).await?)
     }
@@ -1422,6 +1429,7 @@ impl From<session::VoiceStateView> for CoreVoiceState {
             output_ready: state.output_ready,
             message: state.message,
             testing_mic: state.testing_mic,
+            mic_gain_db: state.mic_gain_db,
         }
     }
 }

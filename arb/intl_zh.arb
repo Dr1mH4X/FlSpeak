@@ -227,6 +227,8 @@
   "settingsPttHotkeyPortalPermissionRequired": "全局快捷键未授权",
   "settingsPttHotkeyGrantPermission": "去授权",
   "settingsNoiseSuppression": "降噪",
+  "settingsMicGain": "麦克风增益",
+  "settingsMicGainReset": "重置麦克风增益",
   "settingsMicTest": "测试麦克风",
   "settingsMicTestStart": "开始测试",
   "settingsMicTestStop": "停止",

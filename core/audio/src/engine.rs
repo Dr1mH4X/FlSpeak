@@ -73,6 +73,10 @@ pub enum AudioEvent {
     CaptureState {
         ready: bool,
     },
+    /// 采集流打开了具体物理设备，或宿主在系统默认路由下自动切换了底层输入设备（`stable_key == None`）。
+    CaptureDeviceChanged {
+        stable_key: Option<String>,
+    },
     PlaybackState {
         ready: bool,
     },
@@ -103,6 +107,8 @@ enum CaptureCommand {
     SetCodec(i32),
     SetNoiseSuppression(bool),
     GetNoiseSuppression(Sender<bool>),
+    SetMicGainDb(i32),
+    GetMicGainDb(Sender<i32>),
     SetVad {
         threshold: f32,
         hangover_frames: usize,
@@ -349,6 +355,21 @@ impl VoiceEngine {
         let (tx, rx) = bounded(1);
         self.capture
             .try_send(CaptureCommand::GetNoiseSuppression(tx))
+            .map_err(send_error)?;
+        rx.recv()
+            .map_err(|_| AudioError::Engine("audio thread has stopped".into()))
+    }
+
+    pub fn set_mic_gain_db(&self, gain_db: i32) -> Result<(), AudioError> {
+        self.capture
+            .try_send(CaptureCommand::SetMicGainDb(gain_db))
+            .map_err(send_error)
+    }
+
+    pub fn mic_gain_db(&self) -> Result<i32, AudioError> {
+        let (tx, rx) = bounded(1);
+        self.capture
+            .try_send(CaptureCommand::GetMicGainDb(tx))
             .map_err(send_error)?;
         rx.recv()
             .map_err(|_| AudioError::Engine("audio thread has stopped".into()))
@@ -890,6 +911,12 @@ impl CaptureLoopState {
             CaptureCommand::GetNoiseSuppression(reply) => {
                 let _ = reply.send(self.pipeline.noise_suppression());
             }
+            CaptureCommand::SetMicGainDb(gain_db) => {
+                self.pipeline.set_mic_gain_db(gain_db);
+            }
+            CaptureCommand::GetMicGainDb(reply) => {
+                let _ = reply.send(self.pipeline.mic_gain_db());
+            }
             CaptureCommand::SetVad {
                 threshold,
                 hangover_frames,
@@ -933,8 +960,14 @@ impl CaptureLoopState {
             &mut *self.open_capture,
         ) {
             Some(next) => {
+                let stable_key = next.stable_key.clone();
                 self.pipeline.begin();
                 self.stream = Some(next);
+                if let Some(stable_key) = stable_key {
+                    (self.sink)(AudioEvent::CaptureDeviceChanged {
+                        stable_key: Some(stable_key),
+                    });
+                }
                 (self.sink)(AudioEvent::CaptureState { ready: true });
             }
             None => {
@@ -946,9 +979,14 @@ impl CaptureLoopState {
     }
 
     fn handle_stream_error(&mut self, error: StreamError, now: Instant) {
+        let is_device_changed = error.kind == StreamErrorKind::DeviceChanged;
         let action = classify_active_stream_error(AudioStage::Capture, error);
         match action {
-            ActiveErrorAction::Keep => {}
+            ActiveErrorAction::Keep => {
+                if is_device_changed && self.device.is_none() {
+                    (self.sink)(AudioEvent::CaptureDeviceChanged { stable_key: None });
+                }
+            }
             ActiveErrorAction::FailPermanent(message) => {
                 self.suspended = false;
                 drop(self.stream.take());
@@ -3149,5 +3187,68 @@ mod tests {
                 .iter()
                 .all(|r| r.mic == 0.0 && r.received == 0.0)
         );
+    }
+
+    #[test]
+    fn capture_reports_opened_stable_key_reroute_and_updates_mic_gain() {
+        let (events, sink) = record_events();
+        let (sender, _) = bounded(INCOMING_CAPACITY);
+        let (playback_wake, _) = bounded(CONTROL_CAPACITY);
+        let opener: OpenCaptureFn = Box::new(|_| {
+            let (stream, _) = CaptureStream::new_for_test_with_stable_key(
+                crate::format::OPUS_MONO,
+                "android:bluetooth:headset:AA:BB:AirPods",
+            );
+            Ok(stream)
+        });
+        let Ok(pipeline) = CapturePipeline::new(VOICE_CODEC) else {
+            panic!("pipeline must initialize");
+        };
+        let mut state = CaptureLoopState::new(
+            pipeline,
+            sink,
+            Arc::new(SharedMeter::default()),
+            IncomingVoiceSender { sender },
+            playback_wake,
+            Arc::new(AtomicBool::new(false)),
+            opener,
+        );
+        let now = Instant::now();
+
+        state.handle_command_at(CaptureCommand::SetMicGainDb(11), now);
+        let (reply_tx, reply_rx) = bounded(1);
+        state.handle_command_at(CaptureCommand::GetMicGainDb(reply_tx), now);
+        assert_eq!(reply_rx.try_recv(), Ok(11));
+
+        state.handle_command_at(
+            CaptureCommand::Start {
+                device: None,
+                epoch: 1,
+            },
+            now,
+        );
+        let start_events = take_events(&events);
+        assert!(matches!(
+            start_events.as_slice(),
+            [
+                AudioEvent::CaptureDeviceChanged {
+                    stable_key: Some(key)
+                },
+                AudioEvent::CaptureState { ready: true }
+            ] if key == "android:bluetooth:headset:AA:BB:AirPods"
+        ));
+
+        // 系统默认路由下宿主自动重路由输入流时，通知会话层重新解析默认物理麦克风。
+        state.handle_stream_error(
+            StreamError {
+                kind: StreamErrorKind::DeviceChanged,
+                message: "rerouted".into(),
+            },
+            now,
+        );
+        assert!(matches!(
+            take_events(&events).as_slice(),
+            [AudioEvent::CaptureDeviceChanged { stable_key: None }]
+        ));
     }
 }

@@ -227,6 +227,8 @@
   "settingsPttHotkeyPortalPermissionRequired": "Global shortcut not authorized",
   "settingsPttHotkeyGrantPermission": "Authorize",
   "settingsNoiseSuppression": "Noise suppression",
+  "settingsMicGain": "Microphone gain",
+  "settingsMicGainReset": "Reset microphone gain",
   "settingsMicTest": "Test microphone",
   "settingsMicTestStart": "Start test",
   "settingsMicTestStop": "Stop",
