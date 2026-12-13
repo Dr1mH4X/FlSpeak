@@ -2308,6 +2308,11 @@ mod tests {
         let bypassed_energy: f32 = bypassed.iter().sum();
 
         state.handle_command(CaptureCommand::SetNoiseSuppression(true));
+        assert!(
+            state
+                .pipeline
+                .wait_for_denoiser_ready(Duration::from_secs(5))
+        );
         for _ in 0..50 {
             pump(&mut state, &broadband_noise(&mut seed, 0.06), t0);
         }
@@ -2315,8 +2320,8 @@ mod tests {
             .flat_map(|_| pump(&mut state, &broadband_noise(&mut seed, 0.06), t0))
             .sum();
         assert!(
-            denoised_energy < bypassed_energy * 0.7,
-            "RNNoise should suppress loopback noise, denoised={denoised_energy}, bypassed={bypassed_energy}"
+            denoised_energy < bypassed_energy * 0.25,
+            "DF3 should suppress loopback noise, denoised={denoised_energy}, bypassed={bypassed_energy}"
         );
 
         // 测试中再次关闭降噪，回环输出立即回到未降噪的底噪水平。

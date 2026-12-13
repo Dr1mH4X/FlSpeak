@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "core/audio",
+    "core/df3-weights",
     "core/proto",
     "core/server",
     "core/session",
@@ -40,6 +41,7 @@ pulldown-cmark = { version = "0.13", default-features = false }
 sysproxy = "0.3"
 
 audio = { path = "core/audio" }
+df3-weights = { path = "core/df3-weights" }
 proto = { path = "core/proto" }
 server = { path = "core/server" }
 session = { path = "core/session" }

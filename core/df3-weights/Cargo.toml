@@ -1,0 +1,10 @@
+[package]
+name = "df3-weights"
+description = "DeepFilterNet3 静态内嵌 ONNX 压缩权重包，隔离核心音频 crate 增量编译"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true

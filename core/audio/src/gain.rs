@@ -9,7 +9,7 @@ pub const DEFAULT_MIC_GAIN_DB: i32 = 0;
 
 /// 峰值限幅起控阈值：约 -1.5 dBFS（`10^(-1.5 / 20)`），此阈值以下保持 1:1 线性无损。
 pub const LIMITER_THRESHOLD: f32 = 0.841_395_14;
-/// 编码前末端软饱和拐点（约 -0.72 dBFS），吸收 RNNoise 重建或瞬态插值微弱超调。
+/// 编码前末端软饱和拐点（约 -0.72 dBFS），吸收降噪重建或瞬态插值微弱超调。
 pub const SOFT_CEILING_KNEE: f32 = 0.92;
 
 /// 48 kHz 下约 18 Hz 一阶低通直流估计极点：`exp(-2π * 18 / 48000)`。
@@ -67,7 +67,8 @@ pub fn soft_ceiling_frame(samples: &mut [f32], channels: u16) {
     }
 }
 
-/// 采集侧前端调理器：在 RNNoise 与 VAD 上游执行去直流、平滑增益与联动峰值限幅。
+/// 采集侧增益与限幅调理器（Slot 3 & 4）：在降噪与停顿软噪声门下游、联合 VAD 上游
+/// 执行正向去直流、逐样本平滑增益与双声道联动峰值限幅；`Codec 5` 下同样生效。
 #[derive(Debug, Clone)]
 pub struct MicConditioner {
     target_gain_db: i32,
@@ -118,6 +119,16 @@ impl MicConditioner {
         self.limiter_gain = 1.0;
         self.dc_estimate = [0.0; MAX_INLINE_CHANNELS];
         self.primed = false;
+    }
+
+    /// 统一槽位入口：接收随帧元数据（保留供后续保守 AGC 读取 `lsnr` 冻结停顿增益）。
+    pub fn process_with_meta(
+        &mut self,
+        samples: &mut [f32],
+        channels: u16,
+        _meta: crate::vad::FrameMeta,
+    ) {
+        self.process(samples, channels);
     }
 
     pub fn process(&mut self, samples: &mut [f32], channels: u16) {

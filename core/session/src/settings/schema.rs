@@ -66,7 +66,7 @@ pub struct AudioSettings {
     pub vad_hangover_frames: usize,
     /// 是否开启按住说话模式。
     pub ptt_mode: bool,
-    /// 是否启用 RNNoise 语音降噪（仅对 Opus Voice 单声道生效）。
+    /// 是否启用 DeepFilterNet3 语音降噪（仅对 Opus Voice 单声道生效）。
     #[serde(default = "default_true")]
     pub noise_suppression: bool,
     /// 用户选择的音频输入设备 ID（None 表示系统默认）。

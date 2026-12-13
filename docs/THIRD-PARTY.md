@@ -9,6 +9,7 @@
 | [FlClash 的 `plugins/window`](https://github.com/chen08209/FlClash/tree/main/plugins/window) | MIT | 隐藏标题栏、窗口拖拽、双击缩放、最小化/最大化/关闭、置顶、Windows Mica/Acrylic 样式支持、单实例检测与全屏状态 |
 | [FlClash 的 `plugins/tray`](https://github.com/chen08209/FlClash/tree/main/plugins/tray) | MIT | Windows 原生托盘深色右键菜单（`uxtheme` 暗色模式与主题刷新）、`Shell_NotifyIconW` 壳层重建与睡眠唤醒恢复重试 |
 | [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) | MIT | Markdown 正文段落单物理行检查门禁脚本 |
+| [DeepFilterNet](https://github.com/Rikorose/DeepFilterNet) | MIT / Apache-2.0 | DeepFilterNet3 48 kHz 语音降噪模型权重（`DeepFilterNet3_onnx.tar.gz`）以及 STFT/ISTFT、ERB 滤波器组、特征归一化与复数深滤波前向管线算法 |
 
 ## FlClash
 
@@ -121,6 +122,39 @@ SOFTWARE.
 | 本仓库文件 | 原始文件 |
 | --- | --- |
 | `website/scripts/verify-md-wrap.mjs` | `scripts/verify-md-wrap.ts` |
+
+## DeepFilterNet
+
+来源仓库：[Rikorose/DeepFilterNet](https://github.com/Rikorose/DeepFilterNet)（来源提交 `7b14b895fe7fc42cab72b4a4c1e49c982bd6404b`）。代码与预训练模型权重均采用 MIT / Apache-2.0 双重许可，本仓库选用 MIT 许可条款，版权归 Hendrik Schröter 所有。
+
+| 本仓库文件 | 原始文件 |
+| --- | --- |
+| `core/df3-weights/assets/DeepFilterNet3_onnx.tar.gz` | `models/DeepFilterNet3_onnx.tar.gz` |
+| `core/audio/src/denoise.rs` | `libDF/src/lib.rs`、`libDF/src/tract.rs` |
+
+MIT 许可原文：
+
+```text
+The MIT License (MIT)
+Copyright (c) 2021 Hendrik Schröter
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software is furnished to do so,
+subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
 
 ## 许可证关系
 
