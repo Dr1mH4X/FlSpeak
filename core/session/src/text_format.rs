@@ -30,12 +30,22 @@ pub fn stream_offer_fits_command(offer_sdp: &str) -> bool {
         <= MAX_COMMAND_LINE_BYTES
 }
 
+#[inline]
+fn ts_escaped_char_len(ch: char) -> usize {
+    match ch {
+        ' ' | '/' | '|' | '\n' | '\r' | '\t' | '\x08' | '\x0c' | '\x0b' | '\\' => 2,
+        _ => ch.len_utf8(),
+    }
+}
+
 /// 将 Markdown 文本按 Block 转换为 BBCode，并在转义膨胀预算内完成分包。
 ///
 /// 核心不变量：
 /// 1. 分包在顶层 Block（段落、列表、代码块、引用等）边界完成，避免在 BBCode 标签中间断开。
 /// 2. 分包长度计算以“TS 转义后的实际字节数”为准，杜绝转义后超限导致的截断或拒收。
 pub fn markdown_to_bbcode_packets(markdown: &str, max_escaped_bytes: usize) -> Vec<String> {
+    const NEWLINE_ESCAPED_LEN: usize = 2;
+
     let trimmed = markdown.trim();
     if trimmed.is_empty() {
         return Vec::new();
@@ -48,6 +58,7 @@ pub fn markdown_to_bbcode_packets(markdown: &str, max_escaped_bytes: usize) -> V
 
     let mut packets: Vec<String> = Vec::new();
     let mut current_packet = String::new();
+    let mut current_escaped_len = 0usize;
 
     for block in blocks {
         let block_escaped_len = ts_escaped_len(&block);
@@ -56,6 +67,7 @@ pub fn markdown_to_bbcode_packets(markdown: &str, max_escaped_bytes: usize) -> V
         if block_escaped_len > max_escaped_bytes {
             if !current_packet.is_empty() {
                 packets.push(std::mem::take(&mut current_packet));
+                current_escaped_len = 0;
             }
             let sub_chunks = split_oversized_block(&block, max_escaped_bytes);
             packets.extend(sub_chunks);
@@ -64,14 +76,19 @@ pub fn markdown_to_bbcode_packets(markdown: &str, max_escaped_bytes: usize) -> V
 
         if current_packet.is_empty() {
             current_packet = block;
+            current_escaped_len = block_escaped_len;
+        } else if current_escaped_len
+            .saturating_add(NEWLINE_ESCAPED_LEN)
+            .saturating_add(block_escaped_len)
+            <= max_escaped_bytes
+        {
+            current_packet.push('\n');
+            current_packet.push_str(&block);
+            current_escaped_len += NEWLINE_ESCAPED_LEN + block_escaped_len;
         } else {
-            let combined = format!("{current_packet}\n{block}");
-            if ts_escaped_len(&combined) <= max_escaped_bytes {
-                current_packet = combined;
-            } else {
-                packets.push(std::mem::take(&mut current_packet));
-                current_packet = block;
-            }
+            packets.push(std::mem::take(&mut current_packet));
+            current_packet = block;
+            current_escaped_len = block_escaped_len;
         }
     }
 
@@ -262,18 +279,20 @@ fn markdown_to_bbcode_blocks(markdown: &str) -> Vec<String> {
     blocks
 }
 
-/// 超大块兜底切分：按字符边界和转义后预算切分。
+/// 超大块兜底切分：按字符边界和转义后预算线性切分。
 fn split_oversized_block(block: &str, max_escaped_bytes: usize) -> Vec<String> {
     let mut chunks = Vec::new();
     let mut current = String::new();
+    let mut current_escaped_len = 0usize;
 
     for ch in block.chars() {
-        let mut test = current.clone();
-        test.push(ch);
-        if ts_escaped_len(&test) > max_escaped_bytes && !current.is_empty() {
+        let ch_len = ts_escaped_char_len(ch);
+        if current_escaped_len.saturating_add(ch_len) > max_escaped_bytes && !current.is_empty() {
             chunks.push(std::mem::take(&mut current));
+            current_escaped_len = 0;
         }
         current.push(ch);
+        current_escaped_len = current_escaped_len.saturating_add(ch_len);
     }
 
     if !current.is_empty() {
@@ -297,6 +316,11 @@ pub fn bbcode_to_markdown(raw: &str) -> String {
     } else {
         Cow::Borrowed(raw)
     };
+
+    // 纯文本不含 `[`，无需执行多趟 BBCode 标签扫描与小写拷贝。
+    if !text.as_bytes().contains(&b'[') {
+        return text.into_owned();
+    }
 
     // 1. [hr] -> ---
     text = Cow::Owned(replace_tag_simple(&text, "[hr]", "---"));
@@ -1077,5 +1101,59 @@ mod tests {
             bbcode_to_markdown("[quote]Hello[/quote]\n\nReply"),
             "> Hello\n\nReply"
         );
+    }
+
+    #[test]
+    fn plain_text_fast_path_and_linear_packet_splitting_respect_escaped_byte_budget() {
+        let plain = "Hello plain world!\r\nSecond line without tags.\rThird line";
+        assert_eq!(
+            bbcode_to_markdown(plain),
+            "Hello plain world!\nSecond line without tags.\nThird line"
+        );
+        let ascii_plain = "Just a regular chat message with emoji 🎉 and slashes /|\\";
+        assert_eq!(bbcode_to_markdown(ascii_plain), ascii_plain);
+
+        // Verify ts_escaped_char_len matches ts_escaped_len for ASCII, escaped, and multi-byte chars.
+        for ch in [
+            'a',
+            ' ',
+            '/',
+            '|',
+            '\n',
+            '\\',
+            '\u{00E9}',
+            '\u{4E2D}',
+            '\u{1F389}',
+        ] {
+            let mut s = String::new();
+            s.push(ch);
+            assert_eq!(ts_escaped_char_len(ch), ts_escaped_len(&s));
+        }
+
+        // Large single block with mixed ASCII, escaped characters, and multi-byte UTF-8.
+        let large_block = "a /|\\\n\u{1F389}\u{4E2D}".repeat(4000);
+        let max_budget = 256;
+        let chunks = split_oversized_block(&large_block, max_budget);
+        assert!(chunks.len() > 10);
+        for chunk in &chunks {
+            assert!(
+                ts_escaped_len(chunk) <= max_budget,
+                "chunk exceeded budget: {} > {}",
+                ts_escaped_len(chunk),
+                max_budget
+            );
+        }
+        assert_eq!(chunks.concat(), large_block);
+
+        // Many paragraph blocks packed linearly within budget.
+        let many_blocks = (0..500)
+            .map(|i| format!("paragraph-{i} with spaces / pipes |"))
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let packets = markdown_to_bbcode_packets(&many_blocks, 512);
+        assert!(packets.len() > 10);
+        for packet in &packets {
+            assert!(ts_escaped_len(packet) <= 512);
+        }
     }
 }

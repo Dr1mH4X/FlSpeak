@@ -308,19 +308,20 @@ pub(super) struct MediaTransferState {
     avatars_fetched_without_hash: HashSet<String>,
     in_flight_avatars: HashMap<AvatarFetchKey, AvatarWaiters>,
     avatar_disk: crate::media::AvatarDiskQueue,
+    icon_disk: crate::media::IconDiskQueue,
 }
 
 impl MediaTransferState {
     pub(super) fn new(store_path: &std::path::Path, active_server_ids: &[&str]) -> Self {
-        let icons = crate::media::IconCache::load(store_path, active_server_ids);
+        let icons = crate::media::IconCache::load_server_icons_only(store_path, active_server_ids);
         let avatar_disk = crate::media::AvatarDiskQueue::new();
-        avatar_disk.prune_orphans(
-            store_path.to_path_buf(),
-            active_server_ids
-                .iter()
-                .map(|id| (*id).to_owned())
-                .collect(),
-        );
+        let icon_disk = crate::media::IconDiskQueue::new();
+        let active_ids: Vec<String> = active_server_ids
+            .iter()
+            .map(|id| (*id).to_owned())
+            .collect();
+        avatar_disk.prune_orphans(store_path.to_path_buf(), active_ids.clone());
+        icon_disk.prune_channel_icon_orphans(store_path.to_path_buf(), active_ids);
         Self {
             pending_images: VecDeque::new(),
             active_image: None,
@@ -335,6 +336,7 @@ impl MediaTransferState {
             avatars_fetched_without_hash: HashSet::new(),
             in_flight_avatars: HashMap::new(),
             avatar_disk,
+            icon_disk,
         }
     }
 
@@ -490,9 +492,14 @@ impl MediaTransferState {
     pub(super) fn remove_server(&mut self, store_path: &std::path::Path, server_id: &str) -> bool {
         self.avatar_disk
             .remove_server(store_path.to_path_buf(), server_id.to_owned());
-        self.icons
-            .remove_server(store_path, server_id)
-            .unwrap_or(false)
+        let (removed, index) = self.icons.clear_server_icon_in_memory(server_id);
+        self.icon_disk.remove_server(
+            store_path.to_path_buf(),
+            server_id.to_owned(),
+            removed,
+            index,
+        );
+        removed
     }
 
     pub(super) fn move_server(
@@ -506,10 +513,19 @@ impl MediaTransferState {
             old_id.to_owned(),
             new_id.to_owned(),
         );
-        self.icons
-            .move_server(store_path, old_id, new_id)
-            .ok()
-            .flatten()
+        let moved = self.icons.move_server_in_memory(old_id, new_id);
+        let (moved_bytes, index) = match moved {
+            Some((bytes, index)) => (Some(bytes), Some(index)),
+            None => (None, None),
+        };
+        self.icon_disk.move_server(
+            store_path.to_path_buf(),
+            old_id.to_owned(),
+            new_id.to_owned(),
+            moved_bytes.clone(),
+            index,
+        );
+        moved_bytes
     }
 
     pub(super) fn record_avatar_hash(
@@ -701,17 +717,49 @@ impl Actor {
             let _ = reply.send(Err(SessionError::NotConnected));
             return;
         };
-        if let Some(bytes) =
-            self.media
-                .icons
-                .load_channel_icon(&self.store_path, &server_id, icon_id)
-        {
-            let _ = reply.send(Ok(bytes));
-            return;
-        }
         let epoch = self.connection_epoch;
         let key = (epoch, server_id.clone(), icon_id);
         if !self.media.register_channel_icon_waiter(key, reply) {
+            return;
+        }
+        let signals = self.signals.clone();
+        let store_path = self.store_path.clone();
+        let disk_server_id = server_id.clone();
+        self.media
+            .icon_disk
+            .load_channel_icon(store_path, disk_server_id, icon_id, move |bytes| {
+                let _ = signals.send(SessionSignal::ChannelIconDiskLoaded {
+                    epoch,
+                    server_id,
+                    icon_id,
+                    bytes,
+                });
+            });
+    }
+
+    pub(super) fn handle_channel_icon_disk_loaded(
+        &mut self,
+        epoch: u64,
+        server_id: String,
+        icon_id: u32,
+        bytes: Option<Vec<u8>>,
+    ) {
+        let key = (epoch, server_id.clone(), icon_id);
+        if !self.media.has_in_flight_channel_icon(&key) {
+            return;
+        }
+        if epoch != self.connection_epoch
+            || self.active_server_id.as_deref() != Some(server_id.as_str())
+        {
+            self.media.fail_channel_icon_waiters(&key);
+            return;
+        }
+        if let Some(bytes) = bytes {
+            if let Some(waiters) = self.media.take_channel_icon_waiters(&key) {
+                for reply in waiters {
+                    let _ = reply.send(Ok(bytes.clone()));
+                }
+            }
             return;
         }
         self.dispatch_channel_icon_attempt(epoch, server_id, icon_id, 0);
@@ -784,17 +832,12 @@ impl Actor {
         };
         match result {
             Ok(bytes) => {
-                if let Err(error) = self.media.icons.save_channel_icon(
-                    &self.store_path,
-                    &server_id,
+                self.media.icon_disk.save_channel_icon(
+                    self.store_path.clone(),
+                    server_id,
                     icon_id,
-                    &bytes,
-                ) {
-                    self.emit(SessionEvent::Log {
-                        level: "warn".into(),
-                        message: format!("failed to save the channel icon cache: {error}"),
-                    });
-                }
+                    bytes.clone(),
+                );
                 for reply in waiters {
                     let _ = reply.send(Ok(bytes.clone()));
                 }
@@ -841,24 +884,18 @@ impl Actor {
         self.media.active_server_icon_id = Some(icon_id);
         if icon_id == 0 {
             self.media.fetching_server_icon = None;
-            match self
-                .media
-                .icons
-                .clear_server_icon(&self.store_path, &server_id)
-            {
-                Ok(true) => {
-                    self.emit(SessionEvent::ServerIconUpdated {
-                        server_id,
-                        bytes: None,
-                    });
-                }
-                Ok(false) => {}
-                Err(error) => {
-                    self.emit(SessionEvent::Log {
-                        level: "warn".into(),
-                        message: format!("failed to clean the server icon cache: {error}"),
-                    });
-                }
+            let (removed, index) = self.media.icons.clear_server_icon_in_memory(&server_id);
+            self.media.icon_disk.clear_server_icon(
+                self.store_path.clone(),
+                server_id.clone(),
+                removed,
+                index,
+            );
+            if removed {
+                self.emit(SessionEvent::ServerIconUpdated {
+                    server_id,
+                    bytes: None,
+                });
             }
             return;
         }
@@ -910,16 +947,25 @@ impl Actor {
         self.media.fetching_server_icon = None;
         match result {
             Ok(bytes) => {
-                if let Err(error) = self.media.icons.save_server_icon(
-                    &self.store_path,
+                match self.media.icons.upsert_server_icon_in_memory(
                     &server_id,
                     icon_id,
                     bytes.clone(),
                 ) {
-                    self.emit(SessionEvent::Log {
-                        level: "warn".into(),
-                        message: format!("failed to save the server icon cache: {error}"),
-                    });
+                    Ok(index) => {
+                        self.media.icon_disk.save_server_icon(
+                            self.store_path.clone(),
+                            server_id.clone(),
+                            bytes.clone(),
+                            index,
+                        );
+                    }
+                    Err(error) => {
+                        self.emit(SessionEvent::Log {
+                            level: "warn".into(),
+                            message: format!("failed to save the server icon cache: {error}"),
+                        });
+                    }
                 }
                 self.emit(SessionEvent::ServerIconUpdated {
                     server_id,
@@ -2457,6 +2503,7 @@ mod tests {
                         ("127.0.0.1:9987".into(), None),
                     ]
                 );
+                actor.media.icon_disk.flush().await;
 
                 let _ = std::fs::remove_dir_all(&temp);
             })
@@ -2481,6 +2528,8 @@ mod tests {
                 let (reply_b, rx_b) = oneshot::channel();
                 actor.fetch_channel_icon(777, reply_a);
                 actor.fetch_channel_icon(777, reply_b);
+                let disk_signal = actor.signal_rx.recv().await.unwrap();
+                actor.handle_signal(disk_signal).await;
                 assert_eq!(actor.media.pending_images.len(), 1);
                 let pending = actor.media.pending_images.pop_front().unwrap();
                 assert_eq!(pending.remote_path, "/icon_777");
@@ -2491,9 +2540,11 @@ mod tests {
                 assert_eq!(rx_a.await.unwrap().unwrap(), vec![1, 2, 3, 4]);
                 assert_eq!(rx_b.await.unwrap().unwrap(), vec![1, 2, 3, 4]);
 
-                // 同服再次请求直接命中磁盘缓存，不再入队
+                // 同服再次请求经异步磁盘队列直接命中磁盘缓存，不再入队网络拉取
                 let (reply_hit, rx_hit) = oneshot::channel();
                 actor.fetch_channel_icon(777, reply_hit);
+                let hit_signal = actor.signal_rx.recv().await.unwrap();
+                actor.handle_signal(hit_signal).await;
                 assert!(actor.media.pending_images.is_empty());
                 assert_eq!(rx_hit.await.unwrap().unwrap(), vec![1, 2, 3, 4]);
 
@@ -2501,12 +2552,15 @@ mod tests {
                 actor.active_server_id = Some("b.example:9987".into());
                 let (reply_other, rx_other) = oneshot::channel();
                 actor.fetch_channel_icon(777, reply_other);
+                let other_disk_signal = actor.signal_rx.recv().await.unwrap();
+                actor.handle_signal(other_disk_signal).await;
                 assert_eq!(actor.media.pending_images.len(), 1);
                 let pending_other = actor.media.pending_images.pop_front().unwrap();
                 let _ = pending_other.reply.send(Ok(vec![9, 9, 9]));
                 let signal_other = actor.signal_rx.recv().await.unwrap();
                 actor.handle_signal(signal_other).await;
                 assert_eq!(rx_other.await.unwrap().unwrap(), vec![9, 9, 9]);
+                actor.media.icon_disk.flush().await;
 
                 let _ = std::fs::remove_dir_all(&temp);
             })
@@ -3586,6 +3640,8 @@ mod tests {
                 // 1. Transient queue-full error schedules attempt 1 after 300ms backoff and then succeeds.
                 let (reply, mut rx) = oneshot::channel();
                 actor.fetch_channel_icon(101, reply);
+                let disk_signal = actor.signal_rx.recv().await.unwrap();
+                actor.handle_signal(disk_signal).await;
                 let pending = actor.media.pending_images.pop_front().unwrap();
                 let _ = pending.reply.send(Err(ImageFetchError::Transient(
                     ImageTransientReason::QueueFull,
@@ -3618,6 +3674,8 @@ mod tests {
                 // 2. Permanent errors fail immediately without scheduling retries.
                 let (reply_perm, rx_perm) = oneshot::channel();
                 actor.fetch_channel_icon(202, reply_perm);
+                let disk_signal_perm = actor.signal_rx.recv().await.unwrap();
+                actor.handle_signal(disk_signal_perm).await;
                 let pending = actor.media.pending_images.pop_front().unwrap();
                 let _ = pending
                     .reply
@@ -3646,6 +3704,7 @@ mod tests {
                     rx_cap.await.unwrap(),
                     Err(SessionError::Protocol(msg)) if msg.contains("524 flood")
                 ));
+                actor.media.icon_disk.flush().await;
 
                 let _ = std::fs::remove_dir_all(&temp);
             })

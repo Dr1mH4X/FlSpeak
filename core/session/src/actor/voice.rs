@@ -374,7 +374,7 @@ impl Actor {
             if self.audio_enabled
                 && (self.known_input_keys.is_empty() || self.default_input_stable_key.is_none())
             {
-                self.refresh_known_input_keys();
+                self.schedule_refresh_known_input_keys(false, false);
                 self.sync_active_input_key_and_gain(false);
             }
             self.voice_state.message = None;
@@ -788,7 +788,7 @@ impl Actor {
                 None => self.default_input_stable_key.is_none(),
             };
             if needs_refresh {
-                self.refresh_known_input_keys();
+                self.schedule_refresh_known_input_keys(false, true);
             }
             self.sync_active_input_key_and_gain(true);
         }
@@ -951,22 +951,92 @@ impl Actor {
         inputs
     }
 
-    fn refresh_known_input_keys(&mut self) -> bool {
+    pub(super) fn schedule_startup_audio_devices(&self) {
         if !self.audio_enabled {
-            return false;
+            return;
         }
-        let Ok(entries) = audio::device::input_devices() else {
-            return false;
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
         };
-        let keyed_inputs = entries
-            .into_iter()
-            .map(|info| {
-                let key = info.stable_key.clone();
-                (AudioDeviceView::from(info), key)
-            })
-            .collect();
-        let _ = self.record_input_device_keys(keyed_inputs);
-        true
+        let include_outputs = self.output_device.is_some();
+        let signals = self.signals.clone();
+        handle.spawn_blocking(move || {
+            let keyed_inputs = audio::device::input_devices().ok().map(|entries| {
+                entries
+                    .into_iter()
+                    .map(|info| {
+                        let key = info.stable_key.clone();
+                        (AudioDeviceView::from(info), key)
+                    })
+                    .collect()
+            });
+            let outputs = if include_outputs {
+                audio::device::output_devices()
+                    .ok()
+                    .map(|entries| entries.into_iter().map(AudioDeviceView::from).collect())
+            } else {
+                None
+            };
+            let _ = signals.send(SessionSignal::StartupAudioDevicesLoaded {
+                keyed_inputs,
+                outputs,
+            });
+        });
+    }
+
+    pub(super) fn schedule_refresh_known_input_keys(
+        &mut self,
+        clear_default_on_error: bool,
+        emit_voice_state: bool,
+    ) {
+        if !self.audio_enabled {
+            return;
+        }
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        self.input_keys_refresh_gen = self.input_keys_refresh_gen.wrapping_add(1);
+        let generation = self.input_keys_refresh_gen;
+        let signals = self.signals.clone();
+        handle.spawn_blocking(move || {
+            let keyed_inputs = audio::device::input_devices().ok().map(|entries| {
+                entries
+                    .into_iter()
+                    .map(|info| {
+                        let key = info.stable_key.clone();
+                        (AudioDeviceView::from(info), key)
+                    })
+                    .collect()
+            });
+            let _ = signals.send(SessionSignal::InputDeviceKeysRefreshed {
+                generation,
+                keyed_inputs,
+                clear_default_on_error,
+                emit_voice_state,
+            });
+        });
+    }
+
+    pub(super) fn handle_input_device_keys_refreshed(
+        &mut self,
+        generation: u64,
+        keyed_inputs: Option<Vec<(AudioDeviceView, String)>>,
+        clear_default_on_error: bool,
+        emit_voice_state: bool,
+    ) {
+        if generation != self.input_keys_refresh_gen {
+            return;
+        }
+        match keyed_inputs {
+            Some(entries) => {
+                let _ = self.record_input_device_keys(entries);
+            }
+            None if clear_default_on_error && self.input_device.is_none() => {
+                self.default_input_stable_key = None;
+            }
+            None => {}
+        }
+        self.sync_active_input_key_and_gain(emit_voice_state);
     }
 
     /// 启动阶段统一记录输入设备稳定指纹、校验已保存设备是否存在，并同步当前激活设备的麦克风增益记忆。
@@ -1016,21 +1086,45 @@ impl Actor {
         }
     }
 
-    pub(super) fn list_audio_devices(&mut self) -> Result<AudioDevicesView, SessionError> {
-        let keyed_inputs: Vec<(AudioDeviceView, String)> = audio::device::input_devices()
-            .map_err(SessionError::Audio)?
-            .into_iter()
-            .map(|info| {
-                let key = info.stable_key.clone();
-                (AudioDeviceView::from(info), key)
-            })
-            .collect();
-        let outputs: Vec<AudioDeviceView> = audio::device::output_devices()
-            .map_err(SessionError::Audio)?
-            .into_iter()
-            .map(AudioDeviceView::from)
-            .collect();
-        Ok(self.finish_list_audio_devices_with_keys(keyed_inputs, outputs))
+    pub(super) fn spawn_list_audio_devices(
+        &self,
+        reply: oneshot::Sender<Result<AudioDevicesView, SessionError>>,
+    ) {
+        let signals = self.signals.clone();
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            let _ = reply.send(Err(SessionError::Closed));
+            return;
+        };
+        handle.spawn_blocking(move || {
+            let result = (|| {
+                let keyed_inputs: Vec<(AudioDeviceView, String)> = audio::device::input_devices()
+                    .map_err(SessionError::Audio)?
+                    .into_iter()
+                    .map(|info| {
+                        let key = info.stable_key.clone();
+                        (AudioDeviceView::from(info), key)
+                    })
+                    .collect();
+                let outputs: Vec<AudioDeviceView> = audio::device::output_devices()
+                    .map_err(SessionError::Audio)?
+                    .into_iter()
+                    .map(AudioDeviceView::from)
+                    .collect();
+                Ok((keyed_inputs, outputs))
+            })();
+            let _ = signals.send(SessionSignal::AudioDevicesListed { result, reply });
+        });
+    }
+
+    pub(super) fn handle_audio_devices_listed(
+        &mut self,
+        result: AudioDeviceEnumeration,
+        reply: oneshot::Sender<Result<AudioDevicesView, SessionError>>,
+    ) {
+        let view = result.map(|(keyed_inputs, outputs)| {
+            self.finish_list_audio_devices_with_keys(keyed_inputs, outputs)
+        });
+        let _ = reply.send(view);
     }
 
     pub(super) fn apply_self_channel(&mut self, channel_id: u64, codec: Option<i32>) {
@@ -1189,8 +1283,8 @@ impl Actor {
                     }
                     None => {
                         if self.input_device.is_none() {
-                            if self.audio_enabled && !self.refresh_known_input_keys() {
-                                self.default_input_stable_key = None;
+                            if self.audio_enabled {
+                                self.schedule_refresh_known_input_keys(true, true);
                             }
                             self.sync_active_input_key_and_gain(true);
                         }
@@ -1224,8 +1318,8 @@ impl Actor {
                                 "failed to persist fallback input device"
                             );
                         }
-                        if self.audio_enabled && !self.refresh_known_input_keys() {
-                            self.default_input_stable_key = None;
+                        if self.audio_enabled {
+                            self.schedule_refresh_known_input_keys(true, true);
                         }
                         self.sync_active_input_key_and_gain(true);
                         self.emit(SessionEvent::AudioDevicesReset {
@@ -1317,7 +1411,7 @@ impl Actor {
                 None => self.default_input_stable_key.is_none(),
             };
             if needs_refresh {
-                self.refresh_known_input_keys();
+                self.schedule_refresh_known_input_keys(false, true);
             }
         }
         if !self.mic_gain_dirty {
@@ -3468,5 +3562,48 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn async_input_device_key_refresh_ignores_stale_generations() {
+        let mut actor = audio_actor();
+        actor.input_keys_refresh_gen = 5;
+
+        // Stale generation (4 < 5) must be ignored without overwriting known keys.
+        actor.handle_input_device_keys_refreshed(
+            4,
+            Some(vec![(
+                AudioDeviceView {
+                    id: "old-mic".into(),
+                    name: "Old Mic".into(),
+                    is_default: true,
+                },
+                "key-old".into(),
+            )]),
+            false,
+            false,
+        );
+        assert!(actor.known_input_keys.is_empty());
+        assert_eq!(actor.default_input_stable_key, None);
+
+        // Matching generation applies cleanly.
+        actor.handle_input_device_keys_refreshed(
+            5,
+            Some(vec![(
+                AudioDeviceView {
+                    id: "new-mic".into(),
+                    name: "New Mic".into(),
+                    is_default: true,
+                },
+                "key-new".into(),
+            )]),
+            false,
+            false,
+        );
+        assert_eq!(
+            actor.known_input_keys.get("new-mic").map(String::as_str),
+            Some("key-new")
+        );
+        assert_eq!(actor.default_input_stable_key.as_deref(), Some("key-new"));
     }
 }

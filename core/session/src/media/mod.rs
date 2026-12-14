@@ -13,7 +13,7 @@ pub(crate) use avatars::{
     AvatarDiskQueue, is_supported_image as is_supported_avatar_image,
     validate_size as validate_avatar_size,
 };
-pub(crate) use icons::IconCache;
+pub(crate) use icons::{IconCache, IconDiskQueue};
 
 #[cfg(test)]
 pub(crate) use avatars::{load_hit as load_avatar_hit, save as save_avatar};

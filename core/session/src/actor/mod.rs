@@ -71,6 +71,10 @@ pub(crate) struct StreamJoinResponse {
     pub(super) reply: oneshot::Sender<Result<(), SessionError>>,
 }
 
+pub(super) type KeyedAudioInputs = Vec<(AudioDeviceView, String)>;
+pub(super) type AudioDeviceEnumeration =
+    Result<(KeyedAudioInputs, Vec<AudioDeviceView>), SessionError>;
+
 #[derive(Debug)]
 pub(crate) enum SessionSignal {
     TextMessage {
@@ -202,6 +206,13 @@ pub(crate) enum SessionSignal {
         icon_id: u32,
         result: Result<Vec<u8>, SessionError>,
     },
+    /// 频道图标磁盘缓存异步读取完成。
+    ChannelIconDiskLoaded {
+        epoch: u64,
+        server_id: String,
+        icon_id: u32,
+        bytes: Option<Vec<u8>>,
+    },
     /// 当前连接的频道图标下载完成。
     ChannelIconFetched {
         epoch: u64,
@@ -209,6 +220,23 @@ pub(crate) enum SessionSignal {
         icon_id: u32,
         attempt: u8,
         result: Result<Vec<u8>, ImageFetchError>,
+    },
+    /// 启动阶段异步音频设备枚举完成。
+    StartupAudioDevicesLoaded {
+        keyed_inputs: Option<KeyedAudioInputs>,
+        outputs: Option<Vec<AudioDeviceView>>,
+    },
+    /// 前端请求音频设备列表的后台枚举完成。
+    AudioDevicesListed {
+        result: AudioDeviceEnumeration,
+        reply: oneshot::Sender<Result<AudioDevicesView, SessionError>>,
+    },
+    /// 后台刷新输入设备稳定指纹完成。
+    InputDeviceKeysRefreshed {
+        generation: u64,
+        keyed_inputs: Option<KeyedAudioInputs>,
+        clear_default_on_error: bool,
+        emit_voice_state: bool,
     },
     /// 频道图标瞬态失败退避到期，准备重新入队尝试。
     RetryChannelIcon {
@@ -300,6 +328,7 @@ pub(crate) struct Actor {
     known_input_keys: HashMap<String, String>,
     default_input_stable_key: Option<String>,
     active_input_stable_key: String,
+    input_keys_refresh_gen: u64,
     mic_gain_dirty: bool,
     capture_active: bool,
     playback_active: bool,
@@ -414,6 +443,7 @@ impl Actor {
             known_input_keys: HashMap::new(),
             default_input_stable_key: None,
             active_input_stable_key: initial_active_input_key,
+            input_keys_refresh_gen: 0,
             mic_gain_dirty: false,
             capture_active: false,
             playback_active: false,
@@ -452,25 +482,7 @@ impl Actor {
         snapshots.tick().await;
 
         self.sync_voice_gate();
-        if self.audio_enabled {
-            let keyed_inputs = audio::device::input_devices().ok().map(|entries| {
-                entries
-                    .into_iter()
-                    .map(|info| {
-                        let key = info.stable_key.clone();
-                        (AudioDeviceView::from(info), key)
-                    })
-                    .collect()
-            });
-            let outputs = if self.output_device.is_some() {
-                audio::device::output_devices()
-                    .ok()
-                    .map(|entries| entries.into_iter().map(AudioDeviceView::from).collect())
-            } else {
-                None
-            };
-            self.reconcile_startup_audio_devices(keyed_inputs, outputs);
-        }
+        self.schedule_startup_audio_devices();
         let (_, dummy_rx) = mpsc::channel(1);
         let mut audio_rx = std::mem::replace(&mut self.audio_events, dummy_rx);
         let (stop_audio_tx, mut stop_audio_rx) = oneshot::channel::<()>();
@@ -879,7 +891,7 @@ impl Actor {
                 let _ = reply.send(Ok(()));
             }
             SessionCommand::ListAudioDevices { reply } => {
-                let _ = reply.send(self.list_audio_devices());
+                self.spawn_list_audio_devices(reply);
             }
             SessionCommand::SetAudioDevices {
                 input,
@@ -1548,6 +1560,14 @@ impl Actor {
             } => {
                 self.handle_server_icon_fetched(epoch, server_id, icon_id, result);
             }
+            SessionSignal::ChannelIconDiskLoaded {
+                epoch,
+                server_id,
+                icon_id,
+                bytes,
+            } => {
+                self.handle_channel_icon_disk_loaded(epoch, server_id, icon_id, bytes);
+            }
             SessionSignal::ChannelIconFetched {
                 epoch,
                 server_id,
@@ -1556,6 +1576,28 @@ impl Actor {
                 result,
             } => {
                 self.handle_channel_icon_fetched(epoch, server_id, icon_id, attempt, result);
+            }
+            SessionSignal::StartupAudioDevicesLoaded {
+                keyed_inputs,
+                outputs,
+            } => {
+                self.reconcile_startup_audio_devices(keyed_inputs, outputs);
+            }
+            SessionSignal::AudioDevicesListed { result, reply } => {
+                self.handle_audio_devices_listed(result, reply);
+            }
+            SessionSignal::InputDeviceKeysRefreshed {
+                generation,
+                keyed_inputs,
+                clear_default_on_error,
+                emit_voice_state,
+            } => {
+                self.handle_input_device_keys_refreshed(
+                    generation,
+                    keyed_inputs,
+                    clear_default_on_error,
+                    emit_voice_state,
+                );
             }
             SessionSignal::RetryChannelIcon {
                 epoch,
