@@ -92,7 +92,7 @@ impl OpusEncoder {
         let written = self
             .inner
             .encode(pcm, FRAME_SAMPLES_PER_CHANNEL, &mut output[..capacity])
-            .map_err(codec_error)?;
+            .map_err(|err| encode_codec_error(err, capacity))?;
         if written > MAX_PACKET_BYTES {
             return Err(CodecError::Opus(format!(
                 "encoded output length {written} exceeds the packet budget {MAX_PACKET_BYTES}"
@@ -218,15 +218,19 @@ impl OpusDecoder {
     }
 }
 
-fn codec_error(err: OpusError) -> AudioError {
+fn encode_codec_error(err: OpusError, capacity: usize) -> AudioError {
     match err {
         OpusError::BufferTooSmall(_) => CodecError::BufferTooSmall {
-            capacity: 0,
+            capacity,
             max_data_bytes: MAX_PACKET_BYTES,
         }
         .into(),
         other => CodecError::Opus(other.to_string()).into(),
     }
+}
+
+fn codec_error(err: OpusError) -> AudioError {
+    CodecError::Opus(err.to_string()).into()
 }
 
 #[cfg(test)]
@@ -498,6 +502,29 @@ mod tests {
         assert!(matches!(
             err,
             AudioError::Codec(CodecError::BufferTooSmall { capacity: 0, .. })
+        ));
+    }
+
+    #[test]
+    fn undersized_nonzero_buffer_preserves_actual_capacity() {
+        let mut encoder = OpusEncoder::new(VOICE_CODEC).unwrap();
+        let pcm = synthetic_speech_frame(1, 1);
+        let mut tiny = [0u8; 1];
+        let err = encoder.encode(&pcm, &mut tiny).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            AudioError::Codec(CodecError::BufferTooSmall {
+                capacity: 1,
+                max_data_bytes: MAX_PACKET_BYTES,
+            })
+            .to_string()
+        );
+        assert!(matches!(
+            err,
+            AudioError::Codec(CodecError::BufferTooSmall {
+                capacity: 1,
+                max_data_bytes: MAX_PACKET_BYTES,
+            })
         ));
     }
 }

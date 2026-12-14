@@ -183,6 +183,39 @@ impl DenoiserSlot {
         self.enabled
     }
 
+    /// 当前处于稳态降噪输出时返回算法前瞻延迟样本数（DF3 为 30 ms = 1440 样本）；
+    /// 关闭、加载中、预热透传期间或退化透传态返回 `0`。
+    pub(crate) fn active_lookahead_samples(&self) -> usize {
+        if matches!(
+            self.transition,
+            Some(TransitionKind::WarmingUpToActive { .. })
+        ) {
+            return 0;
+        }
+        match &self.state {
+            SlotState::Active { backend, .. } => backend.warmup_subframes() * DF3_HOP_SAMPLES,
+            SlotState::Disabled | SlotState::Loading | SlotState::DegradedPassthrough => 0,
+        }
+    }
+
+    /// 立即异步释放正在淡出退出的旧模型（例如静音或聋听中断采集时），不干扰活跃预热/切级过渡。
+    pub(crate) fn discard_retiring_backend(&mut self) {
+        if matches!(
+            self.transition,
+            Some(TransitionKind::RetiringToPassthrough { .. })
+        ) {
+            self.discard_pending_transition_backend();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_retiring_backend(&self) -> bool {
+        matches!(
+            self.transition,
+            Some(TransitionKind::RetiringToPassthrough { .. })
+        )
+    }
+
     pub(crate) fn runtime_mode(&self) -> DenoiserRuntimeMode {
         match &self.state {
             SlotState::Disabled => DenoiserRuntimeMode::Disabled,
@@ -231,7 +264,13 @@ impl DenoiserSlot {
             self.last_output_sample = 0.0;
             return;
         }
-        match &mut self.state {
+        enum ResetOutcome {
+            None,
+            ResetOk { warmup: usize },
+            ResetErr(DenoiseError),
+        }
+
+        let outcome = match &mut self.state {
             SlotState::Active {
                 backend,
                 stage,
@@ -240,20 +279,14 @@ impl DenoiserSlot {
             } => {
                 *overload_strikes = 0;
                 *recovery_streak = 0;
-                let prev_stage = *stage;
-                if let Err(err) = backend.reset_all() {
-                    crate::log_warn!(
-                        error = err.to_string();
-                        "failed to reset DF3 state; degrading to passthrough"
-                    );
-                    self.transition_active_to_passthrough(drop_immediately);
-                } else {
-                    *stage = DenoiseStage::Full;
-                    if prev_stage != DenoiseStage::Full && !drop_immediately {
-                        self.transition = Some(TransitionKind::WarmingUpToActive {
-                            remaining: backend.warmup_subframes(),
-                        });
+                match backend.reset_all() {
+                    Ok(()) => {
+                        *stage = DenoiseStage::Full;
+                        ResetOutcome::ResetOk {
+                            warmup: backend.warmup_subframes(),
+                        }
                     }
+                    Err(err) => ResetOutcome::ResetErr(err),
                 }
             }
             SlotState::DegradedPassthrough => {
@@ -261,8 +294,24 @@ impl DenoiserSlot {
                 self.loader = None;
                 self.state = SlotState::Loading;
                 self.spawn_loader_for_current_gen();
+                ResetOutcome::None
             }
-            SlotState::Loading | SlotState::Disabled => {}
+            SlotState::Loading | SlotState::Disabled => ResetOutcome::None,
+        };
+        match outcome {
+            ResetOutcome::ResetOk { warmup } => {
+                self.discard_pending_transition_backend();
+                // `reset_all` 已清空内部 30 ms STFT/前瞻滑窗，无论此前阶段或是否立即清过渡都必须重新预热。
+                self.transition = Some(TransitionKind::WarmingUpToActive { remaining: warmup });
+            }
+            ResetOutcome::ResetErr(err) => {
+                crate::log_warn!(
+                    error = err.to_string();
+                    "failed to reset DF3 state; degrading to passthrough"
+                );
+                self.transition_active_to_passthrough(drop_immediately);
+            }
+            ResetOutcome::None => {}
         }
         self.last_output_sample = 0.0;
     }

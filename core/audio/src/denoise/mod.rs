@@ -610,4 +610,133 @@ mod tests {
         slot.set_enabled(false);
         assert_eq!(slot.runtime_mode(), DenoiserRuntimeMode::Disabled);
     }
+
+    #[test]
+    fn reset_for_session_reenters_30ms_warmup_even_when_already_full() {
+        let df_resets = Arc::new(AtomicUsize::new(0));
+        let all_resets = Arc::new(AtomicUsize::new(0));
+        let last_stage = Arc::new(AtomicUsize::new(0));
+        let factory: Arc<BackendFactory> = {
+            let df_resets = Arc::clone(&df_resets);
+            let all_resets = Arc::clone(&all_resets);
+            let last_stage = Arc::clone(&last_stage);
+            Arc::new(Box::new(move || {
+                Ok(Box::new(StubBackend {
+                    warmup: 3,
+                    gain_full: 0.2,
+                    gain_erb: 0.5,
+                    df_resets: Arc::clone(&df_resets),
+                    all_resets: Arc::clone(&all_resets),
+                    last_stage: Arc::clone(&last_stage),
+                }) as Box<dyn DenoiseBackend>)
+            }))
+        };
+
+        let mut slot = DenoiserSlot::with_factory(true, factory, OVERLOAD_BUDGET, 3);
+        assert!(slot.wait_for_load(Duration::from_secs(2)));
+        // Finish initial 30 ms warmup + 10 ms crossfade to enter steady Full state.
+        for _ in 0..4 {
+            let mut buf = vec![1.0_f32; DF3_HOP_SAMPLES];
+            let _ = slot.process_subframe(&mut buf);
+        }
+        assert_eq!(slot.active_lookahead_samples(), 3 * DF3_HOP_SAMPLES);
+
+        // Both drop_immediately=true and drop_immediately=false must re-enter 30 ms warmup.
+        for (idx, drop_immediately) in [true, false].into_iter().enumerate() {
+            slot.reset_for_session(drop_immediately);
+            assert_eq!(all_resets.load(Ordering::SeqCst), idx + 1);
+            assert_eq!(slot.active_lookahead_samples(), 0);
+
+            for _ in 0..3 {
+                let mut warmup_frame = vec![0.75_f32; DF3_HOP_SAMPLES];
+                let (lsnr, _) = slot.process_subframe(&mut warmup_frame);
+                assert_eq!(lsnr, None);
+                assert!((warmup_frame[0] - 0.75).abs() < 1e-6);
+                assert!((warmup_frame[DF3_HOP_SAMPLES - 1] - 0.75).abs() < 1e-6);
+            }
+
+            let mut xfade_frame = vec![1.0_f32; DF3_HOP_SAMPLES];
+            let (lsnr, _) = slot.process_subframe(&mut xfade_frame);
+            assert_eq!(lsnr, Some(12.0));
+            assert!((xfade_frame[0] - 1.0).abs() < 1e-3);
+            assert!((xfade_frame[DF3_HOP_SAMPLES - 1] - 0.2).abs() < 1e-3);
+            assert_eq!(slot.active_lookahead_samples(), 3 * DF3_HOP_SAMPLES);
+        }
+    }
+
+    #[test]
+    fn disabling_immediately_or_discarding_retiring_backend_releases_model_without_frames() {
+        struct DropTrackingBackend {
+            dropped_tx: Option<crossbeam_channel::Sender<()>>,
+        }
+
+        impl Drop for DropTrackingBackend {
+            fn drop(&mut self) {
+                if let Some(tx) = self.dropped_tx.take() {
+                    let _ = tx.send(());
+                }
+            }
+        }
+
+        impl DenoiseBackend for DropTrackingBackend {
+            fn warmup_subframes(&self) -> usize {
+                3
+            }
+
+            fn process_subframe(
+                &mut self,
+                input: &[f32],
+                output: &mut [f32],
+                _stage: DenoiseStage,
+            ) -> Result<f32, DenoiseError> {
+                output.copy_from_slice(input);
+                Ok(10.0)
+            }
+
+            fn reset_df_decoder(&mut self) -> Result<(), DenoiseError> {
+                Ok(())
+            }
+
+            fn reset_all(&mut self) -> Result<(), DenoiseError> {
+                Ok(())
+            }
+        }
+
+        // Case 1: disabling followed by reset_for_session(true) (muted/deafened path) drops immediately.
+        let (drop_tx1, drop_rx1) = crossbeam_channel::bounded::<()>(1);
+        let factory1: Arc<BackendFactory> = Arc::new(Box::new(move || {
+            Ok(Box::new(DropTrackingBackend {
+                dropped_tx: Some(drop_tx1.clone()),
+            }) as Box<dyn DenoiseBackend>)
+        }));
+        let mut slot1 = DenoiserSlot::with_factory(true, factory1, OVERLOAD_BUDGET, 3);
+        assert!(slot1.wait_for_load(Duration::from_secs(2)));
+        slot1.set_enabled(false);
+        slot1.reset_for_session(true);
+        assert!(!slot1.has_retiring_backend());
+        assert!(
+            drop_rx1.recv_timeout(Duration::from_secs(2)).is_ok(),
+            "backend must drop asynchronously without waiting for audio frames"
+        );
+
+        // Case 2: unmuted disable creates retiring backend, then mute calls discard_retiring_backend.
+        let (drop_tx2, drop_rx2) = crossbeam_channel::bounded::<()>(1);
+        let factory2: Arc<BackendFactory> = Arc::new(Box::new(move || {
+            Ok(Box::new(DropTrackingBackend {
+                dropped_tx: Some(drop_tx2.clone()),
+            }) as Box<dyn DenoiseBackend>)
+        }));
+        let mut slot2 = DenoiserSlot::with_factory(true, factory2, OVERLOAD_BUDGET, 3);
+        assert!(slot2.wait_for_load(Duration::from_secs(2)));
+        slot2.set_enabled(false);
+        assert!(slot2.has_retiring_backend());
+        assert!(drop_rx2.try_recv().is_err());
+
+        slot2.discard_retiring_backend();
+        assert!(!slot2.has_retiring_backend());
+        assert!(
+            drop_rx2.recv_timeout(Duration::from_secs(2)).is_ok(),
+            "discard_retiring_backend must release retired backend promptly"
+        );
+    }
 }

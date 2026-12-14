@@ -167,6 +167,8 @@ pub struct CapturePipeline {
     too_small_streak: usize,
     #[cfg(test)]
     fail_next_encode: bool,
+    #[cfg(test)]
+    encode_budget_override: Option<usize>,
 }
 
 impl CapturePipeline {
@@ -212,6 +214,8 @@ impl CapturePipeline {
             too_small_streak: 0,
             #[cfg(test)]
             fail_next_encode: false,
+            #[cfg(test)]
+            encode_budget_override: None,
         })
     }
 
@@ -244,7 +248,7 @@ impl CapturePipeline {
             return;
         }
         self.noise_suppression = enabled;
-        self.sync_denoiser_lifecycle(false, !self.enabled);
+        self.sync_denoiser_lifecycle(false, !self.is_capturing());
         self.preroll.clear();
     }
 
@@ -350,6 +354,7 @@ impl CapturePipeline {
     fn reset_talkspurt_state(&mut self) {
         self.pcm.clear();
         self.preroll.clear();
+        self.denoiser.discard_retiring_backend();
         self.conditioner.reset();
         self.vad.reset();
         self.speaking = false;
@@ -508,19 +513,31 @@ impl CapturePipeline {
         }
     }
 
+    fn active_denoiser_lookahead_frames(&self) -> usize {
+        if self.codec == VOICE_CODEC {
+            self.denoiser.active_lookahead_samples()
+        } else {
+            0
+        }
+    }
+
     /// 固定前段槽位：
     /// - `Codec 4`：拆为两个 10 ms（480 样本）子帧依次执行 80 Hz 高通 → DF3 → 停顿软噪声门，
     ///   20 ms 边界取两个子帧有效 `lsnr` 最大值作为 `FrameMeta`；随后统一经 `MicConditioner` 增益限幅。
     /// - `Codec 5`：自动旁路高通、DF3 与停顿软噪声门，保留 `MicConditioner` 立体声增益与联动限幅。
     fn process_frontend_slots(&mut self, frame: &mut [f32], active_samples: usize) -> FrameMeta {
+        let active = active_samples.min(frame.len());
         let meta = if self.codec == VOICE_CODEC {
             let mut first_lsnr = None;
             let mut second_lsnr = None;
             let mut total_elapsed = Duration::ZERO;
+            let total_subframes = frame.len() / DF3_HOP_SAMPLES;
+            let subframes_needed = active.div_ceil(DF3_HOP_SAMPLES).min(total_subframes);
             for (idx, subframe) in frame
                 .as_chunks_mut::<DF3_HOP_SAMPLES>()
                 .0
                 .iter_mut()
+                .take(subframes_needed)
                 .enumerate()
             {
                 self.hpf.process(subframe);
@@ -533,14 +550,15 @@ impl CapturePipeline {
                     second_lsnr = lsnr;
                 }
             }
-            self.denoiser.record_frame_elapsed(total_elapsed);
+            if subframes_needed == total_subframes && total_subframes > 0 {
+                self.denoiser.record_frame_elapsed(total_elapsed);
+            }
             FrameMeta::from_subframe_lsnrs(first_lsnr, second_lsnr)
         } else {
             self.denoiser.poll_loader();
             FrameMeta::default()
         };
 
-        let active = active_samples.min(frame.len());
         self.conditioner
             .process(&mut frame[..active], self.target.channels);
         meta
@@ -554,7 +572,14 @@ impl CapturePipeline {
         }
         soft_ceiling_frame(frame, self.target.channels);
         let mut packet = [0u8; MAX_PACKET_BYTES];
-        let written = match self.encoder.encode(frame, &mut packet) {
+        #[cfg(test)]
+        let budget = self
+            .encode_budget_override
+            .unwrap_or(MAX_PACKET_BYTES)
+            .min(MAX_PACKET_BYTES);
+        #[cfg(not(test))]
+        let budget = MAX_PACKET_BYTES;
+        let written = match self.encoder.encode(frame, &mut packet[..budget]) {
             Ok(written) => {
                 self.too_small_streak = 0;
                 self.encoder_dirty = true;
@@ -644,6 +669,7 @@ impl CapturePipeline {
         }
         self.pcm.clear();
         self.preroll.clear();
+        self.denoiser.discard_retiring_backend();
         self.conditioner.reset();
         self.vad.reset();
         self.speaking = false;
@@ -663,14 +689,19 @@ impl CapturePipeline {
         if !was_faded_out {
             let needed = frame_samples(self.target.channels);
             let ch = (self.target.channels as usize).max(1);
-            let full_frames = self.pcm.len() / needed;
-            let rem_frames = (self.pcm.len() % needed) / ch;
+            // DF3 稳态输出带有 30 ms 前瞻延迟；松手收尾时需一并补零冲刷前瞻缓冲，保住末音节并平滑淡出。
+            let lookahead_frames = self.active_denoiser_lookahead_frames();
+            let total_frames = self.pcm.len() / ch + lookahead_frames;
+            let full_frames = total_frames / FRAME_SAMPLES_PER_CHANNEL;
+            let rem_frames = total_frames % FRAME_SAMPLES_PER_CHANNEL;
             let mut tail = std::mem::take(&mut self.frame);
             let mut encode_ok = true;
 
             for idx in 0..full_frames {
                 tail.clear();
-                tail.extend(self.pcm.drain(..needed));
+                let available = self.pcm.len().min(needed);
+                tail.extend(self.pcm.drain(..available));
+                tail.resize(needed, 0.0);
                 let len = tail.len();
                 let _ = self.process_frontend_slots(&mut tail, len);
                 if idx + 1 == full_frames && rem_frames == 0 {
@@ -684,11 +715,10 @@ impl CapturePipeline {
 
             if encode_ok && rem_frames > 0 {
                 tail.clear();
-                tail.resize(needed, 0.0);
                 let count = rem_frames * ch;
-                for (dst, sample) in tail[..count].iter_mut().zip(self.pcm.drain(..count)) {
-                    *dst = sample;
-                }
+                let available = self.pcm.len().min(count);
+                tail.extend(self.pcm.drain(..available));
+                tail.resize(needed, 0.0);
                 let _ = self.process_frontend_slots(&mut tail, count);
                 tail[count..].fill(0.0);
                 apply_fade_out(&mut tail[..count], self.target.channels);
@@ -1837,5 +1867,160 @@ mod tests {
             first_200ms_out > first_200ms_clean * 0.55,
             "first 200 ms syllable must not be swallowed: clean={first_200ms_clean}, out={first_200ms_out}"
         );
+    }
+
+    #[test]
+    fn opus_buffer_too_small_degrades_gracefully_before_escalating() {
+        let mut pipeline = CapturePipeline::new(VOICE_CODEC).unwrap();
+        pipeline.set_noise_suppression(false);
+        pipeline.set_ptt_mode(true);
+        pipeline.set_ptt_active(true);
+        pipeline.begin();
+
+        let speech = crate::denoise::synthetic_speech_stream(4, 0.5);
+        let speech_frame = &speech[..FRAME_SAMPLES_PER_CHANNEL];
+
+        // Non-zero undersized budget must reach the graceful degradation branch (49 frames -> Ok(None)).
+        pipeline.encode_budget_override = Some(1);
+        for idx in 0..49 {
+            pipeline.push_capture(speech_frame, OPUS_MONO);
+            let res = pipeline
+                .take_packet()
+                .unwrap_or_else(|err| panic!("frame {idx} should degrade instead of error: {err}"));
+            assert!(res.is_none(), "frame {idx} should drop packet gracefully");
+        }
+        // 50th consecutive budget overflow escalates to CodecError::BufferTooSmall with real capacity.
+        pipeline.push_capture(speech_frame, OPUS_MONO);
+        let escalated = pipeline.take_packet().unwrap_err();
+        assert!(matches!(
+            escalated,
+            AudioError::Codec(CodecError::BufferTooSmall { capacity: 1, .. })
+        ));
+
+        // Restoring normal budget encodes cleanly and resets the streak.
+        pipeline.encode_budget_override = None;
+        pipeline.push_capture(speech_frame, OPUS_MONO);
+        assert!(pipeline.take_packet().unwrap().is_some());
+        assert_eq!(pipeline.too_small_streak, 0);
+
+        // Zero capacity remains an immediate fatal error without degrading.
+        pipeline.encode_budget_override = Some(0);
+        pipeline.push_capture(speech_frame, OPUS_MONO);
+        let zero_err = pipeline.take_packet().unwrap_err();
+        assert!(matches!(
+            zero_err,
+            AudioError::Codec(CodecError::BufferTooSmall { capacity: 0, .. })
+        ));
+    }
+
+    #[test]
+    fn begin_reenters_denoiser_warmup_and_mute_releases_retiring_backend() {
+        let mut pipeline = CapturePipeline::new(VOICE_CODEC).unwrap();
+        pipeline.set_ptt_mode(true);
+        pipeline.set_ptt_active(true);
+        pipeline.begin();
+        assert!(pipeline.wait_for_denoiser_ready(Duration::from_secs(5)));
+
+        let silence = vec![0.0_f32; FRAME_SAMPLES_PER_CHANNEL];
+        for _ in 0..3 {
+            pipeline.push_capture(&silence, OPUS_MONO);
+            let _ = pipeline.take_packet().unwrap();
+        }
+        assert_eq!(
+            pipeline.active_denoiser_lookahead_frames(),
+            3 * DF3_HOP_SAMPLES
+        );
+
+        // Re-starting capture must re-enter 30 ms warmup passthrough (lookahead == 0).
+        pipeline.begin();
+        assert_eq!(pipeline.active_denoiser_lookahead_frames(), 0);
+        for _ in 0..2 {
+            pipeline.push_capture(&silence, OPUS_MONO);
+            let _ = pipeline.take_packet().unwrap();
+        }
+        assert_eq!(
+            pipeline.active_denoiser_lookahead_frames(),
+            3 * DF3_HOP_SAMPLES
+        );
+
+        // Disabling noise suppression while muted must not leave a retiring backend behind.
+        pipeline.set_muted(true);
+        pipeline.set_noise_suppression(false);
+        assert!(!pipeline.denoiser.has_retiring_backend());
+
+        // Re-enable while unmuted, then disable (creating retiring backend) and mute -> dropped immediately.
+        pipeline.set_muted(false);
+        pipeline.set_noise_suppression(true);
+        assert!(pipeline.wait_for_denoiser_ready(Duration::from_secs(5)));
+        pipeline.set_noise_suppression(false);
+        assert!(pipeline.denoiser.has_retiring_backend());
+        pipeline.set_muted(true);
+        assert!(!pipeline.denoiser.has_retiring_backend());
+    }
+
+    #[test]
+    fn ptt_release_flushes_df3_30ms_lookahead_tail_with_fadeout_before_eos() {
+        fn rms_of(pcm: &[f32]) -> f32 {
+            (pcm.iter().map(|s| s * s).sum::<f32>() / pcm.len().max(1) as f32).sqrt()
+        }
+
+        let mut pipeline = CapturePipeline::new(VOICE_CODEC).unwrap();
+        pipeline.set_ptt_mode(true);
+        pipeline.set_mic_gain_db(6);
+        pipeline.begin();
+        assert!(pipeline.wait_for_denoiser_ready(Duration::from_secs(5)));
+
+        // Warm up DF3 past 30 ms warmup + 10 ms crossfade before PTT press.
+        let silence = vec![0.0_f32; FRAME_SAMPLES_PER_CHANNEL];
+        for _ in 0..4 {
+            pipeline.push_capture(&silence, OPUS_MONO);
+            assert!(pipeline.take_packet().unwrap().is_none());
+        }
+        assert_eq!(
+            pipeline.active_denoiser_lookahead_frames(),
+            3 * DF3_HOP_SAMPLES
+        );
+
+        // Press PTT and speak 120 ms (6 frames) of speech; align on frame boundary so self.pcm is empty
+        // and the final 30 ms syllable sits exclusively inside DF3's 30 ms lookahead buffer.
+        pipeline.set_ptt_active(true);
+        let speech = crate::denoise::synthetic_speech_stream(12, 0.35); // 120 ms = 6 frames
+        for chunk in speech.as_chunks::<FRAME_SAMPLES_PER_CHANNEL>().0 {
+            pipeline.push_capture(chunk, OPUS_MONO);
+            let pkt = pipeline.take_packet().unwrap().expect("active PTT frame");
+            assert!(!pkt.data.is_empty());
+        }
+        assert!(pipeline.pcm.is_empty());
+
+        // Release PTT and drain every pending packet until EOS.
+        pipeline.set_ptt_active(false);
+        let mut tail_pcms = Vec::new();
+        let mut saw_eos = false;
+        while let Some(pkt) = pipeline.take_packet().unwrap() {
+            if pkt.data.is_empty() {
+                saw_eos = true;
+                break;
+            }
+            tail_pcms.push(pipeline.last_encoded_pcm().to_vec());
+        }
+        assert!(saw_eos, "PTT release must emit an EOS packet");
+        assert_eq!(
+            tail_pcms.len(),
+            2,
+            "30 ms DF3 lookahead must flush as 20 ms + 10 ms tail frames before EOS"
+        );
+        let flushed_rms = rms_of(&tail_pcms[0]);
+        assert!(
+            flushed_rms > 0.05,
+            "flushed DF3 lookahead tail must preserve speech energy, got rms={flushed_rms}"
+        );
+        let final_frame = &tail_pcms[1];
+        // Second frame has 480 active samples (10 ms) faded smoothly to zero, followed by 480 zero-pad samples.
+        assert!(
+            final_frame[479].abs() < 1e-3,
+            "final active tail sample must fade smoothly to zero, got {}",
+            final_frame[479]
+        );
+        assert!(final_frame[480..].iter().all(|&s| s == 0.0));
     }
 }

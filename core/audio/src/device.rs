@@ -742,6 +742,21 @@ fn build_output_stream(
     }
 }
 
+#[inline]
+fn decay_underrun_sample(last_samples: &mut [f32; MAX_TRACKED_CHANNELS], ch: usize) -> f32 {
+    if let Some(slot) = last_samples.get_mut(ch) {
+        let decayed = *slot * UNDERRUN_DECAY;
+        *slot = if decayed.abs() < UNDERRUN_ZERO_THRESHOLD {
+            0.0
+        } else {
+            decayed
+        };
+        *slot
+    } else {
+        0.0
+    }
+}
+
 fn fill_output_buffer<T>(
     data: &mut [T],
     channels: usize,
@@ -750,25 +765,28 @@ fn fill_output_buffer<T>(
 ) where
     T: SizedSample + FromSample<f32>,
 {
-    for frame in data.chunks_mut(channels.max(1)) {
-        for (ch, target) in frame.iter_mut().enumerate() {
-            let sample = if let Some(s) = samples.pop() {
-                if let Some(slot) = last_samples.get_mut(ch) {
-                    *slot = s;
-                }
-                s
-            } else if let Some(slot) = last_samples.get_mut(ch) {
-                let decayed = *slot * UNDERRUN_DECAY;
-                *slot = if decayed.abs() < UNDERRUN_ZERO_THRESHOLD {
-                    0.0
+    let channels = channels.max(1);
+    // 按完整多声道帧出队：在欠载边界绝不消费生产者尚未写完的半帧样本，杜绝永久左右声道错位。
+    let mut available_frames = samples.len() / channels;
+    for frame in data.chunks_mut(channels) {
+        if frame.len() == channels && available_frames > 0 {
+            available_frames -= 1;
+            for (ch, target) in frame.iter_mut().enumerate() {
+                let sample = if let Some(s) = samples.pop() {
+                    if let Some(slot) = last_samples.get_mut(ch) {
+                        *slot = s;
+                    }
+                    s
                 } else {
-                    decayed
+                    decay_underrun_sample(last_samples, ch)
                 };
-                *slot
-            } else {
-                0.0
-            };
-            *target = T::from_sample(sample);
+                *target = T::from_sample(sample);
+            }
+        } else {
+            for (ch, target) in frame.iter_mut().enumerate() {
+                let sample = decay_underrun_sample(last_samples, ch);
+                *target = T::from_sample(sample);
+            }
         }
     }
 }
@@ -952,6 +970,53 @@ mod tests {
         assert_eq!(out[399], 0.0);
         assert_eq!(last[0], 0.0);
         assert_eq!(last[1], 0.0);
+    }
+
+    #[test]
+    fn output_callback_keeps_channel_alignment_across_partial_frame_underrun() {
+        // Stereo: queue holds 1 complete frame + 1 partial left sample (3 samples total).
+        let queue = Arc::new(ArrayQueue::new(16));
+        for sample in [0.6_f32, -0.6, 0.9] {
+            queue.push(sample).unwrap();
+        }
+        let mut out = [0.0_f32; 4];
+        let mut last = [0.0_f32; MAX_TRACKED_CHANNELS];
+        fill_output_buffer(&mut out, 2, &queue, &mut last);
+
+        assert_eq!(out[0], 0.6);
+        assert_eq!(out[1], -0.6);
+        assert!((out[2] - 0.6 * UNDERRUN_DECAY).abs() < 1e-6);
+        assert!((out[3] - (-0.6 * UNDERRUN_DECAY)).abs() < 1e-6);
+        // The incomplete trailing sample must stay in the queue rather than shifting channels.
+        assert_eq!(queue.len(), 1);
+
+        // Once the producer appends the matching right sample and next frame, L/R stays aligned.
+        for sample in [-0.9_f32, 0.25, -0.25] {
+            queue.push(sample).unwrap();
+        }
+        let mut next = [0.0_f32; 4];
+        fill_output_buffer(&mut next, 2, &queue, &mut last);
+        assert_eq!(next, [0.9, -0.9, 0.25, -0.25]);
+        assert_eq!(queue.len(), 0);
+
+        // 4-channel partial frame across underrun must also preserve exact channel order.
+        let quad = Arc::new(ArrayQueue::new(16));
+        for sample in [0.1_f32, 0.2, 0.3, 0.4, 0.5] {
+            quad.push(sample).unwrap();
+        }
+        let mut quad_out = [0.0_f32; 8];
+        let mut quad_last = [0.0_f32; MAX_TRACKED_CHANNELS];
+        fill_output_buffer(&mut quad_out, 4, &quad, &mut quad_last);
+        assert_eq!(&quad_out[..4], &[0.1, 0.2, 0.3, 0.4]);
+        assert_eq!(quad.len(), 1);
+
+        for sample in [0.6_f32, 0.7, 0.8] {
+            quad.push(sample).unwrap();
+        }
+        let mut quad_next = [0.0_f32; 4];
+        fill_output_buffer(&mut quad_next, 4, &quad, &mut quad_last);
+        assert_eq!(quad_next, [0.5, 0.6, 0.7, 0.8]);
+        assert_eq!(quad.len(), 0);
     }
 
     #[test]
