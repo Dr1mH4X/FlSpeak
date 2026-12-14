@@ -590,6 +590,9 @@ impl CoreSession {
         if let Some(tx) = sender {
             let _ = tx.send(true);
         }
+        if self.persistent {
+            crate::persistent::cancel_view_events();
+        }
     }
 
     #[cfg(test)]
@@ -663,6 +666,9 @@ impl CoreSession {
     /// 可通过 `detach_view()` / 丢弃句柄立即唤醒退出，或在 `shutdown()` 之后随广播关闭收尾。
     pub fn events(&self, sink: StreamSink<CoreEvent, SseCodec>) -> Result<(), CoreError> {
         let (cancel_tx, mut cancel_rx) = tokio::sync::watch::channel(false);
+        if self.persistent {
+            crate::persistent::register_view_events_cancel(cancel_tx.clone());
+        }
         {
             let mut guard = self
                 .events_cancel
@@ -1102,7 +1108,11 @@ impl CoreSession {
     }
 
     pub async fn set_power_mode(&self, mode: CorePowerMode) -> Result<(), CoreError> {
-        Ok(self.handle.set_power_mode(mode.into()).await?)
+        if self.persistent {
+            Ok(crate::persistent::set_power_mode(&self.handle, mode.into()).await?)
+        } else {
+            Ok(self.handle.set_power_mode(mode.into()).await?)
+        }
     }
 
     pub async fn shutdown(&self) -> Result<(), CoreError> {
@@ -1736,6 +1746,25 @@ pub fn update_audio_settings_json(json: String) -> Result<(), CoreError> {
     session::SettingsManager::update_audio_from_json(&json).map_err(|e| CoreError::Internal {
         message: format!("update_audio_settings_json failed: {e}"),
     })
+}
+
+/// 异步原子保存前端 UI 与可选音频降噪偏好，避免在 Flutter UI 线程同步 fsync。
+pub async fn save_preferences_json(
+    ui_json: String,
+    noise_suppression: Option<bool>,
+) -> Result<String, CoreError> {
+    let saved_json = tokio::task::spawn_blocking(move || {
+        session::SettingsManager::update_preferences_from_json(&ui_json, noise_suppression)
+    })
+    .await
+    .map_err(|e| CoreError::Internal {
+        message: format!("save_preferences_json join failed: {e}"),
+    })?
+    .map_err(|e| CoreError::Internal {
+        message: format!("save_preferences_json failed: {e}"),
+    })?;
+    crate::persistent::notify_tray_changed_if_headless();
+    Ok(saved_json)
 }
 
 /// 同步 Android 当前活跃网络的 DNS 服务器 IP 列表（用于 SRV 与 A 记录解析）。

@@ -123,11 +123,13 @@ impl SettingsManager {
                 .write()
                 .map_err(|e| format!("failed to acquire the settings write lock: {e}"))?;
 
-            let prev_audio = guard.audio.clone();
+            let prev_settings = guard.clone();
             let result = f(&mut guard);
-            Self::save_atomic(&path_guard, &guard)?;
+            if *guard != prev_settings || !path_guard.exists() {
+                Self::save_atomic(&path_guard, &guard)?;
+            }
             let changed_audio =
-                (notify_audio && guard.audio != prev_audio).then(|| guard.audio.clone());
+                (notify_audio && guard.audio != prev_settings.audio).then(|| guard.audio.clone());
             (result, changed_audio)
         };
         if let Some(audio) = changed_audio {
@@ -182,6 +184,27 @@ impl SettingsManager {
     pub fn get_json() -> Result<String, String> {
         let settings = Self::get()?;
         serde_json::to_string(&settings).map_err(|e| format!("failed to serialize settings: {e}"))
+    }
+
+    /// 合并更新 UI 设置与可选音频降噪开关，单次原子落盘并返回归一化后的完整配置 JSON。
+    pub fn update_preferences_from_json(
+        ui_json: &str,
+        noise_suppression: Option<bool>,
+    ) -> Result<String, String> {
+        let mut ui: UiSettings = serde_json::from_str(ui_json)
+            .map_err(|e| format!("failed to deserialize UI settings: {e}"))?;
+        ui.normalize_nickname();
+        ui.normalize_hotkeys();
+        let snapshot = Self::update(|settings| {
+            settings.ui = ui;
+            settings.ui.normalize_nickname();
+            settings.ui.sync_ptt_hotkey();
+            if let Some(enabled) = noise_suppression {
+                settings.audio.noise_suppression = enabled;
+            }
+            settings.clone()
+        })?;
+        serde_json::to_string(&snapshot).map_err(|e| format!("failed to serialize settings: {e}"))
     }
 
     /// 从 JSON 字符串更新 UI 设置并原子写盘（严格由 manager 内部反序列化）。
@@ -982,6 +1005,74 @@ mod tests {
             serde_json::from_str(&SettingsManager::get_json().unwrap()).unwrap();
         assert_eq!(after_enable["ui"]["closeToTray"], true);
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn update_preferences_from_json_skips_audio_notify_and_noop_disk_writes() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::{Duration, SystemTime};
+
+        let _guard = TEST_SETTINGS_LOCK.lock().await;
+        let dir = std::env::temp_dir().join(format!(
+            "flspeak-settings-prefs-batch-{:x}",
+            rand::random::<u64>()
+        ));
+        let path = dir.join("preferences.json");
+        let _ = std::fs::create_dir_all(&dir);
+        SettingsManager::init(path.clone()).unwrap();
+
+        let audio_notifications = Arc::new(AtomicUsize::new(0));
+        let active = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let notif_clone = Arc::clone(&audio_notifications);
+        let active_clone = Arc::clone(&active);
+        SettingsManager::subscribe_audio(move |_| {
+            if !active_clone.load(Ordering::Acquire) {
+                return false;
+            }
+            notif_clone.fetch_add(1, Ordering::AcqRel);
+            true
+        });
+
+        // 1. UI-only update writes once and never notifies audio listeners.
+        let saved_ui = SettingsManager::update_preferences_from_json(
+            r#"{"nickname":"  Alice  ","locale":"en"}"#,
+            None,
+        )
+        .unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&saved_ui).unwrap();
+        assert_eq!(parsed["ui"]["nickname"], "Alice");
+        assert_eq!(parsed["ui"]["locale"], "en");
+        assert_eq!(parsed["audio"]["noiseSuppression"], true);
+        assert_eq!(audio_notifications.load(Ordering::Acquire), 0);
+
+        // 2. Identical no-op update skips rewriting the file on disk.
+        let past = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.set_modified(past).unwrap();
+        drop(file);
+
+        let _ = SettingsManager::update_preferences_from_json(
+            r#"{"nickname":"Alice","locale":"en"}"#,
+            None,
+        )
+        .unwrap();
+        let mtime_after_noop = std::fs::metadata(&path).unwrap().modified().unwrap();
+        assert_eq!(mtime_after_noop, past);
+        assert_eq!(audio_notifications.load(Ordering::Acquire), 0);
+
+        // 3. Combined UI + audio update saves atomically once and notifies audio listeners once.
+        let saved_both = SettingsManager::update_preferences_from_json(
+            r#"{"nickname":"Alice","locale":"en"}"#,
+            Some(false),
+        )
+        .unwrap();
+        let parsed_both: serde_json::Value = serde_json::from_str(&saved_both).unwrap();
+        assert_eq!(parsed_both["audio"]["noiseSuppression"], false);
+        assert_eq!(audio_notifications.load(Ordering::Acquire), 1);
+
+        active.store(false, Ordering::Release);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

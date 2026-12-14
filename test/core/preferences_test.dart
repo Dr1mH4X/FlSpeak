@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -952,4 +953,79 @@ void main() {
 
     expect((await PreferencesStore.load(path)).current.nickname, 'second');
   });
+
+  test('concurrent preference controller saves resolving out of order never overwrite newer state', () async {
+    final firstGate = Completer<SessionPreferences>();
+    final secondGate = Completer<SessionPreferences>();
+    var callCount = 0;
+    final store = _OutOfOrderPreferencesStore((prefs) {
+      callCount++;
+      return callCount == 1 ? firstGate.future : secondGate.future;
+    });
+    final container = ProviderContainer(
+      overrides: [preferencesStoreProvider.overrideWithValue(store)],
+    );
+    addTearDown(container.dispose);
+
+    final notifier = container.read(preferencesProvider.notifier);
+    notifier.setNickname('Alice');
+    notifier.setNickname('  Bob  ');
+
+    // Second save finishes first with normalized 'Bob'.
+    secondGate.complete(const SessionPreferences(nickname: 'Bob'));
+    await Future<void>.delayed(Duration.zero);
+    expect(container.read(preferencesProvider).nickname, 'Bob');
+
+    // Older first save finishes later with stale 'Alice': must NOT overwrite 'Bob'.
+    firstGate.complete(const SessionPreferences(nickname: 'Alice'));
+    await Future<void>.delayed(Duration.zero);
+    expect(container.read(preferencesProvider).nickname, 'Bob');
+  });
+
+  test('FFI preference save invokes a single async write and skips audio updates when only UI changes', () async {
+    final ffiCalls = <({String uiJson, bool? noiseSuppression})>[];
+    var persistedAudioNoise = true;
+    final store = PreferencesStore.inMemory(
+      preferences: const SessionPreferences(
+        nickname: 'Tester',
+        noiseSuppression: true,
+      ),
+      ffiSaver: ({required String uiJson, bool? noiseSuppression}) async {
+        ffiCalls.add((uiJson: uiJson, noiseSuppression: noiseSuppression));
+        if (noiseSuppression != null) {
+          persistedAudioNoise = noiseSuppression;
+        }
+        final uiMap = jsonDecode(uiJson) as Map<String, Object?>;
+        return jsonEncode({
+          'ui': uiMap,
+          'audio': {'noiseSuppression': persistedAudioNoise},
+        });
+      },
+    );
+
+    // UI-only change: single FFI call, noiseSuppression omitted (null).
+    await store.save(store.current.copyWith(locale: 'en'));
+    expect(ffiCalls, hasLength(1));
+    expect(ffiCalls.single.noiseSuppression, isNull);
+
+    // Noise suppression toggle: single FFI call carrying the new boolean.
+    await store.save(store.current.copyWith(noiseSuppression: false));
+    expect(ffiCalls, hasLength(2));
+    expect(ffiCalls.last.noiseSuppression, isFalse);
+
+    // Subsequent UI-only change: again omits audio write (null).
+    await store.save(store.current.copyWith(closeToTray: false));
+    expect(ffiCalls, hasLength(3));
+    expect(ffiCalls.last.noiseSuppression, isNull);
+  });
+}
+
+class _OutOfOrderPreferencesStore extends PreferencesStore {
+  _OutOfOrderPreferencesStore(this._onSave) : super.inMemory();
+
+  final Future<SessionPreferences> Function(SessionPreferences) _onSave;
+
+  @override
+  Future<SessionPreferences> save(SessionPreferences preferences) =>
+      _onSave(preferences);
 }

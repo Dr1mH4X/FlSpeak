@@ -71,6 +71,15 @@ void updateUiSettingsJson({required String json}) =>
 void updateAudioSettingsJson({required String json}) =>
     RustLib.instance.api.crateApiSessionUpdateAudioSettingsJson(json: json);
 
+/// 异步原子保存前端 UI 与可选音频降噪偏好，避免在 Flutter UI 线程同步 fsync。
+Future<String> savePreferencesJson({
+  required String uiJson,
+  bool? noiseSuppression,
+}) => RustLib.instance.api.crateApiSessionSavePreferencesJson(
+  uiJson: uiJson,
+  noiseSuppression: noiseSuppression,
+);
+
 /// 同步 Android 当前活跃网络的 DNS 服务器 IP 列表（用于 SRV 与 A 记录解析）。
 void setAndroidDnsServers({required List<String> servers}) =>
     RustLib.instance.api.crateApiSessionSetAndroidDnsServers(servers: servers);

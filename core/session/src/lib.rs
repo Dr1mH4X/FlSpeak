@@ -1400,9 +1400,18 @@ impl SessionHandle {
     /// 切换后端运行档位：进入浅/深休眠后关停高频视觉事件与非必要后台轮询，
     /// 恢复前台后由 actor 确定性补齐权威快照与说话状态。
     pub async fn set_power_mode(&self, mode: PowerMode) -> Result<(), SessionError> {
+        let rx = self.enqueue_power_mode(mode)?;
+        rx.await.map_err(|_| SessionError::Closed)?
+    }
+
+    /// 非阻塞入队省电模式切换命令，供调用方在锁内保证与无头切换之间的严格入队顺序。
+    pub fn enqueue_power_mode(
+        &self,
+        mode: PowerMode,
+    ) -> Result<oneshot::Receiver<Result<(), SessionError>>, SessionError> {
         let (reply, rx) = oneshot::channel();
         self.send(SessionCommand::SetPowerMode { mode, reply })?;
-        rx.await.map_err(|_| SessionError::Closed)?
+        Ok(rx)
     }
 
     /// 采集当前完整会话快照，供前端引擎重建后单次往返恢复状态。
