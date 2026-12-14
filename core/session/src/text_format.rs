@@ -84,19 +84,41 @@ pub fn markdown_to_bbcode_packets(markdown: &str, max_escaped_bytes: usize) -> V
 
 /// 将 Markdown 解析为自包含的 BBCode 顶层块列表。
 fn markdown_to_bbcode_blocks(markdown: &str) -> Vec<String> {
+    enum Container {
+        BlockQuote { has_child: bool },
+        Other,
+    }
+
     let parser = Parser::new(markdown);
     let mut blocks = Vec::new();
     let mut current_block = String::new();
-    let mut top_level_depth = 0;
+    let mut containers: Vec<Container> = Vec::new();
     let mut ignore_text_depth = 0;
 
     for event in parser {
         match event {
             Event::Start(tag) => {
-                if top_level_depth == 0 {
+                if containers.is_empty() {
                     current_block.clear();
+                } else if matches!(
+                    tag,
+                    Tag::Paragraph
+                        | Tag::Heading { .. }
+                        | Tag::BlockQuote(_)
+                        | Tag::CodeBlock(_)
+                        | Tag::List(_)
+                ) && let Some(Container::BlockQuote { has_child: true }) =
+                    containers.last()
+                {
+                    current_block.push_str("\n\n");
                 }
-                top_level_depth += 1;
+
+                let is_blockquote = matches!(tag, Tag::BlockQuote(_));
+                containers.push(if is_blockquote {
+                    Container::BlockQuote { has_child: false }
+                } else {
+                    Container::Other
+                });
 
                 match tag {
                     Tag::Paragraph => {}
@@ -173,10 +195,19 @@ fn markdown_to_bbcode_blocks(markdown: &str) -> Vec<String> {
                     _ => {}
                 }
 
-                if top_level_depth > 0 {
-                    top_level_depth -= 1;
+                containers.pop();
+                if matches!(
+                    tag_end,
+                    TagEnd::Paragraph
+                        | TagEnd::Heading(_)
+                        | TagEnd::BlockQuote(_)
+                        | TagEnd::CodeBlock
+                        | TagEnd::List(_)
+                ) && let Some(Container::BlockQuote { has_child }) = containers.last_mut()
+                {
+                    *has_child = true;
                 }
-                if top_level_depth == 0 {
+                if containers.is_empty() {
                     let trimmed = current_block.trim();
                     if !trimmed.is_empty() {
                         blocks.push(trimmed.to_string());
@@ -199,7 +230,7 @@ fn markdown_to_bbcode_blocks(markdown: &str) -> Vec<String> {
                 current_block.push('\n');
             }
             Event::Rule => {
-                if top_level_depth == 0 {
+                if containers.is_empty() {
                     blocks.push("[hr]".to_string());
                 } else {
                     current_block.push_str("\n[hr]\n");
@@ -768,10 +799,28 @@ fn transform_quote_tag(source: &str) -> String {
             if let Some(close_rel) = lower[content_start..].find("[/quote]") {
                 let close_pos = content_start + close_rel;
                 let quote = &source[content_start..close_pos];
-                let formatted: Vec<String> =
-                    quote.lines().map(|line| format!("> {line}")).collect();
+                let formatted: Vec<String> = quote
+                    .lines()
+                    .map(|line| {
+                        if line.is_empty() {
+                            ">".to_string()
+                        } else {
+                            format!("> {line}")
+                        }
+                    })
+                    .collect();
                 result.push_str(&formatted.join("\n"));
                 idx = close_pos + 8;
+                // CommonMark 中引用行后只隔一个换行会被当作懒续行并入引用块，
+                // 后续还有正文时补足空行边界。
+                let rest = &source[idx..];
+                if !rest.trim_start_matches('\n').is_empty() {
+                    if rest.starts_with('\n') && !rest.starts_with("\n\n") {
+                        result.push('\n');
+                    } else if !rest.starts_with('\n') {
+                        result.push_str("\n\n");
+                    }
+                }
             } else {
                 result.push_str(&source[open_pos..content_start]);
                 idx = content_start;
@@ -1000,5 +1049,33 @@ mod tests {
         ] {
             let _ = bbcode_to_markdown(malformed);
         }
+    }
+
+    #[test]
+    fn quote_roundtrip_separates_reply_and_preserves_paragraphs() {
+        let single = "> **Alice**: hello\n\nreceived";
+        let packets = markdown_to_bbcode_packets(single, 1024);
+        assert_eq!(
+            packets,
+            vec!["[quote][b]Alice[/b]: hello[/quote]\nreceived"]
+        );
+        assert_eq!(bbcode_to_markdown(&packets[0]), single);
+
+        let multi = "> **Alice**:\n> first paragraph\n>\n> second paragraph\n\nunderstood";
+        let multi_packets = markdown_to_bbcode_packets(multi, 1024);
+        assert_eq!(
+            multi_packets,
+            vec!["[quote][b]Alice[/b]:\nfirst paragraph\n\nsecond paragraph[/quote]\nunderstood"]
+        );
+        assert_eq!(bbcode_to_markdown(&multi_packets[0]), multi);
+
+        assert_eq!(
+            bbcode_to_markdown("[quote]Hello[/quote]Reply"),
+            "> Hello\n\nReply"
+        );
+        assert_eq!(
+            bbcode_to_markdown("[quote]Hello[/quote]\n\nReply"),
+            "> Hello\n\nReply"
+        );
     }
 }

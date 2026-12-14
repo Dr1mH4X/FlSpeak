@@ -16,7 +16,13 @@ import 'package:material_ui/material_ui.dart'
         TextField;
 import 'package:flutter/foundation.dart'
     show TargetPlatform, defaultTargetPlatform;
-import 'package:flutter/rendering.dart' show RenderProxyBox, ScrollDirection;
+import 'package:flutter/rendering.dart'
+    show
+        RenderProxyBox,
+        ScrollDirection,
+        Selectable,
+        SelectedContent,
+        SelectionRegistrar;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flspeak_ffi/flspeak_ffi.dart';
@@ -33,20 +39,105 @@ import '../../../widgets/prism.dart' hide Divider;
 import 'media_viewer.dart';
 import 'message_content.dart';
 
-/// 将一条或多条聊天消息格式化为适合粘贴分享的对话记录文本。
+String _formatChatMessageBody(String raw) {
+  final attachment = parseTs6Attachment(raw);
+  if (attachment != null) {
+    final body = attachment.body.trim();
+    if (body.isNotEmpty && body != attachment.fileName) {
+      return '[${attachment.fileName}] $body';
+    }
+    return '[${attachment.fileName}]';
+  }
+  return raw.trim();
+}
+
+String _escapeMarkdownInline(String text) => text.replaceAllMapped(
+  RegExp(r'[\\*_`\[\]<>~]'),
+  (match) => '\\${match.group(0)}',
+);
+
+String _stripQuotedContent(String body) {
+  final lines = body.split('\n');
+  var inFence = false;
+  var hasQuoteLine = false;
+  for (final line in lines) {
+    final trimmed = line.trimLeft();
+    if (trimmed.startsWith('```') || trimmed.startsWith('~~~')) {
+      inFence = !inFence;
+      continue;
+    }
+    if (!inFence && trimmed.startsWith('>')) {
+      hasQuoteLine = true;
+      break;
+    }
+  }
+  if (!hasQuoteLine) return body;
+
+  inFence = false;
+  final kept = <String>[];
+  var skippedQuote = false;
+  for (final line in lines) {
+    final trimmed = line.trimLeft();
+    if (trimmed.startsWith('```') || trimmed.startsWith('~~~')) {
+      inFence = !inFence;
+      skippedQuote = false;
+      kept.add(line);
+      continue;
+    }
+    if (!inFence && trimmed.startsWith('>')) {
+      skippedQuote = true;
+      continue;
+    }
+    if (skippedQuote && trimmed.isEmpty) {
+      if (kept.isEmpty || kept.last.trim().isEmpty) {
+        continue;
+      }
+    }
+    skippedQuote = false;
+    kept.add(line);
+  }
+  final stripped = kept.join('\n').trim();
+  if (stripped.isNotEmpty) {
+    return stripped;
+  }
+  // 整条消息全为引用时剥离外层 `>` 前缀再引用，避免后端 `[quote]` 嵌套解析错位。
+  return [
+    for (final line in lines)
+      line.trimLeft().replaceFirst(RegExp(r'^(?:>\s*)+'), ''),
+  ].join('\n').trim();
+}
+
+/// 将单条菜单复制或多选勾选复制的消息格式化为纯正文文本（不加前缀）。
 ///
-/// 同一天内的消息使用 `HH:MM`，跨天自动补齐日期；单行紧凑输出 `时间 昵称: 内容`，
-/// 多行正文另起一行，TS6 官方附件转为 `[文件名]` 避免导出原始 JSON。
+/// 多条消息按单个换行拼接；TS6 官方附件转为 `[文件名]` 避免导出原始 JSON。
 String formatChatMessagesForCopy(List<ChatMessage> messages) {
-  if (messages.isEmpty) return '';
-  final first = messages.first.at;
-  final multiDay = messages.any(
-    (m) =>
-        m.at.year != first.year ||
-        m.at.month != first.month ||
-        m.at.day != first.day,
+  final bodies = [
+    for (final message in messages)
+      if (_formatChatMessageBody(message.text) case final body
+          when body.isNotEmpty)
+        body,
+  ];
+  return bodies.join('\n');
+}
+
+/// 将鼠标拖选到的消息片段格式化为剪贴板文本。
+///
+/// 仅选中单条消息时原样输出片段（无前缀）；跨越多条消息时按各条实际选中片段
+/// 添加时间与昵称前缀（同天 `HH:MM`，跨天补月日，跨年补年份，多行另起一行）。
+String formatChatSelectionForCopy(
+  List<({ChatMessage message, String text})> selections,
+) {
+  if (selections.isEmpty) return '';
+  if (selections.length == 1) return selections.first.text;
+
+  final first = selections.first.message.at;
+  final multiDay = selections.any(
+    (s) =>
+        s.message.at.year != first.year ||
+        s.message.at.month != first.month ||
+        s.message.at.day != first.day,
   );
-  final multiYear = messages.any((m) => m.at.year != first.year);
+  final multiYear = selections.any((s) => s.message.at.year != first.year);
 
   String formatTime(DateTime at) {
     final time = clockTime(at);
@@ -57,24 +148,12 @@ String formatChatMessagesForCopy(List<ChatMessage> messages) {
     return '${at.year}-$month-$day $time';
   }
 
-  String formatBody(String raw) {
-    final attachment = parseTs6Attachment(raw);
-    if (attachment != null) {
-      final body = attachment.body.trim();
-      if (body.isNotEmpty && body != attachment.fileName) {
-        return '[${attachment.fileName}] $body';
-      }
-      return '[${attachment.fileName}]';
-    }
-    return raw.trim();
-  }
-
   final buffer = StringBuffer();
-  for (var i = 0; i < messages.length; i++) {
+  for (var i = 0; i < selections.length; i++) {
     if (i > 0) buffer.writeln();
-    final message = messages[i];
+    final (:message, :text) = selections[i];
     final header = '${formatTime(message.at)} ${message.from}:';
-    final body = formatBody(message.text);
+    final body = text.trim();
     if (body.isEmpty) {
       buffer.write(header);
     } else if (body.contains('\n')) {
@@ -84,6 +163,39 @@ String formatChatMessagesForCopy(List<ChatMessage> messages) {
       buffer.write('$header $body');
     }
   }
+  return buffer.toString();
+}
+
+/// 将一条聊天消息格式化为插入输入框的 Markdown 引用块。
+///
+/// 单行输出 `> **昵称**: 内容\n\n`，多行输出 `> **昵称**:\n> 第一行\n> 第二行\n\n`；
+/// 自动剔除原消息中的旧引用块，TS6 官方附件转为 `[文件名]`。
+String formatChatMessageForQuote(ChatMessage message) {
+  final author = _escapeMarkdownInline(message.from.trim());
+  final header = author.isEmpty ? '' : '**$author**:';
+  final rawBody = _formatChatMessageBody(message.text)
+      .replaceAll('\r\n', '\n')
+      .replaceAll('\r', '\n');
+  final body = _stripQuotedContent(rawBody);
+
+  if (body.isEmpty) {
+    return header.isEmpty ? '' : '> $header\n\n';
+  }
+  if (!body.contains('\n')) {
+    return header.isEmpty ? '> $body\n\n' : '> $header $body\n\n';
+  }
+  final buffer = StringBuffer();
+  if (header.isNotEmpty) {
+    buffer.writeln('> $header');
+  }
+  for (final line in body.split('\n')) {
+    if (line.isEmpty) {
+      buffer.writeln('>');
+    } else {
+      buffer.writeln('> $line');
+    }
+  }
+  buffer.writeln();
   return buffer.toString();
 }
 
@@ -159,6 +271,8 @@ class _ChatPaneState extends State<ChatPane> {
   final _selectionFocus = FocusNode();
   final _scroll = ScrollController();
   final _dockInset = ValueNotifier<double>(90);
+  final _chatSelectionDelegate = _ChatSelectionDelegate();
+  final _compactBottomBarKey = GlobalKey<_CompactWorkspaceBottomBarState>();
   int _scrollRequest = 0;
   bool _followingMessages = true;
   bool _scrollingToEnd = false;
@@ -340,6 +454,7 @@ class _ChatPaneState extends State<ChatPane> {
     _selectionFocus.dispose();
     _scroll.dispose();
     _dockInset.dispose();
+    _chatSelectionDelegate.dispose();
     super.dispose();
   }
 
@@ -392,6 +507,26 @@ class _ChatPaneState extends State<ChatPane> {
     ];
     await _copyMessages(ordered);
     if (mounted) _exitSelectionMode();
+  }
+
+  void _quoteMessage(ChatMessage message) {
+    if (!_canSend) return;
+    final quote = formatChatMessageForQuote(message);
+    if (quote.isEmpty) return;
+    final existing = _input.text;
+    final nextText = existing.trim().isEmpty
+        ? quote
+        : '$quote${existing.replaceFirst(RegExp(r'^\n+'), '')}';
+    _input.value = TextEditingValue(
+      text: nextText,
+      selection: TextSelection.collapsed(offset: nextText.length),
+    );
+    _compactBottomBarKey.currentState?.switchToTextInput();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _canSend) {
+        _focus.requestFocus();
+      }
+    });
   }
 
   KeyEventResult _handleSelectionKeyEvent(FocusNode node, KeyEvent event) {
@@ -662,76 +797,84 @@ class _ChatPaneState extends State<ChatPane> {
                   onSelectionChanged: (content) {
                     _dragSelection = content?.plainText ?? '';
                   },
-                  child: ValueListenableBuilder<double>(
-                    valueListenable: _dockInset,
-                    builder: (context, dockInset, _) => PrismListView(
-                      controller: _scroll,
-                      // 拖动消息列表时收起键盘，避免触屏上键盘挡住输入区。
-                      keyboardDismissBehavior:
-                          ScrollViewKeyboardDismissBehavior.onDrag,
-                      padding: EdgeInsets.fromLTRB(
-                        horizontal,
-                        24,
-                        horizontal,
-                        24 + dockInset,
-                      ),
-                      estimatedItemExtent: 84,
-                      itemCount: widget.messages.length + 1,
-                      itemBuilder: (context, index) {
-                        if (index == 0) {
+                  child: SelectionContainer(
+                    delegate: _chatSelectionDelegate,
+                    child: ValueListenableBuilder<double>(
+                      valueListenable: _dockInset,
+                      builder: (context, dockInset, _) => PrismListView(
+                        controller: _scroll,
+                        // 拖动消息列表时收起键盘，避免触屏上键盘挡住输入区。
+                        keyboardDismissBehavior:
+                            ScrollViewKeyboardDismissBehavior.onDrag,
+                        padding: EdgeInsets.fromLTRB(
+                          horizontal,
+                          24,
+                          horizontal,
+                          24 + dockInset,
+                        ),
+                        estimatedItemExtent: 84,
+                        itemCount: widget.messages.length + 1,
+                        itemBuilder: (context, index) {
+                          if (index == 0) {
+                            return Center(
+                              child: ConstrainedBox(
+                                constraints: const BoxConstraints(
+                                  maxWidth: _contentMaxWidth,
+                                ),
+                                child: _Welcome(
+                                  title: welcomeTitle,
+                                  body: welcomeBody,
+                                ),
+                              ),
+                            );
+                          }
+                          final message = widget.messages[index - 1];
+                          final animateEntry = identical(
+                            message,
+                            _animatedMessage,
+                          );
+                          final isSelected =
+                              _selecting && _selectedMessages.contains(message);
                           return Center(
                             child: ConstrainedBox(
                               constraints: const BoxConstraints(
                                 maxWidth: _contentMaxWidth,
                               ),
-                              child: _Welcome(
-                                title: welcomeTitle,
-                                body: welcomeBody,
+                              child: MemoBuilder(
+                                inputs: [
+                                  message,
+                                  animateEntry,
+                                  context.isCompact,
+                                  _selecting,
+                                  isSelected,
+                                  _canSend,
+                                ],
+                                builder: (context) => _MessageRow(
+                                  avatar: widget.avatarBuilder?.call(message),
+                                  message: message,
+                                  onImageTap: _openImage,
+                                  animateEntry: animateEntry,
+                                  selecting: _selecting,
+                                  selected: isSelected,
+                                  selectionDelegate: _chatSelectionDelegate,
+                                  onCopy: () => unawaited(
+                                    _dragSelection.isNotEmpty
+                                        ? _copyText(_dragSelection)
+                                        : _copyMessages([message]),
+                                  ),
+                                  onQuote: _canSend
+                                      ? () => _quoteMessage(message)
+                                      : null,
+                                  onStartSelect: () =>
+                                      _enterSelectionMode(message),
+                                  onToggleSelect: () =>
+                                      _toggleMessageSelection(message),
+                                ),
                               ),
                             ),
                           );
-                        }
-                        final message = widget.messages[index - 1];
-                        final animateEntry = identical(
-                          message,
-                          _animatedMessage,
-                        );
-                        final isSelected =
-                            _selecting && _selectedMessages.contains(message);
-                        return Center(
-                          child: ConstrainedBox(
-                            constraints: const BoxConstraints(
-                              maxWidth: _contentMaxWidth,
-                            ),
-                            child: MemoBuilder(
-                              inputs: [
-                                message,
-                                animateEntry,
-                                context.isCompact,
-                                _selecting,
-                                isSelected,
-                              ],
-                              builder: (context) => _MessageRow(
-                                avatar: widget.avatarBuilder?.call(message),
-                                message: message,
-                                onImageTap: _openImage,
-                                animateEntry: animateEntry,
-                                selecting: _selecting,
-                                selected: isSelected,
-                                onCopy: () => unawaited(
-                                  _dragSelection.isNotEmpty
-                                      ? _copyText(_dragSelection)
-                                      : _copyMessages([message]),
-                                ),
-                                onStartSelect: () =>
-                                    _enterSelectionMode(message),
-                                onToggleSelect: () =>
-                                    _toggleMessageSelection(message),
-                              ),
-                            ),
-                          ),
-                        );
-                      },
+                        },
+                      ),
                     ),
                   ),
                 ),
@@ -763,6 +906,7 @@ class _ChatPaneState extends State<ChatPane> {
                               _buildImagePreview(context, l10n),
                             context.isCompact
                                 ? _CompactWorkspaceBottomBar(
+                                    key: _compactBottomBarKey,
                                     input: _input,
                                     focusNode: _focus,
                                     canSend: _canSend,
@@ -1232,6 +1376,7 @@ class _ChatPaneState extends State<ChatPane> {
 
 class _CompactWorkspaceBottomBar extends ConsumerStatefulWidget {
   const _CompactWorkspaceBottomBar({
+    super.key,
     required this.input,
     required this.focusNode,
     required this.canSend,
@@ -1317,6 +1462,11 @@ class _CompactWorkspaceBottomBarState
   void _switchToTextInput() {
     _setPttHeld(false);
     setState(() => _voiceControlMode = false);
+  }
+
+  void switchToTextInput() {
+    if (!_voiceControlMode) return;
+    _switchToTextInput();
   }
 
   Widget _buildSlotSurface(
@@ -2242,6 +2392,133 @@ class _Welcome extends StatelessWidget {
   }
 }
 
+class _ChatSelectionDelegate extends StaticSelectionContainerDelegate {
+  final Map<Selectable, _MessageSelectionRegistrar> _registrars =
+      <Selectable, _MessageSelectionRegistrar>{};
+
+  void addMessageSelectable(
+    Selectable selectable,
+    _MessageSelectionRegistrar registrar,
+  ) {
+    _registrars[selectable] = registrar;
+    add(selectable);
+  }
+
+  void removeMessageSelectable(Selectable selectable) {
+    _registrars.remove(selectable);
+    remove(selectable);
+  }
+
+  @override
+  SelectedContent? getSelectedContent() {
+    final entries = <({ChatMessage? message, String text})>[];
+    final messageSelections = <({ChatMessage message, String text})>[];
+    for (final selectable in selectables) {
+      final data = selectable.getSelectedContent();
+      if (data == null || data.plainText.isEmpty) continue;
+      final message = _registrars[selectable]?.message;
+      entries.add((message: message, text: data.plainText));
+      if (message != null && data.plainText.trim().isNotEmpty) {
+        messageSelections.add((message: message, text: data.plainText));
+      }
+    }
+    if (entries.isEmpty) {
+      return null;
+    }
+    if (messageSelections.length < 2) {
+      final buffer = StringBuffer();
+      for (final entry in entries) {
+        buffer.write(entry.text);
+      }
+      return SelectedContent(plainText: buffer.toString());
+    }
+    final formatted = formatChatSelectionForCopy(messageSelections);
+    final leading = [
+      for (final entry in entries)
+        if (entry.message == null) entry.text,
+    ];
+    if (leading.isEmpty) {
+      return SelectedContent(plainText: formatted);
+    }
+    return SelectedContent(plainText: '${leading.join()}\n$formatted');
+  }
+
+  @override
+  void dispose() {
+    _registrars.clear();
+    super.dispose();
+  }
+}
+
+class _MessageSelectionRegistrar implements SelectionRegistrar {
+  _MessageSelectionRegistrar(this._delegate, this.message);
+
+  final _ChatSelectionDelegate _delegate;
+  ChatMessage message;
+
+  @override
+  void add(Selectable selectable) {
+    _delegate.addMessageSelectable(selectable, this);
+  }
+
+  @override
+  void remove(Selectable selectable) {
+    _delegate.removeMessageSelectable(selectable);
+  }
+}
+
+class _MessageSelectionBoundary extends StatefulWidget {
+  const _MessageSelectionBoundary({
+    required this.message,
+    required this.chatDelegate,
+    required this.child,
+  });
+
+  final ChatMessage message;
+  final _ChatSelectionDelegate chatDelegate;
+  final Widget child;
+
+  @override
+  State<_MessageSelectionBoundary> createState() =>
+      _MessageSelectionBoundaryState();
+}
+
+class _MessageSelectionBoundaryState extends State<_MessageSelectionBoundary> {
+  final _delegate = StaticSelectionContainerDelegate();
+  late _MessageSelectionRegistrar _registrar = _MessageSelectionRegistrar(
+    widget.chatDelegate,
+    widget.message,
+  );
+
+  @override
+  void didUpdateWidget(_MessageSelectionBoundary oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.chatDelegate != widget.chatDelegate) {
+      _registrar = _MessageSelectionRegistrar(
+        widget.chatDelegate,
+        widget.message,
+      );
+    } else {
+      _registrar.message = widget.message;
+    }
+  }
+
+  @override
+  void dispose() {
+    _delegate.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SelectionContainer(
+      registrar: _registrar,
+      delegate: _delegate,
+      child: widget.child,
+    );
+  }
+}
+
 class _MessageRow extends StatelessWidget {
   const _MessageRow({
     this.avatar,
@@ -2250,7 +2527,9 @@ class _MessageRow extends StatelessWidget {
     this.animateEntry = false,
     this.selecting = false,
     this.selected = false,
+    this.selectionDelegate,
     this.onCopy,
+    this.onQuote,
     this.onStartSelect,
     this.onToggleSelect,
   });
@@ -2261,7 +2540,9 @@ class _MessageRow extends StatelessWidget {
   final bool animateEntry;
   final bool selecting;
   final bool selected;
+  final _ChatSelectionDelegate? selectionDelegate;
   final VoidCallback? onCopy;
+  final VoidCallback? onQuote;
   final VoidCallback? onStartSelect;
   final VoidCallback? onToggleSelect;
 
@@ -2270,6 +2551,15 @@ class _MessageRow extends StatelessWidget {
     final l10n = AppLocalizations.of(context);
     final scheme = context.scheme;
     final texts = context.texts;
+
+    final bodyContent = MessageContent(
+      text: message.text,
+      selectable: false,
+      style:
+          texts.bodyMedium?.copyWith(color: scheme.onSurface, height: 1.5) ??
+          const TextStyle(),
+      onImageTap: selecting ? null : onImageTap,
+    );
 
     final content = Row(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -2295,42 +2585,41 @@ class _MessageRow extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Row(
-                children: [
-                  Flexible(
-                    child: Text(
-                      message.from,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: texts.labelLarge?.copyWith(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w500,
+              SelectionContainer.disabled(
+                child: Row(
+                  children: [
+                    Flexible(
+                      child: Text(
+                        message.from,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: texts.labelLarge?.copyWith(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w500,
+                        ),
                       ),
                     ),
-                  ),
-                  const SizedBox(width: 8),
-                  Text(
-                    clockTime(message.at),
-                    style: texts.labelSmall?.copyWith(
-                      fontSize: 12,
-                      color: scheme.onSurfaceVariant,
-                      fontFeatures: tabularFigures,
+                    const SizedBox(width: 8),
+                    Text(
+                      clockTime(message.at),
+                      style: texts.labelSmall?.copyWith(
+                        fontSize: 12,
+                        color: scheme.onSurfaceVariant,
+                        fontFeatures: tabularFigures,
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
               const SizedBox(height: 2),
-              MessageContent(
-                text: message.text,
-                selectable: false,
-                style:
-                    texts.bodyMedium?.copyWith(
-                      color: scheme.onSurface,
-                      height: 1.5,
-                    ) ??
-                    const TextStyle(),
-                onImageTap: selecting ? null : onImageTap,
-              ),
+              if (!selecting && selectionDelegate != null)
+                _MessageSelectionBoundary(
+                  message: message,
+                  chatDelegate: selectionDelegate!,
+                  child: bodyContent,
+                )
+              else
+                bodyContent,
             ],
           ),
         ),
@@ -2366,6 +2655,8 @@ class _MessageRow extends StatelessWidget {
         child: ContextMenuRegion(
           menuItems: [
             PopupMenuItem(label: l10n.commonCopy, onPressed: onCopy),
+            if (onQuote != null)
+              PopupMenuItem(label: l10n.chatQuote, onPressed: onQuote),
             PopupMenuItem(
               label: l10n.chatSelectMessages,
               onPressed: onStartSelect,

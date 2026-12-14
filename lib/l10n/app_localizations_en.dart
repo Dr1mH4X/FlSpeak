@@ -773,6 +773,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get chatRemoveImage => 'Remove image';
 
   @override
+  String get chatQuote => 'Quote';
+
+  @override
   String get chatSelectMessages => 'Select messages';
 
   @override

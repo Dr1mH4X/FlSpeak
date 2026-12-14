@@ -1481,6 +1481,12 @@ abstract class AppLocalizations {
   /// **'Remove image'**
   String get chatRemoveImage;
 
+  /// No description provided for @chatQuote.
+  ///
+  /// In en, this message translates to:
+  /// **'Quote'**
+  String get chatQuote;
+
   /// No description provided for @chatSelectMessages.
   ///
   /// In en, this message translates to:

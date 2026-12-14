@@ -281,5 +281,43 @@ void main() {
         );
       },
     );
+
+    testWidgets(
+      'quoted message followed by blank line renders reply outside blockquote',
+      (tester) async {
+        const text = '> **Alice**: hello\n\nmy reply';
+        await tester.pumpWidget(
+          buildFrame(
+            const MessageContent(text: text, style: TextStyle(fontSize: 14)),
+          ),
+        );
+
+        final blockquoteFinder = find.byWidgetPredicate(
+          (widget) =>
+              widget is DecoratedBox &&
+              widget.decoration is BoxDecoration &&
+              (widget.decoration as BoxDecoration).border is Border,
+        );
+        expect(blockquoteFinder, findsOneWidget);
+        expect(
+          find.descendant(
+            of: blockquoteFinder,
+            matching: find.textContaining('Alice', findRichText: true),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: blockquoteFinder,
+            matching: find.textContaining('my reply', findRichText: true),
+          ),
+          findsNothing,
+        );
+        expect(
+          find.textContaining('my reply', findRichText: true),
+          findsOneWidget,
+        );
+      },
+    );
   });
 }

@@ -375,6 +375,7 @@
   "chatImageInputFailed": "无法读取图片，请重新选择",
   "chatAttachImage": "添加图片",
   "chatRemoveImage": "移除图片",
+  "chatQuote": "引用",
   "chatSelectMessages": "多选",
   "chatSelectedCount": "已选 {count} 条",
   "@chatSelectedCount": {

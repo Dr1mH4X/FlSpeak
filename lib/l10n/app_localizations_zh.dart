@@ -752,6 +752,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get chatRemoveImage => '移除图片';
 
   @override
+  String get chatQuote => '引用';
+
+  @override
   String get chatSelectMessages => '多选';
 
   @override

@@ -375,6 +375,7 @@
   "chatImageInputFailed": "Could not read the image. Please choose it again.",
   "chatAttachImage": "Attach image",
   "chatRemoveImage": "Remove image",
+  "chatQuote": "Quote",
   "chatSelectMessages": "Select messages",
   "chatSelectedCount": "{count} selected",
   "@chatSelectedCount": {

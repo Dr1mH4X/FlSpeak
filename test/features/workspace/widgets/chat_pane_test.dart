@@ -13,12 +13,15 @@ import 'package:material_ui/material_ui.dart'
         TextField;
 import 'package:flutter/foundation.dart'
     show TargetPlatform, defaultTargetPlatform;
-import 'package:flutter/gestures.dart' show kSecondaryMouseButton;
+import 'package:flutter/gestures.dart'
+    show PointerDeviceKind, kSecondaryMouseButton;
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:flspeak/core/models.dart';
 import 'package:flspeak/core/image_host.dart';
+import 'package:flspeak/core/providers.dart';
 import 'package:flspeak/l10n/app_localizations.dart';
 import 'package:flspeak/localization.dart';
 import 'package:flspeak/theme/app_theme.dart';
@@ -1275,7 +1278,7 @@ void main() {
     },
   );
 
-  test('formatChatMessagesForCopy formats single-day, multiline, multi-day, and TS6 attachments', () {
+  test('formatChatMessagesForCopy formats plain bodies without prefixes and handles TS6 attachments', () {
     ChatMessage msg(String from, String text, DateTime at) => ChatMessage(
       from: from,
       fromUid: from.toLowerCase(),
@@ -1286,7 +1289,15 @@ void main() {
       targetId: 5,
     );
 
-    final sameDay = formatChatMessagesForCopy([
+    expect(formatChatMessagesForCopy(const []), '');
+    expect(
+      formatChatMessagesForCopy([
+        msg('Alice', '  晚上打一把吗  ', DateTime(2026, 11, 25, 14, 2)),
+      ]),
+      '晚上打一把吗',
+    );
+
+    final combined = formatChatMessagesForCopy([
       msg('Alice', '晚上打一把吗', DateTime(2026, 11, 25, 14, 2)),
       msg('Bob', '行\n等我十分钟', DateTime(2026, 11, 25, 14, 3)),
       msg(
@@ -1294,27 +1305,120 @@ void main() {
         '{"msg_type":"ts.file.myts","file_id":"abc","file_name":"shot.png","file_size":1024,"body":"截图"}',
         DateTime(2026, 11, 25, 14, 5),
       ),
+      msg(
+        'Dave',
+        '{"msg_type":"ts.file.myts","file_id":"def","file_name":"plain.png","file_size":512,"body":""}',
+        DateTime(2026, 11, 25, 14, 6),
+      ),
     ]);
-    expect(
-      sameDay,
-      '14:02 Alice: 晚上打一把吗\n14:03 Bob:\n行\n等我十分钟\n14:05 Carol: [shot.png] 截图',
+    expect(combined, '晚上打一把吗\n行\n等我十分钟\n[shot.png] 截图\n[plain.png]');
+  });
+
+  test('formatChatSelectionForCopy omits prefix for single message and adds prefix across multiple messages', () {
+    ChatMessage msg(String from, String text, DateTime at) => ChatMessage(
+      from: from,
+      fromUid: from.toLowerCase(),
+      fromId: 1,
+      text: text,
+      at: at,
+      scope: ChatScope.channel,
+      targetId: 5,
     );
 
-    final multiDay = formatChatMessagesForCopy([
-      msg('Alice', '昨天', DateTime(2026, 11, 24, 23, 58)),
-      msg('Bob', '今天', DateTime(2026, 11, 25, 0, 2)),
+    expect(formatChatSelectionForCopy(const []), '');
+    expect(
+      formatChatSelectionForCopy([
+        (
+          message: msg('Alice', '晚上打一把吗', DateTime(2026, 11, 25, 14, 2)),
+          text: '打一把',
+        ),
+      ]),
+      '打一把',
+    );
+
+    final sameDay = formatChatSelectionForCopy([
+      (
+        message: msg('Alice', '晚上打一把吗', DateTime(2026, 11, 25, 14, 2)),
+        text: '打一把吗',
+      ),
+      (
+        message: msg('Bob', '行\n等我十分钟', DateTime(2026, 11, 25, 14, 3)),
+        text: '行\n等我十分钟',
+      ),
+    ]);
+    expect(sameDay, '14:02 Alice: 打一把吗\n14:03 Bob:\n行\n等我十分钟');
+
+    final multiDay = formatChatSelectionForCopy([
+      (message: msg('Alice', '昨天', DateTime(2026, 11, 24, 23, 58)), text: '昨天'),
+      (message: msg('Bob', '今天', DateTime(2026, 11, 25, 0, 2)), text: '今天'),
     ]);
     expect(multiDay, '11-24 23:58 Alice: 昨天\n11-25 00:02 Bob: 今天');
 
-    final multiYear = formatChatMessagesForCopy([
-      msg('Alice', '去年', DateTime(2025, 12, 31, 23, 59)),
-      msg('Bob', '新年', DateTime(2026, 1, 1, 0, 1)),
+    final multiYear = formatChatSelectionForCopy([
+      (message: msg('Alice', '去年', DateTime(2025, 12, 31, 23, 59)), text: '去年'),
+      (message: msg('Bob', '新年', DateTime(2026, 1, 1, 0, 1)), text: '新年'),
     ]);
     expect(multiYear, '2025-12-31 23:59 Alice: 去年\n2026-01-01 00:01 Bob: 新年');
   });
 
+  test('formatChatMessageForQuote generates Markdown blockquotes and handles nested quotes, code blocks, and media', () {
+    ChatMessage msg(String from, String text) => ChatMessage(
+      from: from,
+      fromUid: from.toLowerCase(),
+      fromId: 1,
+      text: text,
+      at: DateTime(2026, 11, 25, 14, 2),
+      scope: ChatScope.channel,
+      targetId: 5,
+    );
+
+    expect(
+      formatChatMessageForQuote(msg('Alice', '晚上打一把吗')),
+      '> **Alice**: 晚上打一把吗\n\n',
+    );
+    expect(
+      formatChatMessageForQuote(msg('Alice', '第一段\n\n第二段')),
+      '> **Alice**:\n> 第一段\n>\n> 第二段\n\n',
+    );
+    expect(
+      formatChatMessageForQuote(msg('a_b*c[1]', 'hi')),
+      '> **a\\_b\\*c\\[1\\]**: hi\n\n',
+    );
+    expect(
+      formatChatMessageForQuote(msg('Bob', '> **Alice**: 之前的话\n\n我同意')),
+      '> **Bob**: 我同意\n\n',
+    );
+    expect(
+      formatChatMessageForQuote(msg('Bob', '第一段\n\n> 旧引用\n\n第二段')),
+      '> **Bob**:\n> 第一段\n>\n> 第二段\n\n',
+    );
+    expect(
+      formatChatMessageForQuote(msg('Bob', '> **Alice**: 原话')),
+      '> **Bob**: **Alice**: 原话\n\n',
+    );
+    expect(
+      formatChatMessageForQuote(msg('Bob', '```sh\n> out.txt\n```')),
+      '> **Bob**:\n> ```sh\n> > out.txt\n> ```\n\n',
+    );
+    expect(
+      formatChatMessageForQuote(
+        msg(
+          'Carol',
+          '{"msg_type":"ts.file.myts","file_id":"abc","file_name":"shot.png","file_size":1024,"body":"截图"}',
+        ),
+      ),
+      '> **Carol**: [shot.png] 截图\n\n',
+    );
+    expect(
+      formatChatMessageForQuote(
+        msg('Carol', '![](<https://img.example.com/a.png>)'),
+      ),
+      '> **Carol**: ![](<https://img.example.com/a.png>)\n\n',
+    );
+  });
+
   testWidgets(
-    'chat feed shares SelectionArea and supports multi-select formatted copy',
+    'chat feed copies single and multi-selected messages without prefixes and quotes into composer',
     (tester) async {
       String? copied;
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -1344,7 +1448,7 @@ void main() {
           from: 'Bob',
           fromUid: 'bob',
           fromId: 3,
-          text: 'middle line',
+          text: 'middle line 1\nmiddle line 2',
           at: DateTime(2026, 11, 25, 14, 3),
           scope: ChatScope.channel,
           targetId: 5,
@@ -1395,12 +1499,27 @@ void main() {
         expect(widget.selectable, isFalse);
       }
 
-      // 右键第三条消息进入多选，再补选第一条，复制时按时间顺序输出格式化记录。
+      // 单条消息菜单顺序为 复制 / 引用 / 多选，单条复制不含前缀。
+      await tester.tap(find.text('third line'), buttons: kSecondaryMouseButton);
+      await tester.pumpAndSettle();
+      final copyTop = tester.getTopLeft(find.text('复制')).dy;
+      final quoteTop = tester.getTopLeft(find.text('引用')).dy;
+      final selectTop = tester.getTopLeft(find.text('多选')).dy;
+      expect(copyTop, lessThan(quoteTop));
+      expect(quoteTop, lessThan(selectTop));
+
+      await tester.tap(find.text('复制'));
+      await tester.pumpAndSettle();
+      expect(copied, 'third line');
+      expect(copyNoticeCount, 1);
+
+      // 进入多选勾选多条，复制按时间顺序拼接纯正文（不含前缀）。
       await tester.tap(find.text('third line'), buttons: kSecondaryMouseButton);
       await tester.pumpAndSettle();
       await tester.tap(find.text('多选'));
       await tester.pumpAndSettle();
       expect(find.text('已选 1 条'), findsOneWidget);
+      expect(find.text('引用'), findsNothing);
 
       await tester.tap(find.text('first line'));
       await tester.pumpAndSettle();
@@ -1409,9 +1528,298 @@ void main() {
       await tester.tap(find.text('复制'));
       await tester.pumpAndSettle();
 
-      expect(copied, '14:02 Alice: first line\n14:04 Carol: third line');
-      expect(copyNoticeCount, 1);
+      expect(copied, 'first line\nthird line');
+      expect(copyNoticeCount, 2);
       expect(find.text('已选 2 条'), findsNothing);
+
+      // 点击「引用」自动填充 Markdown 引用并聚焦输入框。
+      await tester.tap(find.text('first line'), buttons: kSecondaryMouseButton);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('引用'));
+      await tester.pumpAndSettle();
+
+      final field = tester.widget<TextField>(find.byType(TextField).last);
+      expect(field.controller!.text, '> **Alice**: first line\n\n');
+      expect(
+        field.controller!.selection,
+        const TextSelection.collapsed(
+          offset: '> **Alice**: first line\n\n'.length,
+        ),
+      );
+      expect(field.focusNode!.hasFocus, isTrue);
+
+      // 输入框已有草稿时把引用插在最前面并保留原草稿。
+      await tester.enterText(find.byType(TextField).last, '我觉得可以');
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.textContaining('middle line 1'),
+        buttons: kSecondaryMouseButton,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('引用'));
+      await tester.pumpAndSettle();
+
+      const expectedWithDraft =
+          '> **Bob**:\n> middle line 1\n> middle line 2\n\n我觉得可以';
+      expect(field.controller!.text, expectedWithDraft);
+      expect(
+        field.controller!.selection,
+        const TextSelection.collapsed(offset: expectedWithDraft.length),
+      );
     },
+  );
+
+  testWidgets(
+    'mouse drag selection omits prefix within one message and adds prefixes across multiple messages',
+    (tester) async {
+      String? copied;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, (call) async {
+            if (call.method == 'Clipboard.setData') {
+              copied = (call.arguments as Map)['text'] as String?;
+            }
+            return null;
+          });
+      addTearDown(
+        () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(SystemChannels.platform, null),
+      );
+
+      final messages = [
+        ChatMessage(
+          from: 'Alice',
+          fromUid: 'alice',
+          fromId: 2,
+          text: 'hello world',
+          at: DateTime(2026, 11, 25, 14, 2),
+          scope: ChatScope.channel,
+          targetId: 5,
+        ),
+        ChatMessage(
+          from: 'Bob',
+          fromUid: 'bob',
+          fromId: 3,
+          text: 'second message',
+          at: DateTime(2026, 11, 25, 14, 3),
+          scope: ChatScope.channel,
+          targetId: 5,
+        ),
+      ];
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.light),
+          locale: const Locale('zh'),
+          localizationsDelegates: appLocalizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          builder: (context, child) =>
+              PrismRootScope(brightness: Brightness.light, child: child!),
+          home: Scaffold(
+            body: ChatPane(
+              channelName: 'Lobby',
+              messages: messages,
+              scope: ChatScope.channel,
+              canSendChannel: true,
+              busy: false,
+              recipients: const [],
+              recipientUid: null,
+              onRecipientChanged: (_) {},
+              onScopeChanged: (_) {},
+              onSend: (_) async => true,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      Future<void> triggerCopyShortcut() async {
+        final isApple =
+            defaultTargetPlatform == TargetPlatform.macOS ||
+            defaultTargetPlatform == TargetPlatform.iOS;
+        final modifier = isApple
+            ? LogicalKeyboardKey.metaLeft
+            : LogicalKeyboardKey.controlLeft;
+        await tester.sendKeyDownEvent(modifier);
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.keyC);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.keyC);
+        await tester.sendKeyUpEvent(modifier);
+        await tester.pumpAndSettle();
+      }
+
+      // 鼠标在单条消息内拖选（从头部附近拉到正文末尾）：不选中昵称/时间，不加前缀。
+      final firstHeaderRect = tester.getRect(find.text('Alice'));
+      final firstBodyRect = tester.getRect(find.text('hello world'));
+      final singleDrag = await tester.startGesture(
+        firstHeaderRect.centerLeft,
+        kind: PointerDeviceKind.mouse,
+      );
+      await singleDrag.moveTo(firstBodyRect.centerRight + const Offset(20, 0));
+      await singleDrag.up();
+      await tester.pumpAndSettle();
+
+      await triggerCopyShortcut();
+      expect(copied, 'hello world');
+
+      // 鼠标跨两条消息拖选：按各条实际拖选片段添加时间与昵称前缀，不重复消息头。
+      final secondBodyRect = tester.getRect(find.text('second message'));
+      final multiDrag = await tester.startGesture(
+        Offset(firstBodyRect.center.dx, firstBodyRect.center.dy),
+        kind: PointerDeviceKind.mouse,
+      );
+      await multiDrag.moveTo(
+        Offset(secondBodyRect.center.dx, secondBodyRect.center.dy),
+      );
+      await multiDrag.up();
+      await tester.pumpAndSettle();
+
+      copied = null;
+      await triggerCopyShortcut();
+      expect(copied, isNotNull);
+      expect(copied, startsWith('14:02 Alice: '));
+      expect(copied, contains('\n14:03 Bob: '));
+      expect(copied, isNot(contains('Bob14:03')));
+      expect(copied, isNot(contains('Bob\n14:03')));
+
+      final shortcutResult = copied!;
+      copied = null;
+      await tester.tap(
+        find.text('second message'),
+        buttons: kSecondaryMouseButton,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('复制'));
+      await tester.pumpAndSettle();
+      expect(copied, shortcutResult);
+    },
+  );
+
+  testWidgets('quote action is hidden when composer cannot send', (
+    tester,
+  ) async {
+    final messages = [
+      ChatMessage(
+        from: 'Alice',
+        fromUid: 'alice',
+        fromId: 2,
+        text: 'read only message',
+        at: DateTime(2026, 11, 25, 14, 2),
+        scope: ChatScope.channel,
+        targetId: 5,
+      ),
+    ];
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(Brightness.light),
+        locale: const Locale('zh'),
+        localizationsDelegates: appLocalizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        builder: (context, child) =>
+            PrismRootScope(brightness: Brightness.light, child: child!),
+        home: Scaffold(
+          body: ChatPane(
+            channelName: 'Lobby',
+            messages: messages,
+            scope: ChatScope.channel,
+            canSendChannel: false,
+            busy: false,
+            recipients: const [],
+            recipientUid: null,
+            onRecipientChanged: (_) {},
+            onScopeChanged: (_) {},
+            onSend: (_) async => true,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(
+      find.text('read only message'),
+      buttons: kSecondaryMouseButton,
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('复制'), findsOneWidget);
+    expect(find.text('多选'), findsOneWidget);
+    expect(find.text('引用'), findsNothing);
+  });
+
+  testWidgets(
+    'touch long-press quote switches compact voice bar back to text input and focuses composer',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final messages = [
+        ChatMessage(
+          from: 'Alice',
+          fromUid: 'alice',
+          fromId: 2,
+          text: 'touch quote target',
+          at: DateTime(2026, 11, 25, 14, 2),
+          scope: ChatScope.channel,
+          targetId: 5,
+        ),
+      ];
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [sessionViewProvider.overrideWith(_CompactPttSession.new)],
+          child: MaterialApp(
+            theme: buildAppTheme(Brightness.light),
+            locale: const Locale('zh'),
+            localizationsDelegates: appLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            builder: (context, child) =>
+                PrismRootScope(brightness: Brightness.light, child: child!),
+            home: Scaffold(
+              body: ChatPane(
+                channelName: 'Lobby',
+                messages: messages,
+                scope: ChatScope.channel,
+                canSendChannel: true,
+                busy: false,
+                recipients: const [],
+                recipientUid: null,
+                onRecipientChanged: (_) {},
+                onScopeChanged: (_) {},
+                onSend: (_) async => true,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // PTT 模式下移动端底部栏默认处于语音控制栏，未渲染文本输入框。
+      expect(find.byType(TextField), findsNothing);
+
+      final targetCenter = tester.getCenter(find.text('touch quote target'));
+      final gesture = await tester.startGesture(
+        targetCenter,
+        kind: PointerDeviceKind.touch,
+      );
+      await tester.pump(const Duration(milliseconds: 600));
+      await gesture.up();
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('引用'));
+      await tester.pumpAndSettle();
+
+      final field = tester.widget<TextField>(find.byType(TextField).last);
+      expect(field.controller!.text, '> **Alice**: touch quote target\n\n');
+      expect(field.focusNode!.hasFocus, isTrue);
+    },
+  );
+}
+
+class _CompactPttSession extends SessionController {
+  @override
+  SessionView build() => const SessionView(
+    state: CoreSessionState.connected(clientId: 1, channelId: 5),
+    pttMode: true,
   );
 }
