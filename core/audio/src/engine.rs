@@ -3040,6 +3040,61 @@ mod tests {
     }
 
     #[test]
+    fn playback_loop_selects_commands_before_full_incoming_queue() {
+        let (cmd_tx, cmd_rx) = bounded(CONTROL_CAPACITY);
+        let (inc_tx, inc_rx) = bounded(INCOMING_CAPACITY);
+        let inc_probe = inc_rx.clone();
+        let now = Instant::now();
+
+        // 在进入 playback_loop 前先将 incoming 写满，确定性验证有界隔离与命令优先级。
+        for seq in 0..INCOMING_CAPACITY {
+            assert!(
+                inc_tx
+                    .try_send(VoiceFrame {
+                        client_id: 1,
+                        codec: VOICE_CODEC,
+                        seq: seq as u16,
+                        received_at: now,
+                        is_end_of_stream: false,
+                        data: vec![0xF8, 0xFF, 0xFE],
+                    })
+                    .is_ok()
+            );
+        }
+        assert!(matches!(
+            inc_tx.try_send(VoiceFrame {
+                client_id: 1,
+                codec: VOICE_CODEC,
+                seq: 999,
+                received_at: now,
+                is_end_of_stream: false,
+                data: vec![0xF8, 0xFF, 0xFE],
+            }),
+            Err(TrySendError::Full(_))
+        ));
+
+        let (dev_tx, dev_rx) = bounded(1);
+        assert!(cmd_tx.try_send(PlaybackCommand::GetDevice(dev_tx)).is_ok());
+        assert!(cmd_tx.try_send(PlaybackCommand::Shutdown).is_ok());
+
+        playback_loop(
+            cmd_rx,
+            inc_rx,
+            Arc::new(|_| {}),
+            Arc::new(|_| {}),
+            Arc::new(SharedMeter::default()),
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        assert_eq!(dev_rx.try_recv(), Ok(None));
+        assert_eq!(
+            inc_probe.len(),
+            INCOMING_CAPACITY,
+            "select_biased! must handle queued commands before draining incoming frames"
+        );
+    }
+
+    #[test]
     fn playback_loop_prioritizes_commands_over_incoming_flood_and_wakes_for_mic_meter() {
         let (cmd_tx, cmd_rx) = bounded(CONTROL_CAPACITY);
         let (inc_tx, inc_rx) = bounded(INCOMING_CAPACITY);
@@ -3077,45 +3132,63 @@ mod tests {
         assert_eq!(reading.connection_epoch, 1);
         assert!((reading.mic - 0.42).abs() < 1e-6);
 
-        // 2. 将 incoming 队列写满 256 帧洪峰，控制通道上的查询与停机指令仍不被阻塞或饿死。
-        let now = Instant::now();
-        for seq in 0..INCOMING_CAPACITY {
-            assert!(
-                inc_tx
-                    .try_send(VoiceFrame {
-                        client_id: 1,
-                        codec: VOICE_CODEC,
-                        seq: seq as u16,
-                        received_at: now,
-                        is_end_of_stream: false,
-                        data: vec![0xF8, 0xFF, 0xFE],
-                    })
-                    .is_ok()
+        // 2. 在持续 incoming 洪峰下，控制通道上的查询与停机指令仍不被阻塞或饿死。
+        let flood_stop = Arc::new(AtomicBool::new(false));
+        let (flood_ready_tx, flood_ready_rx) = bounded(1);
+        let flood_handle = thread::Builder::new()
+            .name("test-incoming-flood".into())
+            .spawn({
+                let flood_stop = Arc::clone(&flood_stop);
+                move || {
+                    let now = Instant::now();
+                    let mut seq: u16 = 0;
+                    let mut sent: usize = 0;
+                    let mut notified = false;
+                    while !flood_stop.load(Ordering::Acquire) {
+                        let frame = VoiceFrame {
+                            client_id: 1,
+                            codec: VOICE_CODEC,
+                            seq,
+                            received_at: now,
+                            is_end_of_stream: false,
+                            data: vec![0xF8, 0xFF, 0xFE],
+                        };
+                        seq = seq.wrapping_add(1);
+                        if inc_tx.send(frame).is_err() {
+                            break;
+                        }
+                        sent += 1;
+                        if !notified && sent >= INCOMING_CAPACITY {
+                            let _ = flood_ready_tx.try_send(());
+                            notified = true;
+                        }
+                    }
+                }
+            })
+            .unwrap_or_else(|err| panic!("failed to spawn test incoming flood thread: {err}"));
+
+        assert!(
+            flood_ready_rx.recv_timeout(Duration::from_secs(2)).is_ok(),
+            "incoming flood producer failed to saturate channel"
+        );
+
+        for _ in 0..8 {
+            let (dev_tx, dev_rx) = bounded(1);
+            assert!(cmd_tx.try_send(PlaybackCommand::GetDevice(dev_tx)).is_ok());
+            assert_eq!(
+                dev_rx
+                    .recv_timeout(Duration::from_secs(2))
+                    .unwrap_or_else(|err| {
+                        panic!("control command starved by incoming flood: {err}")
+                    }),
+                None
             );
         }
-        assert!(
-            inc_tx
-                .try_send(VoiceFrame {
-                    client_id: 1,
-                    codec: VOICE_CODEC,
-                    seq: 999,
-                    received_at: now,
-                    is_end_of_stream: false,
-                    data: vec![0xF8, 0xFF, 0xFE],
-                })
-                .is_err()
-        );
-        let (dev_tx, dev_rx) = bounded(1);
-        assert!(cmd_tx.try_send(PlaybackCommand::GetDevice(dev_tx)).is_ok());
-        assert_eq!(
-            dev_rx
-                .recv_timeout(Duration::from_secs(2))
-                .unwrap_or_else(|err| panic!("control command starved by incoming flood: {err}")),
-            None
-        );
 
         assert!(cmd_tx.try_send(PlaybackCommand::Shutdown).is_ok());
         assert!(handle.join().is_ok());
+        flood_stop.store(true, Ordering::Release);
+        assert!(flood_handle.join().is_ok());
     }
 
     #[test]
