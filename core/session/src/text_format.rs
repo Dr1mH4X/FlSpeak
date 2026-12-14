@@ -313,15 +313,15 @@ pub fn bbcode_to_markdown(raw: &str) -> String {
 }
 
 fn replace_tag_simple(source: &str, target: &str, replacement: &str) -> String {
-    let lower_src = source.to_lowercase();
-    let lower_target = target.to_lowercase();
+    let lower_src = source.to_ascii_lowercase();
+    let lower_target = target.to_ascii_lowercase();
     let mut result = String::with_capacity(source.len());
     let mut last = 0;
 
     for (pos, _) in lower_src.match_indices(&lower_target) {
         result.push_str(&source[last..pos]);
         result.push_str(replacement);
-        last = pos + target.len();
+        last = pos + lower_target.len();
     }
     result.push_str(&source[last..]);
     result
@@ -368,10 +368,10 @@ fn replace_paired_tag(
     open_replacement: &str,
     close_replacement: &str,
 ) -> String {
-    let open_pattern = format!("[{tag}]");
-    let close_pattern = format!("[/{tag}]");
+    let open_pattern = format!("[{}]", tag.to_ascii_lowercase());
+    let close_pattern = format!("[/{}]", tag.to_ascii_lowercase());
     let trim_horizontal_whitespace = matches!(tag, "b" | "i" | "s");
-    let lower = source.to_lowercase();
+    let lower = source.to_ascii_lowercase();
     let mut result = String::with_capacity(source.len());
     let mut idx = 0;
 
@@ -405,9 +405,9 @@ fn replace_paired_tag(
 }
 
 fn strip_paired_tag(source: &str, tag: &str) -> String {
-    let open_prefix = format!("[{tag}");
-    let close_tag = format!("[/{tag}]");
-    let lower = source.to_lowercase();
+    let open_prefix = format!("[{}", tag.to_ascii_lowercase());
+    let close_tag = format!("[/{}]", tag.to_ascii_lowercase());
+    let lower = source.to_ascii_lowercase();
     let mut result = String::with_capacity(source.len());
     let mut idx = 0;
 
@@ -504,7 +504,7 @@ fn extract_hex_attr(html: &str) -> Option<String> {
 }
 
 fn find_matching_close(source: &str, open_prefix: &str, close_tag: &str) -> Option<usize> {
-    let lower = source.to_lowercase();
+    let lower = source.to_ascii_lowercase();
     let mut depth = 1;
     let mut idx = 0;
 
@@ -538,7 +538,7 @@ fn find_matching_close(source: &str, open_prefix: &str, close_tag: &str) -> Opti
 }
 
 fn transform_color_tag(source: &str) -> String {
-    let lower = source.to_lowercase();
+    let lower = source.to_ascii_lowercase();
     let open_prefix = "[color=";
     let close_tag = "[/color]";
     let mut result = String::with_capacity(source.len());
@@ -590,7 +590,7 @@ fn transform_color_tag(source: &str) -> String {
 }
 
 fn transform_size_tag(source: &str) -> String {
-    let lower = source.to_lowercase();
+    let lower = source.to_ascii_lowercase();
     let open_prefix = "[size=";
     let close_tag = "[/size]";
     let mut result = String::with_capacity(source.len());
@@ -641,7 +641,7 @@ fn transform_size_tag(source: &str) -> String {
 }
 
 fn transform_url_tag(source: &str) -> String {
-    let lower = source.to_lowercase();
+    let lower = source.to_ascii_lowercase();
     let mut result = String::with_capacity(source.len());
     let mut idx = 0;
 
@@ -693,7 +693,7 @@ fn transform_url_tag(source: &str) -> String {
 }
 
 fn transform_img_tag(source: &str) -> String {
-    let lower = source.to_lowercase();
+    let lower = source.to_ascii_lowercase();
     let mut result = String::with_capacity(source.len());
     let mut idx = 0;
 
@@ -722,7 +722,7 @@ fn transform_img_tag(source: &str) -> String {
 }
 
 fn transform_code_tag(source: &str) -> String {
-    let lower = source.to_lowercase();
+    let lower = source.to_ascii_lowercase();
     let mut result = String::with_capacity(source.len());
     let mut idx = 0;
 
@@ -755,7 +755,7 @@ fn transform_code_tag(source: &str) -> String {
 }
 
 fn transform_quote_tag(source: &str) -> String {
-    let lower = source.to_lowercase();
+    let lower = source.to_ascii_lowercase();
     let mut result = String::with_capacity(source.len());
     let mut idx = 0;
 
@@ -786,7 +786,7 @@ fn transform_quote_tag(source: &str) -> String {
 }
 
 fn transform_list_tag(source: &str) -> String {
-    let lower = source.to_lowercase();
+    let lower = source.to_ascii_lowercase();
     let mut result = String::with_capacity(source.len());
     let mut idx = 0;
 
@@ -933,5 +933,72 @@ mod tests {
                 "2. !next",
             )
         );
+    }
+
+    #[test]
+    fn bbcode_to_markdown_handles_unicode_case_length_changes_without_panicking() {
+        // U+0130 ('İ', 2 -> 3 bytes), U+212A ('K', 3 -> 1 byte), U+023A ('Ⱥ', 2 -> 3 bytes),
+        // U+1E9E ('ẞ', 3 -> 2 bytes): str::to_lowercase() shifts byte offsets across every tag.
+        let samples = [
+            ("\u{0130}[B]bold[/B]\u{0130}", "\u{0130}**bold**\u{0130}"),
+            ("\u{212A}[I]italic[/I]", "\u{212A}*italic*"),
+            ("\u{023A}[U]under[/U]", "\u{023A}<u>under</u>"),
+            ("\u{1E9E}[S]strike[/S]", "\u{1E9E}~~strike~~"),
+            ("\u{0130}[HR]\u{212A}", "\u{0130}---\u{212A}"),
+            (
+                "\u{0130}[COLOR=red]outer [COLOR=blue]inner \u{0130}[/COLOR] tail[/COLOR]",
+                "\u{0130}<color hex=\"#f44336\">outer <color hex=\"#2196f3\">inner \u{0130}</color> tail</color>",
+            ),
+            (
+                "\u{0130}\u{0130}[SIZE=18]Big \u{212A}[/SIZE]",
+                "\u{0130}\u{0130}### Big \u{212A}",
+            ),
+            (
+                "\u{0130}[URL=https://example.com/\u{0130}]Visit \u{212A}[/URL]",
+                "\u{0130}[Visit \u{212A}](https://example.com/\u{0130})",
+            ),
+            (
+                "\u{0130}[URL]https://example.com/\u{023A}[/URL]",
+                "\u{0130}[https://example.com/\u{023A}](https://example.com/\u{023A})",
+            ),
+            (
+                "\u{0130}[IMG]https://example.com/a.png[/IMG]",
+                "\u{0130}![image](https://example.com/a.png)",
+            ),
+            (
+                "\u{0130}[CODE]let x = \"\u{0130}\";[/CODE]",
+                "\u{0130}`let x = \"\u{0130}\";`",
+            ),
+            (
+                "\u{0130}[QUOTE]Line \u{212A}[/QUOTE]",
+                "\u{0130}> Line \u{212A}",
+            ),
+            (
+                "\u{0130}[LIST][*]One \u{0130}[*]Two \u{212A}[/LIST]",
+                "\u{0130}- One \u{0130}\n- Two \u{212A}\n",
+            ),
+            (
+                "\u{0130}[CENTER][FONT=mono]Keep \u{023A}[/FONT][/CENTER]",
+                "\u{0130}Keep \u{023A}",
+            ),
+        ];
+
+        for (raw, expected) in samples {
+            assert_eq!(bbcode_to_markdown(raw), expected, "input={raw:?}");
+        }
+
+        // Unclosed tags after length-changing Unicode must also not panic on slice boundaries.
+        for malformed in [
+            "\u{0130}[color=red]unclosed",
+            "\u{0130}[size=14]unclosed",
+            "\u{0130}[url=https://example.com]unclosed",
+            "\u{0130}[img]https://example.com/a.png",
+            "\u{0130}[code]unclosed",
+            "\u{0130}[quote]unclosed",
+            "\u{0130}[list][*]unclosed",
+            "\u{212A}\u{212A}[color=red]unclosed",
+        ] {
+            let _ = bbcode_to_markdown(malformed);
+        }
     }
 }

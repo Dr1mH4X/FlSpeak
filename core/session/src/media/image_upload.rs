@@ -80,12 +80,17 @@ fn base_url(raw: &str) -> Result<Url, ImageError> {
     let host = url
         .host_str()
         .ok_or_else(|| ImageError::InvalidUrl("image host hostname is missing".into()))?;
-    if proto::forbidden_host(host).is_some() {
+    let normalized = server::normalize_host(host);
+    if normalized.is_empty() {
+        return Err(ImageError::InvalidUrl(
+            "image host hostname is missing".into(),
+        ));
+    }
+    if proto::forbidden_host(&normalized).is_some() {
         return Err(ImageError::BlockedHost(host.into()));
     }
-    let loopback = host.eq_ignore_ascii_case("localhost")
-        || host
-            .trim_matches(['[', ']'])
+    let loopback = normalized == "localhost"
+        || normalized
             .parse::<IpAddr>()
             .is_ok_and(|ip| ip.is_loopback());
     if url.scheme() != "https" && !(url.scheme() == "http" && loopback) {
@@ -167,6 +172,35 @@ mod tests {
         assert!(
             validate_image_host("http://127.0.0.1/upload", "https://images.example.com/").is_ok()
         );
+        assert!(
+            validate_image_host("http://localhost./upload", "https://images.example.com/").is_ok()
+        );
+        assert!(validate_image_host("http://[::1]/upload", "https://images.example.com/").is_ok());
+
+        for trailing_dot_official in [
+            format!("https://media.{}.", proto::FORBIDDEN_HOST_SUFFIXES[0]),
+            format!("https://media.{}..", proto::FORBIDDEN_HOST_SUFFIXES[0]),
+        ] {
+            assert!(matches!(
+                validate_image_host(&trailing_dot_official, "https://example.com/"),
+                Err(ImageError::BlockedHost(_))
+            ));
+            assert!(matches!(
+                validate_image_host("https://example.com/", &trailing_dot_official),
+                Err(ImageError::BlockedHost(_))
+            ));
+        }
+        for invalid in [
+            "https://./upload",
+            "https://../upload",
+            "http://router.lan./upload",
+            "http://app.localhost./upload",
+        ] {
+            assert!(
+                matches!(base_url(invalid), Err(ImageError::InvalidUrl(_))),
+                "{invalid}"
+            );
+        }
     }
 
     #[test]
