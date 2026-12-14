@@ -193,18 +193,23 @@ class MemberDetailsTarget extends DetailsTarget {
 
 /// 详情页签当前展示的目标：优先选中的用户，其次私聊对象，最后退回到活动频道。
 final activeDetailsTargetProvider = Provider<DetailsTarget?>((ref) {
-  final view = ref.watch(sessionViewProvider);
   final selectedMember = ref.watch(selectedMemberProvider);
+  final activeServerId = ref.watch(
+    sessionViewProvider.select((view) => view.activeServerId),
+  );
 
-  if (selectedMember != null &&
-      selectedMember.serverId == view.activeServerId) {
-    final live = view.clients
-        .where(
-          (peer) =>
-              peer.id == selectedMember.clientId &&
-              peer.uid == selectedMember.uid,
-        )
-        .firstOrNull;
+  if (selectedMember != null && selectedMember.serverId == activeServerId) {
+    final live = ref.watch(
+      sessionViewProvider.select(
+        (view) => view.clients
+            .where(
+              (peer) =>
+                  peer.id == selectedMember.clientId &&
+                  peer.uid == selectedMember.uid,
+            )
+            .firstOrNull,
+      ),
+    );
     if (live != null) {
       return MemberDetailsTarget(client: live, isOffline: false);
     }
@@ -214,36 +219,58 @@ final activeDetailsTargetProvider = Provider<DetailsTarget?>((ref) {
     );
   }
 
-  if (view.chatScope == ChatScope.direct && view.directRecipient != null) {
-    return MemberDetailsTarget(client: view.directRecipient!, isOffline: false);
+  final directRecipient = ref.watch(
+    sessionViewProvider.select(
+      (view) =>
+          view.chatScope == ChatScope.direct ? view.directRecipient : null,
+    ),
+  );
+  if (directRecipient != null) {
+    return MemberDetailsTarget(client: directRecipient, isOffline: false);
   }
 
   final channelId = ref.watch(activeChannelIdProvider);
   if (channelId == null) return null;
-  final channel = view.channelById(channelId);
+  final channel = ref.watch(
+    sessionViewProvider.select((view) => view.channelById(channelId)),
+  );
   return channel == null ? null : ChannelDetailsTarget(channel);
 });
 
 /// 主区域正在展示的频道：优先用户点开的那一个，其次自己所在的频道，
 /// 最后退到根频道的第一项。频道被服务端删掉时也能自然回到一个有效值。
 final activeChannelIdProvider = Provider<int?>((ref) {
-  final view = ref.watch(sessionViewProvider);
   final selected = ref.watch(selectedChannelProvider);
+  final (:activeServerId, :selfChannelId, :channels) = ref.watch(
+    sessionViewProvider.select(
+      (view) => (
+        activeServerId: view.activeServerId,
+        selfChannelId: view.selfChannelId,
+        channels: view.channels,
+      ),
+    ),
+  );
+
+  ChannelView? channelById(int id) {
+    for (final channel in channels) {
+      if (channel.id == id) return channel;
+    }
+    return null;
+  }
 
   if (selected != null &&
-      selected.serverId == view.activeServerId &&
-      view.channelById(selected.channelId) != null) {
+      selected.serverId == activeServerId &&
+      channelById(selected.channelId) != null) {
     return selected.channelId;
   }
-  final self = view.selfChannelId;
-  if (self != null && view.channelById(self) != null) {
-    return self;
+  if (selfChannelId != null && channelById(selfChannelId) != null) {
+    return selfChannelId;
   }
   // 兜底频道要挑用户真能进入的：spacer 是装饰频道，不参与选中；
   // 用排序后的顺序，保证「第一个」和树里展示的第一个一致。
-  final roots = view.orderedRootChannels().where(
-    (channel) => parseChannelSpacer(channel.name) == null,
-  );
+  final roots = SessionView(channels: channels)
+      .orderedRootChannels()
+      .where((channel) => parseChannelSpacer(channel.name) == null);
   return roots.isEmpty ? null : roots.first.id;
 });
 

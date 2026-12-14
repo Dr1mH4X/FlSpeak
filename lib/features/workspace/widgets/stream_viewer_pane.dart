@@ -29,9 +29,9 @@ import '../../../widgets/prism.dart';
 /// Top workspace section displaying active channel screen shares, the active
 /// publisher status banner, and the embedded WebRTC video viewer when watching.
 class StreamViewerSection extends ConsumerWidget {
-  const StreamViewerSection({required this.view, super.key});
+  const StreamViewerSection({this.view, super.key});
 
-  final SessionView view;
+  final SessionView? view;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -48,19 +48,44 @@ class StreamViewerSection extends ConsumerWidget {
         ref.read(streamViewerProvider.notifier).clearEndNotice();
       },
     );
-    if (!view.connected) {
+
+    final explicitView = view;
+    final (
+      :connected,
+      :selfClientId,
+      :watchingStreamId,
+      :streams,
+    ) = explicitView != null
+        ? (
+            connected: explicitView.connected,
+            selfClientId: explicitView.selfClientId,
+            watchingStreamId: explicitView.watchingStreamId,
+            streams: explicitView.streams,
+          )
+        : ref.watch(
+            sessionViewProvider.select(
+              (v) => (
+                connected: v.connected,
+                selfClientId: v.selfClientId,
+                watchingStreamId: v.watchingStreamId,
+                streams: v.streams,
+              ),
+            ),
+          );
+
+    if (!connected) {
       return const SizedBox.shrink();
     }
 
     final publisher = ref.watch(streamPublisherProvider);
     final viewer = ref.watch(streamViewerProvider);
-    final activeStreamId = viewer.streamId ?? view.watchingStreamId;
+    final activeStreamId = viewer.streamId ?? watchingStreamId;
 
-    final remoteStreams = view.streams
+    final remoteStreams = streams
         .where(
           (s) =>
               (!publisher.isActive || s.id != publisher.streamId) &&
-              (view.selfClientId == null || s.clientId != view.selfClientId),
+              (selfClientId == null || s.clientId != selfClientId),
         )
         .toList(growable: false);
 
@@ -124,7 +149,7 @@ class StreamViewerSection extends ConsumerWidget {
       if (hasRemoteWatching && !hasActiveRemoteInList) {
         StreamView? knownStream;
         if (activeStreamId != null) {
-          for (final stream in view.streams) {
+          for (final stream in streams) {
             if (stream.id == activeStreamId) {
               knownStream = stream;
               break;
@@ -142,7 +167,7 @@ class StreamViewerSection extends ConsumerWidget {
         children.add(
           _RemoteStreamBanner(
             key: ValueKey('stream-remote-${fallbackStream.id}'),
-            view: view,
+            view: explicitView,
             stream: fallbackStream,
             viewer: viewer,
             isWatching: true,
@@ -156,7 +181,7 @@ class StreamViewerSection extends ConsumerWidget {
         children.add(
           _RemoteStreamBanner(
             key: ValueKey('stream-remote-${stream.id}'),
-            view: view,
+            view: explicitView,
             stream: stream,
             viewer: viewer,
             isWatching: isWatching,
@@ -416,7 +441,7 @@ class _RemoteStreamBanner extends ConsumerStatefulWidget {
     this.stageHeight,
   });
 
-  final SessionView view;
+  final SessionView? view;
   final StreamView stream;
   final StreamViewerState viewer;
   final bool isWatching;
@@ -466,10 +491,23 @@ class _RemoteStreamBannerState extends ConsumerState<_RemoteStreamBanner> {
     final stream = widget.stream;
     final viewer = widget.viewer;
     final isWatching = widget.isWatching;
-    final publisherName = _resolvePublisherName(
-      view: widget.view,
+    final clientId = stream.clientId != 0
+        ? stream.clientId
+        : viewer.sourceClientId;
+    final explicitView = widget.view;
+    final nickname = explicitView != null
+        ? _lookupClientNickname(explicitView.clients, clientId)
+        : (clientId != null && clientId != 0
+              ? ref.watch(
+                  sessionViewProvider.select(
+                    (v) => _lookupClientNickname(v.clients, clientId),
+                  ),
+                )
+              : null);
+    final publisherName = _formatPublisherName(
+      nickname: nickname,
       stream: stream,
-      fallbackClientId: viewer.sourceClientId,
+      clientId: clientId,
     );
 
     final viewportSize = MediaQuery.sizeOf(context);
@@ -578,20 +616,28 @@ class _RemoteStreamBannerState extends ConsumerState<_RemoteStreamBanner> {
     );
   }
 
-  static String _resolvePublisherName({
-    required SessionView view,
-    required StreamView? stream,
-    required int? fallbackClientId,
-  }) {
-    final clientId = (stream != null && stream.clientId != 0)
-        ? stream.clientId
-        : fallbackClientId;
-    if (clientId != null && clientId != 0) {
-      for (final client in view.clients) {
-        if (client.id == clientId && client.nickname.trim().isNotEmpty) {
-          return client.nickname;
-        }
+  static String? _lookupClientNickname(
+    List<ClientView> clients,
+    int? clientId,
+  ) {
+    if (clientId == null || clientId == 0) {
+      return null;
+    }
+    for (final client in clients) {
+      if (client.id == clientId && client.nickname.trim().isNotEmpty) {
+        return client.nickname;
       }
+    }
+    return null;
+  }
+
+  static String _formatPublisherName({
+    required String? nickname,
+    required StreamView? stream,
+    required int? clientId,
+  }) {
+    if (nickname != null && nickname.trim().isNotEmpty) {
+      return nickname;
     }
     if (stream != null && stream.name.trim().isNotEmpty) {
       return stream.name;

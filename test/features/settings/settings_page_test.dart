@@ -52,6 +52,10 @@ class _Core extends Fake implements CoreSession {
 class _Session extends SessionController {
   @override
   SessionView build() => const SessionView();
+
+  void setView(SessionView next) {
+    state = next;
+  }
 }
 
 class _ModeSession extends SessionController {
@@ -1847,6 +1851,81 @@ void main() {
         container.read(preferencesProvider).hotkeyFor(HotkeyAction.toggleMic),
         isNull,
       );
+    },
+  );
+
+  testWidgets(
+    'SettingsPage overview does not rebuild on unrelated sessionView or preference changes',
+    (tester) async {
+      final session = _Session();
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(_Core()),
+          sessionViewProvider.overrideWith(() => session),
+          updateProvider.overrideWith(_Update.new),
+          appVersionProvider.overrideWithValue('0.1.0'),
+          storePathProvider.overrideWithValue(
+            '/tmp/flspeak-test/preferences.json',
+          ),
+          preferencesStoreProvider.overrideWithValue(
+            PreferencesStore.inMemory(
+              preferences: const SessionPreferences(
+                nickname: 'Test',
+                locale: 'zh',
+              ),
+            ),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: buildAppTheme(Brightness.light),
+            locale: const Locale('zh'),
+            localizationsDelegates: appLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            builder: (context, child) =>
+                PrismRootScope(brightness: Brightness.light, child: child!),
+            home: const SettingsPage(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      var settingsRebuilds = 0;
+      final prevRebuild = debugOnRebuildDirtyWidget;
+      debugOnRebuildDirtyWidget = (element, _) {
+        if (element.widget is SettingsPage) {
+          settingsRebuilds++;
+        }
+      };
+      try {
+        session.setView(
+          const SessionView(
+            state: CoreSessionState.connected(clientId: 1, channelId: 2),
+            speaking: {1, 2},
+            network: NetworkTelemetry(
+              roundTripMs: 25,
+              jitterMs: 1,
+              recentFailurePercent: 0,
+              probesSent: 10,
+              probesFailed: 0,
+              connectedSeconds: 10,
+              lossInPercent: 0,
+              lossOutPercent: 0,
+              sampledAt: 100,
+            ),
+          ),
+        );
+        container.read(preferencesProvider.notifier).setNoiseSuppression(false);
+        await tester.pump();
+        expect(settingsRebuilds, 0);
+      } finally {
+        debugOnRebuildDirtyWidget = prevRebuild;
+      }
     },
   );
 }
