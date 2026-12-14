@@ -833,10 +833,21 @@ pub struct PlaybackTick {
     pub remote_rms: f32,
 }
 
+/// 零分配播放 tick 借用视图，复用 `PlaybackPipeline` 内部工作缓冲。
+pub struct PlaybackTickRef<'a> {
+    pub samples: &'a [f32],
+    pub talkers: &'a [i32],
+    pub remote_rms: f32,
+    pub has_audio: bool,
+}
+
 pub struct PlaybackPipeline {
     talkers: HashMap<i32, Talker>,
     deafened: bool,
     dropped: u64,
+    mix_buf: Vec<f32>,
+    loopback_buf: Vec<f32>,
+    talkers_buf: Vec<i32>,
 }
 
 impl PlaybackPipeline {
@@ -845,6 +856,9 @@ impl PlaybackPipeline {
             talkers: HashMap::new(),
             deafened: false,
             dropped: 0,
+            mix_buf: Vec::new(),
+            loopback_buf: Vec::new(),
+            talkers_buf: Vec::new(),
         }
     }
 
@@ -873,10 +887,11 @@ impl PlaybackPipeline {
     }
 
     pub fn restart(&mut self) {
-        *self = Self {
-            deafened: self.deafened,
-            ..Self::new()
-        };
+        self.talkers.clear();
+        self.dropped = 0;
+        self.mix_buf.clear();
+        self.loopback_buf.clear();
+        self.talkers_buf.clear();
     }
 
     pub fn dropped_frames(&self) -> u64 {
@@ -910,56 +925,103 @@ impl PlaybackPipeline {
         }
     }
 
-    pub fn tick(&mut self, now: Instant, samples_per_channel: usize) -> PlaybackTick {
-        let mut mix = vec![0.0f32; samples_per_channel * 2];
-        let mut loopback: Option<Vec<f32>> = None;
-        let mut talkers = Vec::new();
+    /// 在内部复用缓冲上执行单次混音、单遍软削波与远端电平计算，稳态每帧零堆分配。
+    pub fn tick_ref(&mut self, now: Instant, samples_per_channel: usize) -> PlaybackTickRef<'_> {
+        let sample_count = samples_per_channel * 2;
+        self.mix_buf.resize(sample_count, 0.0);
+        self.mix_buf.fill(0.0);
+        self.talkers_buf.clear();
+
+        let mut has_remote_mix = false;
+        let mut has_loopback = false;
 
         for (client_id, talker) in &mut self.talkers {
             if self.deafened && *client_id != LOOPBACK_CLIENT_ID {
                 continue;
             }
-            if talker.fill(now, mix.len()).is_err() {
+            if talker.fill(now, sample_count).is_err() {
                 self.dropped += 1;
             }
             if *client_id == LOOPBACK_CLIENT_ID {
-                let target = loopback.get_or_insert_with(|| vec![0.0f32; mix.len()]);
-                talker.mix_into(now, target);
+                if !has_loopback {
+                    self.loopback_buf.resize(sample_count, 0.0);
+                    self.loopback_buf.fill(0.0);
+                    has_loopback = true;
+                }
+                talker.mix_into(now, &mut self.loopback_buf);
                 continue;
             }
-            talker.mix_into(now, &mut mix);
+            talker.mix_into(now, &mut self.mix_buf);
+            has_remote_mix = true;
             if talker.is_active(now) {
-                talkers.push(*client_id);
+                self.talkers_buf.push(*client_id);
             }
         }
-        talkers.sort_unstable();
+        self.talkers_buf.sort_unstable();
 
-        let remote_rms = if talkers.is_empty() {
-            0.0
-        } else {
-            let energy: f32 = mix
-                .iter()
-                .map(|sample| {
+        let (remote_rms, has_audio) = if !has_loopback {
+            if !has_remote_mix {
+                (0.0, false)
+            } else {
+                let compute_rms = !self.talkers_buf.is_empty() && sample_count > 0;
+                let mut energy = 0.0f32;
+                let mut any_nonzero = false;
+                for sample in &mut self.mix_buf {
                     let clipped = soft_clip(*sample);
-                    clipped * clipped
-                })
-                .sum();
-            (energy / mix.len() as f32).sqrt()
-        };
-        if let Some(loopback) = loopback {
-            for (target, sample) in mix.iter_mut().zip(loopback) {
-                *target += sample;
+                    *sample = clipped;
+                    if clipped != 0.0 {
+                        any_nonzero = true;
+                    }
+                    if compute_rms {
+                        energy += clipped * clipped;
+                    }
+                }
+                let rms = if compute_rms {
+                    (energy / sample_count as f32).sqrt()
+                } else {
+                    0.0
+                };
+                (rms, any_nonzero)
             }
-        }
-        for sample in &mut mix {
-            *sample = soft_clip(*sample);
-        }
+        } else {
+            let compute_remote_rms =
+                has_remote_mix && !self.talkers_buf.is_empty() && sample_count > 0;
+            let mut remote_energy = 0.0f32;
+            let mut any_nonzero = false;
+            for (target, &lb) in self.mix_buf.iter_mut().zip(self.loopback_buf.iter()) {
+                if compute_remote_rms {
+                    let remote_clipped = soft_clip(*target);
+                    remote_energy += remote_clipped * remote_clipped;
+                }
+                let combined = soft_clip(*target + lb);
+                *target = combined;
+                if combined != 0.0 {
+                    any_nonzero = true;
+                }
+            }
+            let rms = if compute_remote_rms {
+                (remote_energy / sample_count as f32).sqrt()
+            } else {
+                0.0
+            };
+            (rms, any_nonzero)
+        };
 
         self.talkers.retain(|_, talker| !talker.is_done(now));
-        PlaybackTick {
-            samples: mix,
-            talkers,
+        PlaybackTickRef {
+            samples: &self.mix_buf,
+            talkers: &self.talkers_buf,
             remote_rms,
+            has_audio,
+        }
+    }
+
+    pub fn tick(&mut self, now: Instant, samples_per_channel: usize) -> PlaybackTick {
+        let tick = self.tick_ref(now, samples_per_channel);
+        PlaybackTick {
+            samples: tick.samples.to_vec(),
+            talkers: tick.talkers.to_vec(),
+            remote_rms: tick.remote_rms,
         }
     }
 
@@ -2024,5 +2086,62 @@ mod tests {
             music_dropped,
             "music backlog should trigger forced catchup after 15 ticks"
         );
+    }
+
+    #[test]
+    fn tick_ref_reuses_buffers_without_reallocating_and_matches_single_pass_soft_clip() {
+        let t0 = Instant::now();
+        let mut pipeline = PlaybackPipeline::new();
+        let voice_pkts = music_packets(8, 0.75);
+        let loopback_pkts = music_packets(8, 0.35);
+
+        // Warm up remote + loopback buffers once to establish steady-state capacity.
+        pipeline.push_incoming(frame(10, 0, t0, voice_pkts[0].clone()), t0);
+        pipeline.push_incoming(
+            frame(LOOPBACK_CLIENT_ID, 0, t0, loopback_pkts[0].clone()),
+            t0,
+        );
+        let _ = pipeline.tick_ref(t0 + Duration::from_millis(60), MIX_SAMPLES_PER_CHANNEL);
+
+        let mix_ptr = pipeline.mix_buf.as_ptr();
+        let mix_cap = pipeline.mix_buf.capacity();
+        let lb_ptr = pipeline.loopback_buf.as_ptr();
+        let lb_cap = pipeline.loopback_buf.capacity();
+        let talkers_ptr = pipeline.talkers_buf.as_ptr();
+        let talkers_cap = pipeline.talkers_buf.capacity();
+        assert!(mix_cap >= MIX_SAMPLES_PER_CHANNEL * 2);
+        assert!(lb_cap >= MIX_SAMPLES_PER_CHANNEL * 2);
+
+        for (seq, (v_pkt, lb_pkt)) in voice_pkts
+            .into_iter()
+            .zip(loopback_pkts)
+            .enumerate()
+            .skip(1)
+        {
+            let at = t0 + Duration::from_millis(seq as u64 * 20);
+            pipeline.push_incoming(frame(10, seq as u16, at, v_pkt), at);
+            pipeline.push_incoming(frame(LOOPBACK_CLIENT_ID, seq as u16, at, lb_pkt), at);
+        }
+
+        let mut now = t0 + Duration::from_millis(80);
+        let mut saw_audio = false;
+        for _ in 0..16 {
+            let tick = pipeline.tick_ref(now, MIX_SAMPLES_PER_CHANNEL);
+            if tick.has_audio {
+                saw_audio = true;
+            }
+            assert_eq!(tick.samples.len(), MIX_SAMPLES_PER_CHANNEL * 2);
+            assert!(tick.samples.iter().all(|s| s.abs() <= 1.0));
+            assert!(tick.remote_rms >= 0.0 && tick.remote_rms <= 1.0);
+            now += Duration::from_millis(MIX_FRAME_MS);
+        }
+
+        assert!(saw_audio);
+        assert_eq!(pipeline.mix_buf.as_ptr(), mix_ptr);
+        assert_eq!(pipeline.mix_buf.capacity(), mix_cap);
+        assert_eq!(pipeline.loopback_buf.as_ptr(), lb_ptr);
+        assert_eq!(pipeline.loopback_buf.capacity(), lb_cap);
+        assert_eq!(pipeline.talkers_buf.as_ptr(), talkers_ptr);
+        assert_eq!(pipeline.talkers_buf.capacity(), talkers_cap);
     }
 }

@@ -1527,31 +1527,38 @@ impl PlaybackLoopState {
             while ticks < MAX_PLAYBACK_TICKS_PER_WAKE
                 && stream.buffered_samples() < target_watermark
             {
-                let tick = self.pipeline.tick(now, MIX_SAMPLES_PER_CHANNEL);
-                let has_audio = tick.samples.iter().any(|&sample| sample != 0.0);
+                let tick = self.pipeline.tick_ref(now, MIX_SAMPLES_PER_CHANNEL);
+                let has_audio = tick.has_audio;
+                let remote_rms = tick.remote_rms;
+                let talkers_empty = tick.talkers.is_empty();
+                let talkers_changed = tick.talkers != self.last_talkers.as_slice();
+                if talkers_changed {
+                    self.last_talkers.clear();
+                    self.last_talkers.extend_from_slice(tick.talkers);
+                }
+                self.converted.clear();
+                converter.process(tick.samples, &mut self.converted);
+                for sample in &mut self.converted {
+                    *sample = sample.clamp(-1.0, 1.0);
+                }
+                stream.push(&self.converted);
+
                 if has_audio {
                     self.last_audible_at = Some(now);
                     self.silence_since = None;
                 } else if self.pipeline.is_idle() && self.silence_since.is_none() {
                     self.silence_since = Some(now);
                 }
-                self.last_received_level = if meter_active && !tick.talkers.is_empty() {
-                    self.received_meter.update(tick.remote_rms)
+                self.last_received_level = if meter_active && !talkers_empty {
+                    self.received_meter.update(remote_rms)
                 } else {
                     self.received_meter.silence()
                 };
-                if tick.talkers != self.last_talkers {
-                    self.last_talkers = tick.talkers.clone();
+                if talkers_changed {
                     (self.sink)(AudioEvent::Talkers {
                         client_ids: self.last_talkers.clone(),
                     });
                 }
-                self.converted.clear();
-                converter.process(&tick.samples, &mut self.converted);
-                for sample in &mut self.converted {
-                    *sample = sample.clamp(-1.0, 1.0);
-                }
-                stream.push(&self.converted);
                 ticks += 1;
             }
             if !self.pipeline.is_idle() {
