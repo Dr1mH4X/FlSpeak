@@ -79,6 +79,11 @@ pub(super) fn validate_s3_presigned_url(url: &str) -> Result<(), SessionError> {
     let host = parsed
         .host_str()
         .ok_or_else(|| SessionError::Transfer("S3 transfer URL missing host".into()))?;
+    if server::normalize_host(host).is_empty() {
+        return Err(SessionError::Transfer(
+            "S3 transfer URL missing host".into(),
+        ));
+    }
     if let Some(matched) = proto::forbidden_host(host) {
         return Err(ConnectError::Blocked {
             host: host.to_string(),
@@ -1379,7 +1384,7 @@ impl Actor {
             }
         };
         let epoch = self.connection_epoch;
-        let mut disconnect_rx = self.disconnect_rx.clone();
+        let disconnect_rx = self.disconnect_rx.clone();
         // 仅数据面（TCP 或 S3 HTTP）离开 actor；控制面协商仍在命令队列中串行执行。
         tokio::task::spawn_local(async move {
             let abort = AbortSignal::new();
@@ -1416,18 +1421,13 @@ impl Actor {
                 }
             };
             let outcome = tokio::select! {
+                biased;
+                _ = wait_for_epoch_change(disconnect_rx, epoch) => {
+                    abort_on_disconnect.abort();
+                    Err(ImageFetchError::Permanent(SessionError::NotConnected))
+                }
                 res = tokio::time::timeout(Duration::from_secs(20), download) => {
                     res.unwrap_or(Err(ImageFetchError::Transient(ImageTransientReason::Timeout)))
-                }
-                _ = async {
-                    while disconnect_rx.changed().await.is_ok() {
-                        if *disconnect_rx.borrow() != epoch {
-                            break;
-                        }
-                    }
-                    abort_on_disconnect.abort();
-                } => {
-                    Err(ImageFetchError::Permanent(SessionError::NotConnected))
                 }
             };
             let _ = reply.send(outcome);
@@ -1499,54 +1499,29 @@ impl Actor {
             let events = self.events.clone();
             let signals = self.signals.clone();
             let epoch = self.connection_epoch;
-            let mut disconnect_rx = self.disconnect_rx.clone();
+            let disconnect_rx = self.disconnect_rx.clone();
             let transfer_guard = ActiveTransferGuard::enter(&self.active_transfers);
             tokio::task::spawn_local(async move {
-                use tokio::io::AsyncReadExt;
                 let _transfer_guard = transfer_guard;
-
-                let mut file = file;
-                let mut data = Vec::with_capacity(usize::try_from(size).unwrap_or(0));
-                if let Err(err) = file.read_to_end(&mut data).await {
-                    let _ = events.send(SessionEvent::TransferFinished {
-                        id,
-                        error: Some(format!("failed to read the local file: {err}")),
-                    });
-                    return;
-                }
-                let abort = AbortSignal::new();
-                let abort_on_disconnect = abort.clone();
-                let progress_events = events.clone();
-                let options = tsclient_rs::S3TransferOptions {
-                    http_client: Some(crate::downloads::s3_http_client()),
-                    signal: Some(abort),
-                    on_progress: Some(Arc::new(move |progress| {
-                        let _ = progress_events.send(SessionEvent::TransferProgress {
-                            id,
-                            transferred: progress.transferred_bytes,
-                            total: progress.total_bytes,
-                        });
-                    })),
-                };
-                let outcome = tokio::select! {
-                    res = tsclient_rs::upload_s3_file_data(&info, &data, &options) => res,
-                    _ = async {
-                        while disconnect_rx.changed().await.is_ok() {
-                            if *disconnect_rx.borrow() != epoch {
-                                break;
-                            }
-                        }
-                        abort_on_disconnect.abort();
-                    } => Err(tsclient_rs::Error::NotConnected),
-                };
-                match outcome {
-                    Ok(result) => {
+                let client = crate::downloads::s3_http_client();
+                match run_s3_upload(
+                    &client,
+                    &info,
+                    file,
+                    id,
+                    events.clone(),
+                    epoch,
+                    disconnect_rx,
+                )
+                .await
+                {
+                    Ok(etag) => {
                         let _ = signals.send(SessionSignal::CompleteS3Upload {
                             epoch,
                             id,
                             info,
                             password: clean_password,
-                            etag: result.etag,
+                            etag,
                         });
                     }
                     Err(err) => {
@@ -1587,11 +1562,13 @@ impl Actor {
         });
 
         let events = self.events.clone();
+        let epoch = self.connection_epoch;
+        let disconnect_rx = self.disconnect_rx.clone();
         let transfer_guard = ActiveTransferGuard::enter(&self.active_transfers);
         tokio::task::spawn_local(async move {
             let _transfer_guard = transfer_guard;
-            let reader = ProgressReader::new(file, id, size, events.clone());
-            let outcome = tsclient_rs::upload_file_data(&host, &info, reader).await;
+            let outcome =
+                run_tcp_upload(&host, &info, file, id, events.clone(), epoch, disconnect_rx).await;
             let _ = events.send(SessionEvent::TransferFinished {
                 id,
                 error: outcome.err().map(|err| err.to_string()),
@@ -1956,6 +1933,261 @@ fn classify_avatar_error(error: tsclient_rs::Error, limit: Option<i32>) -> Sessi
             | tsclient_rs::ErrorCode::Permissions,
         ) => SessionError::AvatarPermissionDenied,
         _ => SessionError::AvatarUnavailable,
+    }
+}
+
+/// 流式 S3 上传的单块读取上限，避免把大文件整份读入内存。
+const S3_UPLOAD_CHUNK_BYTES: usize = 64 * 1024;
+
+async fn wait_for_epoch_change(mut disconnect_rx: watch::Receiver<u64>, epoch: u64) {
+    if *disconnect_rx.borrow_and_update() != epoch {
+        return;
+    }
+    while disconnect_rx.changed().await.is_ok() {
+        if *disconnect_rx.borrow_and_update() != epoch {
+            return;
+        }
+    }
+}
+
+#[derive(Debug)]
+struct S3UploadFileError(std::io::Error);
+
+impl std::fmt::Display for S3UploadFileError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl std::error::Error for S3UploadFileError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.0)
+    }
+}
+
+struct S3UploadStream {
+    file: tokio::fs::File,
+    id: u64,
+    expected_size: u64,
+    transferred: u64,
+    last_emit_bytes: u64,
+    last_emit_at: Instant,
+    events: broadcast::Sender<SessionEvent>,
+    scratch: Vec<u8>,
+    finished: bool,
+}
+
+impl S3UploadStream {
+    fn new(
+        file: tokio::fs::File,
+        id: u64,
+        expected_size: u64,
+        events: broadcast::Sender<SessionEvent>,
+    ) -> Self {
+        Self {
+            file,
+            id,
+            expected_size,
+            transferred: 0,
+            last_emit_bytes: 0,
+            last_emit_at: Instant::now(),
+            events,
+            scratch: Vec::new(),
+            finished: false,
+        }
+    }
+
+    fn maybe_emit(&mut self) {
+        if self.transferred.saturating_sub(self.last_emit_bytes) < TRANSFER_PROGRESS_BYTES
+            && self.last_emit_at.elapsed() < TRANSFER_PROGRESS_INTERVAL
+        {
+            return;
+        }
+        self.last_emit_bytes = self.transferred;
+        self.last_emit_at = Instant::now();
+        let _ = self.events.send(SessionEvent::TransferProgress {
+            id: self.id,
+            transferred: self.transferred,
+            total: self.expected_size,
+        });
+    }
+}
+
+impl futures_core::Stream for S3UploadStream {
+    type Item = Result<Vec<u8>, S3UploadFileError>;
+
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        let this = self.get_mut();
+        if this.finished {
+            return Poll::Ready(None);
+        }
+        if this.transferred == this.expected_size {
+            let mut probe = [0u8; 1];
+            let mut read_buf = ReadBuf::new(&mut probe);
+            return match Pin::new(&mut this.file).poll_read(cx, &mut read_buf) {
+                Poll::Pending => Poll::Pending,
+                Poll::Ready(Err(err)) => {
+                    this.finished = true;
+                    Poll::Ready(Some(Err(S3UploadFileError(err))))
+                }
+                Poll::Ready(Ok(())) => {
+                    this.finished = true;
+                    if !read_buf.filled().is_empty() {
+                        Poll::Ready(Some(Err(S3UploadFileError(std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            "local file grew beyond the signed S3 upload size",
+                        )))))
+                    } else {
+                        Poll::Ready(None)
+                    }
+                }
+            };
+        }
+
+        let remaining = this.expected_size - this.transferred;
+        let chunk_cap = if remaining <= S3_UPLOAD_CHUNK_BYTES as u64 {
+            // 末块多探读 1 字节，若文件在流式上传途中增大，在提交完 Content-Length 之前立即拦截。
+            usize::try_from(remaining)
+                .unwrap_or(S3_UPLOAD_CHUNK_BYTES)
+                .saturating_add(1)
+        } else {
+            S3_UPLOAD_CHUNK_BYTES
+        };
+        if this.scratch.len() != chunk_cap {
+            this.scratch.resize(chunk_cap, 0);
+        }
+        let mut read_buf = ReadBuf::new(&mut this.scratch[..chunk_cap]);
+        match Pin::new(&mut this.file).poll_read(cx, &mut read_buf) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(Err(err)) => {
+                this.finished = true;
+                Poll::Ready(Some(Err(S3UploadFileError(err))))
+            }
+            Poll::Ready(Ok(())) => {
+                let n = read_buf.filled().len();
+                if n == 0 {
+                    this.finished = true;
+                    return Poll::Ready(Some(Err(S3UploadFileError(std::io::Error::new(
+                        std::io::ErrorKind::UnexpectedEof,
+                        "local file ended before the signed S3 upload size",
+                    )))));
+                }
+                if (n as u64) > remaining {
+                    this.finished = true;
+                    return Poll::Ready(Some(Err(S3UploadFileError(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "local file grew beyond the signed S3 upload size",
+                    )))));
+                }
+                this.transferred = this.transferred.saturating_add(n as u64);
+                this.maybe_emit();
+                Poll::Ready(Some(Ok(this.scratch[..n].to_vec())))
+            }
+        }
+    }
+}
+
+fn s3_upload_error(path: &str, err: &reqwest::Error) -> SessionError {
+    if err.is_timeout() {
+        return SessionError::Transfer(format!("the upload of {path} timed out"));
+    }
+    let mut source = std::error::Error::source(err);
+    while let Some(cause) = source {
+        if let Some(file_err) = cause.downcast_ref::<S3UploadFileError>() {
+            return SessionError::Transfer(format!(
+                "failed to read the local file for {path}: {file_err}"
+            ));
+        }
+        source = cause.source();
+    }
+    // 绝不直接回显 reqwest::Error 字符串，防止在日志或错误事件中泄漏预签名 URL。
+    SessionError::Transfer(format!(
+        "the upload of {path} got no answer from the storage"
+    ))
+}
+
+pub(super) async fn run_s3_upload(
+    client: &reqwest::Client,
+    info: &tsclient_rs::S3FileUploadInfo,
+    file: tokio::fs::File,
+    id: u64,
+    events: broadcast::Sender<SessionEvent>,
+    epoch: u64,
+    disconnect_rx: watch::Receiver<u64>,
+) -> Result<Option<String>, SessionError> {
+    let actual_size = file
+        .metadata()
+        .await
+        .map_err(|err| {
+            SessionError::Transfer(format!(
+                "failed to read the local file for {}: {err}",
+                info.path
+            ))
+        })?
+        .len();
+    if actual_size != info.size {
+        return Err(SessionError::Transfer(format!(
+            "the upload of {} is signed for {} bytes and the file is {} bytes",
+            info.path, info.size, actual_size
+        )));
+    }
+    let stream = S3UploadStream::new(file, id, info.size, events.clone());
+    let request = client
+        .put(&info.url)
+        .header(reqwest::header::CONTENT_LENGTH, info.size.to_string())
+        .body(reqwest::Body::wrap_stream(stream));
+    let response = tokio::select! {
+        biased;
+        _ = wait_for_epoch_change(disconnect_rx, epoch) => {
+            return Err(SessionError::NotConnected);
+        }
+        res = request.send() => res.map_err(|err| s3_upload_error(&info.path, &err))?,
+    };
+    if !response.status().is_success() {
+        return Err(SessionError::Transfer(format!(
+            "storage refused the upload of {} with HTTP {}",
+            info.path,
+            response.status().as_u16()
+        )));
+    }
+    let etag = response
+        .headers()
+        .get(reqwest::header::ETAG)
+        .and_then(|value| value.to_str().ok())
+        .map(ToOwned::to_owned);
+    let _ = events.send(SessionEvent::TransferProgress {
+        id,
+        transferred: info.size,
+        total: info.size,
+    });
+    Ok(etag)
+}
+
+pub(super) async fn run_tcp_upload(
+    host: &str,
+    info: &tsclient_rs::FileUploadInfo,
+    file: tokio::fs::File,
+    id: u64,
+    events: broadcast::Sender<SessionEvent>,
+    epoch: u64,
+    disconnect_rx: watch::Receiver<u64>,
+) -> Result<(), SessionError> {
+    let reader = ProgressReader::new(file, id, info.size, events);
+    let abort = AbortSignal::new();
+    let abort_on_disconnect = abort.clone();
+    let options = tsclient_rs::FileTransferOptions {
+        signal: Some(abort),
+        ..Default::default()
+    };
+    tokio::select! {
+        biased;
+        _ = wait_for_epoch_change(disconnect_rx, epoch) => {
+            abort_on_disconnect.abort();
+            Err(SessionError::NotConnected)
+        }
+        res = tsclient_rs::upload_file_data_with_options(host, info, reader, &options) => {
+            res.map_err(protocol_error)
+        }
     }
 }
 
@@ -3999,5 +4231,311 @@ mod tests {
                 ));
             })
             .await;
+    }
+
+    #[tokio::test]
+    async fn s3_upload_streams_chunks_reports_progress_sanitizes_errors_and_cancels() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let dir = std::env::temp_dir().join(format!(
+            "flspeak-s3-stream-upload-{:x}",
+            rand::random::<u64>()
+        ));
+        tokio::fs::create_dir_all(&dir).await.unwrap();
+        let file_path = dir.join("payload.bin");
+        // 700 KiB spans 11 x 64 KiB stream chunks and crosses multiple 256 KiB progress thresholds.
+        let payload: Vec<u8> = (0..(700 * 1024))
+            .map(|i| ((i * 31 + 7) & 0xFF) as u8)
+            .collect();
+        tokio::fs::write(&file_path, &payload).await.unwrap();
+
+        // 1. Streaming PUT succeeds with exact Content-Length, no chunked encoding, incremental progress, and ETag.
+        let ok_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ok_port = ok_listener.local_addr().unwrap().port();
+        let expected_len = payload.len();
+        let server_task = tokio::spawn(async move {
+            let (mut socket, _) = ok_listener.accept().await.unwrap();
+            let mut raw = Vec::new();
+            let header_end = loop {
+                let mut buf = [0u8; 4096];
+                let n = socket.read(&mut buf).await.unwrap();
+                assert!(n > 0, "unexpected EOF while reading headers");
+                raw.extend_from_slice(&buf[..n]);
+                if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break pos + 4;
+                }
+            };
+            let header_text = String::from_utf8(raw[..header_end].to_vec()).unwrap();
+            let header_lower = header_text.to_ascii_lowercase();
+            assert!(header_text.starts_with("PUT /upload?"));
+            assert!(
+                header_lower.contains(&format!("content-length: {expected_len}\r\n")),
+                "expected explicit Content-Length header, got:\n{header_text}"
+            );
+            assert!(
+                !header_lower.contains("transfer-encoding:"),
+                "S3 presigned PUT must not use chunked Transfer-Encoding:\n{header_text}"
+            );
+
+            let mut body = raw[header_end..].to_vec();
+            while body.len() < expected_len {
+                let mut buf = [0u8; 16 * 1024];
+                let n = socket.read(&mut buf).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                body.extend_from_slice(&buf[..n]);
+            }
+            socket
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nETag: \"stream-etag-1\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .unwrap();
+            body
+        });
+
+        let client = crate::downloads::s3_http_client();
+        let (events, mut rx) = broadcast::channel(64);
+        let (_disconnect_tx, disconnect_rx) = watch::channel(1u64);
+        let secret_token = "TOPSECRET_AMZ_SIGNATURE_98765";
+        let info = tsclient_rs::S3FileUploadInfo {
+            channel_id: 1,
+            path: "/big.bin".into(),
+            size: payload.len() as u64,
+            url: format!("http://127.0.0.1:{ok_port}/upload?X-Amz-Signature={secret_token}"),
+        };
+        let file = tokio::fs::File::open(&file_path).await.unwrap();
+        let etag = run_s3_upload(&client, &info, file, 42, events.clone(), 1, disconnect_rx)
+            .await
+            .unwrap();
+        assert_eq!(etag.as_deref(), Some("\"stream-etag-1\""));
+        let received = server_task.await.unwrap();
+        assert_eq!(received, payload);
+
+        let progresses: Vec<(u64, u64)> = std::iter::from_fn(|| rx.try_recv().ok())
+            .filter_map(|ev| match ev {
+                SessionEvent::TransferProgress {
+                    id: 42,
+                    transferred,
+                    total,
+                } => Some((transferred, total)),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            progresses
+                .iter()
+                .any(|&(done, total)| done > 0 && done < total),
+            "streaming upload must emit intermediate progress, got {progresses:?}"
+        );
+        assert_eq!(
+            progresses.last().copied(),
+            Some((payload.len() as u64, payload.len() as u64))
+        );
+
+        // 2. Signed size mismatch (truncated or grown file) fails pre-flight and mid-stream
+        // without leaking the presigned URL.
+        for bad_size in [payload.len() as u64 + 64, payload.len() as u64 - 64] {
+            let bad_info = tsclient_rs::S3FileUploadInfo {
+                channel_id: 1,
+                path: "/big.bin".into(),
+                size: bad_size,
+                url: format!("http://127.0.0.1:9/upload?X-Amz-Signature={secret_token}"),
+            };
+            let (_tx, rx_epoch) = watch::channel(1u64);
+            let file = tokio::fs::File::open(&file_path).await.unwrap();
+            let err = run_s3_upload(&client, &bad_info, file, 43, events.clone(), 1, rx_epoch)
+                .await
+                .unwrap_err();
+            let msg = err.to_string();
+            assert!(
+                !msg.contains(secret_token),
+                "error leaked presigned URL: {msg}"
+            );
+
+            // Also verify S3UploadStream directly detects mid-stream truncation and growth.
+            use futures_core::Stream;
+            let stream_file = tokio::fs::File::open(&file_path).await.unwrap();
+            let mut stream = S3UploadStream::new(stream_file, 43, bad_size, events.clone());
+            let mut saw_err = false;
+            loop {
+                let next = std::future::poll_fn(|cx| Pin::new(&mut stream).poll_next(cx)).await;
+                match next {
+                    Some(Ok(_)) => continue,
+                    Some(Err(_)) => {
+                        saw_err = true;
+                        break;
+                    }
+                    None => break,
+                }
+            }
+            assert!(
+                saw_err,
+                "S3UploadStream must reject mid-stream mismatch for size={bad_size}"
+            );
+        }
+
+        // 3. HTTP refusal error never leaks presigned URL.
+        let refuse_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let refuse_port = refuse_listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut socket, _) = refuse_listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = socket.read(&mut buf).await;
+            let _ = socket
+                .write_all(
+                    b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await;
+        });
+        let refuse_info = tsclient_rs::S3FileUploadInfo {
+            channel_id: 1,
+            path: "/denied.bin".into(),
+            size: 0,
+            url: format!("http://127.0.0.1:{refuse_port}/upload?X-Amz-Signature={secret_token}"),
+        };
+        let empty_path = dir.join("empty.bin");
+        tokio::fs::write(&empty_path, b"").await.unwrap();
+        let (_tx, rx_epoch) = watch::channel(1u64);
+        let empty_file = tokio::fs::File::open(&empty_path).await.unwrap();
+        let refuse_err = run_s3_upload(
+            &client,
+            &refuse_info,
+            empty_file,
+            44,
+            events.clone(),
+            1,
+            rx_epoch,
+        )
+        .await
+        .unwrap_err();
+        let refuse_msg = refuse_err.to_string();
+        assert!(refuse_msg.contains("403"), "unexpected error: {refuse_msg}");
+        assert!(
+            !refuse_msg.contains(secret_token),
+            "HTTP error leaked presigned URL: {refuse_msg}"
+        );
+
+        // 4. Epoch change (disconnect/server switch) cancels stalled S3 upload promptly.
+        let stall_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let stall_port = stall_listener.local_addr().unwrap().port();
+        let (accepted_tx, accepted_rx) = oneshot::channel();
+        let stall_server = tokio::spawn(async move {
+            let (socket, _) = stall_listener.accept().await.unwrap();
+            let _ = accepted_tx.send(());
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            drop(socket);
+        });
+        let (disconnect_tx, disconnect_rx) = watch::channel(5u64);
+        let stall_info = tsclient_rs::S3FileUploadInfo {
+            channel_id: 1,
+            path: "/stalled.bin".into(),
+            size: payload.len() as u64,
+            url: format!("http://127.0.0.1:{stall_port}/upload?X-Amz-Signature={secret_token}"),
+        };
+        let file = tokio::fs::File::open(&file_path).await.unwrap();
+        let upload_task = tokio::spawn({
+            let client = client.clone();
+            let events = events.clone();
+            async move { run_s3_upload(&client, &stall_info, file, 45, events, 5, disconnect_rx).await }
+        });
+        accepted_rx.await.unwrap();
+        disconnect_tx.send(6).unwrap();
+        let cancel_res = tokio::time::timeout(Duration::from_millis(500), upload_task)
+            .await
+            .expect("stalled S3 upload must cancel promptly on disconnect")
+            .unwrap();
+        assert!(matches!(cancel_res, Err(SessionError::NotConnected)));
+        stall_server.abort();
+
+        let _ = tokio::fs::remove_dir_all(&dir).await;
+    }
+
+    #[tokio::test]
+    async fn tcp_upload_cancels_immediately_on_disconnect_or_server_switch() {
+        use tokio::io::AsyncReadExt;
+        use tokio::net::TcpListener;
+
+        let dir = std::env::temp_dir().join(format!(
+            "flspeak-tcp-upload-cancel-{:x}",
+            rand::random::<u64>()
+        ));
+        tokio::fs::create_dir_all(&dir).await.unwrap();
+        let file_path = dir.join("large.bin");
+        let payload = vec![0xABu8; 2 * 1024 * 1024];
+        tokio::fs::write(&file_path, &payload).await.unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (key_received_tx, key_received_rx) = oneshot::channel();
+        let (peer_closed_tx, peer_closed_rx) = oneshot::channel();
+        let server_task = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut key = [0u8; 16];
+            socket.read_exact(&mut key).await.unwrap();
+            assert_eq!(&key, b"0123456789abcdef");
+            let _ = key_received_tx.send(());
+            // Stop draining until the client aborts and closes the connection.
+            let mut probe = [0u8; 1];
+            loop {
+                match tokio::time::timeout(Duration::from_secs(2), socket.read(&mut probe)).await {
+                    Ok(Ok(0)) | Ok(Err(_)) => {
+                        let _ = peer_closed_tx.send(true);
+                        break;
+                    }
+                    Ok(Ok(_)) => continue,
+                    Err(_) => {
+                        let _ = peer_closed_tx.send(false);
+                        break;
+                    }
+                }
+            }
+        });
+
+        let info = tsclient_rs::FileUploadInfo {
+            file_transfer_key: "0123456789abcdef".into(),
+            size: payload.len() as u64,
+            seek_position: 0,
+            client_file_transfer_id: 1,
+            server_file_transfer_id: 2,
+            port: i32::from(port),
+            ip: None,
+        };
+        let (events, _) = broadcast::channel(32);
+        let (disconnect_tx, disconnect_rx) = watch::channel(10u64);
+        let file = tokio::fs::File::open(&file_path).await.unwrap();
+        let upload_task = tokio::spawn({
+            let info = info.clone();
+            let events = events.clone();
+            async move { run_tcp_upload("127.0.0.1", &info, file, 77, events, 10, disconnect_rx).await }
+        });
+
+        // Wait until TCP transfer is active, then bump connection epoch (disconnect / server switch).
+        key_received_rx.await.unwrap();
+        disconnect_tx.send(11).unwrap();
+
+        let outcome = tokio::time::timeout(Duration::from_millis(500), upload_task)
+            .await
+            .expect("TCP upload must cancel immediately on epoch change")
+            .unwrap();
+        assert!(matches!(outcome, Err(SessionError::NotConnected)));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(500), peer_closed_rx)
+                .await
+                .expect("peer should observe socket closure promptly")
+                .unwrap()
+        );
+        server_task.await.unwrap();
+
+        // Pre-changed epoch before upload starts must abort immediately without dialing.
+        let (_tx2, pre_changed_rx) = watch::channel(99u64);
+        let file2 = tokio::fs::File::open(&file_path).await.unwrap();
+        let immediate =
+            run_tcp_upload("127.0.0.1", &info, file2, 78, events, 10, pre_changed_rx).await;
+        assert!(matches!(immediate, Err(SessionError::NotConnected)));
+
+        let _ = tokio::fs::remove_dir_all(&dir).await;
     }
 }

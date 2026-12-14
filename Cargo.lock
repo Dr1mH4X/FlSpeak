@@ -3010,6 +3010,7 @@ dependencies = [
  "async-trait",
  "audio",
  "base64 0.22.1",
+ "futures-core",
  "proto",
  "pulldown-cmark",
  "rand 0.10.3",
