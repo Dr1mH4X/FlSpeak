@@ -168,9 +168,10 @@ class _FakeMediaStream extends Fake implements MediaStream {
 }
 
 class _FakeVideoRenderer extends RTCVideoRenderer {
-  _FakeVideoRenderer({this.onInitialize});
+  _FakeVideoRenderer({this.onInitialize, this.initializeGate});
 
   final void Function()? onInitialize;
+  final Completer<void>? initializeGate;
   bool initialized = false;
   bool isDisposed = false;
   MediaStream? attachedStream;
@@ -199,6 +200,9 @@ class _FakeVideoRenderer extends RTCVideoRenderer {
 
   @override
   Future<void> initialize() async {
+    if (initializeGate != null) {
+      await initializeGate!.future;
+    }
     initialized = true;
     onInitialize?.call();
   }
@@ -320,6 +324,10 @@ class _FakeWebRtcBindings extends WebRtcBindings {
   final Completer<void>? remoteDescriptionGate;
   final String? answerSdp;
   final bool throwOnModifiedSetLocalDescription;
+  final List<Completer<void>> rendererInitializeGates = [];
+  final List<Completer<void>> createPeerGates = [];
+  Future<void> Function(double volume, MediaStreamTrack track)?
+  onSetTrackVolume;
   final List<_FakePeerConnection> createdPeers = [];
   final List<_FakeVideoRenderer> createdRenderers = [];
   final List<({double volume, String? trackId})> volumeUpdates = [];
@@ -336,6 +344,10 @@ class _FakeWebRtcBindings extends WebRtcBindings {
     Map<String, dynamic> constraints = const {},
   ]) async {
     lifecycleEvents.add('createPeer');
+    if (createPeerGates.isNotEmpty) {
+      final gate = createPeerGates.removeAt(0);
+      await gate.future;
+    }
     final peer = _FakePeerConnection(
       configuration: configuration,
       answerSdp: answerSdp ?? _sampleNonVp8FirstAnswerSdp,
@@ -348,8 +360,12 @@ class _FakeWebRtcBindings extends WebRtcBindings {
 
   @override
   RTCVideoRenderer createVideoRenderer() {
+    final gate = rendererInitializeGates.isNotEmpty
+        ? rendererInitializeGates.removeAt(0)
+        : null;
     final renderer = _FakeVideoRenderer(
       onInitialize: () => lifecycleEvents.add('rendererInitialize'),
+      initializeGate: gate,
     );
     createdRenderers.add(renderer);
     return renderer;
@@ -379,6 +395,7 @@ class _FakeWebRtcBindings extends WebRtcBindings {
   @override
   Future<void> setTrackVolume(double volume, MediaStreamTrack track) async {
     volumeUpdates.add((volume: volume, trackId: track.id));
+    await onSetTrackVolume?.call(volume, track);
   }
 }
 
@@ -2431,6 +2448,137 @@ void main() {
       expect(renderer.srcObjectAssignments, [
         (streamId: 'remote-sleep-stream', videoTracks: 1),
       ]);
+    });
+
+    test('concurrent re-offer and closeSession during renderer.initialize and createPeer dispose superseded resources without overwriting active session', () async {
+      final events = StreamController<CoreEvent>.broadcast();
+      final fakeSession = _FakeCoreSession(events);
+      final firstInitGate = Completer<void>();
+      final secondPeerGate = Completer<void>();
+      final fakeBindings = _FakeWebRtcBindings()
+        ..rendererInitializeGates.add(firstInitGate)
+        ..createPeerGates.add(secondPeerGate);
+
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(fakeSession),
+          webRtcBindingsProvider.overrideWithValue(fakeBindings),
+        ],
+      );
+      addTearDown(() async {
+        if (!firstInitGate.isCompleted) firstInitGate.complete();
+        if (!secondPeerGate.isCompleted) secondPeerGate.complete();
+        await events.close();
+        container.dispose();
+      });
+
+      final viewer = container.read(streamViewerProvider.notifier);
+
+      // Offer 1 pauses inside renderer.initialize().
+      final offer1 = viewer.handleOffer(
+        streamId: 'stream-1',
+        sourceClientId: 10,
+        sdp: _sampleOfferSdp,
+      );
+      await _pumpEventQueue();
+      expect(fakeBindings.createdRenderers, hasLength(1));
+
+      // Offer 2 supersedes Offer 1 and pauses inside createPeer().
+      final offer2 = viewer.handleOffer(
+        streamId: 'stream-2',
+        sourceClientId: 20,
+        sdp: _sampleOfferSdp,
+      );
+      await _pumpEventQueue();
+      expect(fakeBindings.createdRenderers, hasLength(2));
+
+      // Complete Offer 1's renderer.initialize(): superseded renderer must be disposed immediately.
+      firstInitGate.complete();
+      await offer1;
+      expect(fakeBindings.createdRenderers[0].isDisposed, isTrue);
+
+      // Close session while Offer 2 is awaiting createPeer(), then complete createPeer().
+      await viewer.closeSession();
+      secondPeerGate.complete();
+      await offer2;
+
+      expect(fakeBindings.createdRenderers[1].isDisposed, isTrue);
+      expect(fakeBindings.createdPeers, hasLength(1));
+      expect(fakeBindings.createdPeers.single.disposed, isTrue);
+      expect(fakeBindings.createdPeers.single.closed, isTrue);
+      expect(container.read(streamViewerProvider).isActive, isFalse);
+      expect(fakeSession.sentAnswers, isEmpty);
+    });
+
+    test('rapid volume slider drags serialize setTrackVolume and coalesce to the latest value without out-of-order write-back', () async {
+      final events = StreamController<CoreEvent>.broadcast();
+      final fakeSession = _FakeCoreSession(events);
+      final firstVolumeGate = Completer<void>();
+      var inFlightCount = 0;
+      var maxConcurrent = 0;
+      var gatedFirst = false;
+
+      final fakeBindings = _FakeWebRtcBindings();
+      fakeBindings.onSetTrackVolume = (volume, track) async {
+        inFlightCount++;
+        if (inFlightCount > maxConcurrent) {
+          maxConcurrent = inFlightCount;
+        }
+        try {
+          if (!gatedFirst && volume == 0.8) {
+            gatedFirst = true;
+            await firstVolumeGate.future;
+          }
+        } finally {
+          inFlightCount--;
+        }
+      };
+
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(fakeSession),
+          webRtcBindingsProvider.overrideWithValue(fakeBindings),
+        ],
+      );
+      addTearDown(() async {
+        if (!firstVolumeGate.isCompleted) firstVolumeGate.complete();
+        await events.close();
+        container.dispose();
+      });
+
+      final viewer = container.read(streamViewerProvider.notifier);
+      await viewer.handleOffer(
+        streamId: 'stream-vol',
+        sourceClientId: 30,
+        sdp: _sampleOfferSdp,
+      );
+      final audioTrack = _FakeMediaStreamTrack(
+        trackId: 'vol-audio-1',
+        trackKind: 'audio',
+      );
+      fakeBindings.createdPeers.single.onAddStream?.call(
+        _FakeMediaStream('remote-vol', audioTracks: [audioTrack]),
+      );
+      await _pumpEventQueue();
+      fakeBindings.volumeUpdates.clear();
+
+      final drag1 = viewer.setVolume(0.8);
+      final drag2 = viewer.setVolume(0.5);
+      final drag3 = viewer.setVolume(0.2);
+      await _pumpEventQueue();
+
+      // While 0.8 is in flight, no concurrent call ran for 0.5 or 0.2.
+      expect(maxConcurrent, 1);
+      expect(fakeBindings.volumeUpdates.map((u) => u.volume), [0.8]);
+
+      firstVolumeGate.complete();
+      await Future.wait([drag1, drag2, drag3]);
+
+      // Coalesced directly to latest 0.2, never applying stale 0.5 or re-applying 0.8.
+      expect(maxConcurrent, 1);
+      expect(fakeBindings.volumeUpdates.map((u) => u.volume), [0.8, 0.2]);
+      expect(container.read(streamViewerProvider).volume, 0.2);
+      expect(audioTrack.enabled, isTrue);
     });
   });
 }

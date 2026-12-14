@@ -1002,6 +1002,9 @@ class StreamViewerController extends Notifier<StreamViewerState> {
   bool _changingWindowFullScreen = false;
   double _lastNonZeroVolume = 1.0;
   int _generation = 0;
+  bool _syncingVolume = false;
+  bool _volumeSyncDirty = false;
+  Future<void>? _volumeSyncFuture;
 
   @visibleForTesting
   bool get isBackgroundVideoSuspended => _backgroundVideoSuspended;
@@ -1062,7 +1065,9 @@ class StreamViewerController extends Notifier<StreamViewerState> {
     required String streamId,
     required int sourceClientId,
   }) async {
-    await _disposeResources();
+    final currentGeneration = ++_generation;
+    await _disposeResources(bumpGeneration: false);
+    if (!_isCurrentGeneration(currentGeneration) || !ref.mounted) return;
     state = StreamViewerState(
       streamId: streamId,
       sourceClientId: sourceClientId,
@@ -1119,19 +1124,16 @@ class StreamViewerController extends Notifier<StreamViewerState> {
   }) async {
     if (sdp.trim().isEmpty) return;
 
-    await _disposeResources();
     final currentGeneration = ++_generation;
+    await _disposeResources(bumpGeneration: false);
+    if (!_isCurrentGeneration(currentGeneration) || !ref.mounted) return;
 
     final bindings = ref.read(webRtcBindingsProvider);
     final coreSession = ref.read(coreSessionProvider);
 
-    final renderer = bindings.createVideoRenderer();
-    _renderer = renderer;
-
     state = StreamViewerState(
       streamId: streamId,
       sourceClientId: sourceClientId,
-      renderer: renderer,
       isConnecting: true,
       hasVideo: false,
       volume: state.volume,
@@ -1140,18 +1142,32 @@ class StreamViewerController extends Notifier<StreamViewerState> {
 
     try {
       await bindings.ensureInitialized();
-      if (!_isCurrentGeneration(currentGeneration)) return;
+      if (!_isCurrentGeneration(currentGeneration) || !ref.mounted) return;
 
-      await renderer.initialize();
-      if (!_isCurrentGeneration(currentGeneration)) return;
+      final renderer = bindings.createVideoRenderer();
+      try {
+        await renderer.initialize();
+      } catch (_) {
+        await _disposeRendererQuietly(renderer);
+        rethrow;
+      }
+      if (!_isCurrentGeneration(currentGeneration) || !ref.mounted) {
+        await _disposeRendererQuietly(renderer);
+        return;
+      }
+      _renderer = renderer;
       _rendererInitialized = true;
+      state = state.copyWith(renderer: renderer);
 
       final peer = await bindings.createPeer({
         'iceServers': defaultStreamIceServers,
         'sdpSemantics': 'unified-plan',
       });
+      if (!_isCurrentGeneration(currentGeneration) || !ref.mounted) {
+        await _disposePeerQuietly(peer);
+        return;
+      }
       _peer = peer;
-      if (!_isCurrentGeneration(currentGeneration)) return;
 
       // TS6 native compatibility: MID 0 = video, MID 1 = audio.
       // Never omit or strip the audio transceiver even for video-only shares.
@@ -1380,12 +1396,51 @@ class StreamViewerController extends Notifier<StreamViewerState> {
     if (normalized > 0.0) {
       _lastNonZeroVolume = normalized;
     }
-    if (state.volume == normalized) return;
+    if (state.volume == normalized && !_syncingVolume && !_volumeSyncDirty) {
+      return;
+    }
     state = state.copyWith(volume: normalized);
-    final bindings = ref.read(webRtcBindingsProvider);
-    for (final track in _remoteAudioTracks) {
-      track.enabled = normalized > 0.0;
-      await bindings.setTrackVolume(normalized, track);
+    await _syncRemoteAudioVolume();
+  }
+
+  Future<void> _syncRemoteAudioVolume() {
+    _volumeSyncDirty = true;
+    final inFlight = _volumeSyncFuture;
+    if (_syncingVolume && inFlight != null) {
+      return inFlight;
+    }
+    final future = _drainRemoteAudioVolume();
+    _volumeSyncFuture = future;
+    return future;
+  }
+
+  Future<void> _drainRemoteAudioVolume() async {
+    _syncingVolume = true;
+    try {
+      while (_volumeSyncDirty && ref.mounted) {
+        _volumeSyncDirty = false;
+        final targetVolume = state.volume;
+        final generation = _generation;
+        final tracks = List<MediaStreamTrack>.of(_remoteAudioTracks);
+        if (tracks.isEmpty) {
+          continue;
+        }
+        final bindings = ref.read(webRtcBindingsProvider);
+        for (final track in tracks) {
+          if (!ref.mounted || _generation != generation || _volumeSyncDirty) {
+            break;
+          }
+          try {
+            track.enabled = targetVolume > 0.0;
+          } catch (_) {}
+          try {
+            await bindings.setTrackVolume(targetVolume, track);
+          } catch (_) {}
+        }
+      }
+    } finally {
+      _syncingVolume = false;
+      _volumeSyncFuture = null;
     }
   }
 
@@ -1434,12 +1489,16 @@ class StreamViewerController extends Notifier<StreamViewerState> {
 
   /// Destroys the active `RTCPeerConnection` and `RTCVideoRenderer` immediately.
   Future<void> closeSession({StreamEndNotice? endNotice}) async {
+    final closeGeneration = ++_generation;
     final preserveVolume = state.volume;
     final wasFullScreen = state.isFullScreen;
     final shouldExitNativeWindow =
         wasFullScreen && !_windowWasFullScreenBeforeStream;
     _windowWasFullScreenBeforeStream = false;
-    await _disposeResources();
+    await _disposeResources(bumpGeneration: false);
+    if (!_isCurrentGeneration(closeGeneration) || !ref.mounted) {
+      return;
+    }
     state = StreamViewerState(volume: preserveVolume, endNotice: endNotice);
     if (shouldExitNativeWindow && WindowChrome.fullScreen.value) {
       _changingWindowFullScreen = true;
@@ -1530,12 +1589,11 @@ class StreamViewerController extends Notifier<StreamViewerState> {
     int generation,
     MediaStreamTrack track,
   ) async {
+    if (!_isCurrentGeneration(generation)) return;
     if (!_remoteAudioTracks.any((existing) => existing.id == track.id)) {
       _remoteAudioTracks.add(track);
     }
-    final volume = state.volume;
-    track.enabled = volume > 0.0;
-    await ref.read(webRtcBindingsProvider).setTrackVolume(volume, track);
+    await _syncRemoteAudioVolume();
     if (!_isCurrentGeneration(generation)) return;
   }
 
@@ -1578,14 +1636,24 @@ class StreamViewerController extends Notifier<StreamViewerState> {
     // Fallback when remote peer sends tracks without an MSID stream container.
     var fallback = _fallbackStream;
     if (fallback == null) {
-      fallback = await ref
+      final created = await ref
           .read(webRtcBindingsProvider)
           .createMediaStream('flspeak-remote-${state.streamId ?? "stream"}');
-      if (!_isCurrentGeneration(generation)) {
-        await fallback.dispose();
+      if (!_isCurrentGeneration(generation) || !ref.mounted) {
+        try {
+          await created.dispose();
+        } catch (_) {}
         return;
       }
-      _fallbackStream = fallback;
+      if (_fallbackStream != null) {
+        try {
+          await created.dispose();
+        } catch (_) {}
+        fallback = _fallbackStream!;
+      } else {
+        _fallbackStream = created;
+        fallback = created;
+      }
     }
     await fallback.addTrack(track, addToNative: true);
     if (!_isCurrentGeneration(generation)) return;
@@ -1647,8 +1715,50 @@ class StreamViewerController extends Notifier<StreamViewerState> {
     }
   }
 
-  Future<void> _disposeResources({bool updateState = true}) async {
-    _generation++;
+  Future<void> _disposeRendererQuietly(RTCVideoRenderer renderer) async {
+    try {
+      if (renderer.textureId != null && renderer.srcObject != null) {
+        renderer.srcObject = null;
+      }
+    } catch (_) {
+      // Ignore if renderer was not initialized.
+    }
+    try {
+      await renderer.dispose();
+    } catch (_) {
+      // Ignore platform disposal errors.
+    }
+  }
+
+  Future<void> _disposePeerQuietly(RTCPeerConnection peer) async {
+    peer.onIceCandidate = null;
+    peer.onTrack = null;
+    peer.onAddStream = null;
+    peer.onConnectionState = null;
+    peer.onIceConnectionState = null;
+    // Upstream flutter_webrtc C++ erases `peerconnections_` on `close()` and
+    // looks it up before erasing `peerconnection_observers_` in `dispose()`.
+    // Disposing first then closing clears both maps cleanly across Windows,
+    // Linux, macOS, and Android.
+    try {
+      await peer.dispose();
+    } catch (_) {
+      // Ignore peer disposal errors.
+    }
+    try {
+      await peer.close();
+    } catch (_) {
+      // Closing an already disposed peer is harmless.
+    }
+  }
+
+  Future<void> _disposeResources({
+    bool updateState = true,
+    bool bumpGeneration = true,
+  }) async {
+    if (bumpGeneration) {
+      _generation++;
+    }
     _clearNegotiationTimer();
     _rendererInitialized = false;
     _remoteDescriptionSet = false;
@@ -1704,18 +1814,7 @@ class StreamViewerController extends Notifier<StreamViewerState> {
     }
 
     if (renderer != null) {
-      try {
-        if (renderer.textureId != null && renderer.srcObject != null) {
-          renderer.srcObject = null;
-        }
-      } catch (_) {
-        // Ignore if renderer was not initialized.
-      }
-      try {
-        await renderer.dispose();
-      } catch (_) {
-        // Ignore platform disposal errors.
-      }
+      await _disposeRendererQuietly(renderer);
     }
 
     if (fallbackStream != null) {
@@ -1730,20 +1829,7 @@ class StreamViewerController extends Notifier<StreamViewerState> {
     }
 
     if (peer != null) {
-      // Upstream flutter_webrtc C++ erases `peerconnections_` on `close()` and
-      // looks it up before erasing `peerconnection_observers_` in `dispose()`.
-      // Disposing first then closing clears both maps cleanly across Windows,
-      // Linux, macOS, and Android.
-      try {
-        await peer.dispose();
-      } catch (_) {
-        // Ignore peer disposal errors.
-      }
-      try {
-        await peer.close();
-      } catch (_) {
-        // Closing an already disposed peer is harmless.
-      }
+      await _disposePeerQuietly(peer);
     }
   }
 }
