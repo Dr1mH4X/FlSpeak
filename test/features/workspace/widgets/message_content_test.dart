@@ -319,5 +319,94 @@ void main() {
         );
       },
     );
+
+    testWidgets(
+      'rebuilding MessageContent across theme and style changes does not leak TapGestureRecognizers and preserves taps',
+      (tester) async {
+        const text =
+            '<color hex="#ff55ff">[First](https://first.example.com)</color> '
+            '<u>[Second](https://second.example.com)</u>';
+        final tapped = <String>[];
+        final darkMode = ValueNotifier<bool>(false);
+        final fontSize = ValueNotifier<double>(14);
+        final parentTick = ValueNotifier<int>(0);
+        addTearDown(() {
+          darkMode.dispose();
+          fontSize.dispose();
+          parentTick.dispose();
+        });
+
+        await tester.pumpWidget(
+          ValueListenableBuilder<bool>(
+            valueListenable: darkMode,
+            builder: (context, isDark, _) => MaterialApp(
+              theme: isDark ? ThemeData.dark() : ThemeData.light(),
+              home: Scaffold(
+                body: ValueListenableBuilder<double>(
+                  valueListenable: fontSize,
+                  builder: (context, size, _) => ValueListenableBuilder<int>(
+                    valueListenable: parentTick,
+                    builder: (context, _, _) => MessageContent(
+                      text: text,
+                      style: TextStyle(fontSize: size),
+                      onLinkTap: tapped.add,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        final dynamic state = tester.state(find.byType(MessageContent));
+        expect(state.debugRecognizerCount, 2);
+
+        // 10 consecutive theme/style rebuilds must dispose previous recognizers instead of accumulating.
+        for (var i = 0; i < 10; i++) {
+          darkMode.value = i.isEven;
+          fontSize.value = 14.0 + (i % 3);
+          await tester.pump();
+          expect(state.debugRecognizerCount, 2);
+        }
+
+        // Unchanged parent rebuild preserves live recognizers without leaking or disposing prematurely.
+        parentTick.value++;
+        await tester.pump();
+        expect(state.debugRecognizerCount, 2);
+
+        final recognizers = <TapGestureRecognizer>[];
+        void collect(InlineSpan span) {
+          if (span is TextSpan) {
+            final recognizer = span.recognizer;
+            if (recognizer is TapGestureRecognizer &&
+                !recognizers.contains(recognizer)) {
+              recognizers.add(recognizer);
+            }
+            for (final child in span.children ?? const <InlineSpan>[]) {
+              collect(child);
+            }
+          }
+        }
+
+        for (final element in tester.elementList(find.byType(SelectableText))) {
+          final st = element.widget as SelectableText;
+          if (st.textSpan != null) {
+            collect(st.textSpan!);
+          }
+        }
+        expect(recognizers, hasLength(2));
+        for (final r in recognizers) {
+          r.onTap?.call();
+        }
+        expect(tapped, [
+          'https://first.example.com',
+          'https://second.example.com',
+        ]);
+
+        // Unmounting disposes all remaining recognizers.
+        await tester.pumpWidget(const MaterialApp(home: SizedBox.shrink()));
+        expect(state.debugRecognizerCount, 0);
+      },
+    );
   });
 }

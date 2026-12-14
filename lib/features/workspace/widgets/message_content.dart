@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show kIsWeb, visibleForTesting;
 import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
@@ -175,12 +175,15 @@ class MessageContent extends StatefulWidget {
 
 class _MessageContentState extends State<MessageContent> {
   final List<TapGestureRecognizer> _recognizers = [];
+  md.Document? _lastParsedDocument;
+
+  @visibleForTesting
+  int get debugRecognizerCount => _recognizers.length;
 
   @override
   void didUpdateWidget(covariant MessageContent oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.text != oldWidget.text ||
-        widget.onLinkTap != oldWidget.onLinkTap) {
+    if (widget.text != oldWidget.text && widget.text.isEmpty) {
       _disposeRecognizers();
     }
   }
@@ -189,6 +192,14 @@ class _MessageContentState extends State<MessageContent> {
   void dispose() {
     _disposeRecognizers();
     super.dispose();
+  }
+
+  void _handleMarkdownParseStart(md.Document document) {
+    if (identical(_lastParsedDocument, document)) {
+      return;
+    }
+    _lastParsedDocument = document;
+    _disposeRecognizers();
   }
 
   void _disposeRecognizers() {
@@ -231,11 +242,15 @@ class _MessageContentState extends State<MessageContent> {
     final style = widget.style;
     final attachment = parseTs6Attachment(text);
     if (attachment != null) {
+      _lastParsedDocument = null;
+      _disposeRecognizers();
       return _AttachmentCard(attachment: attachment, style: style);
     }
 
     final standaloneImage = parseImageUrl(text);
     if (standaloneImage != null) {
+      _lastParsedDocument = null;
+      _disposeRecognizers();
       return _UrlImage(url: standaloneImage, onTap: widget.onImageTap);
     }
 
@@ -307,6 +322,7 @@ class _MessageContentState extends State<MessageContent> {
       selectable: widget.selectable,
       softLineBreak: true,
       styleSheet: sheet,
+      blockSyntaxes: [_ParseStartHookSyntax(_handleMarkdownParseStart)],
       inlineSyntaxes: [ColorInlineSyntax(), UnderlineInlineSyntax()],
       builders: {
         'color': ColorElementBuilder(
@@ -330,6 +346,28 @@ class _MessageContentState extends State<MessageContent> {
       },
     );
   }
+}
+
+/// 在每次 `MarkdownBody._parseMarkdown` 启动时按 `md.Document` 实例触发一次回调，
+/// 用于与解析周期 1:1 同步释放上一次解析创建的自定义内联手势识别器。
+class _ParseStartHookSyntax extends md.BlockSyntax {
+  const _ParseStartHookSyntax(this._onParseStart);
+
+  final void Function(md.Document document) _onParseStart;
+
+  static final RegExp _neverMatches = RegExp(r'(?!)');
+
+  @override
+  RegExp get pattern => _neverMatches;
+
+  @override
+  bool canParse(md.BlockParser parser) {
+    _onParseStart(parser.document);
+    return false;
+  }
+
+  @override
+  md.Node? parse(md.BlockParser parser) => null;
 }
 
 /// 解析 `<color hex="#RRGGBB">...</color>` 自定义内联颜色语法。
