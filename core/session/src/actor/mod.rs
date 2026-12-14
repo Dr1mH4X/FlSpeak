@@ -452,18 +452,24 @@ impl Actor {
         snapshots.tick().await;
 
         self.sync_voice_gate();
-        if self.audio_enabled
-            && (self.input_device.is_some() || self.output_device.is_some())
-            && let (Ok(inputs), Ok(outputs)) = (
-                audio::device::input_devices(),
-                audio::device::output_devices(),
-            )
-        {
-            let inputs: Vec<AudioDeviceView> =
-                inputs.into_iter().map(AudioDeviceView::from).collect();
-            let outputs: Vec<AudioDeviceView> =
-                outputs.into_iter().map(AudioDeviceView::from).collect();
-            self.reconcile_audio_devices(&inputs, &outputs);
+        if self.audio_enabled {
+            let keyed_inputs = audio::device::input_devices().ok().map(|entries| {
+                entries
+                    .into_iter()
+                    .map(|info| {
+                        let key = info.stable_key.clone();
+                        (AudioDeviceView::from(info), key)
+                    })
+                    .collect()
+            });
+            let outputs = if self.output_device.is_some() {
+                audio::device::output_devices()
+                    .ok()
+                    .map(|entries| entries.into_iter().map(AudioDeviceView::from).collect())
+            } else {
+                None
+            };
+            self.reconcile_startup_audio_devices(keyed_inputs, outputs);
         }
         let (_, dummy_rx) = mpsc::channel(1);
         let mut audio_rx = std::mem::replace(&mut self.audio_events, dummy_rx);
@@ -607,7 +613,9 @@ impl Actor {
                 nickname,
                 reply,
             } => {
-                self.reconnect.begin_manual_connect();
+                if self.client.is_none() {
+                    self.reconnect.begin_manual_connect(&id);
+                }
                 let _ = reply.send(self.connect(&id, &nickname, false).await);
             }
             SessionCommand::RetryConnect { generation } => {

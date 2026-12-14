@@ -37,6 +37,8 @@ pub(super) enum IdentityUpgradeFinish {
 /// 断线自动重连与握手超时触发的身份安全等级升级状态。
 pub(super) struct ReconnectState {
     last_target: Option<ConnectTarget>,
+    timeout_target_id: Option<String>,
+    upgrade_retry_target: Option<ConnectTarget>,
     generation: u64,
     reconnect_attempt: u32,
     auto_reconnect: bool,
@@ -51,6 +53,8 @@ impl Default for ReconnectState {
     fn default() -> Self {
         Self {
             last_target: None,
+            timeout_target_id: None,
+            upgrade_retry_target: None,
             generation: 0,
             reconnect_attempt: 0,
             auto_reconnect: true,
@@ -64,16 +68,31 @@ impl Default for ReconnectState {
 }
 
 impl ReconnectState {
-    pub(super) fn begin_manual_connect(&mut self) {
+    pub(super) fn begin_manual_connect(&mut self, id: &str) {
+        let was_upgrading = self.identity_upgrading || self.identity_upgrade.is_some();
+        let same_target = self.timeout_target_id.as_deref() == Some(id);
         self.generation = self.generation.wrapping_add(1);
         if let Some(signal) = self.identity_upgrade.take() {
             signal.abort();
         }
         self.identity_upgrading = false;
         self.identity_upgrade_target = None;
+        self.upgrade_retry_target = None;
         self.auto_reconnect = true;
         self.reconnect_attempt = 0;
-        self.consecutive_timeouts = 0;
+        if self
+            .last_target
+            .as_ref()
+            .is_some_and(|target| target.id != id)
+        {
+            self.last_target = None;
+        }
+        // 仅在打断进行中的身份升级或切换目标服务器时清零超时计数；
+        // 对同一服务器连续手动连接超时必须累计，才能触发自动升级身份安全等级。
+        if was_upgrading || !same_target {
+            self.consecutive_timeouts = 0;
+        }
+        self.timeout_target_id = Some(id.to_string());
     }
 
     pub(super) fn retry_target_for_generation(&self, generation: u64) -> Option<ConnectTarget> {
@@ -87,9 +106,15 @@ impl ReconnectState {
             id: id.to_string(),
             nickname: nickname.to_string(),
         });
+        self.timeout_target_id = Some(id.to_string());
+        self.upgrade_retry_target = None;
         self.reconnect_attempt = 0;
         self.consecutive_timeouts = 0;
         self.ever_connected = true;
+    }
+
+    pub(super) fn on_connect_prepare_failed(&mut self) {
+        self.consecutive_timeouts = 0;
     }
 
     pub(super) fn on_connect_failed(&mut self, err: &tsclient_rs::Error) -> bool {
@@ -101,7 +126,11 @@ impl ReconnectState {
         retry
     }
 
-    pub(super) fn on_connect_timeout(&mut self) -> bool {
+    pub(super) fn on_connect_timeout(&mut self, id: &str) -> bool {
+        if self.timeout_target_id.as_deref() != Some(id) {
+            self.timeout_target_id = Some(id.to_string());
+            self.consecutive_timeouts = 0;
+        }
         self.consecutive_timeouts = self.consecutive_timeouts.saturating_add(1);
         self.consecutive_timeouts >= IDENTITY_TIMEOUTS_BEFORE_UPGRADE
     }
@@ -109,6 +138,8 @@ impl ReconnectState {
     pub(super) fn reset_on_disconnect(&mut self) {
         self.auto_reconnect = false;
         self.last_target = None;
+        self.timeout_target_id = None;
+        self.upgrade_retry_target = None;
         if let Some(signal) = self.identity_upgrade.take() {
             signal.abort();
         }
@@ -162,22 +193,29 @@ impl ReconnectState {
         self.identity_upgrade_target
     }
 
-    pub(super) fn begin_identity_upgrade(&mut self, to: i32) -> (Arc<AbortSignal>, u64) {
+    pub(super) fn begin_identity_upgrade(
+        &mut self,
+        to: i32,
+        retry_target: Option<ConnectTarget>,
+    ) -> (Arc<AbortSignal>, u64) {
         let signal = Arc::new(AbortSignal::new());
         self.identity_upgrade = Some(Arc::clone(&signal));
         self.identity_upgrading = true;
         self.identity_upgrade_target = Some(to);
+        self.upgrade_retry_target = retry_target;
         (signal, self.generation)
     }
 
     pub(super) fn abort_identity_upgrade_start(&mut self) {
         self.identity_upgrading = false;
         self.identity_upgrade_target = None;
+        self.upgrade_retry_target = None;
         self.identity_upgrade = None;
     }
 
     pub(super) fn cancel_identity_upgrade(&mut self) {
         self.identity_upgrade_target = None;
+        self.upgrade_retry_target = None;
         if let Some(signal) = self.identity_upgrade.as_ref() {
             signal.abort();
         }
@@ -188,6 +226,7 @@ impl ReconnectState {
         generation: u64,
         succeeded: bool,
     ) -> IdentityUpgradeFinish {
+        let retry_target = self.upgrade_retry_target.take();
         self.identity_upgrading = false;
         self.identity_upgrade_target = None;
         self.identity_upgrade = None;
@@ -197,10 +236,17 @@ impl ReconnectState {
         if succeeded {
             self.consecutive_timeouts = 0;
             self.reconnect_attempt = 0;
+            if let Some(target) = retry_target {
+                self.last_target = Some(target);
+            }
             IdentityUpgradeFinish::Succeeded
         } else {
             IdentityUpgradeFinish::Failed
         }
+    }
+
+    pub(super) fn last_target_id(&self) -> Option<&str> {
+        self.last_target.as_ref().map(|target| target.id.as_str())
     }
 
     pub(super) fn last_nickname(&self) -> Option<&str> {
@@ -297,6 +343,7 @@ impl Actor {
         let profile = match self.registry.require(id) {
             Ok(profile) => profile.clone(),
             Err(err) => {
+                self.reconnect.on_connect_prepare_failed();
                 self.emit(SessionEvent::Log {
                     level: "warn".into(),
                     message: format!(
@@ -313,13 +360,18 @@ impl Actor {
             }
         };
 
-        let identity = store::load_identity(&identity_path(&self.store_path))
-            .await
-            .map_err(SessionError::Protocol)?;
+        let identity = match store::load_identity(&identity_path(&self.store_path)).await {
+            Ok(identity) => identity,
+            Err(err) => {
+                self.reconnect.on_connect_prepare_failed();
+                return Err(SessionError::Protocol(err));
+            }
+        };
 
         let resolved = match proto::resolve_target(&profile, &self.dns_resolver).await {
             Ok(resolved) => resolved,
             Err(err) => {
+                self.reconnect.on_connect_prepare_failed();
                 self.emit(SessionEvent::Log {
                     level: "warn".into(),
                     message: format!(
@@ -372,6 +424,7 @@ impl Actor {
         ) {
             Ok(client) => client,
             Err(err) => {
+                self.reconnect.on_connect_prepare_failed();
                 self.emit(SessionEvent::Log {
                     level: "warn".into(),
                     message: format!(
@@ -575,7 +628,7 @@ impl Actor {
             Err(_) => {
                 self.invalidate_handlers();
                 let _ = client.disconnect().await;
-                let should_upgrade_identity = self.reconnect.on_connect_timeout();
+                let should_upgrade_identity = self.reconnect.on_connect_timeout(id);
                 self.emit(SessionEvent::Log {
                     level: "warn".into(),
                     message: format!(
@@ -597,7 +650,11 @@ impl Actor {
                     });
                 }
                 if should_upgrade_identity {
-                    self.start_identity_upgrade().await;
+                    self.start_identity_upgrade(Some(ConnectTarget {
+                        id: id.to_string(),
+                        nickname: nickname.to_string(),
+                    }))
+                    .await;
                 } else if reconnecting {
                     self.schedule_reconnect();
                 }
@@ -696,7 +753,7 @@ impl Actor {
         });
     }
 
-    pub(super) async fn start_identity_upgrade(&mut self) {
+    pub(super) async fn start_identity_upgrade(&mut self, retry_target: Option<ConnectTarget>) {
         if self.reconnect.is_identity_upgrading() {
             return;
         }
@@ -718,7 +775,7 @@ impl Actor {
             return;
         }
         let to = (from + IDENTITY_STEP).min(IDENTITY_MAX_LEVEL);
-        let (signal, generation) = self.reconnect.begin_identity_upgrade(to);
+        let (signal, generation) = self.reconnect.begin_identity_upgrade(to, retry_target);
         self.emit(SessionEvent::IdentityUpgrade { from, to });
 
         let commands = self.commands.clone();
@@ -776,6 +833,9 @@ impl Actor {
                 delay,
                 generation,
             } => {
+                if self.active_server_id.is_none() {
+                    self.active_server_id = self.reconnect.last_target_id().map(str::to_string);
+                }
                 self.set_state(SessionState::Reconnecting {
                     attempt,
                     delay_ms: delay.as_millis() as u64,
@@ -1255,16 +1315,16 @@ mod tests {
         let mut state = ReconnectState::default();
         state.on_connected("srv1", "Alice");
 
-        assert!(!state.on_connect_timeout());
-        assert!(!state.on_connect_timeout());
+        assert!(!state.on_connect_timeout("srv1"));
+        assert!(!state.on_connect_timeout("srv1"));
         assert!(state.on_connect_failed(&tsclient_rs::Error::ConnectionTimeout));
         assert_eq!(state.consecutive_timeouts, 0);
 
-        assert!(!state.on_connect_timeout());
-        assert!(!state.on_connect_timeout());
-        assert!(state.on_connect_timeout());
+        assert!(!state.on_connect_timeout("srv1"));
+        assert!(!state.on_connect_timeout("srv1"));
+        assert!(state.on_connect_timeout("srv1"));
 
-        let (signal, gen1) = state.begin_identity_upgrade(13);
+        let (signal, gen1) = state.begin_identity_upgrade(13, None);
         assert!(state.is_identity_upgrading());
         assert_eq!(state.identity_upgrade_target(), Some(13));
         assert!(!state.can_schedule_reconnect(true));
@@ -1282,7 +1342,7 @@ mod tests {
         assert_eq!(state.identity_upgrade_target(), None);
         assert_eq!(state.consecutive_timeouts, IDENTITY_TIMEOUTS_BEFORE_UPGRADE);
 
-        let (_signal2, gen2) = state.begin_identity_upgrade(18);
+        let (_signal2, gen2) = state.begin_identity_upgrade(18, None);
         assert_eq!(state.identity_upgrade_target(), Some(18));
         assert_eq!(
             state.finish_identity_upgrade(gen2, false),
@@ -1291,7 +1351,7 @@ mod tests {
         assert_eq!(state.identity_upgrade_target(), None);
         assert_eq!(state.consecutive_timeouts, IDENTITY_TIMEOUTS_BEFORE_UPGRADE);
 
-        let (_signal3, gen3) = state.begin_identity_upgrade(23);
+        let (_signal3, gen3) = state.begin_identity_upgrade(23, None);
         assert_eq!(state.identity_upgrade_target(), Some(23));
         state.reconnect_attempt = 3;
         assert_eq!(
@@ -1307,9 +1367,9 @@ mod tests {
     fn reconnect_state_reset_manual_connect_and_auto_reconnect() {
         let mut state = ReconnectState::default();
         state.on_connected("srv1", "Bob");
-        state.on_connect_timeout();
+        state.on_connect_timeout("srv1");
         state.reconnect_attempt = 2;
-        let (signal, old_gen) = state.begin_identity_upgrade(13);
+        let (signal, old_gen) = state.begin_identity_upgrade(13, None);
 
         state.reset_on_disconnect();
         assert!(signal.is_aborted());
@@ -1323,10 +1383,10 @@ mod tests {
         assert_ne!(state.generation, old_gen);
         assert!(!state.can_schedule_reconnect(true));
 
-        let (manual_signal, _) = state.begin_identity_upgrade(18);
+        let (manual_signal, _) = state.begin_identity_upgrade(18, None);
         state.reconnect_attempt = 4;
-        state.on_connect_timeout();
-        state.begin_manual_connect();
+        state.on_connect_timeout("srv1");
+        state.begin_manual_connect("srv1");
         assert!(manual_signal.is_aborted());
         assert!(state.auto_reconnect);
         assert!(!state.is_identity_upgrading());
@@ -1439,5 +1499,102 @@ mod tests {
         assert!(accept_voice_session(&latest, 3));
         assert!(!accept_voice_session(&latest, 2));
         assert!(accept_voice_session(&latest, 3));
+    }
+
+    #[test]
+    fn manual_connect_consecutive_timeouts_trigger_upgrade_and_promote_retry_target() {
+        let mut state = ReconnectState::default();
+
+        // 3 consecutive manual connects to the same server accumulate timeouts and trigger upgrade.
+        state.begin_manual_connect("srv1:9987");
+        assert!(!state.on_connect_timeout("srv1:9987"));
+        state.begin_manual_connect("srv1:9987");
+        assert!(!state.on_connect_timeout("srv1:9987"));
+        state.begin_manual_connect("srv1:9987");
+        assert!(state.on_connect_timeout("srv1:9987"));
+
+        let target = ConnectTarget {
+            id: "srv1:9987".into(),
+            nickname: "Alice".into(),
+        };
+        let (_signal, upgrade_gen) = state.begin_identity_upgrade(13, Some(target));
+        assert_eq!(
+            state.finish_identity_upgrade(upgrade_gen, true),
+            IdentityUpgradeFinish::Succeeded
+        );
+        assert_eq!(state.last_target_id(), Some("srv1:9987"));
+        assert_eq!(state.last_nickname(), Some("Alice"));
+        assert!(matches!(
+            state.plan_reconnect(),
+            ReconnectPlan::Schedule { attempt: 1, .. }
+        ));
+
+        // Switching to a different server resets timeout streak and clears previous target.
+        state.begin_manual_connect("srv1:9987");
+        assert!(!state.on_connect_timeout("srv1:9987"));
+        assert!(!state.on_connect_timeout("srv1:9987"));
+        state.begin_manual_connect("srv2:9987");
+        assert_eq!(state.consecutive_timeouts, 0);
+        assert_eq!(state.last_target_id(), None);
+        assert!(!state.on_connect_timeout("srv2:9987"));
+        assert!(!state.on_connect_timeout("srv2:9987"));
+        assert!(state.on_connect_timeout("srv2:9987"));
+
+        // Prepare failure (e.g. DNS error) breaks the consecutive timeout streak.
+        state.begin_manual_connect("srv3:9987");
+        assert!(!state.on_connect_timeout("srv3:9987"));
+        assert!(!state.on_connect_timeout("srv3:9987"));
+        state.on_connect_prepare_failed();
+        assert_eq!(state.consecutive_timeouts, 0);
+        assert!(!state.on_connect_timeout("srv3:9987"));
+
+        // Cancelling a manual-connect identity upgrade must not promote retry target or auto-reconnect.
+        let mut cancel_state = ReconnectState::default();
+        for expected in [false, false, true] {
+            cancel_state.begin_manual_connect("srv4:9987");
+            assert_eq!(cancel_state.on_connect_timeout("srv4:9987"), expected);
+        }
+        let (signal, gen_cancel) = cancel_state.begin_identity_upgrade(
+            13,
+            Some(ConnectTarget {
+                id: "srv4:9987".into(),
+                nickname: "Bob".into(),
+            }),
+        );
+        cancel_state.cancel_identity_upgrade();
+        assert!(signal.is_aborted());
+        assert_eq!(
+            cancel_state.finish_identity_upgrade(gen_cancel, false),
+            IdentityUpgradeFinish::Failed
+        );
+        assert_eq!(cancel_state.last_target_id(), None);
+        assert_eq!(cancel_state.plan_reconnect(), ReconnectPlan::Skip);
+    }
+
+    #[tokio::test]
+    async fn schedule_reconnect_restores_active_server_id_after_manual_upgrade() {
+        let mut actor = audio_actor();
+        for expected in [false, false, true] {
+            actor.reconnect.begin_manual_connect("srv1:9987");
+            assert_eq!(actor.reconnect.on_connect_timeout("srv1:9987"), expected);
+        }
+        let (_signal, upgrade_gen) = actor.reconnect.begin_identity_upgrade(
+            13,
+            Some(ConnectTarget {
+                id: "srv1:9987".into(),
+                nickname: "Alice".into(),
+            }),
+        );
+        assert_eq!(
+            actor.reconnect.finish_identity_upgrade(upgrade_gen, true),
+            IdentityUpgradeFinish::Succeeded
+        );
+        actor.active_server_id = None;
+        actor.schedule_reconnect();
+        assert_eq!(actor.active_server_id.as_deref(), Some("srv1:9987"));
+        assert!(matches!(
+            actor.state,
+            SessionState::Reconnecting { attempt: 1, .. }
+        ));
     }
 }

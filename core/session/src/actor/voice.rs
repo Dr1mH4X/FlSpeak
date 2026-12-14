@@ -371,6 +371,12 @@ impl Actor {
             self.sync_voice_gate();
             self.emit_voice_state();
         } else {
+            if self.audio_enabled
+                && (self.known_input_keys.is_empty() || self.default_input_stable_key.is_none())
+            {
+                self.refresh_known_input_keys();
+                self.sync_active_input_key_and_gain(false);
+            }
             self.voice_state.message = None;
             self.ensure_capture_started();
             self.emit_voice_state();
@@ -777,11 +783,12 @@ impl Actor {
             return Err(err);
         }
         if self.input_device != prev_input {
-            if self.input_device.is_none()
-                && self.audio_enabled
-                && self.default_input_stable_key.is_none()
-            {
-                self.default_input_stable_key = audio::device::default_input_stable_key();
+            let needs_refresh = match self.input_device.as_deref() {
+                Some(id) => !self.known_input_keys.contains_key(id),
+                None => self.default_input_stable_key.is_none(),
+            };
+            if needs_refresh {
+                self.refresh_known_input_keys();
             }
             self.sync_active_input_key_and_gain(true);
         }
@@ -873,14 +880,24 @@ impl Actor {
         inputs: &[AudioDeviceView],
         outputs: &[AudioDeviceView],
     ) {
-        let reset_input = self
-            .input_device
-            .as_ref()
-            .is_some_and(|id| !inputs.iter().any(|device| &device.id == id));
-        let reset_output = self
-            .output_device
-            .as_ref()
-            .is_some_and(|id| !outputs.iter().any(|device| &device.id == id));
+        self.reconcile_audio_device_options(Some(inputs), Some(outputs));
+    }
+
+    fn reconcile_audio_device_options(
+        &mut self,
+        inputs: Option<&[AudioDeviceView]>,
+        outputs: Option<&[AudioDeviceView]>,
+    ) {
+        let reset_input = inputs.is_some_and(|list| {
+            self.input_device
+                .as_ref()
+                .is_some_and(|id| !list.iter().any(|device| &device.id == id))
+        });
+        let reset_output = outputs.is_some_and(|list| {
+            self.output_device
+                .as_ref()
+                .is_some_and(|id| !list.iter().any(|device| &device.id == id))
+        });
         if !reset_input && !reset_output {
             return;
         }
@@ -910,6 +927,61 @@ impl Actor {
         });
     }
 
+    fn record_input_device_keys(
+        &mut self,
+        keyed_inputs: Vec<(AudioDeviceView, String)>,
+    ) -> Vec<AudioDeviceView> {
+        self.known_input_keys.clear();
+        let mut default_key: Option<String> = None;
+        let mut first_key: Option<String> = None;
+        let mut inputs = Vec::with_capacity(keyed_inputs.len());
+        for (view, key) in keyed_inputs {
+            let normalized_key = AudioSettings::normalize_device_key(&key).to_string();
+            if first_key.is_none() && normalized_key != audio::recovery::DEFAULT_DEVICE_MEMORY_KEY {
+                first_key = Some(normalized_key.clone());
+            }
+            if view.is_default && normalized_key != audio::recovery::DEFAULT_DEVICE_MEMORY_KEY {
+                default_key = Some(normalized_key.clone());
+            }
+            self.known_input_keys
+                .insert(view.id.clone(), normalized_key);
+            inputs.push(view);
+        }
+        self.default_input_stable_key = default_key.or(first_key);
+        inputs
+    }
+
+    fn refresh_known_input_keys(&mut self) -> bool {
+        if !self.audio_enabled {
+            return false;
+        }
+        let Ok(entries) = audio::device::input_devices() else {
+            return false;
+        };
+        let keyed_inputs = entries
+            .into_iter()
+            .map(|info| {
+                let key = info.stable_key.clone();
+                (AudioDeviceView::from(info), key)
+            })
+            .collect();
+        let _ = self.record_input_device_keys(keyed_inputs);
+        true
+    }
+
+    /// 启动阶段统一记录输入设备稳定指纹、校验已保存设备是否存在，并同步当前激活设备的麦克风增益记忆。
+    pub(super) fn reconcile_startup_audio_devices(
+        &mut self,
+        keyed_inputs: Option<Vec<(AudioDeviceView, String)>>,
+        outputs: Option<Vec<AudioDeviceView>>,
+    ) {
+        let inputs = keyed_inputs.map(|entries| self.record_input_device_keys(entries));
+        self.reconcile_audio_device_options(inputs.as_deref(), outputs.as_deref());
+        if inputs.is_some() {
+            self.sync_active_input_key_and_gain(true);
+        }
+    }
+
     #[cfg(test)]
     pub(super) fn finish_list_audio_devices(
         &mut self,
@@ -933,23 +1005,7 @@ impl Actor {
         keyed_inputs: Vec<(AudioDeviceView, String)>,
         outputs: Vec<AudioDeviceView>,
     ) -> AudioDevicesView {
-        self.known_input_keys.clear();
-        let mut default_key: Option<String> = None;
-        let mut first_key: Option<String> = None;
-        let mut inputs = Vec::with_capacity(keyed_inputs.len());
-        for (view, key) in keyed_inputs {
-            let normalized_key = AudioSettings::normalize_device_key(&key).to_string();
-            if first_key.is_none() && normalized_key != audio::recovery::DEFAULT_DEVICE_MEMORY_KEY {
-                first_key = Some(normalized_key.clone());
-            }
-            if view.is_default && normalized_key != audio::recovery::DEFAULT_DEVICE_MEMORY_KEY {
-                default_key = Some(normalized_key.clone());
-            }
-            self.known_input_keys
-                .insert(view.id.clone(), normalized_key);
-            inputs.push(view);
-        }
-        self.default_input_stable_key = default_key.or(first_key);
+        let inputs = self.record_input_device_keys(keyed_inputs);
         self.reconcile_audio_devices(&inputs, &outputs);
         self.sync_active_input_key_and_gain(true);
         AudioDevicesView {
@@ -1133,9 +1189,8 @@ impl Actor {
                     }
                     None => {
                         if self.input_device.is_none() {
-                            if self.audio_enabled {
-                                self.default_input_stable_key =
-                                    audio::device::default_input_stable_key();
+                            if self.audio_enabled && !self.refresh_known_input_keys() {
+                                self.default_input_stable_key = None;
                             }
                             self.sync_active_input_key_and_gain(true);
                         }
@@ -1169,9 +1224,8 @@ impl Actor {
                                 "failed to persist fallback input device"
                             );
                         }
-                        if self.audio_enabled {
-                            self.default_input_stable_key =
-                                audio::device::default_input_stable_key();
+                        if self.audio_enabled && !self.refresh_known_input_keys() {
+                            self.default_input_stable_key = None;
                         }
                         self.sync_active_input_key_and_gain(true);
                         self.emit(SessionEvent::AudioDevicesReset {
@@ -1253,8 +1307,19 @@ impl Actor {
             .voice
             .set_vad_config(audio.vad_threshold, audio.vad_hangover_frames);
         let _ = self.voice.set_noise_suppression(audio.noise_suppression);
-        self.input_device = normalize_device_id(audio.input_device_id.clone());
+        let next_input = normalize_device_id(audio.input_device_id.clone());
+        let input_changed = self.input_device != next_input;
+        self.input_device = next_input;
         self.output_device = normalize_device_id(audio.output_device_id.clone());
+        if input_changed {
+            let needs_refresh = match self.input_device.as_deref() {
+                Some(id) => !self.known_input_keys.contains_key(id),
+                None => self.default_input_stable_key.is_none(),
+            };
+            if needs_refresh {
+                self.refresh_known_input_keys();
+            }
+        }
         if !self.mic_gain_dirty {
             let mut normalized = audio.clone();
             normalized.normalize_mic_gains();
@@ -3270,5 +3335,138 @@ mod tests {
             .await;
         assert!(matches!(actor.state, SessionState::Disconnected));
         assert!(actor.active_server_id.is_none());
+    }
+
+    #[test]
+    fn startup_reconciliation_matches_saved_mic_gain_for_default_and_android_devices() {
+        let _guard = crate::settings::manager::TEST_SETTINGS_LOCK.blocking_lock();
+        let dir = std::env::temp_dir().join(format!(
+            "flspeak-startup-mic-gain-{:x}",
+            rand::random::<u64>()
+        ));
+        let store_path = dir.join("preferences.json");
+        let _ = std::fs::create_dir_all(&dir);
+
+        SettingsManager::init(store_path.clone()).unwrap();
+        let usb_key = "coreaudio:usb-mic".to_string();
+        let bt_key = "android:bluetooth:headset:AA:BB:AirPods".to_string();
+        let builtin_key = "android:built_in:mic::Built-in Mic".to_string();
+        let mut gains = Vec::new();
+        AudioSettings::upsert_mic_gain(&mut gains, &usb_key, 7);
+        AudioSettings::upsert_mic_gain(&mut gains, &bt_key, 13);
+        AudioSettings::upsert_mic_gain(&mut gains, &builtin_key, -4);
+        SettingsManager::update_mic_gains(gains).unwrap();
+
+        let make_actor = |path: PathBuf| {
+            let (events, _) = broadcast::channel(64);
+            let (commands, cmd_rx) = mpsc::unbounded_channel();
+            let (_audio_tx, audio_rx) = mpsc::channel(16);
+            let voice = VoiceEngine::spawn(|_| {}, |_| {}).unwrap();
+            let (levels, _, _) = crate::events::level_channel();
+            let actor = Actor::new(
+                path,
+                ServerRegistry::new(),
+                events,
+                commands,
+                SessionAudio {
+                    voice,
+                    events: audio_rx,
+                    levels,
+                    enabled: false,
+                },
+            );
+            (actor, cmd_rx)
+        };
+
+        // Case 1: System Default (None) startup matches physical default device's saved gain.
+        SettingsManager::update_audio_devices(None, None).unwrap();
+        let (mut default_actor, _rx1) = make_actor(store_path.clone());
+        let mut default_events = default_actor.events.subscribe();
+        assert_eq!(default_actor.voice_state.mic_gain_db, 0);
+        default_actor.reconcile_startup_audio_devices(
+            Some(vec![(
+                AudioDeviceView {
+                    id: "coreaudio:usb-mic".into(),
+                    name: "USB Mic".into(),
+                    is_default: true,
+                },
+                usb_key.clone(),
+            )]),
+            None,
+        );
+        assert_eq!(default_actor.active_input_stable_key, usb_key);
+        assert_eq!(default_actor.voice_state.mic_gain_db, 7);
+        assert_eq!(default_actor.voice.mic_gain_db().unwrap(), 7);
+        assert!(matches!(
+            default_events.try_recv().unwrap(),
+            SessionEvent::Voice(view) if view.mic_gain_db == 7
+        ));
+        drop(default_actor);
+
+        // Case 2: Android explicit aaudio:14 present at startup resolves its real fingerprint key.
+        SettingsManager::update_audio_devices(Some("aaudio:14".into()), None).unwrap();
+        let (mut android_actor, _rx2) = make_actor(store_path.clone());
+        assert_eq!(android_actor.input_device.as_deref(), Some("aaudio:14"));
+        assert_eq!(android_actor.voice_state.mic_gain_db, 0);
+        android_actor.reconcile_startup_audio_devices(
+            Some(vec![
+                (
+                    AudioDeviceView {
+                        id: "aaudio:7".into(),
+                        name: "Built-in Mic".into(),
+                        is_default: true,
+                    },
+                    builtin_key.clone(),
+                ),
+                (
+                    AudioDeviceView {
+                        id: "aaudio:14".into(),
+                        name: "AirPods".into(),
+                        is_default: false,
+                    },
+                    bt_key.clone(),
+                ),
+            ]),
+            None,
+        );
+        assert_eq!(android_actor.input_device.as_deref(), Some("aaudio:14"));
+        assert_eq!(android_actor.active_input_stable_key, bt_key);
+        assert_eq!(android_actor.voice_state.mic_gain_db, 13);
+        assert_eq!(android_actor.voice.mic_gain_db().unwrap(), 13);
+        drop(android_actor);
+
+        // Case 3: Android explicit aaudio:14 vanished and renumbered to default aaudio:27 at startup.
+        let (mut renumbered_actor, _rx3) = make_actor(store_path);
+        let mut renumbered_events = renumbered_actor.events.subscribe();
+        renumbered_actor.reconcile_startup_audio_devices(
+            Some(vec![(
+                AudioDeviceView {
+                    id: "aaudio:27".into(),
+                    name: "AirPods".into(),
+                    is_default: true,
+                },
+                bt_key.clone(),
+            )]),
+            None,
+        );
+        assert_eq!(renumbered_actor.input_device, None);
+        assert_eq!(renumbered_actor.active_input_stable_key, bt_key);
+        assert_eq!(renumbered_actor.voice_state.mic_gain_db, 13);
+        assert_eq!(renumbered_actor.voice.mic_gain_db().unwrap(), 13);
+        let emitted: Vec<_> = std::iter::from_fn(|| renumbered_events.try_recv().ok()).collect();
+        assert!(emitted.iter().any(|ev| matches!(
+            ev,
+            SessionEvent::AudioDevicesReset {
+                input: true,
+                output: false
+            }
+        )));
+        assert!(
+            emitted
+                .iter()
+                .any(|ev| matches!(ev, SessionEvent::Voice(view) if view.mic_gain_db == 13))
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
