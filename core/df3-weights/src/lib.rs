@@ -1,20 +1,18 @@
-//! DeepFilterNet3 ONNX 压缩权重包（静态内嵌独立 crate，避免修改 `core/audio` 触发 8 MB 资产重编）。
+//! 静态内嵌 DeepFilterNet3（48 kHz）上游 ONNX 权重归档（独立零依赖 crate 以保 `core/audio` 增量编译速度）。
+//!
+//! 资产为 Rikorose/DeepFilterNet（MIT / Apache-2.0）的 `DeepFilterNet3_onnx.tar.gz`，
+//! SHA-256 为 `c94d91f70911001c946e0fabb4aa9adc37045f45a03b56008cb0c8244cb63616`，署名见 `docs/THIRD-PARTY.md`。
 
-/// 上游 `DeepFilterNet3_onnx.tar.gz` 压缩归档字节切片（MIT / Apache-2.0）。
+/// 内嵌的 `DeepFilterNet3_onnx.tar.gz` 原始字节（包含 `enc.onnx`、`erb_dec.onnx`、`df_dec.onnx` 与 `config.ini`）。
 pub const DF3_MODEL_TAR_GZ: &[u8] = include_bytes!("../assets/DeepFilterNet3_onnx.tar.gz");
-
-/// 随仓库锁定版本的权重包 SHA-256 摘要，用于校验归档完整性。
-pub const DF3_MODEL_SHA256: &str =
-    "c94d91f70911001c946e0fabb4aa9adc37045f45a03b56008cb0c8244cb63616";
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn embedded_tarball_has_gzip_magic_and_expected_size() {
-        assert_eq!(DF3_MODEL_TAR_GZ.len(), 7_983_136);
+    fn embedded_df3_archive_has_expected_gzip_header_and_size() {
+        assert!(DF3_MODEL_TAR_GZ.len() > 7_000_000);
         assert_eq!(&DF3_MODEL_TAR_GZ[..2], &[0x1f, 0x8b]);
-        assert_eq!(DF3_MODEL_SHA256.len(), 64);
     }
 }

@@ -21,9 +21,11 @@ use crate::{AudioError, CodecError};
 /// 采集缓冲上限：约 240ms。超过就丢到两帧，避免延迟累积。
 pub const MAX_PENDING_FRAMES: usize = 12;
 const RESYNC_FRAMES: usize = 2;
+/// 自由发言开麦前保留的预卷帧数：2 帧 × 20ms = 40ms，保住清辅音起音且不触碰发送队列上限。
+pub const PREROLL_FRAMES: usize = 2;
 
-/// 开口首帧线性淡入时长：5ms @ 48kHz = 240 样本/声道。
-pub const FADE_IN_FRAMES_PER_CHANNEL: usize = 240;
+/// 开口首帧线性淡入时长：2.5ms @ 48kHz = 120 样本/声道（柔和消爆音且不切爆破辅音）。
+pub const FADE_IN_FRAMES_PER_CHANNEL: usize = 120;
 /// 停嘴末帧线性淡出时长：7.5ms @ 48kHz = 360 样本/声道（位于 5~10ms 区间）。
 pub const FADE_OUT_FRAMES_PER_CHANNEL: usize = 360;
 /// 触发编码器重置的连续静默帧阈值：2 秒（100 帧 × 20ms）。
@@ -146,7 +148,7 @@ pub struct CapturePipeline {
     converted: Vec<f32>,
     pcm: VecDeque<f32>,
     frame: Vec<f32>,
-    preroll: Vec<f32>,
+    preroll: VecDeque<Vec<f32>>,
     pending_packets: VecDeque<PendingEntry>,
     last_sent_frame: Vec<f32>,
     last_frame_faded_out: bool,
@@ -191,7 +193,7 @@ impl CapturePipeline {
             converted: Vec::new(),
             pcm: VecDeque::new(),
             frame: Vec::new(),
-            preroll: Vec::new(),
+            preroll: VecDeque::with_capacity(PREROLL_FRAMES),
             pending_packets: VecDeque::new(),
             last_sent_frame: Vec::new(),
             last_frame_faded_out: false,
@@ -540,7 +542,7 @@ impl CapturePipeline {
 
         let active = active_samples.min(frame.len());
         self.conditioner
-            .process_with_meta(&mut frame[..active], self.target.channels, meta);
+            .process(&mut frame[..active], self.target.channels);
         meta
     }
 
@@ -759,8 +761,14 @@ impl CapturePipeline {
 
         if !should_send {
             if !self.ptt_mode {
-                self.preroll.clear();
-                self.preroll.extend_from_slice(&frame);
+                let mut slot = if self.preroll.len() >= PREROLL_FRAMES {
+                    self.preroll.pop_front().unwrap_or_default()
+                } else {
+                    Vec::with_capacity(needed)
+                };
+                slot.clear();
+                slot.extend_from_slice(&frame);
+                self.preroll.push_back(slot);
             }
             let result = if self.speaking {
                 self.speaking = false;
@@ -799,26 +807,33 @@ impl CapturePipeline {
             self.silent_frames = 0;
             self.last_frame_faded_out = false;
 
-            if !self.ptt_mode && self.preroll.len() == needed {
-                let mut preroll = std::mem::take(&mut self.preroll);
-                apply_fade_in(&mut preroll, self.target.channels);
-                let preroll_pkt = self.encode_pcm_frame(&mut preroll)?;
+            if !self.ptt_mode && !self.preroll.is_empty() {
+                let mut preroll_frames = std::mem::take(&mut self.preroll);
+                let mut applied_fade_in = false;
+                while let Some(mut preroll) = preroll_frames.pop_front() {
+                    if preroll.len() != needed {
+                        continue;
+                    }
+                    if !applied_fade_in {
+                        apply_fade_in(&mut preroll, self.target.channels);
+                        applied_fade_in = true;
+                    }
+                    if let Some(pkt) = self.encode_pcm_frame(&mut preroll)? {
+                        self.push_pending_packet(pkt, preroll);
+                    }
+                }
 
+                if !applied_fade_in {
+                    apply_fade_in(&mut frame, self.target.channels);
+                }
                 if self.vad.is_last_hangover_frame() {
                     apply_fade_out(&mut frame, self.target.channels);
                     self.last_frame_faded_out = true;
                 }
-                let trigger_pkt = self.encode_pcm_frame(&mut frame)?;
-
-                if let Some(pkt) = preroll_pkt {
-                    self.push_pending_packet(pkt, preroll.clone());
-                }
-                if let Some(pkt) = trigger_pkt {
+                if let Some(pkt) = self.encode_pcm_frame(&mut frame)? {
                     self.push_pending_packet(pkt, frame.clone());
                 }
 
-                preroll.clear();
-                self.preroll = preroll;
                 frame.clear();
                 self.frame = frame;
 
@@ -1387,48 +1402,65 @@ mod tests {
     }
 
     #[test]
-    fn vad_preroll_prepends_one_frame_with_5ms_fade_in() {
+    fn vad_preroll_prepends_up_to_two_frames_with_fade_in() {
         let mut pipeline = CapturePipeline::new(VOICE_CODEC).unwrap();
+        pipeline.set_noise_suppression(false);
         pipeline.begin();
         pipeline.set_vad_config(0.05, 2);
 
-        // 第 1 帧低能量（< 0.05）但非零：降噪后存入 pre-roll，暂不发包。
-        let soft_onset = speech_wave(1, 0.03);
-        pipeline.push_capture(&soft_onset, OPUS_MONO);
-        assert!(pipeline.take_packet().unwrap().is_none());
+        // 连续推入 3 帧低能量（< 0.05）起音缓冲：只保留最近 2 帧（40 ms）作为 pre-roll。
+        for amp in [0.015_f32, 0.025, 0.035] {
+            let soft_onset = speech_wave(1, amp);
+            pipeline.push_capture(&soft_onset, OPUS_MONO);
+            assert!(pipeline.take_packet().unwrap().is_none());
+        }
 
-        // 第 2 帧触发 VAD：一次产出 pre-roll + 触发帧共 2 包，且首帧前 5ms 从 0.0 线性淡入。
+        // 第 4 帧触发 VAD：一次产出 2 帧 pre-roll + 触发帧共 3 包，仅首包前 2.5ms 线性淡入。
         pipeline.push_capture(&loud_frame(1), OPUS_MONO);
-        let preroll_pkt = pipeline
+        let preroll_first = pipeline
             .take_packet()
             .unwrap()
-            .expect("should emit pre-roll first");
-        assert!(!preroll_pkt.data.is_empty());
-        let preroll_pcm = pipeline.last_encoded_pcm().to_vec();
-        assert_eq!(preroll_pcm[0], 0.0);
+            .expect("should emit oldest kept pre-roll first");
+        assert!(!preroll_first.data.is_empty());
+        let first_pcm = pipeline.last_encoded_pcm().to_vec();
+        assert_eq!(first_pcm[0], 0.0);
         assert!(
-            preroll_pcm[FADE_IN_FRAMES_PER_CHANNEL..]
+            first_pcm[FADE_IN_FRAMES_PER_CHANNEL..]
                 .iter()
                 .any(|s| s.abs() > 1e-4),
             "the trailing pre-roll should keep valid audio"
         );
         assert!(
-            preroll_pcm[1..FADE_IN_FRAMES_PER_CHANNEL]
+            first_pcm[1..FADE_IN_FRAMES_PER_CHANNEL]
                 .iter()
                 .map(|s| s.abs())
                 .sum::<f32>()
-                < preroll_pcm[FADE_IN_FRAMES_PER_CHANNEL..FADE_IN_FRAMES_PER_CHANNEL * 2]
+                < first_pcm[FADE_IN_FRAMES_PER_CHANNEL..FADE_IN_FRAMES_PER_CHANNEL * 2]
                     .iter()
                     .map(|s| s.abs())
                     .sum::<f32>(),
-            "the first 5 ms should be inside the fade-in envelope"
+            "the first 2.5 ms should be inside the fade-in envelope"
+        );
+
+        assert!(pipeline.has_ready_frame());
+        let preroll_second = pipeline
+            .take_packet()
+            .unwrap()
+            .expect("should emit second pre-roll frame");
+        assert!(!preroll_second.data.is_empty());
+        let second_pcm = pipeline.last_encoded_pcm().to_vec();
+        assert!(
+            second_pcm[..FADE_IN_FRAMES_PER_CHANNEL]
+                .iter()
+                .any(|s| s.abs() > 0.01),
+            "second pre-roll frame must not receive a redundant fade-in"
         );
 
         assert!(pipeline.has_ready_frame());
         let trigger_pkt = pipeline
             .take_packet()
             .unwrap()
-            .expect("should emit the trigger frame immediately after");
+            .expect("should emit the trigger frame third");
         assert!(!trigger_pkt.data.is_empty());
         assert!(pipeline.take_packet().unwrap().is_none());
     }
@@ -1517,7 +1549,7 @@ mod tests {
             "DF3 + soft gate before +20 dB gain should keep pause noise tiny: denoised_boosted={denoised_boosted_noise_rms}, bypassed={bypassed_noise_rms}"
         );
 
-        // 3. 自由麦模式：后置 +20 dB 增益下的稳态宽带底噪不得误触发联合 VAD。
+        // 3. 自由发言模式：后置 +20 dB 增益下的稳态宽带底噪不得误触发联合 VAD。
         let mut free_talk = CapturePipeline::new(VOICE_CODEC).unwrap();
         free_talk.set_mic_gain_db(20);
         free_talk.begin();
@@ -1641,7 +1673,7 @@ mod tests {
             stereo.push(wave * 0.36);
             stereo.push(wave * 0.18);
         }
-        // 首帧含 5ms 线性淡入，推第二帧验证稳态双声道联动限幅。
+        // 首帧含 2.5ms 线性淡入，推第二帧验证稳态双声道联动限幅。
         music.push_capture(&stereo, OPUS_STEREO);
         assert!(music.take_packet().unwrap().is_some());
         music.push_capture(&stereo, OPUS_STEREO);
@@ -1697,5 +1729,113 @@ mod tests {
                 "crossfaded samples must stay finite"
             );
         }
+    }
+
+    #[test]
+    fn post_pause_soft_onset_preserved_and_keyboard_mashing_blocked_in_free_talk() {
+        fn rms_of(pcm: &[f32]) -> f32 {
+            (pcm.iter().map(|s| s * s).sum::<f32>() / pcm.len().max(1) as f32).sqrt()
+        }
+
+        fn broadband_noise(seed: &mut u32, amp: f32, len: usize) -> Vec<f32> {
+            (0..len)
+                .map(|_| {
+                    *seed ^= *seed << 13;
+                    *seed ^= *seed >> 17;
+                    *seed ^= *seed << 5;
+                    ((*seed as i16) as f32 / 32768.0) * amp
+                })
+                .collect()
+        }
+
+        // 1. 强机械键盘敲击（每 100 ms 一次 3 ms 宽带开关咔嗒 + 塑料键帽高频短促冲击）在自由发言默认 0.015 门限下不得误开麦。
+        let mut kb_pipe = CapturePipeline::new(VOICE_CODEC).unwrap();
+        kb_pipe.set_vad_config(0.015, 13);
+        kb_pipe.begin();
+        assert!(kb_pipe.wait_for_denoiser_ready(Duration::from_secs(5)));
+
+        let mut seed = 0x1122_3344u32;
+        // 先输入 1.0 秒室内底噪让 DF3 与软门收敛至停顿底噪态。
+        for _ in 0..50 {
+            let n = broadband_noise(&mut seed, 0.012, FRAME_SAMPLES_PER_CHANNEL);
+            kb_pipe.push_capture(&n, OPUS_MONO);
+            while kb_pipe.take_packet().unwrap().is_some() {}
+        }
+        let mut kb_emitted = 0usize;
+        for f_idx in 0..50 {
+            let mut frame = broadband_noise(&mut seed, 0.012, FRAME_SAMPLES_PER_CHANNEL);
+            if f_idx % 5 == 0 {
+                for (i, sample) in frame[..360].iter_mut().enumerate() {
+                    let t = i as f32 / 48_000.0;
+                    let click_env = (-t / 0.0018).exp();
+                    let cap_env = (-t / 0.0035).exp();
+                    seed ^= seed << 13;
+                    seed ^= seed >> 17;
+                    seed ^= seed << 5;
+                    let n = ((seed as i16) as f32) / 32768.0;
+                    let click = n * 0.75 * click_env;
+                    let cap = ((std::f32::consts::TAU * 2600.0 * t).sin() * 0.25
+                        + (std::f32::consts::TAU * 4300.0 * t).sin() * 0.20)
+                        * cap_env;
+                    *sample = (*sample + click + cap).clamp(-1.0, 1.0);
+                }
+            }
+            kb_pipe.push_capture(&frame, OPUS_MONO);
+            while let Some(pkt) = kb_pipe.take_packet().unwrap() {
+                if !pkt.data.is_empty() {
+                    kb_emitted += 1;
+                }
+            }
+        }
+        assert_eq!(
+            kb_emitted, 0,
+            "mechanical keyboard mashing should not falsely trigger free-talk hybrid VAD"
+        );
+
+        // 2. 1 秒底噪停顿后突然起音：含轻辅音起音的首 200 ms 音节必须迅速触发并保留清晰能量。
+        let speech = crate::denoise::synthetic_speech_stream(60, 0.55); // 600 ms
+        let mut onset_pipe = CapturePipeline::new(VOICE_CODEC).unwrap();
+        onset_pipe.set_vad_config(0.015, 13);
+        onset_pipe.begin();
+        assert!(onset_pipe.wait_for_denoiser_ready(Duration::from_secs(5)));
+
+        let mut onset_seed = 0x55AA_1234u32;
+        for _ in 0..50 {
+            let n = broadband_noise(&mut onset_seed, 0.012, FRAME_SAMPLES_PER_CHANNEL);
+            onset_pipe.push_capture(&n, OPUS_MONO);
+            while onset_pipe.take_packet().unwrap().is_some() {}
+        }
+
+        let mut first_emit_frame = None;
+        let mut emitted_pcm = Vec::new();
+        for (f_idx, clean_chunk) in speech
+            .as_chunks::<FRAME_SAMPLES_PER_CHANNEL>()
+            .0
+            .iter()
+            .enumerate()
+        {
+            let n = broadband_noise(&mut onset_seed, 0.012, FRAME_SAMPLES_PER_CHANNEL);
+            let mix: Vec<f32> = clean_chunk.iter().zip(&n).map(|(v, x)| v + x).collect();
+            onset_pipe.push_capture(&mix, OPUS_MONO);
+            while let Some(pkt) = onset_pipe.take_packet().unwrap() {
+                if !pkt.data.is_empty() {
+                    if first_emit_frame.is_none() {
+                        first_emit_frame = Some(f_idx);
+                    }
+                    emitted_pcm.extend_from_slice(onset_pipe.last_encoded_pcm());
+                }
+            }
+        }
+        let first_frame = first_emit_frame.expect("post-pause speech must trigger VAD");
+        assert!(
+            first_frame <= 3,
+            "speech onset should trigger within 60 ms (3 frames), triggered at frame {first_frame}"
+        );
+        let first_200ms_clean = rms_of(&speech[..9_600]);
+        let first_200ms_out = rms_of(&emitted_pcm[..emitted_pcm.len().min(9_600)]);
+        assert!(
+            first_200ms_out > first_200ms_clean * 0.55,
+            "first 200 ms syllable must not be swallowed: clean={first_200ms_clean}, out={first_200ms_out}"
+        );
     }
 }

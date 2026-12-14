@@ -1,18 +1,18 @@
-//! 停顿软噪声门：按 10 ms 子帧 `lsnr` 驱动，采用平滑起音/释放与 200 ms 保持，
+//! 停顿软噪声门：按 10 ms 子帧 `lsnr` 驱动，采用快速平滑起音、200 ms 保持与平滑释放，
 //! 将非人声停顿衰减至约 `-26 dB` 而非硬切零，减少吞尾音与抽吸感，同时防止后置高增益放大底噪。
 
 /// 停顿衰减底噪深度（dB），位于 -24 ~ -30 dB 舒适区间。
 pub const GATE_FLOOR_DB: f32 = -26.0;
 /// `-26 dB` 对应的线性增益（`10^(-26 / 20)`）。
 pub const GATE_FLOOR_GAIN: f32 = 0.050_118_723;
-/// 开门 `lsnr` 阈值（dB）。
-pub const GATE_OPEN_LSNR_DB: f32 = -4.0;
+/// 开门 `lsnr` 阈值（dB）：高于纯噪稳态上限（约 -12.7 dB）并避开微弱瞬态，同时借助 `lsnr` 领先合成输出 10 ms 提前开门不压首音节。
+pub const GATE_OPEN_LSNR_DB: f32 = -7.5;
 /// 维持开门的迟滞 `lsnr` 阈值（dB）。
-pub const GATE_CLOSE_LSNR_DB: f32 = -8.0;
+pub const GATE_CLOSE_LSNR_DB: f32 = -10.5;
 /// 语音结束后的保持子帧数（20 × 10 ms = 200 ms，位于 150 ~ 250 ms 区间）。
 pub const GATE_HOLD_SUBFRAMES: usize = 20;
-/// 起音时间常数（ms）：快速平滑打开，不切开口首音节。
-pub const GATE_ATTACK_MS: f32 = 5.0;
+/// 起音时间常数（ms）：2 ms 快速平滑拉起（10 ms 内达 99.3%），不衰减开口清辅音。
+pub const GATE_ATTACK_MS: f32 = 2.0;
 /// 释放时间常数（ms）：平滑滑落至 `-26 dB`，避免死寂抽吸感。
 pub const GATE_RELEASE_MS: f32 = 80.0;
 
@@ -67,7 +67,7 @@ impl SoftNoiseGate {
         self.current_gain = 1.0;
     }
 
-    /// 处理一个 10 ms 子帧。`lsnr_db` 为 `None`（降噪关闭/透传）时平滑回到 1.0 直通。
+    /// 处理一个 10 ms 子帧。`lsnr_db` 为 `None`（降噪关闭/预热/透传）时平滑回到 1.0 直通。
     pub fn process_subframe(&mut self, samples: &mut [f32], lsnr_db: Option<f32>) {
         let Some(lsnr) = lsnr_db.filter(|v| v.is_finite()) else {
             self.gate_open = false;
@@ -132,7 +132,7 @@ mod tests {
         // 2. 跌入纯噪声后，前 20 个 10 ms 子帧（200 ms）保持开门不吞尾音。
         for idx in 0..GATE_HOLD_SUBFRAMES {
             let mut hold_frame = vec![0.5_f32; 480];
-            gate.process_subframe(&mut hold_frame, Some(-12.0));
+            gate.process_subframe(&mut hold_frame, Some(-13.0));
             assert!(
                 gate.is_open(),
                 "gate should remain open during hold subframe {idx}"
@@ -155,34 +155,38 @@ mod tests {
             "settled floor gain should be near -26 dB (~0.05), got {settled}"
         );
 
-        // 4. 重新开口在 10 ms 内快速拉起（5 ms 时间常数 → 10 ms 到达约 86%+）。
+        // 4. 重新开口在 10 ms 内迅速拉起（2 ms 时间常数 → 10 ms 到达约 99.3%）。
         let mut reopen = vec![0.5_f32; 480];
         gate.process_subframe(&mut reopen, Some(5.0));
         assert!(gate.is_open());
         assert!(
-            gate.current_gain() > 0.85,
-            "gate attack should recover quickly within 10 ms, got {}",
+            gate.current_gain() > 0.98,
+            "gate attack should recover almost completely within 10 ms, got {}",
             gate.current_gain()
         );
     }
 
     #[test]
-    fn hysteresis_prevents_chatter_and_none_lsnr_restores_unity_bypass() {
+    fn hysteresis_blocks_subthreshold_transients_and_none_lsnr_restores_unity_bypass() {
         let mut gate = SoftNoiseGate::new();
-        // 先衰减到底部。
         for _ in 0..40 {
             let mut frame = vec![0.2_f32; 480];
             gate.process_subframe(&mut frame, Some(-15.0));
         }
         assert!(!gate.is_open());
 
-        // 处于迟滞带 (-8, -4) dB 且原先关闭时，不得误开门。
-        let mut mid = vec![0.2_f32; 480];
-        gate.process_subframe(&mut mid, Some(-6.0));
-        assert!(!gate.is_open());
+        // 处于迟滞带 (-10.5, -7.5) dB 的微弱瞬态杂音不得误开门。
+        for spike in [-11.0_f32, -9.5, -8.0, -7.6] {
+            let mut mid = vec![0.2_f32; 480];
+            gate.process_subframe(&mut mid, Some(spike));
+            assert!(
+                !gate.is_open(),
+                "sub-threshold transient lsnr={spike} must not falsely open gate"
+            );
+        }
 
         // 关闭降噪（lsnr = None）时平滑恢复 1.0 直通。
-        for _ in 0..8 {
+        for _ in 0..4 {
             let mut bypass = vec![0.2_f32; 480];
             gate.process_subframe(&mut bypass, None);
         }

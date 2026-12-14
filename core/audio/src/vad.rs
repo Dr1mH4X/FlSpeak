@@ -1,16 +1,16 @@
-//! 联合 VAD：降噪开启时结合神经局部信噪比（`lsnr`）与近场能量迟滞判定发言，
-//! 降噪关闭或退化透传（`lsnr = None`）时自动退化为纯能量迟滞 VAD。
+//! 联合 VAD：降噪开启时结合神经局部信噪比（`lsnr`）与 10 ms 子帧最大 RMS 近场能量迟滞判定发言，
+//! 降噪关闭或退化透传（`lsnr = None`）时自动退化为经典 20 ms 平均绝对振幅迟滞 VAD。
 
 use crate::format::FRAME_MS;
 
-/// 归一化平均振幅开麦阈值。
+/// 归一化默认开麦能量门限。
 pub const DEFAULT_THRESHOLD: f32 = 0.012;
 /// 说话结束后继续发送的尾音，避免最后一个音节被切掉。
 pub const DEFAULT_HANGOVER_MS: u64 = 250;
 /// 维持发言的能量迟滞比例（低于开麦门限，减少语尾弱辅音切碎）。
 pub const ENERGY_HYSTERESIS_RATIO: f32 = 0.65;
-/// 联合模式开麦所需最低局部信噪比（dB）。
-pub const DEFAULT_LSNR_OPEN_DB: f32 = -3.0;
+/// 联合模式开麦所需最低局部信噪比（dB）：高于实测机械键盘脉冲尖峰（约 -5 ~ -0.9 dB）并允许首音节（>= +2.9 dB）立即触发。
+pub const DEFAULT_LSNR_OPEN_DB: f32 = 0.0;
 /// 联合模式维持发言所需最低局部信噪比（dB）。
 pub const DEFAULT_LSNR_HOLD_DB: f32 = -7.0;
 
@@ -43,6 +43,26 @@ pub trait Vad {
         false
     }
     fn reset(&mut self);
+}
+
+fn mean_abs_energy(frame: &[f32]) -> f32 {
+    frame.iter().map(|sample| sample.abs()).sum::<f32>() / frame.len() as f32
+}
+
+fn rms_energy(slice: &[f32]) -> f32 {
+    if slice.is_empty() {
+        return 0.0;
+    }
+    (slice.iter().map(|s| s * s).sum::<f32>() / slice.len() as f32).sqrt()
+}
+
+/// 取 20 ms 帧内两个 10 ms 半帧 RMS 的较大值，防止落在后半帧的起音辅音与高波峰因数音节被整帧均值稀释。
+fn subframe_max_rms_energy(frame: &[f32]) -> f32 {
+    let mid = frame.len() / 2;
+    if mid == 0 {
+        return rms_energy(frame);
+    }
+    rms_energy(&frame[..mid]).max(rms_energy(&frame[mid..]))
 }
 
 /// 神经 `lsnr` + 近场能量迟滞联合 VAD。
@@ -94,14 +114,16 @@ impl Vad for HybridVad {
             self.last_hangover_frame = false;
             return false;
         }
-        let energy = frame.iter().map(|sample| sample.abs()).sum::<f32>() / frame.len() as f32;
         let open_energy = self.threshold;
         let close_energy = self.threshold * ENERGY_HYSTERESIS_RATIO;
         let in_speech = self.active || self.remaining > 0;
         let lsnr = meta.lsnr_db.filter(|v| v.is_finite());
 
+        // 仅在 DF3 有效提供 `lsnr` 时启用 10 ms 子帧最大 RMS（已滤除稳态底噪并用 `lsnr` 拦非人声冲击）；
+        // 降噪关闭或透传退化（`lsnr = None`）保留经典 20 ms L1 均值，避免默认 0.015 门限对环境底噪过灵敏。
         let detected = match lsnr {
             Some(lsnr_db) => {
+                let energy = subframe_max_rms_energy(frame);
                 if in_speech {
                     energy >= close_energy && lsnr_db >= self.lsnr_hold_db
                 } else {
@@ -109,6 +131,7 @@ impl Vad for HybridVad {
                 }
             }
             None => {
+                let energy = mean_abs_energy(frame);
                 if in_speech {
                     energy >= close_energy
                 } else {
@@ -146,9 +169,6 @@ impl Vad for HybridVad {
         self.last_hangover_frame = false;
     }
 }
-
-/// 兼容别名：保留旧符号供测试与上层引用。
-pub type EnergyVad = HybridVad;
 
 #[cfg(test)]
 mod tests {
@@ -212,6 +232,39 @@ mod tests {
             }
         ));
         assert!(!vad.is_last_hangover_frame());
+    }
+
+    #[test]
+    fn hybrid_catches_second_half_soft_onset_while_off_mode_avoids_noise_false_trigger() {
+        // 1. 联合模式：前 10 ms 静默、后 10 ms 为 400 Hz 起音（整帧 L1 均值约 0.008 < 0.015，
+        //    但后半 10 ms RMS 约 0.0177 >= 0.015），联合模式应立即开麦不吞首字。
+        let mut hybrid = HybridVad::new(0.015, 40);
+        let mut half_onset = vec![0.0_f32; 960];
+        for (i, sample) in half_onset[480..].iter_mut().enumerate() {
+            *sample = (std::f32::consts::TAU * 400.0 * i as f32 / 48_000.0).sin() * 0.025;
+        }
+        assert!(mean_abs_energy(&half_onset) < 0.015);
+        assert!(subframe_max_rms_energy(&half_onset) >= 0.015);
+        assert!(hybrid.is_speech(&half_onset, FrameMeta { lsnr_db: Some(6.0) }));
+
+        // 2. 降噪关闭（lsnr = None）：中等宽带环境噪（amp = 0.025）10 ms RMS 可触及 0.0152，
+        //    退化回 20 ms L1 均值后保持约 0.0125 < 0.015，不因改造而变过灵敏误开麦。
+        let mut off_vad = HybridVad::new(0.015, 40);
+        let mut seed = 0x9988_7766u32;
+        for _ in 0..50 {
+            let noise: Vec<f32> = (0..960)
+                .map(|_| {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 17;
+                    seed ^= seed << 5;
+                    ((seed as i16) as f32 / 32768.0) * 0.025
+                })
+                .collect();
+            assert!(
+                !off_vad.is_speech(&noise, FrameMeta::default()),
+                "noise suppression off (lsnr=None) must stay calm under 0.025 broadband noise"
+            );
+        }
     }
 
     #[test]

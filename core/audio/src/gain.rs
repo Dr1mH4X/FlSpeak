@@ -121,16 +121,6 @@ impl MicConditioner {
         self.primed = false;
     }
 
-    /// 统一槽位入口：接收随帧元数据（保留供后续保守 AGC 读取 `lsnr` 冻结停顿增益）。
-    pub fn process_with_meta(
-        &mut self,
-        samples: &mut [f32],
-        channels: u16,
-        _meta: crate::vad::FrameMeta,
-    ) {
-        self.process(samples, channels);
-    }
-
     pub fn process(&mut self, samples: &mut [f32], channels: u16) {
         let ch = (channels as usize).max(1);
         let total_frames = samples.len() / ch;
