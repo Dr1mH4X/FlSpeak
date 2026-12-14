@@ -10,6 +10,7 @@ import 'package:material_ui/material_ui.dart'
         PopupMenuItem,
         Switch,
         TextButton;
+import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -357,4 +358,59 @@ void main() {
       awayMessage: 'Testing microphone',
     ));
   });
+
+  testWidgets(
+    '50Hz mic test level ticks repaint SignalRibbon without rebuilding widgets or ancestor boundaries',
+    (tester) async {
+      final events = StreamController<CoreEvent>.broadcast();
+      addTearDown(events.close);
+      final core = _MicTestCore(events);
+      final container = _container(core);
+      addTearDown(container.dispose);
+      const outerBoundaryKey = ValueKey('mic-test-outer-boundary');
+
+      await tester.pumpWidget(
+        _app(
+          container,
+          const RepaintBoundary(key: outerBoundaryKey, child: _voicePage),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(_micTestTile);
+      await tester.tap(_micTestButton('开始测试'));
+      await tester.pumpAndSettle();
+      expect(find.byType(MicTestMeter), findsOneWidget);
+
+      final outerBoundary = tester.renderObject<RenderRepaintBoundary>(
+        find.byKey(outerBoundaryKey),
+      );
+      outerBoundary.debugResetMetrics();
+
+      var rebuilds = 0;
+      final prevRebuild = debugOnRebuildDirtyWidget;
+      debugOnRebuildDirtyWidget = (_, _) => rebuilds++;
+      try {
+        for (var i = 1; i <= 5; i++) {
+          events.add(CoreEvent.levels(mic: i * 0.15, received: 0));
+          await tester.pump();
+        }
+      } finally {
+        debugOnRebuildDirtyWidget = prevRebuild;
+      }
+
+      expect(rebuilds, 0);
+      expect(
+        outerBoundary.debugSymmetricPaintCount +
+            outerBoundary.debugAsymmetricPaintCount,
+        0,
+      );
+      final ribbon = tester.widget<SignalRibbon>(
+        find.descendant(
+          of: find.byType(MicTestMeter),
+          matching: find.byType(SignalRibbon),
+        ),
+      );
+      expect(ribbon.values.last, closeTo(0.75, 1e-9));
+    },
+  );
 }

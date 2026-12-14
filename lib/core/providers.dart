@@ -29,7 +29,7 @@ import 'stream_viewer.dart';
 
 final appLocalizationsProvider = Provider<AppLocalizations>((ref) {
   final code =
-      ref.watch(preferencesProvider).locale ??
+      ref.watch(preferencesProvider.select((p) => p.locale)) ??
       PlatformDispatcher.instance.locale.languageCode;
   return lookupAppLocalizations(Locale(code == 'zh' ? 'zh' : 'en'));
 });
@@ -139,7 +139,7 @@ final sessionViewProvider = NotifierProvider<SessionController, SessionView>(
 );
 
 /// 电平独立成流：50Hz 的更新只让电平条重建，并在无活跃订阅时自动释放底层监听。
-final voiceLevelsProvider = StreamProvider.autoDispose<VoiceLevels>((ref) {
+final voiceLevelsProvider = Provider.autoDispose<Stream<VoiceLevels>>((ref) {
   return ref.watch(sessionViewProvider.notifier).levels;
 });
 
@@ -253,6 +253,8 @@ class SessionController extends Notifier<SessionView> {
 
   /// 仅在真实 `build()` 执行后持有会话句柄；测试子类重写 `build()` 时为空。
   CoreSession? _session;
+  StreamSubscription<CoreEvent>? _eventSubscription;
+  bool _eventsDetachedForUnload = false;
 
   int get lastSeenMessageSeq => _lastSeenMessageSeq;
   Stream<VoiceLevels> get levels => _levels.stream;
@@ -287,16 +289,24 @@ class SessionController extends Notifier<SessionView> {
 
     final session = ref.watch(coreSessionProvider);
     _session = session;
+    _eventsDetachedForUnload = false;
     final bootstrap = ref.read(sessionBootstrapProvider);
     _lastSeenMessageSeq = bootstrap?.lastSeenMessageSeq ?? 0;
     _lastVoiceNotice = bootstrap?.initialVoiceMessage;
 
-    final subscription =
+    _eventSubscription =
         bootstrap?.takeLiveSubscription() ?? session.events().listen(_onEvent);
     if (bootstrap != null) {
-      subscription.onData(_onEvent);
+      _eventSubscription?.onData(_onEvent);
     }
-    ref.onDispose(subscription.cancel);
+    ref.onDispose(() {
+      final activeSubscription = _eventSubscription;
+      _eventSubscription = null;
+      _eventsDetachedForUnload = false;
+      if (activeSubscription != null) {
+        unawaited(activeSubscription.cancel());
+      }
+    });
     ref.onDispose(_levels.close);
     ref.onDispose(_avatarUpdates.close);
     ref.onDispose(() {
@@ -377,6 +387,71 @@ class SessionController extends Notifier<SessionView> {
     unawaited(_loadServers(session));
     unawaited(_loadServerIcons(session));
     return const SessionView();
+  }
+
+  /// 卸载桌面 UI 引擎前先断开前端事件流与 Rust 转发任务，避免引擎销毁与 `sink.add` 竞态。
+  Future<void> suspendEventsForEngineUnload() async {
+    final subscription = _eventSubscription;
+    _eventSubscription = null;
+    _eventsDetachedForUnload = true;
+    await subscription?.cancel();
+    if (!ref.mounted) {
+      return;
+    }
+    final session = _session ?? ref.read<CoreSession>(coreSessionProvider);
+    session.detachView();
+  }
+
+  /// 原生端拒绝卸载或卸载前取消时恢复事件流订阅，并尽量通过一次 hydrate 补齐期间变更。
+  Future<void> resumeEventsAfterEngineUnloadRejected() async {
+    if (!ref.mounted || !_eventsDetachedForUnload) {
+      return;
+    }
+    _eventsDetachedForUnload = false;
+    final session = _session;
+    if (session == null) {
+      return;
+    }
+    final buffered = <CoreEvent>[];
+    var hydrating = true;
+    final previous = _eventSubscription;
+    _eventSubscription = session.events().listen((event) {
+      if (hydrating) {
+        buffered.add(event);
+      } else {
+        _onEvent(event);
+      }
+    });
+    final currentSubscription = _eventSubscription;
+    if (previous != null) {
+      unawaited(previous.cancel());
+    }
+    try {
+      final hydration = await session.hydrate();
+      if (!ref.mounted || !identical(_eventSubscription, currentSubscription)) {
+        return;
+      }
+      final hydrated = buildHydratedBootstrapData(hydration);
+      _lastSeenMessageSeq = hydrated.lastSeenMessageSeq;
+      _lastVoiceNotice = hydrated.initialVoiceMessage;
+      var next = hydrated.initialView.copyWith(transfers: state.transfers);
+      hydrating = false;
+      for (final event in buffered) {
+        next = _applyEvent(next, event, allowSideEffects: false);
+      }
+      buffered.clear();
+      state = next;
+    } catch (_) {
+      if (!ref.mounted || !identical(_eventSubscription, currentSubscription)) {
+        return;
+      }
+      hydrating = false;
+      final pending = List<CoreEvent>.of(buffered);
+      buffered.clear();
+      for (final event in pending) {
+        _onEvent(event);
+      }
+    }
   }
 
   void _syncAndroidSessionService(

@@ -173,6 +173,45 @@ class _FakeCoreSession extends Fake implements CoreSession {
   }
 }
 
+class _ResubscribingCoreSession extends Fake implements CoreSession {
+  _ResubscribingCoreSession({
+    required this.eventsController,
+    required this.onEvents,
+    required this.onDetach,
+    required this.onSaveUiContext,
+  });
+
+  final StreamController<CoreEvent> eventsController;
+  final void Function() onEvents;
+  final void Function() onDetach;
+  final void Function(UiTransientContextView context) onSaveUiContext;
+
+  @override
+  Stream<CoreEvent> events() {
+    onEvents();
+    return eventsController.stream;
+  }
+
+  @override
+  Future<List<ServerProfileView>> listServers() async => const [];
+
+  @override
+  Future<List<ServerIconView>> listServerIcons() async => const [];
+
+  @override
+  void saveUiContext({required UiTransientContextView context}) {
+    onSaveUiContext(context);
+  }
+
+  @override
+  void detachView() {
+    onDetach();
+  }
+
+  @override
+  Future<void> setPowerMode({required CorePowerMode mode}) async {}
+}
+
 class _MutableSessionController extends SessionController {
   _MutableSessionController(this._initial, {this.initialLastSeenSeq = 0});
 
@@ -578,8 +617,8 @@ void main() {
         'canUnloadEngine',
         'flushPreferences',
         'saveUiContext',
-        'unloadEngine',
         'detachView',
+        'unloadEngine',
       ]),
     );
     expect(container.read(headlessTrayUnloadProvider).unloading, isTrue);
@@ -658,7 +697,7 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 50));
 
     expect(trayGateway.unloadCalls, greaterThanOrEqualTo(1));
-    expect(coreSession.detachViewCalls, 0);
+    expect(coreSession.detachViewCalls, greaterThanOrEqualTo(1));
     expect(container.read(headlessTrayUnloadProvider).unloading, isFalse);
     expect(container.read(headlessTrayUnloadProvider).armed, isTrue);
 
@@ -671,6 +710,94 @@ void main() {
       files.single.readAsStringSync(),
       contains('after-rollback-reopened'),
     );
+  });
+
+  test('detaches live event subscription before unloadEngine and re-attaches cleanly on rejection', () async {
+    final order = <String>[];
+    var detachCount = 0;
+    var eventsCalls = 0;
+    final trayGateway = _FakeTrayGateway(
+      canUnloadResult: true,
+      unloadResult: false,
+      onUnload: () => order.add('unloadEngine'),
+    );
+    final events = StreamController<CoreEvent>.broadcast();
+    addTearDown(events.close);
+    final coreSession = _FakeCoreSession(
+      onDetachView: () {
+        detachCount++;
+        order.add('detachView');
+      },
+    );
+    final liveSession = _ResubscribingCoreSession(
+      eventsController: events,
+      onEvents: () => eventsCalls++,
+      onDetach: () {
+        detachCount++;
+        order.add('detachView');
+      },
+      onSaveUiContext: (_) => order.add('saveUiContext'),
+    );
+    final store = _RecordingPreferencesStore();
+
+    final container = ProviderContainer(
+      overrides: [
+        coreSessionProvider.overrideWithValue(liveSession),
+        desktopTrayGatewayProvider.overrideWithValue(trayGateway),
+        preferencesStoreProvider.overrideWithValue(store),
+        headlessUnloadEnabledProvider.overrideWithValue(true),
+        headlessUnloadDelayProvider.overrideWithValue(
+          const Duration(milliseconds: 20),
+        ),
+        initialAppLifecycleStateProvider.overrideWithValue(
+          AppLifecycleState.resumed,
+        ),
+      ],
+    );
+    addTearDown(() {
+      coreSession.eventsController.close();
+      container.dispose();
+    });
+
+    container.read(desktopTrayProvider);
+    container.read(sessionViewProvider);
+    container.read(headlessTrayUnloadProvider);
+    await Future<void>.delayed(Duration.zero);
+
+    expect(eventsCalls, 1);
+    events.add(
+      const CoreEvent.state(
+        state: CoreSessionState.connected(clientId: 1, channelId: 10),
+      ),
+    );
+    await Future<void>.delayed(Duration.zero);
+
+    trayGateway.emitTrayHidden(true);
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+
+    expect(detachCount, greaterThanOrEqualTo(1));
+    expect(
+      order.indexOf('detachView'),
+      lessThan(order.indexOf('unloadEngine')),
+    );
+    expect(eventsCalls, greaterThanOrEqualTo(2));
+
+    // Stream remains live after rollback when unloadEngine returned false.
+    events.add(
+      const CoreEvent.voice(
+        state: CoreVoiceState(
+          muted: true,
+          deafened: false,
+          away: false,
+          pttMode: false,
+          pttActive: false,
+          inputReady: true,
+          outputReady: true,
+        ),
+      ),
+    );
+    await Future<void>.delayed(Duration.zero);
+    expect(container.read(sessionViewProvider).muted, isTrue);
   });
 
   test('separates closeFrontendLoggingObserver and shutdownAppPipelines(shutdownBackend: false) from real exit', () async {

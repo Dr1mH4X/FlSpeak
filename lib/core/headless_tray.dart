@@ -345,8 +345,20 @@ class HeadlessTrayUnloadController extends Notifier<HeadlessTrayUnloadState> {
     }
 
     final coreSession = ref.read(coreSessionProvider);
+    final sessionController = ref.read(sessionViewProvider.notifier);
     coreSession.saveUiContext(context: uiContext);
     state = state.copyWith(unloading: true);
+
+    await sessionController.suspendEventsForEngineUnload();
+    if (!ref.mounted || cycle != _unloadCycle || !_isCurrentEligible()) {
+      await sessionController.resumeEventsAfterEngineUnloadRejected();
+      if (ref.mounted) {
+        state = state.copyWith(unloading: false);
+      }
+      await reopenFrontendLoggingObserver();
+      _inFlight = false;
+      return;
+    }
 
     bool accepted;
     try {
@@ -356,13 +368,11 @@ class HeadlessTrayUnloadController extends Notifier<HeadlessTrayUnloadState> {
     }
 
     if (accepted) {
-      if (ref.mounted) {
-        coreSession.detachView();
-      }
       _inFlight = false;
       return;
     }
 
+    await sessionController.resumeEventsAfterEngineUnloadRejected();
     if (ref.mounted) {
       state = state.copyWith(unloading: false);
     }
