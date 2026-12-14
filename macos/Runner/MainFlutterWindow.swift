@@ -34,6 +34,18 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
     case away
   }
 
+  private final class WeakTrayCallbackBox {
+    weak var window: MainFlutterWindow?
+
+    init(_ window: MainFlutterWindow) {
+      self.window = window
+    }
+  }
+
+  private static let trayCallbackLock = NSLock()
+  private static var nextTrayCallbackToken: UInt = 1
+  private static var trayCallbackTargets: [UInt: WeakTrayCallbackBox] = [:]
+
   private var windowChannel: FlutterMethodChannel?
   private var trayChannel: FlutterMethodChannel?
   private var screenShareAudioPlugin: ScreenShareAudioPlugin?
@@ -51,6 +63,7 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
   private var lastReportedVisible = true
   private(set) var isEngineUnloaded = false
   private var isEngineUnloading = false
+  private var activeTrayCallbackToken: UInt?
   private let headlessBridge = HeadlessBridge()
 
   var shouldKeepRunningInTray: Bool {
@@ -104,17 +117,62 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
   }
 
   deinit {
-    headlessBridge.setTrayCallback(nil, userData: nil)
+    unregisterHeadlessTrayCallback()
     teardownScreenShareAudio()
     teardownTray()
     unregisterHotkey()
     NotificationCenter.default.removeObserver(self)
   }
 
+  private func registerHeadlessTrayCallback() {
+    unregisterHeadlessTrayCallback()
+    Self.trayCallbackLock.lock()
+    let token = Self.nextTrayCallbackToken
+    Self.nextTrayCallbackToken = token &+ 1
+    if Self.nextTrayCallbackToken == 0 {
+      Self.nextTrayCallbackToken = 1
+    }
+    Self.trayCallbackTargets[token] = WeakTrayCallbackBox(self)
+    Self.trayCallbackLock.unlock()
+    activeTrayCallbackToken = token
+
+    let userData = UnsafeMutableRawPointer(bitPattern: token)
+    headlessBridge.setTrayCallback({ rawUserData in
+      guard let rawUserData else {
+        return
+      }
+      let token = UInt(bitPattern: rawUserData)
+      MainFlutterWindow.trayCallbackLock.lock()
+      let target = MainFlutterWindow.trayCallbackTargets[token]?.window
+      MainFlutterWindow.trayCallbackLock.unlock()
+      guard let window = target else {
+        return
+      }
+      DispatchQueue.main.async { [weak window] in
+        guard let window, window.activeTrayCallbackToken == token else {
+          return
+        }
+        window.refreshTrayFromHeadless()
+      }
+    }, userData: userData)
+  }
+
+  private func unregisterHeadlessTrayCallback() {
+    headlessBridge.setTrayCallback(nil, userData: nil)
+    if let token = activeTrayCallbackToken {
+      activeTrayCallbackToken = nil
+      Self.trayCallbackLock.lock()
+      Self.trayCallbackTargets.removeValue(forKey: token)
+      Self.trayCallbackLock.unlock()
+    }
+  }
+
   private func attachFlutterEngine(preserveFrame: Bool) {
     if isEngineUnloaded && !pressedByKeyCode.isEmpty {
       releaseAllHotkeys()
     }
+    unregisterHeadlessTrayCallback()
+    headlessBridge.setActive(false)
     teardownScreenShareAudio()
 
     let windowFrame = self.frame
@@ -140,8 +198,6 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
     setupWindowChannel(flutterViewController)
     setupTrayChannel(flutterViewController)
 
-    headlessBridge.setTrayCallback(nil, userData: nil)
-    headlessBridge.setActive(false)
     isEngineUnloaded = false
     isEngineUnloading = false
   }
@@ -563,17 +619,7 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
     isEngineUnloaded = true
     isEngineUnloading = false
 
-    let userData = Unmanaged.passUnretained(self).toOpaque()
-    headlessBridge.setTrayCallback({ rawUserData in
-      guard let rawUserData else {
-        return
-      }
-      DispatchQueue.main.async {
-        Unmanaged<MainFlutterWindow>.fromOpaque(rawUserData)
-          .takeUnretainedValue()
-          .refreshTrayFromHeadless()
-      }
-    }, userData: userData)
+    registerHeadlessTrayCallback()
     headlessBridge.setActive(true)
     refreshTrayFromHeadless()
 
@@ -602,7 +648,7 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
   }
 
   func shutdownHeadlessForTermination() {
-    headlessBridge.setTrayCallback(nil, userData: nil)
+    unregisterHeadlessTrayCallback()
     unregisterHotkey()
     teardownScreenShareAudio()
     teardownTray()
@@ -716,6 +762,18 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
         result(true)
       case "isFullScreen":
         result(self?.styleMask.contains(.fullScreen) ?? false)
+      case "setFullScreen":
+        guard let self = self, let fullScreen = call.arguments as? Bool else {
+          result(FlutterError(code: "bad_args", message: "setFullScreen: value", details: nil))
+          return
+        }
+        if fullScreen {
+          self.pendingHideAfterExitFullScreen = false
+        }
+        if self.styleMask.contains(.fullScreen) != fullScreen {
+          self.toggleFullScreen(nil)
+        }
+        result(true)
       case "isMinimized":
         result(self?.isMiniaturized ?? false)
       case "isVisible":

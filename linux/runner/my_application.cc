@@ -1998,6 +1998,28 @@ static void window_method_call_cb(FlMethodChannel*, FlMethodCall* call,
     respond_window_bool(call, self->window_fullscreen);
     return;
   }
+  if (strcmp(name, "setFullScreen") == 0) {
+    FlValue* args = fl_method_call_get_args(call);
+    if (args == nullptr || fl_value_get_type(args) != FL_VALUE_TYPE_BOOL) {
+      g_autoptr(FlMethodResponse) response =
+          FL_METHOD_RESPONSE(fl_method_error_response_new(
+              "bad_args", "setFullScreen: value", nullptr));
+      if (!fl_method_call_respond(call, response, nullptr)) {
+        g_warning("flspeak/window: failed to respond to method call");
+      }
+      return;
+    }
+    const gboolean full_screen = fl_value_get_bool(args);
+    if (self->main_window != nullptr) {
+      if (full_screen) {
+        gtk_window_fullscreen(self->main_window);
+      } else {
+        gtk_window_unfullscreen(self->main_window);
+      }
+    }
+    respond_window_bool(call, TRUE);
+    return;
+  }
   if (strcmp(name, "isAlwaysOnTop") == 0) {
     respond_window_bool(call, FALSE);
     return;

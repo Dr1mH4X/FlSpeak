@@ -66,6 +66,11 @@ void main() {
         RegExp(r'attachFlutterEngine\(preserveFrame:\s*true\)'),
         RegExp(r'headlessBridge\.setActive\(true\)'),
         RegExp(r'headlessBridge\.reclaimMemory\(\)'),
+        RegExp(r'WeakTrayCallbackBox'),
+        RegExp(r'trayCallbackLock'),
+        RegExp(r'trayCallbackTargets'),
+        RegExp(r'registerHeadlessTrayCallback\(\)'),
+        RegExp(r'unregisterHeadlessTrayCallback\(\)'),
         RegExp(
           r'if isEngineUnloaded\s*\{[\s\S]*?headlessBridge\.dispatchHotkey\(',
         ),
@@ -79,6 +84,22 @@ void main() {
           reason: 'macOS MainFlutterWindow.swift must match $pattern',
         );
       }
+      final trayCallbackSection = RegExp(
+        r'private func registerHeadlessTrayCallback\(\)[\s\S]*?private func unregisterHeadlessTrayCallback\(\)',
+      ).firstMatch(window);
+      expect(
+        trayCallbackSection,
+        isNotNull,
+        reason:
+            'macOS MainFlutterWindow must define registerHeadlessTrayCallback',
+      );
+      expect(
+        trayCallbackSection!
+            .group(0)!
+            .contains('Unmanaged<MainFlutterWindow>.fromOpaque('),
+        isFalse,
+        reason: 'macOS headless tray callback must validate window liveness via weak token table instead of raw unretained pointer cast',
+      );
 
       for (final pattern in <RegExp>[
         RegExp(r'if window\.isEngineUnloaded'),
