@@ -7,6 +7,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 import 'logging/logger.dart';
 import 'notices.dart';
+import 'power_mode.dart';
 import 'preferences.dart';
 import 'providers.dart';
 import 'stream_viewer.dart';
@@ -183,8 +184,17 @@ class StreamPublisherController extends Notifier<StreamPublisherState> {
   int _peerGenerationCounter = 0;
   bool _stopping = false;
   bool _enableStereoOpus = true;
+  bool _backgroundPreviewSuspended = false;
+  int _lastKnownSourceWidth = 0;
+  int _lastKnownSourceHeight = 0;
   bool _androidMediaProjectionUpgraded = false;
   Future<bool> Function(bool active)? _androidMediaProjectionHandler;
+
+  @visibleForTesting
+  bool get isBackgroundPreviewSuspended => _backgroundPreviewSuspended;
+
+  @visibleForTesting
+  bool get isPreviewTextureAttached => _previewRenderer?.srcObject != null;
 
   /// Read-only view of active viewer `RTCPeerConnection`s keyed by `viewerClid`.
   Map<int, RTCPeerConnection> get activePeers => Map.unmodifiable({
@@ -194,10 +204,51 @@ class StreamPublisherController extends Notifier<StreamPublisherState> {
 
   @override
   StreamPublisherState build() {
+    _backgroundPreviewSuspended =
+        ref.read(appPowerModeProvider) == AppPowerMode.deepSleep;
+    ref.listen<AppPowerMode>(appPowerModeProvider, (previous, next) {
+      setBackgroundPreviewSuspended(next == AppPowerMode.deepSleep);
+    });
     ref.onDispose(() {
       unawaited(_disposeAllResources(updateState: false));
     });
     return const StreamPublisherState();
+  }
+
+  /// Suspends or resumes local preview texture attachment while keeping screen
+  /// capture and viewer WebRTC encoders running during background deep sleep.
+  void setBackgroundPreviewSuspended(bool suspended) {
+    if (_backgroundPreviewSuspended == suspended) return;
+    _backgroundPreviewSuspended = suspended;
+    _syncPreviewTexture();
+  }
+
+  void _syncPreviewTexture() {
+    final renderer = _previewRenderer;
+    if (renderer == null || kIsWeb) return;
+    final shouldAttach =
+        state.isActive &&
+        state.isPreviewExpanded &&
+        !_backgroundPreviewSuspended &&
+        _localStream != null;
+    if (!shouldAttach) {
+      if (renderer.srcObject != null) {
+        try {
+          renderer.srcObject = null;
+        } catch (_) {
+          // Ignore if native renderer was already detached or disposed.
+        }
+      }
+      return;
+    }
+    final stream = _localStream;
+    if (stream != null && renderer.srcObject?.id != stream.id) {
+      try {
+        renderer.srcObject = stream;
+      } catch (_) {
+        // Ignore if native renderer cannot attach during teardown.
+      }
+    }
   }
 
   /// Enumerates available desktop screens and application windows.
@@ -412,9 +463,14 @@ class StreamPublisherController extends Notifier<StreamPublisherState> {
       if (!_isCurrentGeneration(currentGeneration)) return false;
       renderer.onResize = () {
         if (!_isCurrentGeneration(currentGeneration)) return;
+        final width = renderer.videoWidth;
+        final height = renderer.videoHeight;
+        if (width > 0 && height > 0) {
+          _lastKnownSourceWidth = width;
+          _lastKnownSourceHeight = height;
+        }
         unawaited(_reapplyAllViewerVideoSenderParameters(currentGeneration));
       };
-      renderer.srcObject = stream;
 
       state = state.copyWith(
         hasAudio: hasAudioTrack,
@@ -424,6 +480,7 @@ class StreamPublisherController extends Notifier<StreamPublisherState> {
         isSharing: true,
         renderer: renderer,
       );
+      _syncPreviewTexture();
 
       await coreSession.startScreenShare(
         name: normalizedName,
@@ -542,6 +599,7 @@ class StreamPublisherController extends Notifier<StreamPublisherState> {
   void togglePreviewExpanded() {
     if (!state.isActive) return;
     state = state.copyWith(isPreviewExpanded: !state.isPreviewExpanded);
+    _syncPreviewTexture();
   }
 
   /// Handles `CoreEvent_StreamViewerJoinRequested`:
@@ -1133,6 +1191,25 @@ class StreamPublisherController extends Notifier<StreamPublisherState> {
     }
   }
 
+  (int, int)? _readVideoTrackDimensions(MediaStreamTrack? track) {
+    if (track == null) return null;
+    try {
+      final settings = track.getSettings();
+      final rawWidth = settings['width'];
+      final rawHeight = settings['height'];
+      if (rawWidth is num && rawHeight is num) {
+        final width = rawWidth.round();
+        final height = rawHeight.round();
+        if (width > 0 && height > 0) {
+          return (width, height);
+        }
+      }
+    } catch (_) {
+      // Ignore platforms or fakes that do not expose track settings.
+    }
+    return null;
+  }
+
   Future<void> _configureVideoSenderParameters({
     required RTCRtpSender videoSender,
     required ScreenShareResolutionPreset resolution,
@@ -1140,8 +1217,23 @@ class StreamPublisherController extends Notifier<StreamPublisherState> {
     required ScreenShareDegradationPreference degradationPreference,
   }) async {
     try {
-      final sourceWidth = _previewRenderer?.videoWidth ?? 0;
-      final sourceHeight = _previewRenderer?.videoHeight ?? 0;
+      var sourceWidth = _previewRenderer?.videoWidth ?? 0;
+      var sourceHeight = _previewRenderer?.videoHeight ?? 0;
+      if (sourceWidth > 0 && sourceHeight > 0) {
+        _lastKnownSourceWidth = sourceWidth;
+        _lastKnownSourceHeight = sourceHeight;
+      } else {
+        final fromTrack = _readVideoTrackDimensions(videoSender.track);
+        if (fromTrack != null) {
+          sourceWidth = fromTrack.$1;
+          sourceHeight = fromTrack.$2;
+          _lastKnownSourceWidth = sourceWidth;
+          _lastKnownSourceHeight = sourceHeight;
+        } else {
+          sourceWidth = _lastKnownSourceWidth;
+          sourceHeight = _lastKnownSourceHeight;
+        }
+      }
       final scaleResolutionDownBy = computeScaleResolutionDownBy(
         sourceWidth: sourceWidth,
         sourceHeight: sourceHeight,
@@ -1422,6 +1514,8 @@ class StreamPublisherController extends Notifier<StreamPublisherState> {
     final previewRenderer = _previewRenderer;
     _localStream = null;
     _previewRenderer = null;
+    _lastKnownSourceWidth = 0;
+    _lastKnownSourceHeight = 0;
 
     if (updateState && ref.mounted) {
       state = const StreamPublisherState();
