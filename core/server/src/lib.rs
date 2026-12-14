@@ -50,6 +50,9 @@ pub struct ServerProfile {
     pub label: String,
     pub host: String,
     pub port: u16,
+    /// 用户录入地址时是否显式指定了端口；显式端口跳过 SRV 发现以免被覆盖。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub explicit_port: bool,
     #[serde(default)]
     pub server_password: Option<String>,
     #[serde(default)]
@@ -66,7 +69,16 @@ pub struct ServerProfile {
     pub platform: Option<String>,
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 impl ServerProfile {
+    /// 是否应视为显式指定端口（兼容旧版未落盘 `explicit_port` 的非默认端口档案）。
+    pub fn has_explicit_port(&self) -> bool {
+        self.explicit_port || self.port != DEFAULT_VOICE_PORT
+    }
+
     /// 连接前重新解析一次，防止档案文件被外部改写。
     pub fn target(&self) -> Result<ServerTarget, AddressError> {
         let target = parse_address(&join_host_port(&self.host, self.port))?;
@@ -101,7 +113,7 @@ impl ServerRegistry {
     }
 
     pub fn register(&mut self, label: &str, address: &str) -> Result<ServerProfile, ServerError> {
-        let target = parse_address(address)?;
+        let (target, explicit_port) = parse_address_with_port_flag(address)?;
         let id = target.authority();
         if let Some(existing) = self.profiles.iter().find(|profile| profile.id == id) {
             return Ok(existing.clone());
@@ -111,6 +123,7 @@ impl ServerRegistry {
             label: label.trim().to_string(),
             host: target.host,
             port: target.port,
+            explicit_port,
             ..ServerProfile::default()
         };
         self.profiles.push(profile.clone());
@@ -131,7 +144,7 @@ impl ServerRegistry {
         address: &str,
     ) -> Result<ServerProfile, ServerError> {
         let mut profile = self.require(id)?.clone();
-        let target = parse_address(address)?;
+        let (target, explicit_port) = parse_address_with_port_flag(address)?;
         let next_id = target.authority();
         if next_id != id && self.profiles.iter().any(|entry| entry.id == next_id) {
             return Err(ServerError::AlreadyRegistered(next_id));
@@ -140,6 +153,7 @@ impl ServerRegistry {
         profile.label = label.trim().to_string();
         profile.host = target.host;
         profile.port = target.port;
+        profile.explicit_port = explicit_port;
         for entry in &mut self.profiles {
             if entry.id == id {
                 *entry = profile.clone();
@@ -158,6 +172,11 @@ impl ServerRegistry {
 
 /// 解析 `host` 或 `host:port`。只接受 IP、域名和 `localhost`，不接受裸昵称。
 pub fn parse_address(address: &str) -> Result<ServerTarget, AddressError> {
+    parse_address_with_port_flag(address).map(|(target, _)| target)
+}
+
+/// 解析 `host` 或 `host:port`，同时返回调用方是否显式书写了 `:port`。
+pub fn parse_address_with_port_flag(address: &str) -> Result<(ServerTarget, bool), AddressError> {
     let trimmed = address.trim();
     if trimmed.is_empty() {
         return Err(AddressError::Empty);
@@ -168,7 +187,7 @@ pub fn parse_address(address: &str) -> Result<ServerTarget, AddressError> {
         )));
     }
 
-    let (host, port) = split_host_port(trimmed)?;
+    let (host, port, explicit_port) = split_host_port(trimmed)?;
     if host.is_empty() {
         return Err(AddressError::Malformed(trimmed.to_string()));
     }
@@ -178,7 +197,7 @@ pub fn parse_address(address: &str) -> Result<ServerTarget, AddressError> {
         return Err(AddressError::HostRequired { input: host });
     }
 
-    Ok(ServerTarget { host, port })
+    Ok((ServerTarget { host, port }, explicit_port))
 }
 
 pub fn is_ip_literal(host: &str) -> bool {
@@ -191,7 +210,7 @@ pub fn is_ip_literal(host: &str) -> bool {
 /// 小写、去首尾空白与末尾点、去 IPv6 方括号。
 pub fn normalize_host(host: &str) -> String {
     let host = host.trim().to_ascii_lowercase();
-    let host = host.strip_suffix('.').unwrap_or(&host);
+    let host = host.trim_end_matches('.');
     let host = host.strip_prefix('[').unwrap_or(host);
     let host = host.strip_suffix(']').unwrap_or(host);
     host.to_string()
@@ -205,20 +224,20 @@ pub fn join_host_port(host: &str, port: u16) -> String {
     }
 }
 
-fn split_host_port(address: &str) -> Result<(String, u16), AddressError> {
+fn split_host_port(address: &str) -> Result<(String, u16, bool), AddressError> {
     if let Some(rest) = address.strip_prefix('[') {
         let (host, tail) = rest
             .split_once(']')
             .ok_or_else(|| AddressError::Malformed(address.to_string()))?;
-        let port = match tail.strip_prefix(':') {
-            Some(raw) => parse_port(raw, address)?,
-            None if tail.is_empty() => DEFAULT_VOICE_PORT,
+        let (port, explicit_port) = match tail.strip_prefix(':') {
+            Some(raw) => (parse_port(raw, address)?, true),
+            None if tail.is_empty() => (DEFAULT_VOICE_PORT, false),
             None => return Err(AddressError::Malformed(address.to_string())),
         };
         if host.parse::<std::net::Ipv6Addr>().is_err() {
             return Err(AddressError::Malformed(address.to_string()));
         }
-        return Ok((normalize_host(host), port));
+        return Ok((normalize_host(host), port, explicit_port));
     }
 
     match address.rsplit_once(':') {
@@ -226,9 +245,9 @@ fn split_host_port(address: &str) -> Result<(String, u16), AddressError> {
             if host.contains(':') {
                 return Err(AddressError::Malformed(address.to_string()));
             }
-            Ok((normalize_host(host), parse_port(raw, address)?))
+            Ok((normalize_host(host), parse_port(raw, address)?, true))
         }
-        None => Ok((normalize_host(address), DEFAULT_VOICE_PORT)),
+        None => Ok((normalize_host(address), DEFAULT_VOICE_PORT, false)),
     }
 }
 
@@ -358,5 +377,62 @@ mod tests {
         ));
         assert!(registry.update(&first.id, "New", "nickname").is_err());
         assert_eq!(registry.profiles(), before);
+    }
+
+    #[test]
+    fn normalize_host_strips_all_trailing_dots_and_brackets() {
+        assert_eq!(normalize_host("LOCALHOST."), "localhost");
+        assert_eq!(normalize_host("localhost.."), "localhost");
+        assert_eq!(normalize_host("router.lan..."), "router.lan");
+        assert_eq!(normalize_host("[::1]."), "::1");
+        assert_eq!(normalize_host("."), "");
+        assert_eq!(normalize_host("..."), "");
+    }
+
+    #[test]
+    fn explicit_port_tracks_user_input_and_preserves_legacy_non_default_ports() {
+        let mut registry = ServerRegistry::new();
+        let implicit = registry.register("SRV", "ts.example.com").unwrap();
+        assert!(!implicit.explicit_port);
+        assert!(!implicit.has_explicit_port());
+
+        let explicit_default = registry.register("Pinned", "pin.example.com:9987").unwrap();
+        assert!(explicit_default.explicit_port);
+        assert!(explicit_default.has_explicit_port());
+
+        let explicit_custom = registry
+            .register("Custom", "custom.example.com:10005")
+            .unwrap();
+        assert!(explicit_custom.explicit_port);
+        assert!(explicit_custom.has_explicit_port());
+
+        let updated = registry
+            .update(&implicit.id, "SRV Pinned", "ts.example.com:9987")
+            .unwrap();
+        assert!(updated.explicit_port);
+        assert!(updated.has_explicit_port());
+
+        // 旧版档案未包含 explicit_port 字段：非默认端口仍视作显式端口，默认端口沿用 SRV。
+        let legacy_custom = ServerProfile {
+            id: "legacy.example.com:10005".into(),
+            label: "Legacy".into(),
+            host: "legacy.example.com".into(),
+            port: 10005,
+            explicit_port: false,
+            ..ServerProfile::default()
+        };
+        assert!(!legacy_custom.explicit_port);
+        assert!(legacy_custom.has_explicit_port());
+
+        let legacy_default = ServerProfile {
+            id: "legacy.example.com:9987".into(),
+            label: "Legacy".into(),
+            host: "legacy.example.com".into(),
+            port: DEFAULT_VOICE_PORT,
+            explicit_port: false,
+            ..ServerProfile::default()
+        };
+        assert!(!legacy_default.explicit_port);
+        assert!(!legacy_default.has_explicit_port());
     }
 }

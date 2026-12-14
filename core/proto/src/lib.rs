@@ -1,7 +1,9 @@
 //! tsclient-rs 的窄封装：`resolve_target` 解析 SRV 与 A 记录，`client` 是唯一的最终连接边界。
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
+#[cfg(target_os = "android")]
+use std::sync::Mutex;
+use std::sync::{Arc, OnceLock, RwLock};
 #[cfg(target_os = "android")]
 use std::time::Duration;
 
@@ -215,23 +217,36 @@ struct CachedResolver {
     resolver: TokioAsyncResolver,
 }
 
+#[cfg(all(test, not(target_os = "android")))]
+type DesktopResolverFactory = Arc<dyn Fn() -> Result<TokioAsyncResolver, String> + Send + Sync>;
+
 /// 基于 `hickory-resolver` 的 DNS 解析器。
 ///
 /// Android 使用由宿主网络栈注入的 DNS 服务器，空列表或传输/超时异常时回退到
-/// [`ANDROID_FALLBACK_DNS`]；桌面端沿用 `tokio_from_system_conf()`。
+/// [`ANDROID_FALLBACK_DNS`]；桌面端每次查询按当前系统配置新建 `TokioAsyncResolver`，
+/// 避免切换网络、VPN 或系统休眠唤醒后沿用陈旧的名称服务器配置。
 #[derive(Default)]
 pub struct HickoryDnsResolver {
     #[cfg(target_os = "android")]
     cached_system: Mutex<Option<CachedResolver>>,
     #[cfg(target_os = "android")]
     cached_fallback: OnceLock<TokioAsyncResolver>,
-    #[cfg(not(target_os = "android"))]
-    cached_desktop: Mutex<Option<TokioAsyncResolver>>,
+    #[cfg(all(test, not(target_os = "android")))]
+    desktop_factory: Option<DesktopResolverFactory>,
 }
 
 impl HickoryDnsResolver {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    #[cfg(all(test, not(target_os = "android")))]
+    fn with_desktop_factory(
+        factory: impl Fn() -> Result<TokioAsyncResolver, String> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            desktop_factory: Some(Arc::new(factory)),
+        }
     }
 
     #[cfg(target_os = "android")]
@@ -265,17 +280,11 @@ impl HickoryDnsResolver {
 
     #[cfg(not(target_os = "android"))]
     fn desktop_resolver(&self) -> Result<TokioAsyncResolver, String> {
-        let mut guard = self
-            .cached_desktop
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(resolver) = guard.as_ref() {
-            return Ok(resolver.clone());
+        #[cfg(test)]
+        if let Some(factory) = &self.desktop_factory {
+            return factory();
         }
-        let resolver =
-            TokioAsyncResolver::tokio_from_system_conf().map_err(|err| err.to_string())?;
-        *guard = Some(resolver.clone());
-        Ok(resolver)
+        TokioAsyncResolver::tokio_from_system_conf().map_err(|err| err.to_string())
     }
 }
 
@@ -398,7 +407,8 @@ pub async fn resolve_target(
     let original = profile.target()?;
     ensure_allowed_target(&original.host)?;
 
-    if is_ip_literal(&original.host) || original.host == "localhost" {
+    if is_ip_literal(&original.host) || original.host == "localhost" || profile.has_explicit_port()
+    {
         let addr = resolve_ipv4_socket(&original, resolver).await?;
         return Ok(ResolvedTarget {
             target: original,
@@ -696,5 +706,194 @@ mod tests {
         assert_eq!(options.version.as_deref(), Some("FlSpeak-Custom"));
         assert_eq!(options.platform.as_deref(), Some("macOS"));
         assert!(options.version_sign.is_none());
+    }
+
+    #[tokio::test]
+    async fn explicit_port_skips_srv_lookup_for_custom_and_default_ports() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct CountingResolver {
+            srv_calls: AtomicUsize,
+            srv_records: Vec<SrvRecord>,
+            a_records: HashMap<String, Vec<Ipv4Addr>>,
+        }
+
+        #[async_trait]
+        impl DnsResolver for CountingResolver {
+            async fn lookup_srv(&self, _name: &str) -> Result<Vec<SrvRecord>, SrvLookupError> {
+                self.srv_calls.fetch_add(1, Ordering::SeqCst);
+                Ok(self.srv_records.clone())
+            }
+
+            async fn lookup_ipv4(&self, host: &str) -> Result<Vec<Ipv4Addr>, String> {
+                self.a_records
+                    .get(host)
+                    .cloned()
+                    .ok_or_else(|| format!("missing A record for {host}"))
+            }
+        }
+
+        let resolver = CountingResolver {
+            srv_calls: AtomicUsize::new(0),
+            srv_records: vec![SrvRecord {
+                host: "srv-target.example.com".into(),
+                port: 19999,
+                priority: 10,
+                weight: 5,
+            }],
+            a_records: HashMap::from([
+                (
+                    "ts.example.com".into(),
+                    vec![Ipv4Addr::new(203, 0, 113, 55)],
+                ),
+                (
+                    "srv-target.example.com".into(),
+                    vec![Ipv4Addr::new(203, 0, 113, 99)],
+                ),
+            ]),
+        };
+
+        // 1. Explicit custom port skips SRV.
+        let custom = resolve_target(&profile("ts.example.com:10005"), &resolver)
+            .await
+            .unwrap();
+        assert!(!custom.via_srv);
+        assert_eq!(custom.target.host, "ts.example.com");
+        assert_eq!(custom.target.port, 10005);
+        assert_eq!(
+            custom.addr,
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::new(203, 0, 113, 55)), 10005)
+        );
+        assert_eq!(resolver.srv_calls.load(Ordering::SeqCst), 0);
+
+        // 2. Explicit default port (:9987) also skips SRV.
+        let pinned_default = resolve_target(&profile("ts.example.com:9987"), &resolver)
+            .await
+            .unwrap();
+        assert!(!pinned_default.via_srv);
+        assert_eq!(pinned_default.target.port, 9987);
+        assert_eq!(
+            pinned_default.addr,
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::new(203, 0, 113, 55)), 9987)
+        );
+        assert_eq!(resolver.srv_calls.load(Ordering::SeqCst), 0);
+
+        // 3. Legacy profile without explicit_port flag but non-default port also skips SRV.
+        let legacy_custom = ServerProfile {
+            id: "ts.example.com:10008".into(),
+            label: "Legacy".into(),
+            host: "ts.example.com".into(),
+            port: 10008,
+            explicit_port: false,
+            ..ServerProfile::default()
+        };
+        let legacy_resolved = resolve_target(&legacy_custom, &resolver).await.unwrap();
+        assert!(!legacy_resolved.via_srv);
+        assert_eq!(legacy_resolved.target.port, 10008);
+        assert_eq!(resolver.srv_calls.load(Ordering::SeqCst), 0);
+
+        // 4. Bare hostname without explicit port continues to use SRV.
+        let via_srv = resolve_target(&profile("ts.example.com"), &resolver)
+            .await
+            .unwrap();
+        assert!(via_srv.via_srv);
+        assert_eq!(via_srv.target.host, "srv-target.example.com");
+        assert_eq!(via_srv.target.port, 19999);
+        assert_eq!(resolver.srv_calls.load(Ordering::SeqCst), 1);
+
+        // 5. Explicit port never bypasses the official host blocklist.
+        let blocked = format!("voice.{}:10005", FORBIDDEN_HOST_SUFFIXES[0]);
+        assert!(matches!(
+            resolve_target(&profile(&blocked), &resolver).await,
+            Err(ConnectError::Blocked { .. })
+        ));
+    }
+
+    #[cfg(not(target_os = "android"))]
+    #[tokio::test]
+    async fn desktop_resolver_rebuilds_fresh_per_lookup_and_picks_up_upstream_changes() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::time::Duration;
+
+        use hickory_resolver::config::{
+            LookupIpStrategy, NameServerConfig, Protocol, ResolverConfig, ResolverOpts,
+        };
+        use tokio::net::UdpSocket;
+
+        async fn spawn_mock_a_dns(ip: Ipv4Addr) -> (SocketAddr, tokio::task::JoinHandle<()>) {
+            let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let addr = socket.local_addr().unwrap();
+            let handle = tokio::spawn(async move {
+                let mut buf = [0u8; 512];
+                while let Ok((len, peer)) = socket.recv_from(&mut buf).await {
+                    if len < 12 {
+                        continue;
+                    }
+                    // Locate end of QNAME + QTYPE(2) + QCLASS(2).
+                    let mut pos = 12;
+                    while pos < len && buf[pos] != 0 {
+                        let label_len = buf[pos] as usize;
+                        pos = pos.saturating_add(1 + label_len);
+                    }
+                    let question_end = pos + 1 + 4;
+                    if question_end > len {
+                        continue;
+                    }
+                    let mut resp = Vec::with_capacity(question_end + 16);
+                    resp.extend_from_slice(&buf[..2]); // ID
+                    resp.extend_from_slice(&[0x81, 0x80]); // QR=1, RD=1, RA=1, NOERROR
+                    resp.extend_from_slice(&[0x00, 0x01]); // QDCOUNT=1
+                    resp.extend_from_slice(&[0x00, 0x01]); // ANCOUNT=1
+                    resp.extend_from_slice(&[0x00, 0x00, 0x00, 0x00]); // NSCOUNT=0, ARCOUNT=0
+                    resp.extend_from_slice(&buf[12..question_end]);
+                    // Answer: compression pointer to QNAME (0xC00C), TYPE A (1), CLASS IN (1), TTL 0, RDLEN 4
+                    resp.extend_from_slice(&[0xC0, 0x0C, 0x00, 0x01, 0x00, 0x01]);
+                    resp.extend_from_slice(&[0x00, 0x00, 0x00, 0x00]);
+                    resp.extend_from_slice(&[0x00, 0x04]);
+                    resp.extend_from_slice(&ip.octets());
+                    let _ = socket.send_to(&resp, peer).await;
+                }
+            });
+            (addr, handle)
+        }
+
+        let (dns_before, handle1) = spawn_mock_a_dns(Ipv4Addr::new(198, 51, 100, 10)).await;
+        let (dns_after, handle2) = spawn_mock_a_dns(Ipv4Addr::new(198, 51, 100, 20)).await;
+        let switched = Arc::new(AtomicBool::new(false));
+        let builds = Arc::new(AtomicUsize::new(0));
+
+        let resolver = HickoryDnsResolver::with_desktop_factory({
+            let switched = Arc::clone(&switched);
+            let builds = Arc::clone(&builds);
+            move || {
+                builds.fetch_add(1, Ordering::SeqCst);
+                let upstream = if switched.load(Ordering::SeqCst) {
+                    dns_after
+                } else {
+                    dns_before
+                };
+                let mut config = ResolverConfig::new();
+                config.add_name_server(NameServerConfig::new(upstream, Protocol::Udp));
+                let mut opts = ResolverOpts::default();
+                opts.ip_strategy = LookupIpStrategy::Ipv4Only;
+                opts.attempts = 1;
+                opts.timeout = Duration::from_secs(2);
+                opts.cache_size = 0;
+                Ok(TokioAsyncResolver::tokio(config, opts))
+            }
+        });
+
+        let first = resolver.lookup_ipv4("voice.example.test").await.unwrap();
+        assert_eq!(first, vec![Ipv4Addr::new(198, 51, 100, 10)]);
+        assert_eq!(builds.load(Ordering::SeqCst), 1);
+
+        // Simulate network/VPN/sleep DNS nameserver switch on the same long-lived resolver instance.
+        switched.store(true, Ordering::SeqCst);
+        let second = resolver.lookup_ipv4("voice.example.test").await.unwrap();
+        assert_eq!(second, vec![Ipv4Addr::new(198, 51, 100, 20)]);
+        assert_eq!(builds.load(Ordering::SeqCst), 2);
+
+        handle1.abort();
+        handle2.abort();
     }
 }
