@@ -363,3 +363,22 @@ export function findRecommendedAsset(
 
   return pool.find((a) => a.recommended) || pool[0] || null;
 }
+
+export function getExpectedAssetFilename(
+  platform: PlatformId,
+  arch: ArchId,
+  versionTag: string | null
+): string {
+  const ver = versionTag ? versionTag.replace(/^v/, '') : '0.1.0';
+  const archTag = arch === 'arm64' ? 'arm64' : 'amd64';
+  switch (platform) {
+    case 'windows':
+      return `flspeak-${ver}-windows-${archTag}.zip`;
+    case 'macos':
+      return `flspeak-${ver}-macos-${archTag}.dmg`;
+    case 'linux':
+      return `flspeak-${ver}-linux-${archTag}.tar.gz`;
+    case 'android':
+      return `flspeak-${ver}-android-arm64-v8a.apk`;
+  }
+}

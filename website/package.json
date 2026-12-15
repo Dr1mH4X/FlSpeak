@@ -10,6 +10,7 @@
     "verify-md-wrap": "node scripts/verify-md-wrap.mjs",
     "dev": "node scripts/sync-github-data.mjs && vite --port 3000 --host 0.0.0.0",
     "typecheck": "tsc --noEmit",
+    "test": "node --experimental-strip-types --test src/utils/parseChangelog.test.ts",
     "build": "node scripts/sync-github-data.mjs && tsc --noEmit && vite build",
     "preview": "vite preview --port 3000 --host 0.0.0.0"
   },

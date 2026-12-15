@@ -16,7 +16,7 @@ export function parseHashRoute(hashStr: string): {
     return { view: 'home', targetVersion: null, anchor: null };
   }
 
-  if (raw === 'download' || raw === 'workspace') {
+  if (raw === 'features' || raw === 'main-content') {
     return { view: 'home', targetVersion: null, anchor: raw };
   }
 

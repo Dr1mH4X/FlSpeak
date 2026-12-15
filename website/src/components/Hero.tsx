@@ -9,7 +9,10 @@ import type {
   PlatformId,
 } from '../types/release';
 import type { PrismSeedId } from '../types/theme';
-import { findRecommendedAsset } from '../utils/detectDevice';
+import {
+  findRecommendedAsset,
+  getExpectedAssetFilename,
+} from '../utils/detectDevice';
 import {
   getPlatformLabelKey,
   PlatformIcon,
@@ -33,25 +36,6 @@ interface HeroProps {
 }
 
 const BRAND_CHARS = ['F', 'l', 'S', 'p', 'e', 'a', 'k'];
-
-function getExpectedAssetFilename(
-  platform: PlatformId,
-  arch: ArchId,
-  versionTag: string | null
-): string {
-  const ver = versionTag ? versionTag.replace(/^v/, '') : '0.1.0';
-  const archTag = arch === 'arm64' ? 'arm64' : 'amd64';
-  switch (platform) {
-    case 'windows':
-      return `flspeak-${ver}-windows-${archTag}.zip`;
-    case 'macos':
-      return `flspeak-${ver}-macos-${archTag}.zip`;
-    case 'linux':
-      return `flspeak-${ver}-linux-${archTag}.tar.gz`;
-    case 'android':
-      return `flspeak-${ver}-android-arm64-v8a.apk`;
-  }
-}
 
 export const Hero: React.FC<HeroProps> = ({
   selectedPlatform,

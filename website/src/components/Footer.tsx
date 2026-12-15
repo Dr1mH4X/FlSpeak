@@ -16,7 +16,7 @@ export const Footer: React.FC<FooterProps> = ({ repoSlug, t }) => {
           <div className="footer-brand-row">
             <span className="footer-brand-mark" aria-hidden="true">
               <img
-                src="/icon.png"
+                src={`${import.meta.env.BASE_URL}icon.png`}
                 alt=""
                 className="footer-brand-icon-img"
                 onError={(e) => {
