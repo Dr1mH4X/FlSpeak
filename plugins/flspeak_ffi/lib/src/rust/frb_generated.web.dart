@@ -77,6 +77,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ClientView dco_decode_box_autoadd_client_view(dynamic raw);
 
   @protected
+  ConnectAuthOptionsView dco_decode_box_autoadd_connect_auth_options_view(
+    dynamic raw,
+  );
+
+  @protected
   CoreSessionState dco_decode_box_autoadd_core_session_state(dynamic raw);
 
   @protected
@@ -95,7 +100,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PublisherSignal dco_decode_box_autoadd_publisher_signal(dynamic raw);
 
   @protected
+  SecretUpdateView dco_decode_box_autoadd_secret_update_view(dynamic raw);
+
+  @protected
   SelectedMemberContextView dco_decode_box_autoadd_selected_member_context_view(
+    dynamic raw,
+  );
+
+  @protected
+  ServerProfileOptionsView dco_decode_box_autoadd_server_profile_options_view(
     dynamic raw,
   );
 
@@ -124,6 +137,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ClientView dco_decode_client_view(dynamic raw);
+
+  @protected
+  ConnectAuthOptionsView dco_decode_connect_auth_options_view(dynamic raw);
+
+  @protected
+  ConnectPasswordKindView dco_decode_connect_password_kind_view(dynamic raw);
 
   @protected
   CoreError dco_decode_core_error(dynamic raw);
@@ -225,6 +244,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   bool? dco_decode_opt_box_autoadd_bool(dynamic raw);
 
   @protected
+  ConnectAuthOptionsView? dco_decode_opt_box_autoadd_connect_auth_options_view(
+    dynamic raw,
+  );
+
+  @protected
   double? dco_decode_opt_box_autoadd_f_64(dynamic raw);
 
   @protected
@@ -234,8 +258,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   NetworkTelemetry? dco_decode_opt_box_autoadd_network_telemetry(dynamic raw);
 
   @protected
+  SecretUpdateView? dco_decode_opt_box_autoadd_secret_update_view(dynamic raw);
+
+  @protected
   SelectedMemberContextView?
   dco_decode_opt_box_autoadd_selected_member_context_view(dynamic raw);
+
+  @protected
+  ServerProfileOptionsView?
+  dco_decode_opt_box_autoadd_server_profile_options_view(dynamic raw);
 
   @protected
   int? dco_decode_opt_box_autoadd_u_16(dynamic raw);
@@ -255,12 +286,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PublisherSignal dco_decode_publisher_signal(dynamic raw);
 
   @protected
+  SecretUpdateView dco_decode_secret_update_view(dynamic raw);
+
+  @protected
   SelectedMemberContextView dco_decode_selected_member_context_view(
     dynamic raw,
   );
 
   @protected
   ServerIconView dco_decode_server_icon_view(dynamic raw);
+
+  @protected
+  ServerProfileOptionsView dco_decode_server_profile_options_view(dynamic raw);
 
   @protected
   ServerProfileView dco_decode_server_profile_view(dynamic raw);
@@ -352,6 +389,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ClientView sse_decode_box_autoadd_client_view(SseDeserializer deserializer);
 
   @protected
+  ConnectAuthOptionsView sse_decode_box_autoadd_connect_auth_options_view(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   CoreSessionState sse_decode_box_autoadd_core_session_state(
     SseDeserializer deserializer,
   );
@@ -378,7 +420,17 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  SecretUpdateView sse_decode_box_autoadd_secret_update_view(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   SelectedMemberContextView sse_decode_box_autoadd_selected_member_context_view(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ServerProfileOptionsView sse_decode_box_autoadd_server_profile_options_view(
     SseDeserializer deserializer,
   );
 
@@ -409,6 +461,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ClientView sse_decode_client_view(SseDeserializer deserializer);
+
+  @protected
+  ConnectAuthOptionsView sse_decode_connect_auth_options_view(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ConnectPasswordKindView sse_decode_connect_password_kind_view(
+    SseDeserializer deserializer,
+  );
 
   @protected
   CoreError sse_decode_core_error(SseDeserializer deserializer);
@@ -526,6 +588,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   bool? sse_decode_opt_box_autoadd_bool(SseDeserializer deserializer);
 
   @protected
+  ConnectAuthOptionsView? sse_decode_opt_box_autoadd_connect_auth_options_view(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   double? sse_decode_opt_box_autoadd_f_64(SseDeserializer deserializer);
 
   @protected
@@ -537,8 +604,19 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  SecretUpdateView? sse_decode_opt_box_autoadd_secret_update_view(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   SelectedMemberContextView?
   sse_decode_opt_box_autoadd_selected_member_context_view(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ServerProfileOptionsView?
+  sse_decode_opt_box_autoadd_server_profile_options_view(
     SseDeserializer deserializer,
   );
 
@@ -560,12 +638,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PublisherSignal sse_decode_publisher_signal(SseDeserializer deserializer);
 
   @protected
+  SecretUpdateView sse_decode_secret_update_view(SseDeserializer deserializer);
+
+  @protected
   SelectedMemberContextView sse_decode_selected_member_context_view(
     SseDeserializer deserializer,
   );
 
   @protected
   ServerIconView sse_decode_server_icon_view(SseDeserializer deserializer);
+
+  @protected
+  ServerProfileOptionsView sse_decode_server_profile_options_view(
+    SseDeserializer deserializer,
+  );
 
   @protected
   ServerProfileView sse_decode_server_profile_view(
@@ -682,6 +768,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_connect_auth_options_view(
+    ConnectAuthOptionsView self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_core_session_state(
     CoreSessionState self,
     SseSerializer serializer,
@@ -712,8 +804,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_secret_update_view(
+    SecretUpdateView self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_selected_member_context_view(
     SelectedMemberContextView self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_server_profile_options_view(
+    ServerProfileOptionsView self,
     SseSerializer serializer,
   );
 
@@ -749,6 +853,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_client_view(ClientView self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_connect_auth_options_view(
+    ConnectAuthOptionsView self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_connect_password_kind_view(
+    ConnectPasswordKindView self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_core_error(CoreError self, SseSerializer serializer);
@@ -907,6 +1023,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_opt_box_autoadd_bool(bool? self, SseSerializer serializer);
 
   @protected
+  void sse_encode_opt_box_autoadd_connect_auth_options_view(
+    ConnectAuthOptionsView? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_f_64(double? self, SseSerializer serializer);
 
   @protected
@@ -919,8 +1041,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_secret_update_view(
+    SecretUpdateView? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_selected_member_context_view(
     SelectedMemberContextView? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_server_profile_options_view(
+    ServerProfileOptionsView? self,
     SseSerializer serializer,
   );
 
@@ -949,6 +1083,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_secret_update_view(
+    SecretUpdateView self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_selected_member_context_view(
     SelectedMemberContextView self,
     SseSerializer serializer,
@@ -957,6 +1097,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_server_icon_view(
     ServerIconView self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_server_profile_options_view(
+    ServerProfileOptionsView self,
     SseSerializer serializer,
   );
 

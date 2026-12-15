@@ -26,6 +26,8 @@ import '../core/preferences.dart';
 import '../core/providers.dart';
 import '../core/server_icon.dart';
 import '../features/connect/widgets/add_server_dialog.dart';
+import '../features/connect/widgets/connect_auth_dialog.dart';
+import '../features/workspace/widgets/privilege_key_dialog.dart';
 import '../l10n/app_localizations.dart';
 import '../router.dart';
 import '../theme/app_theme.dart';
@@ -157,12 +159,12 @@ class _AppNavigationSidebarState extends ConsumerState<AppNavigationSidebar>
     }
     if (view.busy || view.connecting || view.reconnecting) return;
 
-    final ok = await ref
-        .read(sessionViewProvider.notifier)
-        .connect(
-          id: profile.id,
-          nickname: ref.read(preferencesProvider).nickname,
-        );
+    final ok = await connectWithAuthPrompts(
+      context: context,
+      ref: ref,
+      profile: profile,
+      nickname: ref.read(preferencesProvider).nickname,
+    );
     if (!mounted) return;
     if (ok) {
       ref
@@ -256,6 +258,10 @@ class _AppNavigationSidebarState extends ConsumerState<AppNavigationSidebar>
         },
         onDisconnectServer: () async {
           await ref.read(sessionViewProvider.notifier).disconnect();
+        },
+        onRedeemPrivilegeKey: () {
+          if (isOverlay) _closeOverlay();
+          unawaited(showPrivilegeKeyDialog(context, ref));
         },
         onChangeServerIcon: (server) => _changeServerIcon(server),
       );
@@ -408,6 +414,7 @@ class _SidebarPane extends StatelessWidget {
     required this.onSettings,
     required this.onConnectServer,
     required this.onDisconnectServer,
+    required this.onRedeemPrivilegeKey,
     required this.onChangeServerIcon,
   });
 
@@ -426,6 +433,7 @@ class _SidebarPane extends StatelessWidget {
   final VoidCallback onSettings;
   final ValueChanged<ServerProfileView> onConnectServer;
   final VoidCallback onDisconnectServer;
+  final VoidCallback onRedeemPrivilegeKey;
   final void Function(ServerProfileView server) onChangeServerIcon;
 
   @override
@@ -553,6 +561,7 @@ class _SidebarPane extends StatelessWidget {
                           colors: colors,
                           onTap: busy ? null : () => onConnectServer(server),
                           onDisconnect: onDisconnectServer,
+                          onRedeemPrivilegeKey: onRedeemPrivilegeKey,
                           onChangeIcon: () => onChangeServerIcon(server),
                         ),
                       );
@@ -678,6 +687,7 @@ class _SidebarServerTile extends StatelessWidget {
     required this.colors,
     required this.onTap,
     required this.onDisconnect,
+    required this.onRedeemPrivilegeKey,
     required this.onChangeIcon,
   });
 
@@ -693,6 +703,7 @@ class _SidebarServerTile extends StatelessWidget {
   final _SidebarColors colors;
   final VoidCallback? onTap;
   final VoidCallback onDisconnect;
+  final VoidCallback onRedeemPrivilegeKey;
   final VoidCallback onChangeIcon;
 
   @override
@@ -714,12 +725,18 @@ class _SidebarServerTile extends StatelessWidget {
           label: l10n.serverIconChange,
           onPressed: onChangeIcon,
         ),
-        if (connected)
+        if (connected) ...[
+          PopupMenuItem(
+            glyph: AppGlyphs.key,
+            label: l10n.privilegeKeyMenu,
+            onPressed: onRedeemPrivilegeKey,
+          ),
           PopupMenuItem(
             glyph: AppGlyphs.logout,
             label: l10n.serverDisconnect,
             onPressed: onDisconnect,
           ),
+        ],
       ],
       builder: (context, _) => _SidebarButton(
         colors: colors,

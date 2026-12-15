@@ -2867,6 +2867,210 @@ abstract class AppLocalizations {
   /// **'Quit'**
   String get trayQuit;
 
+  /// No description provided for @serverConnectionOptions.
+  ///
+  /// In en, this message translates to:
+  /// **'Connection options'**
+  String get serverConnectionOptions;
+
+  /// No description provided for @serverPasswordLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Server password'**
+  String get serverPasswordLabel;
+
+  /// No description provided for @serverPasswordHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Optional'**
+  String get serverPasswordHint;
+
+  /// No description provided for @serverDefaultChannelLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Default channel'**
+  String get serverDefaultChannelLabel;
+
+  /// No description provided for @serverDefaultChannelHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Channel name or path'**
+  String get serverDefaultChannelHint;
+
+  /// No description provided for @serverUseCurrentChannel.
+  ///
+  /// In en, this message translates to:
+  /// **'Use current channel'**
+  String get serverUseCurrentChannel;
+
+  /// No description provided for @serverDefaultChannelPasswordLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Default channel password'**
+  String get serverDefaultChannelPasswordLabel;
+
+  /// No description provided for @serverPrivilegeKeyLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Privilege key'**
+  String get serverPrivilegeKeyLabel;
+
+  /// No description provided for @serverPrivilegeKeyHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Optional'**
+  String get serverPrivilegeKeyHint;
+
+  /// No description provided for @serverSecretSavedPlaceholder.
+  ///
+  /// In en, this message translates to:
+  /// **'Saved'**
+  String get serverSecretSavedPlaceholder;
+
+  /// No description provided for @serverSecretClear.
+  ///
+  /// In en, this message translates to:
+  /// **'Clear'**
+  String get serverSecretClear;
+
+  /// No description provided for @serverPasswordTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Server password'**
+  String get serverPasswordTitle;
+
+  /// No description provided for @serverPasswordWrong.
+  ///
+  /// In en, this message translates to:
+  /// **'Server password is required or incorrect.'**
+  String get serverPasswordWrong;
+
+  /// No description provided for @serverDefaultChannelPasswordTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Default channel password'**
+  String get serverDefaultChannelPasswordTitle;
+
+  /// No description provided for @serverPasswordSaveOption.
+  ///
+  /// In en, this message translates to:
+  /// **'Save password for this server'**
+  String get serverPasswordSaveOption;
+
+  /// No description provided for @serverDefaultChannelPasswordSaveOption.
+  ///
+  /// In en, this message translates to:
+  /// **'Save default channel password'**
+  String get serverDefaultChannelPasswordSaveOption;
+
+  /// No description provided for @serverSkipDefaultChannel.
+  ///
+  /// In en, this message translates to:
+  /// **'Skip default channel'**
+  String get serverSkipDefaultChannel;
+
+  /// No description provided for @serverConnectAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect'**
+  String get serverConnectAction;
+
+  /// No description provided for @privilegeKeyMenu.
+  ///
+  /// In en, this message translates to:
+  /// **'Use privilege key'**
+  String get privilegeKeyMenu;
+
+  /// No description provided for @privilegeKeyTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Use privilege key'**
+  String get privilegeKeyTitle;
+
+  /// No description provided for @privilegeKeyLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Privilege key'**
+  String get privilegeKeyLabel;
+
+  /// No description provided for @privilegeKeyRequired.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter a privilege key.'**
+  String get privilegeKeyRequired;
+
+  /// No description provided for @privilegeKeyRedeem.
+  ///
+  /// In en, this message translates to:
+  /// **'Redeem'**
+  String get privilegeKeyRedeem;
+
+  /// No description provided for @privilegeKeyInvalid.
+  ///
+  /// In en, this message translates to:
+  /// **'Invalid or already used privilege key.'**
+  String get privilegeKeyInvalid;
+
+  /// No description provided for @privilegeKeyPermissionDenied.
+  ///
+  /// In en, this message translates to:
+  /// **'You do not have permission to use a privilege key.'**
+  String get privilegeKeyPermissionDenied;
+
+  /// No description provided for @privilegeKeySuccess.
+  ///
+  /// In en, this message translates to:
+  /// **'Privilege key redeemed.'**
+  String get privilegeKeySuccess;
+
+  /// No description provided for @secretsLockedNotice.
+  ///
+  /// In en, this message translates to:
+  /// **'Saved server credentials could not be unlocked.'**
+  String get secretsLockedNotice;
+
+  /// No description provided for @secretsLockedHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Reset local credentials to save new passwords.'**
+  String get secretsLockedHint;
+
+  /// No description provided for @secretsResetAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Reset credentials'**
+  String get secretsResetAction;
+
+  /// No description provided for @secretsResetTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Reset local credentials'**
+  String get secretsResetTitle;
+
+  /// No description provided for @secretsResetWarning.
+  ///
+  /// In en, this message translates to:
+  /// **'Saved server passwords and keys will be cleared so you can save new ones.'**
+  String get secretsResetWarning;
+
+  /// No description provided for @secretsResetConfirm.
+  ///
+  /// In en, this message translates to:
+  /// **'Reset'**
+  String get secretsResetConfirm;
+
+  /// No description provided for @secretsResetSuccess.
+  ///
+  /// In en, this message translates to:
+  /// **'Local credentials reset.'**
+  String get secretsResetSuccess;
+
+  /// No description provided for @serverMenu.
+  ///
+  /// In en, this message translates to:
+  /// **'Server actions'**
+  String get serverMenu;
+
   /// No description provided for @memberStatusPrioritySpeaker.
   ///
   /// In en, this message translates to:

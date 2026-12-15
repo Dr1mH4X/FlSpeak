@@ -73,8 +73,26 @@ pub(crate) fn protocol_error(error: tsclient_rs::Error) -> SessionError {
         tsclient_rs::Error::ServerError { ref id, .. } if id == "781" => {
             SessionError::ChannelPasswordRequired
         }
+        tsclient_rs::Error::ServerError { ref id, .. } if id == "1028" => {
+            SessionError::ServerPasswordRequired
+        }
+        tsclient_rs::Error::ServerError { ref id, .. } if id == "3840" => {
+            SessionError::PrivilegeKeyInvalid
+        }
         tsclient_rs::Error::CommandTimeout { .. } => SessionError::Timeout,
         error => SessionError::Protocol(error.to_string()),
+    }
+}
+
+pub(crate) fn privilege_key_error(error: tsclient_rs::Error) -> SessionError {
+    match error {
+        tsclient_rs::Error::ServerError { ref id, .. } if id == "3840" => {
+            SessionError::PrivilegeKeyInvalid
+        }
+        tsclient_rs::Error::ServerError { ref id, .. } if id == "2568" => {
+            SessionError::PrivilegeKeyPermissionDenied
+        }
+        error => protocol_error(error),
     }
 }
 

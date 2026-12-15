@@ -36,10 +36,12 @@ import '../../widgets/compact_navigation_shell.dart';
 import '../../widgets/prism.dart' hide Divider;
 import '../../widgets/scaffold/scaffold.dart';
 import 'widgets/add_server_dialog.dart';
+import 'widgets/connect_auth_dialog.dart';
 import 'widgets/connect_greeting.dart';
 import 'widgets/identity_card.dart';
 import 'widgets/identity_dialog.dart';
 import 'widgets/remove_server_dialog.dart';
+import 'widgets/secrets_reset_dialog.dart';
 import 'widgets/server_row.dart';
 
 /// 连接页：服务器库、搜索与本机身份，沿用工作区的服务器导航。
@@ -84,12 +86,12 @@ class _ConnectPageState extends ConsumerState<ConnectPage> {
     }
 
     _pendingServerId = profile.id;
-    final ok = await ref
-        .read(sessionViewProvider.notifier)
-        .connect(
-          id: profile.id,
-          nickname: ref.read(activeIdentityProvider).nickname,
-        );
+    final ok = await connectWithAuthPrompts(
+      context: context,
+      ref: ref,
+      profile: profile,
+      nickname: ref.read(activeIdentityProvider).nickname,
+    );
     if (!mounted) {
       return;
     }
@@ -165,6 +167,7 @@ class _ConnectPageState extends ConsumerState<ConnectPage> {
       :reconnecting,
       :activeServerId,
       :sessionBusy,
+      :secretsLocked,
     ) = ref.watch(
       sessionViewProvider.select(
         (view) => (
@@ -174,6 +177,7 @@ class _ConnectPageState extends ConsumerState<ConnectPage> {
           reconnecting: view.reconnecting,
           activeServerId: view.activeServerId,
           sessionBusy: view.busy,
+          secretsLocked: view.secretsLocked,
         ),
       ),
     );
@@ -322,6 +326,10 @@ class _ConnectPageState extends ConsumerState<ConnectPage> {
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
                               intro,
+                              if (secretsLocked) ...[
+                                const SizedBox(height: 20),
+                                const SecretsLockedBanner(),
+                              ],
                               const SizedBox(height: 36),
                               section,
                             ],
@@ -335,6 +343,10 @@ class _ConnectPageState extends ConsumerState<ConnectPage> {
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         intro,
+                        if (secretsLocked) ...[
+                          const SizedBox(height: 16),
+                          const SecretsLockedBanner(),
+                        ],
                         const SizedBox(height: 28),
                         identity,
                         const SizedBox(height: 28),

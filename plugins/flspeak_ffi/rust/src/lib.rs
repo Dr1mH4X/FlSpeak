@@ -80,12 +80,71 @@ mod tests {
 
 #[cfg(target_os = "android")]
 mod android_context {
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
 
-    use jni::EnvUnowned;
-    use jni::objects::JObject;
+    use jni::objects::{Global, JByteArray, JObject, JValue};
+    use jni::{EnvUnowned, JavaVM, jni_sig, jni_str};
 
     static INITIALIZED: Mutex<bool> = Mutex::new(false);
+
+    struct JniKeyWrapProvider {
+        vm: JavaVM,
+        helper: Global<JObject<'static>>,
+    }
+
+    impl session::settings::KeyWrapProvider for JniKeyWrapProvider {
+        fn encrypt(&self, plaintext: &[u8]) -> Result<Vec<u8>, String> {
+            self.vm
+                .attach_current_thread(|env| -> jni::errors::Result<Vec<u8>> {
+                    let input = env.byte_array_from_slice(plaintext)?;
+                    let input_obj = JObject::from(input);
+                    let ret = env
+                        .call_method(
+                            self.helper.as_obj(),
+                            jni_str!("encrypt"),
+                            jni_sig!("([B)[B"),
+                            &[JValue::Object(&input_obj)],
+                        )?
+                        .l()?;
+                    let out_arr = env.cast_local::<JByteArray>(ret)?;
+                    env.convert_byte_array(&out_arr)
+                })
+                .map_err(|err| format!("Android Keystore JNI encrypt failed: {err}"))
+        }
+
+        fn decrypt(&self, ciphertext: &[u8]) -> Result<Vec<u8>, String> {
+            self.vm
+                .attach_current_thread(|env| -> jni::errors::Result<Vec<u8>> {
+                    let input = env.byte_array_from_slice(ciphertext)?;
+                    let input_obj = JObject::from(input);
+                    let ret = env
+                        .call_method(
+                            self.helper.as_obj(),
+                            jni_str!("decrypt"),
+                            jni_sig!("([B)[B"),
+                            &[JValue::Object(&input_obj)],
+                        )?
+                        .l()?;
+                    let out_arr = env.cast_local::<JByteArray>(ret)?;
+                    env.convert_byte_array(&out_arr)
+                })
+                .map_err(|err| format!("Android Keystore JNI decrypt failed: {err}"))
+        }
+
+        fn reset_key(&self) -> Result<(), String> {
+            self.vm
+                .attach_current_thread(|env| -> jni::errors::Result<()> {
+                    env.call_method(
+                        self.helper.as_obj(),
+                        jni_str!("resetKey"),
+                        jni_sig!("()V"),
+                        &[],
+                    )?;
+                    Ok(())
+                })
+                .map_err(|err| format!("Android Keystore JNI resetKey failed: {err}"))
+        }
+    }
 
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_com_dr1mh4x_flspeak_MainActivity_nativeInitAndroidContext<
@@ -119,6 +178,30 @@ mod android_context {
                     );
                 }
                 *initialized = true;
+                Ok(())
+            })
+            .resolve::<jni::errors::ThrowRuntimeExAndDefault>();
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_com_dr1mh4x_flspeak_MainActivity_nativeInitAndroidKeyStore<
+        'caller,
+    >(
+        mut unowned_env: EnvUnowned<'caller>,
+        _this: JObject<'caller>,
+        helper: JObject<'caller>,
+    ) {
+        unowned_env
+            .with_env(|env| -> jni::errors::Result<()> {
+                if helper.is_null() {
+                    return Err(jni::errors::Error::NullPtr("keyStore"));
+                }
+                let vm = env.get_java_vm()?;
+                let global_helper = env.new_global_ref(&helper)?;
+                session::settings::register_android_keystore_bridge(Arc::new(JniKeyWrapProvider {
+                    vm,
+                    helper: global_helper,
+                }));
                 Ok(())
             })
             .resolve::<jni::errors::ThrowRuntimeExAndDefault>();

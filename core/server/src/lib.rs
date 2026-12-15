@@ -1,5 +1,7 @@
 //! 服务器档案与地址解析；是否允许连接由 `proto::client` 在建连目标上检查一次。
 
+use std::fmt;
+
 use serde::{Deserialize, Serialize};
 
 /// TeamSpeak 语音服务默认端口。
@@ -42,8 +44,60 @@ impl ServerTarget {
     }
 }
 
+/// 敏感字段的三态更新指令（未修改 / 显式清空 / 覆盖写入）。
+#[derive(Clone, Default, PartialEq, Eq)]
+pub enum SecretUpdate {
+    #[default]
+    Unchanged,
+    Clear,
+    Set(String),
+}
+
+impl SecretUpdate {
+    /// 是否会改动当前持久化密文。
+    pub fn is_mutating(&self) -> bool {
+        !matches!(self, Self::Unchanged)
+    }
+
+    /// 应用到目标敏感字段；密码必须保留空白字符，令牌类字段按需去除首尾空白。
+    pub fn apply_to(&self, slot: &mut Option<String>, trim: bool) {
+        match self {
+            Self::Unchanged => {}
+            Self::Clear => *slot = None,
+            Self::Set(raw) => {
+                let value = if trim { raw.trim() } else { raw.as_str() };
+                if value.is_empty() {
+                    *slot = None;
+                } else {
+                    *slot = Some(value.to_string());
+                }
+            }
+        }
+    }
+}
+
+impl fmt::Debug for SecretUpdate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unchanged => f.write_str("SecretUpdate::Unchanged"),
+            Self::Clear => f.write_str("SecretUpdate::Clear"),
+            Self::Set(_) => f.write_str("SecretUpdate::Set([redacted])"),
+        }
+    }
+}
+
+/// 添加或编辑服务器档案时的可选连接选项。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ServerProfileOptions {
+    /// 建连后进入的默认频道名称、路径或 ID；空白字符串视为清除。
+    pub default_channel: Option<String>,
+    pub server_password: SecretUpdate,
+    pub default_channel_password: SecretUpdate,
+    pub privilege_key: SecretUpdate,
+}
+
 /// 用户显式录入的服务器档案。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServerProfile {
     /// 归一化后的 `host:port`，同时作为档案主键，天然去重。
     pub id: String,
@@ -53,11 +107,11 @@ pub struct ServerProfile {
     /// 用户录入地址时是否显式指定了端口；显式端口跳过 SRV 发现以免被覆盖。
     #[serde(default, skip_serializing_if = "is_false")]
     pub explicit_port: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_password: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_channel: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_channel_password: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub privilege_key: Option<String>,
@@ -69,14 +123,83 @@ pub struct ServerProfile {
     pub platform: Option<String>,
 }
 
+impl fmt::Debug for ServerProfile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let redact = |opt: &Option<String>| -> &str {
+            if opt.as_deref().is_some_and(|v| !v.is_empty()) {
+                "[redacted]"
+            } else {
+                "None"
+            }
+        };
+        f.debug_struct("ServerProfile")
+            .field("id", &self.id)
+            .field("label", &self.label)
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("explicit_port", &self.explicit_port)
+            .field("server_password", &redact(&self.server_password))
+            .field("default_channel", &self.default_channel)
+            .field(
+                "default_channel_password",
+                &redact(&self.default_channel_password),
+            )
+            .field("privilege_key", &redact(&self.privilege_key))
+            .field("meta_data", &self.meta_data)
+            .field("version", &self.version)
+            .field("platform", &self.platform)
+            .finish()
+    }
+}
+
 fn is_false(value: &bool) -> bool {
     !*value
+}
+
+fn normalize_optional_channel(value: Option<String>) -> Option<String> {
+    value.and_then(|raw| {
+        let trimmed = raw.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_string())
+    })
 }
 
 impl ServerProfile {
     /// 是否应视为显式指定端口（兼容旧版未落盘 `explicit_port` 的非默认端口档案）。
     pub fn has_explicit_port(&self) -> bool {
         self.explicit_port || self.port != DEFAULT_VOICE_PORT
+    }
+
+    pub fn has_server_password(&self) -> bool {
+        self.server_password
+            .as_deref()
+            .is_some_and(|value| !value.is_empty())
+    }
+
+    pub fn has_default_channel_password(&self) -> bool {
+        self.default_channel_password
+            .as_deref()
+            .is_some_and(|value| !value.is_empty())
+    }
+
+    pub fn has_privilege_key(&self) -> bool {
+        self.privilege_key
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty())
+    }
+
+    pub fn has_any_secret(&self) -> bool {
+        self.has_server_password()
+            || self.has_default_channel_password()
+            || self.has_privilege_key()
+    }
+
+    /// 返回剥离全部敏感凭据后的副本，用于非敏感 `preferences.json` 持久化。
+    pub fn stripped_secrets(&self) -> Self {
+        let mut copy = self.clone();
+        copy.server_password = None;
+        copy.default_channel_password = None;
+        copy.privilege_key = None;
+        copy
     }
 
     /// 连接前重新解析一次，防止档案文件被外部改写。
@@ -113,19 +236,38 @@ impl ServerRegistry {
     }
 
     pub fn register(&mut self, label: &str, address: &str) -> Result<ServerProfile, ServerError> {
+        self.register_with_options(label, address, ServerProfileOptions::default())
+    }
+
+    pub fn register_with_options(
+        &mut self,
+        label: &str,
+        address: &str,
+        options: ServerProfileOptions,
+    ) -> Result<ServerProfile, ServerError> {
         let (target, explicit_port) = parse_address_with_port_flag(address)?;
         let id = target.authority();
         if let Some(existing) = self.profiles.iter().find(|profile| profile.id == id) {
             return Ok(existing.clone());
         }
-        let profile = ServerProfile {
+        let mut profile = ServerProfile {
             id,
             label: label.trim().to_string(),
             host: target.host,
             port: target.port,
             explicit_port,
+            default_channel: normalize_optional_channel(options.default_channel),
             ..ServerProfile::default()
         };
+        options
+            .server_password
+            .apply_to(&mut profile.server_password, false);
+        options
+            .default_channel_password
+            .apply_to(&mut profile.default_channel_password, false);
+        options
+            .privilege_key
+            .apply_to(&mut profile.privilege_key, true);
         self.profiles.push(profile.clone());
         Ok(profile)
     }
@@ -137,11 +279,34 @@ impl ServerRegistry {
             .ok_or_else(|| ServerError::NotRegistered(id.to_string()))
     }
 
+    pub fn profile_mut(&mut self, id: &str) -> Option<&mut ServerProfile> {
+        self.profiles.iter_mut().find(|profile| profile.id == id)
+    }
+
     pub fn update(
         &mut self,
         id: &str,
         label: &str,
         address: &str,
+    ) -> Result<ServerProfile, ServerError> {
+        let existing_channel = self.require(id)?.default_channel.clone();
+        self.update_with_options(
+            id,
+            label,
+            address,
+            ServerProfileOptions {
+                default_channel: existing_channel,
+                ..ServerProfileOptions::default()
+            },
+        )
+    }
+
+    pub fn update_with_options(
+        &mut self,
+        id: &str,
+        label: &str,
+        address: &str,
+        options: ServerProfileOptions,
     ) -> Result<ServerProfile, ServerError> {
         let mut profile = self.require(id)?.clone();
         let (target, explicit_port) = parse_address_with_port_flag(address)?;
@@ -154,6 +319,16 @@ impl ServerRegistry {
         profile.host = target.host;
         profile.port = target.port;
         profile.explicit_port = explicit_port;
+        profile.default_channel = normalize_optional_channel(options.default_channel);
+        options
+            .server_password
+            .apply_to(&mut profile.server_password, false);
+        options
+            .default_channel_password
+            .apply_to(&mut profile.default_channel_password, false);
+        options
+            .privilege_key
+            .apply_to(&mut profile.privilege_key, true);
         for entry in &mut self.profiles {
             if entry.id == id {
                 *entry = profile.clone();
@@ -161,6 +336,22 @@ impl ServerRegistry {
             }
         }
         Ok(profile)
+    }
+
+    pub fn apply_secret_update(
+        &mut self,
+        id: &str,
+        server_password: &SecretUpdate,
+        default_channel_password: &SecretUpdate,
+        privilege_key: &SecretUpdate,
+    ) -> Result<ServerProfile, ServerError> {
+        let profile = self
+            .profile_mut(id)
+            .ok_or_else(|| ServerError::NotRegistered(id.to_string()))?;
+        server_password.apply_to(&mut profile.server_password, false);
+        default_channel_password.apply_to(&mut profile.default_channel_password, false);
+        privilege_key.apply_to(&mut profile.privilege_key, true);
+        Ok(profile.clone())
     }
 
     pub fn remove(&mut self, id: &str) -> bool {
@@ -434,5 +625,65 @@ mod tests {
         };
         assert!(!legacy_default.explicit_port);
         assert!(!legacy_default.has_explicit_port());
+    }
+
+    #[test]
+    fn debug_redacts_secrets_and_tri_state_updates_preserve_password_spaces() {
+        let mut registry = ServerRegistry::new();
+        let created = registry
+            .register_with_options(
+                "Clan",
+                "clan.example.com",
+                ServerProfileOptions {
+                    default_channel: Some("  Lobby/Room 1  ".into()),
+                    server_password: SecretUpdate::Set("  lead and trail  ".into()),
+                    default_channel_password: SecretUpdate::Set("ch-pass".into()),
+                    privilege_key: SecretUpdate::Set("  TOKEN-XYZ  ".into()),
+                },
+            )
+            .unwrap();
+        assert_eq!(created.default_channel.as_deref(), Some("Lobby/Room 1"));
+        assert_eq!(
+            created.server_password.as_deref(),
+            Some("  lead and trail  ")
+        );
+        assert_eq!(created.default_channel_password.as_deref(), Some("ch-pass"));
+        assert_eq!(created.privilege_key.as_deref(), Some("TOKEN-XYZ"));
+        assert!(created.has_server_password());
+        assert!(created.has_default_channel_password());
+        assert!(created.has_privilege_key());
+        assert!(created.has_any_secret());
+
+        let debug = format!("{created:?}");
+        assert!(!debug.contains("lead and trail"));
+        assert!(!debug.contains("ch-pass"));
+        assert!(!debug.contains("TOKEN-XYZ"));
+        assert!(debug.contains("[redacted]"));
+        assert!(format!("{:?}", SecretUpdate::Set("top-secret".into())).contains("[redacted]"));
+
+        let stripped = created.stripped_secrets();
+        assert!(!stripped.has_any_secret());
+        assert_eq!(stripped.default_channel.as_deref(), Some("Lobby/Room 1"));
+
+        let updated = registry
+            .update_with_options(
+                &created.id,
+                "Clan",
+                "clan.example.com",
+                ServerProfileOptions {
+                    default_channel: Some("   ".into()),
+                    server_password: SecretUpdate::Unchanged,
+                    default_channel_password: SecretUpdate::Clear,
+                    privilege_key: SecretUpdate::Set("NEW-KEY".into()),
+                },
+            )
+            .unwrap();
+        assert_eq!(updated.default_channel, None);
+        assert_eq!(
+            updated.server_password.as_deref(),
+            Some("  lead and trail  ")
+        );
+        assert_eq!(updated.default_channel_password, None);
+        assert_eq!(updated.privilege_key.as_deref(), Some("NEW-KEY"));
     }
 }

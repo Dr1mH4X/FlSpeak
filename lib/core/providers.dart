@@ -182,7 +182,7 @@ final memberGroupsProvider = FutureProvider.autoDispose
           .memberGroups(uid: target.uid, clientId: target.clientId);
     });
 
-/// 频道简介缓存；同一连接内共用，重连或切服销毁旧请求。
+/// 频道简介缓存；同一连接内共用，重连或切换服务器时重查。
 final channelDescriptionProvider = FutureProvider.autoDispose
     .family<String, int>((ref, channelId) async {
       final session = ref.watch(
@@ -247,6 +247,9 @@ class SessionController extends Notifier<SessionView> {
 
   /// 最近一次已见或已折叠的聊天消息单调序号，用于无头重接后的未读判定与去重。
   int _lastSeenMessageSeq = 0;
+
+  /// 自动重连建连密码弹窗事件的递增序号。
+  int _connectPasswordSeq = 1;
 
   /// 视图初始化/水合完成之后才新建的文件传输 ID；其结束不得提前扣减 `hydratedActiveTransferCount`。
   final Set<int> _postHydrationTransferIds = <int>{};
@@ -786,10 +789,11 @@ class SessionController extends Notifier<SessionView> {
   Future<ServerProfileView> addServer({
     required String label,
     required String address,
+    ServerProfileOptionsView? options,
   }) {
     return ref
         .read(coreSessionProvider)
-        .registerServer(label: label, address: address);
+        .registerServer(label: label, address: address, options: options);
   }
 
   Future<void> removeServer(String id) async {
@@ -800,10 +804,11 @@ class SessionController extends Notifier<SessionView> {
     required String id,
     required String label,
     required String address,
+    ServerProfileOptionsView? options,
   }) async {
     final profile = await ref
         .read(coreSessionProvider)
-        .updateServer(id: id, label: label, address: address);
+        .updateServer(id: id, label: label, address: address, options: options);
     if (ref.mounted && profile.id != id) {
       if (state.activeServerId == id) {
         state = state.copyWith(activeServerId: profile.id);
@@ -815,44 +820,80 @@ class SessionController extends Notifier<SessionView> {
     return profile;
   }
 
-  Future<bool> connect({required String id, required String nickname}) async {
+  /// 重置受损的本地加密凭据库（归档旧文件并重建空凭据库）。
+  Future<bool> resetSecretStore() async {
+    final ok = await _run(
+      () => ref.read(coreSessionProvider).resetSecretStore(),
+    );
+    if (ok && ref.mounted) {
+      state = state.copyWith(secretsLocked: false);
+      _notify(
+        ref.read(appLocalizationsProvider).secretsResetSuccess,
+        tone: NoticeTone.info,
+      );
+    }
+    return ok;
+  }
+
+  void clearPendingConnectPassword() {
+    if (state.pendingConnectPassword != null) {
+      state = state.copyWith(pendingConnectPassword: null);
+    }
+  }
+
+  Future<bool> connect({
+    required String id,
+    required String nickname,
+    ConnectAuthOptionsView? options,
+    bool passwordPrompt = false,
+  }) async {
     if (!ref.mounted || state.busy || state.connecting) return false;
     if (state.connected && state.activeServerId == id) return true;
+    clearPendingConnectPassword();
     _connectingServerId = id;
     _awaitingDisconnect = true;
     var attempted = false;
-    final connected = await _run(() async {
-      final session = ref.read(coreSessionProvider);
-      // 核心可能已进入界面尚未收到的重连流程，显式重置句柄再连接。
-      await session.disconnect();
-      if (!ref.mounted || _connectingServerId != id) return;
-      final permission = ref.read(microphonePermissionProvider);
-      if (permission.enforcesRuntimePermission) {
-        final status = await permission.request();
+    final connected = await _run(
+      () async {
+        final session = ref.read(coreSessionProvider);
+        // 核心可能已进入界面尚未收到的重连流程，显式重置句柄再连接。
+        await session.disconnect();
         if (!ref.mounted || _connectingServerId != id) return;
-        final granted = status == MicrophonePermissionStatus.granted;
-        await session.setMicrophonePermission(granted: granted);
-        if (!granted) {
-          await session.setMuted(muted: true);
-          if (ref.mounted) {
-            _notify(
-              ref.read(appLocalizationsProvider).voiceMicPermissionDenied,
-              tone: NoticeTone.info,
-            );
+        final permission = ref.read(microphonePermissionProvider);
+        if (permission.enforcesRuntimePermission) {
+          final status = await permission.request();
+          if (!ref.mounted || _connectingServerId != id) return;
+          final granted = status == MicrophonePermissionStatus.granted;
+          await session.setMicrophonePermission(granted: granted);
+          if (!granted) {
+            await session.setMuted(muted: true);
+            if (ref.mounted) {
+              _notify(
+                ref.read(appLocalizationsProvider).voiceMicPermissionDenied,
+                tone: NoticeTone.info,
+              );
+            }
           }
         }
-      }
-      if (!ref.mounted || _connectingServerId != id) return;
-      final sessionService = ref.read(androidSessionServiceProvider);
-      if (sessionService.isSupported && !_notificationPermissionRequested) {
-        _notificationPermissionRequested = true;
-        await sessionService.requestNotificationPermission();
         if (!ref.mounted || _connectingServerId != id) return;
-      }
-      attempted = true;
-      await session.connect(id: id, nickname: nickname);
-    }, recordFailure: true);
+        final sessionService = ref.read(androidSessionServiceProvider);
+        if (sessionService.isSupported && !_notificationPermissionRequested) {
+          _notificationPermissionRequested = true;
+          await sessionService.requestNotificationPermission();
+          if (!ref.mounted || _connectingServerId != id) return;
+        }
+        attempted = true;
+        await session.connect(id: id, nickname: nickname, options: options);
+      },
+      passwordPrompt: passwordPrompt,
+      recordFailure: true,
+    );
     return connected && attempted;
+  }
+
+  /// 在已连接状态下兑换权限密钥；无效密钥或权限不足直接抛出给表单就地校验。
+  Future<void> usePrivilegeKey(String token) async {
+    await ref.read(coreSessionProvider).usePrivilegeKey(token: token);
   }
 
   Future<bool> disconnect() {
@@ -1702,7 +1743,11 @@ class SessionController extends Notifier<SessionView> {
       await action();
       return ref.mounted;
     } on CoreError catch (error) {
-      if (passwordPrompt && error is CoreError_ChannelPasswordRequired) rethrow;
+      if (passwordPrompt &&
+          (error is CoreError_ChannelPasswordRequired ||
+              error is CoreError_ServerPasswordRequired)) {
+        rethrow;
+      }
       if (ref.mounted) {
         if (recordFailure) {
           _notifyFailure(
@@ -1838,6 +1883,16 @@ class SessionController extends Notifier<SessionView> {
       case CoreEvent_Servers(:final profiles):
         _serversRevision++;
         return current.copyWith(servers: profiles);
+      case CoreEvent_SecretsStoreState(:final locked):
+        return current.copyWith(secretsLocked: locked);
+      case CoreEvent_ConnectPasswordRequired(:final serverId, :final kind):
+        return current.copyWith(
+          pendingConnectPassword: (
+            serverId: serverId,
+            kind: kind,
+            seq: _connectPasswordSeq++,
+          ),
+        );
       case CoreEvent_ServerIconUpdated(:final serverId, :final bytes):
         _serverIconsRevision++;
         final next = {...current.serverIconBytes};

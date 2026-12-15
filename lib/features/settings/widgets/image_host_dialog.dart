@@ -28,7 +28,12 @@ String _describeImageHostError(CoreError error, AppLocalizations l10n) =>
       CoreError_InvalidAddress() => l10n.imageHostErrorInvalid,
       CoreError_BlockedAddress() => l10n.imageHostErrorBlocked,
       CoreError_Connection() => l10n.imageHostErrorConnection,
+      CoreError_ServerPasswordRequired() => l10n.serverPasswordWrong,
       CoreError_ChannelPasswordRequired() => l10n.channelPasswordWrong,
+      CoreError_PrivilegeKeyInvalid() => l10n.privilegeKeyInvalid,
+      CoreError_PrivilegeKeyPermissionDenied() =>
+        l10n.privilegeKeyPermissionDenied,
+      CoreError_SecretsLocked() => l10n.secretsLockedHint,
       CoreError_AvatarTooLarge() ||
       CoreError_AvatarPermissionDenied() ||
       CoreError_AvatarUnsupportedFormat() ||

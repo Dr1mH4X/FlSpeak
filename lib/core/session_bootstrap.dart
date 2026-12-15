@@ -227,6 +227,7 @@ HydratedBootstrapData buildHydratedBootstrapData(
     watchingStreamId: hasSession ? hydration.watchingStreamId : null,
     network: hasSession ? hydration.network : null,
     networkPanelPinned: networkPanelPinned,
+    secretsLocked: hydration.secretsLocked,
   );
 
   return HydratedBootstrapData(

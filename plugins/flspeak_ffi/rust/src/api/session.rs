@@ -10,9 +10,11 @@ use server::ServerProfile as ServerProfileCore;
 use session::{
     AudioDeviceView as CoreAudioDeviceView, BotCommandView as CoreBotCommandView,
     ChannelView as CoreChannelView, ClientType as CoreClientType, ClientView as CoreClientView,
+    ConnectAuthOptions as CoreConnectAuthOptions, ConnectPasswordKind as CoreConnectPasswordKind,
     KickKind as CoreSessionKickKind, NetworkTelemetry as CoreNetworkTelemetry,
     PowerMode as CoreSessionPowerMode, PublisherSignal as CorePublisherSignal,
-    ServerIconView as CoreServerIconView, SessionError, SessionEvent, SessionHandle,
+    SecretUpdate as CoreSecretUpdate, ServerIconView as CoreServerIconView,
+    ServerProfileOptions as CoreServerProfileOptions, SessionError, SessionEvent, SessionHandle,
     SessionHydrationSnapshot, SessionState as SessionStateCore,
     StreamEndReason as CoreStreamEndReason, StreamView as CoreStreamView,
     TextMessageView as CoreTextMessage, TransferDirection as SessionTransferDirection,
@@ -20,12 +22,57 @@ use session::{
 
 use crate::frb_generated::StreamSink;
 
+#[frb]
 #[derive(Debug, Clone)]
 pub struct ServerProfileView {
     pub id: String,
     pub label: String,
     pub host: String,
     pub port: u16,
+    #[frb(default = "false")]
+    pub explicit_port: bool,
+    pub default_channel: Option<String>,
+    #[frb(default = "false")]
+    pub has_server_password: bool,
+    #[frb(default = "false")]
+    pub has_default_channel_password: bool,
+    #[frb(default = "false")]
+    pub has_privilege_key: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SecretUpdateView {
+    Unchanged,
+    Clear,
+    Set { value: String },
+}
+
+#[frb]
+#[derive(Debug, Clone)]
+pub struct ServerProfileOptionsView {
+    pub default_channel: Option<String>,
+    pub server_password: Option<SecretUpdateView>,
+    pub default_channel_password: Option<SecretUpdateView>,
+    pub privilege_key: Option<SecretUpdateView>,
+}
+
+#[frb]
+#[derive(Debug, Clone)]
+pub struct ConnectAuthOptionsView {
+    pub server_password: Option<String>,
+    pub default_channel_password: Option<String>,
+    #[frb(default = "false")]
+    pub skip_default_channel: bool,
+    #[frb(default = "false")]
+    pub save_server_password: bool,
+    #[frb(default = "false")]
+    pub save_default_channel_password: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConnectPasswordKindView {
+    Server,
+    DefaultChannel,
 }
 
 #[derive(Debug, Clone)]
@@ -254,6 +301,15 @@ pub enum CoreEvent {
     Servers {
         profiles: Vec<ServerProfileView>,
     },
+    /// 本地凭据库锁定状态（密钥不可用或解密失败时为 `true`，阻断凭据写入直到用户重置）。
+    SecretsStoreState {
+        locked: bool,
+    },
+    /// 自动重连遇到服务器密码或默认频道密码失效，需中止重连并转交前端弹窗输入。
+    ConnectPasswordRequired {
+        server_id: String,
+        kind: ConnectPasswordKindView,
+    },
     ServerIconUpdated {
         server_id: String,
         bytes: Option<Vec<u8>>,
@@ -411,7 +467,23 @@ pub enum CoreError {
     Connection {
         message: String,
     },
+    /// 服务器要求密码或密码错误（TS 错误码 `1028`）。
+    ServerPasswordRequired {
+        message: String,
+    },
     ChannelPasswordRequired {
+        message: String,
+    },
+    /// 权限密钥无效或已被使用（TS 错误码 `3840`）。
+    PrivilegeKeyInvalid {
+        message: String,
+    },
+    /// 当前无权限使用权限密钥（TS 错误码 `2568`）。
+    PrivilegeKeyPermissionDenied {
+        message: String,
+    },
+    /// 本地加密凭据库锁定（读取/解密失败），必须经用户确认重置后才可再次写入凭据。
+    SecretsLocked {
         message: String,
     },
     /// 头像超过客户端或服务器上限。
@@ -534,6 +606,8 @@ pub struct SessionHydrationView {
     pub connection_epoch: u64,
     pub active_server_id: Option<String>,
     pub servers: Vec<ServerProfileView>,
+    #[frb(default = "false")]
+    pub secrets_locked: bool,
     pub server_icons: Vec<ServerIconView>,
     pub channels: Vec<ChannelView>,
     pub clients: Vec<ClientView>,
@@ -720,8 +794,18 @@ impl CoreSession {
         &self,
         label: String,
         address: String,
+        options: Option<ServerProfileOptionsView>,
     ) -> Result<ServerProfileView, CoreError> {
-        let profile = self.handle.register_server(label, address).await?;
+        let profile = self
+            .handle
+            .register_server_with_options(
+                label,
+                address,
+                options
+                    .map(CoreServerProfileOptions::from)
+                    .unwrap_or_default(),
+            )
+            .await?;
         Ok(ServerProfileView::from(profile))
     }
 
@@ -734,19 +818,55 @@ impl CoreSession {
         id: String,
         label: String,
         address: String,
+        options: Option<ServerProfileOptionsView>,
     ) -> Result<ServerProfileView, CoreError> {
-        Ok(self.handle.update_server(id, label, address).await?.into())
+        Ok(self
+            .handle
+            .update_server_with_options(
+                id,
+                label,
+                address,
+                options
+                    .map(CoreServerProfileOptions::from)
+                    .unwrap_or_default(),
+            )
+            .await?
+            .into())
+    }
+
+    /// 归档受损凭据文件并重建本地加密凭据库（用户显式确认后调用）。
+    pub async fn reset_secret_store(&self) -> Result<(), CoreError> {
+        Ok(self.handle.reset_secret_store().await?)
     }
 
     pub async fn state(&self) -> Result<CoreSessionState, CoreError> {
         Ok(self.handle.state().await?.into())
     }
 
-    pub async fn connect(&self, id: String, nickname: String) -> Result<(), CoreError> {
+    pub async fn connect(
+        &self,
+        id: String,
+        nickname: String,
+        options: Option<ConnectAuthOptionsView>,
+    ) -> Result<(), CoreError> {
         if self.persistent {
             crate::persistent::note_connecting_server(&self.handle, &id);
         }
-        Ok(self.handle.connect(id, nickname).await?)
+        Ok(self
+            .handle
+            .connect_with_options(
+                id,
+                nickname,
+                options
+                    .map(CoreConnectAuthOptions::from)
+                    .unwrap_or_default(),
+            )
+            .await?)
+    }
+
+    /// 在已连接状态下兑换权限密钥。
+    pub async fn use_privilege_key(&self, token: String) -> Result<(), CoreError> {
+        Ok(self.handle.use_privilege_key(token).await?)
     }
 
     pub async fn disconnect(&self) -> Result<(), CoreError> {
@@ -800,7 +920,7 @@ impl CoreSession {
         Ok(self.handle.subscribe_channel(channel_id).await?)
     }
 
-    /// 主动拉一次频道/成员快照。连接期间 actor 也会每 30 秒自动刷新。
+    /// 主动拉一次频道/成员快照；平时由实时频道通知与 5 分钟低频校对同步。
     pub async fn request_snapshot(&self) -> Result<(), CoreError> {
         Ok(self.handle.request_snapshot().await?)
     }
@@ -1210,6 +1330,7 @@ impl SessionHydrationView {
                 .into_iter()
                 .map(ServerProfileView::from)
                 .collect(),
+            secrets_locked: snapshot.secrets_locked,
             server_icons: snapshot
                 .server_icons
                 .into_iter()
@@ -1243,11 +1364,70 @@ impl SessionHydrationView {
 
 impl From<ServerProfileCore> for ServerProfileView {
     fn from(profile: ServerProfileCore) -> Self {
+        let has_server_password = profile.has_server_password();
+        let has_default_channel_password = profile.has_default_channel_password();
+        let has_privilege_key = profile.has_privilege_key();
         Self {
             id: profile.id,
             label: profile.label,
             host: profile.host,
             port: profile.port,
+            explicit_port: profile.explicit_port,
+            default_channel: profile.default_channel,
+            has_server_password,
+            has_default_channel_password,
+            has_privilege_key,
+        }
+    }
+}
+
+impl From<SecretUpdateView> for CoreSecretUpdate {
+    fn from(update: SecretUpdateView) -> Self {
+        match update {
+            SecretUpdateView::Unchanged => CoreSecretUpdate::Unchanged,
+            SecretUpdateView::Clear => CoreSecretUpdate::Clear,
+            SecretUpdateView::Set { value } => CoreSecretUpdate::Set(value),
+        }
+    }
+}
+
+impl From<ServerProfileOptionsView> for CoreServerProfileOptions {
+    fn from(options: ServerProfileOptionsView) -> Self {
+        Self {
+            default_channel: options.default_channel,
+            server_password: options
+                .server_password
+                .map(CoreSecretUpdate::from)
+                .unwrap_or(CoreSecretUpdate::Unchanged),
+            default_channel_password: options
+                .default_channel_password
+                .map(CoreSecretUpdate::from)
+                .unwrap_or(CoreSecretUpdate::Unchanged),
+            privilege_key: options
+                .privilege_key
+                .map(CoreSecretUpdate::from)
+                .unwrap_or(CoreSecretUpdate::Unchanged),
+        }
+    }
+}
+
+impl From<ConnectAuthOptionsView> for CoreConnectAuthOptions {
+    fn from(options: ConnectAuthOptionsView) -> Self {
+        Self {
+            server_password: options.server_password,
+            default_channel_password: options.default_channel_password,
+            skip_default_channel: options.skip_default_channel,
+            save_server_password: options.save_server_password,
+            save_default_channel_password: options.save_default_channel_password,
+        }
+    }
+}
+
+impl From<CoreConnectPasswordKind> for ConnectPasswordKindView {
+    fn from(kind: CoreConnectPasswordKind) -> Self {
+        match kind {
+            CoreConnectPasswordKind::Server => Self::Server,
+            CoreConnectPasswordKind::DefaultChannel => Self::DefaultChannel,
         }
     }
 }
@@ -1478,6 +1658,13 @@ impl From<SessionEvent> for CoreEvent {
             SessionEvent::Servers(profiles) => CoreEvent::Servers {
                 profiles: profiles.into_iter().map(ServerProfileView::from).collect(),
             },
+            SessionEvent::SecretsStoreState { locked } => CoreEvent::SecretsStoreState { locked },
+            SessionEvent::ConnectPasswordRequired { server_id, kind } => {
+                CoreEvent::ConnectPasswordRequired {
+                    server_id,
+                    kind: kind.into(),
+                }
+            }
             SessionEvent::ServerIconUpdated { server_id, bytes } => {
                 CoreEvent::ServerIconUpdated { server_id, bytes }
             }
@@ -1642,9 +1829,19 @@ impl From<SessionError> for CoreError {
             SessionError::Connect(ConnectError::Blocked { .. }) => CoreError::BlockedAddress {
                 message: err.to_string(),
             },
+            SessionError::ServerPasswordRequired => CoreError::ServerPasswordRequired {
+                message: err.to_string(),
+            },
             SessionError::ChannelPasswordRequired => CoreError::ChannelPasswordRequired {
                 message: err.to_string(),
             },
+            SessionError::PrivilegeKeyInvalid => CoreError::PrivilegeKeyInvalid {
+                message: err.to_string(),
+            },
+            SessionError::PrivilegeKeyPermissionDenied => CoreError::PrivilegeKeyPermissionDenied {
+                message: err.to_string(),
+            },
+            SessionError::SecretsLocked(message) => CoreError::SecretsLocked { message },
             SessionError::AvatarTooLarge { max_bytes } => CoreError::AvatarTooLarge { max_bytes },
             SessionError::AvatarPermissionDenied => CoreError::AvatarPermissionDenied,
             SessionError::AvatarUnsupportedFormat => CoreError::AvatarUnsupportedFormat,
@@ -2044,7 +2241,7 @@ mod tests {
         let mut retained_events = session1.handle.subscribe();
 
         let created = session1
-            .register_server("Home".into(), "ts.example.com:9987".into())
+            .register_server("Home".into(), "ts.example.com:9987".into(), None)
             .await
             .unwrap();
         session1.detach_view();
@@ -2136,7 +2333,7 @@ mod tests {
             CoreSession::attach_or_init(store_path.to_string_lossy().into_owned(), Some(false))
                 .unwrap();
         session
-            .register_server("Guild".into(), "guild.example.com:9987".into())
+            .register_server("Guild".into(), "guild.example.com:9987".into(), None)
             .await
             .unwrap();
         session
@@ -2193,5 +2390,59 @@ mod tests {
 
         shutdown_persistent_session().await.unwrap();
         let _ = tokio::fs::remove_dir_all(&dir).await;
+    }
+
+    #[test]
+    fn server_profile_new_events_and_auth_errors_map_with_minimal_exposure() {
+        let profile = ServerProfileCore {
+            id: "s1".into(),
+            label: "Home".into(),
+            host: "ts.example.com".into(),
+            port: 9987,
+            explicit_port: false,
+            server_password: Some("secret-server".into()),
+            default_channel: Some("Lobby/Raid".into()),
+            default_channel_password: None,
+            privilege_key: Some("TOKEN-123".into()),
+            ..ServerProfileCore::default()
+        };
+        let view = ServerProfileView::from(profile);
+        assert!(!view.explicit_port);
+        assert_eq!(view.default_channel.as_deref(), Some("Lobby/Raid"));
+        assert!(view.has_server_password);
+        assert!(!view.has_default_channel_password);
+        assert!(view.has_privilege_key);
+
+        assert!(matches!(
+            CoreError::from(SessionError::ServerPasswordRequired),
+            CoreError::ServerPasswordRequired { .. }
+        ));
+        assert!(matches!(
+            CoreError::from(SessionError::PrivilegeKeyInvalid),
+            CoreError::PrivilegeKeyInvalid { .. }
+        ));
+        assert!(matches!(
+            CoreError::from(SessionError::PrivilegeKeyPermissionDenied),
+            CoreError::PrivilegeKeyPermissionDenied { .. }
+        ));
+        assert!(matches!(
+            CoreError::from(SessionError::SecretsLocked("locked".into())),
+            CoreError::SecretsLocked { message } if message == "locked"
+        ));
+
+        assert!(matches!(
+            CoreEvent::from(SessionEvent::SecretsStoreState { locked: true }),
+            CoreEvent::SecretsStoreState { locked: true }
+        ));
+        assert!(matches!(
+            CoreEvent::from(SessionEvent::ConnectPasswordRequired {
+                server_id: "s1".into(),
+                kind: CoreConnectPasswordKind::DefaultChannel,
+            }),
+            CoreEvent::ConnectPasswordRequired {
+                server_id,
+                kind: ConnectPasswordKindView::DefaultChannel,
+            } if server_id == "s1"
+        ));
     }
 }

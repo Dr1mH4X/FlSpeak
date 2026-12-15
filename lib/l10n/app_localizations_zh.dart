@@ -1477,5 +1477,107 @@ class AppLocalizationsZh extends AppLocalizations {
   String get trayQuit => '退出';
 
   @override
+  String get serverConnectionOptions => '连接选项';
+
+  @override
+  String get serverPasswordLabel => '服务器密码';
+
+  @override
+  String get serverPasswordHint => '选填';
+
+  @override
+  String get serverDefaultChannelLabel => '默认频道';
+
+  @override
+  String get serverDefaultChannelHint => '频道名称或路径';
+
+  @override
+  String get serverUseCurrentChannel => '使用当前频道';
+
+  @override
+  String get serverDefaultChannelPasswordLabel => '默认频道密码';
+
+  @override
+  String get serverPrivilegeKeyLabel => '权限密钥';
+
+  @override
+  String get serverPrivilegeKeyHint => '选填';
+
+  @override
+  String get serverSecretSavedPlaceholder => '已保存';
+
+  @override
+  String get serverSecretClear => '清除';
+
+  @override
+  String get serverPasswordTitle => '服务器密码';
+
+  @override
+  String get serverPasswordWrong => '需要服务器密码或密码错误';
+
+  @override
+  String get serverDefaultChannelPasswordTitle => '默认频道密码';
+
+  @override
+  String get serverPasswordSaveOption => '保存此服务器密码';
+
+  @override
+  String get serverDefaultChannelPasswordSaveOption => '保存默认频道密码';
+
+  @override
+  String get serverSkipDefaultChannel => '跳过默认频道';
+
+  @override
+  String get serverConnectAction => '连接';
+
+  @override
+  String get privilegeKeyMenu => '使用权限密钥';
+
+  @override
+  String get privilegeKeyTitle => '使用权限密钥';
+
+  @override
+  String get privilegeKeyLabel => '权限密钥';
+
+  @override
+  String get privilegeKeyRequired => '请输入权限密钥';
+
+  @override
+  String get privilegeKeyRedeem => '兑换';
+
+  @override
+  String get privilegeKeyInvalid => '权限密钥无效或已被使用';
+
+  @override
+  String get privilegeKeyPermissionDenied => '无权使用权限密钥';
+
+  @override
+  String get privilegeKeySuccess => '已兑换权限密钥';
+
+  @override
+  String get secretsLockedNotice => '无法解锁已保存的服务器凭据';
+
+  @override
+  String get secretsLockedHint => '重置本地凭据库后才能保存新密码';
+
+  @override
+  String get secretsResetAction => '重置凭据库';
+
+  @override
+  String get secretsResetTitle => '重置本地凭据库';
+
+  @override
+  String get secretsResetWarning => '将清空已保存的服务器密码与密钥，以便重新保存。';
+
+  @override
+  String get secretsResetConfirm => '重置';
+
+  @override
+  String get secretsResetSuccess => '已重置本地凭据库';
+
+  @override
+  String get serverMenu => '服务器操作';
+
+  @override
   String get memberStatusPrioritySpeaker => '优先发言人';
 }

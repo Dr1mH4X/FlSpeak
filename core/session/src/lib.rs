@@ -33,6 +33,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use server::{AddressError, ServerError, ServerProfile};
+pub use server::{SecretUpdate, ServerProfileOptions};
 use tokio::runtime::Builder;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::LocalSet;
@@ -51,7 +52,7 @@ pub use updates::{UpdateError, UpdateState, check_for_updates, force_check_for_u
 /// 事件广播通道容量，溢出时订阅者收到 Lagged 并跳过旧事件。
 pub const EVENT_CHANNEL_CAPACITY: usize = 256;
 
-/// 连接期间刷新频道/成员快照的间隔。
+/// 服务端不支持实时视图时刷新频道/成员快照的兜底间隔。
 pub const SNAPSHOT_INTERVAL: Duration = Duration::from_secs(30);
 
 /// 每台服务器保留的历史消息条数。
@@ -228,6 +229,48 @@ pub struct ServerIconView {
     pub bytes: Vec<u8>,
 }
 
+/// 建连阶段的一次性认证覆盖参数（密码绝不输出到 `Debug`）。
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct ConnectAuthOptions {
+    pub server_password: Option<String>,
+    pub default_channel_password: Option<String>,
+    pub skip_default_channel: bool,
+    pub save_server_password: bool,
+    pub save_default_channel_password: bool,
+}
+
+impl std::fmt::Debug for ConnectAuthOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let redact = |opt: &Option<String>| {
+            if opt.as_deref().is_some_and(|v| !v.is_empty()) {
+                "[redacted]"
+            } else {
+                "None"
+            }
+        };
+        f.debug_struct("ConnectAuthOptions")
+            .field("server_password", &redact(&self.server_password))
+            .field(
+                "default_channel_password",
+                &redact(&self.default_channel_password),
+            )
+            .field("skip_default_channel", &self.skip_default_channel)
+            .field("save_server_password", &self.save_server_password)
+            .field(
+                "save_default_channel_password",
+                &self.save_default_channel_password,
+            )
+            .finish()
+    }
+}
+
+/// 建连或自动重连被服务端拒绝时需要补录的密码类型。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConnectPasswordKind {
+    Server,
+    DefaultChannel,
+}
+
 /// 前端引擎重建时单次往返恢复完整状态所需的零 IO 会话快照。
 #[derive(Debug, Clone)]
 pub struct SessionHydrationSnapshot {
@@ -235,6 +278,7 @@ pub struct SessionHydrationSnapshot {
     pub connection_epoch: u64,
     pub active_server_id: Option<String>,
     pub servers: Vec<ServerProfile>,
+    pub secrets_locked: bool,
     pub server_icons: Vec<ServerIconView>,
     pub channels: Vec<ChannelView>,
     pub clients: Vec<ClientView>,
@@ -278,6 +322,15 @@ pub enum SessionEvent {
         connection_epoch: u64,
     },
     Servers(Vec<ServerProfile>),
+    /// 本地加密凭据库锁定状态变更（启动解密失败为 `true`，归档重置解锁后为 `false`）。
+    SecretsStoreState {
+        locked: bool,
+    },
+    /// 自动重连阶段遇到服务器密码（1028）或默认频道密码（781）错误，已中止重连等待交互输入。
+    ConnectPasswordRequired {
+        server_id: String,
+        kind: ConnectPasswordKind,
+    },
     ServerIconUpdated {
         server_id: String,
         bytes: Option<Vec<u8>>,
@@ -413,6 +466,7 @@ pub enum SessionCommand {
     RegisterServer {
         label: String,
         address: String,
+        options: ServerProfileOptions,
         reply: oneshot::Sender<Result<ServerProfile, SessionError>>,
     },
     RemoveServer {
@@ -423,7 +477,11 @@ pub enum SessionCommand {
         id: String,
         label: String,
         address: String,
+        options: ServerProfileOptions,
         reply: oneshot::Sender<Result<ServerProfile, SessionError>>,
+    },
+    ResetSecretStore {
+        reply: oneshot::Sender<Result<(), SessionError>>,
     },
     ListServers {
         reply: oneshot::Sender<Vec<ServerProfile>>,
@@ -440,6 +498,11 @@ pub enum SessionCommand {
     Connect {
         id: String,
         nickname: String,
+        options: ConnectAuthOptions,
+        reply: oneshot::Sender<Result<(), SessionError>>,
+    },
+    UsePrivilegeKey {
+        token: String,
         reply: oneshot::Sender<Result<(), SessionError>>,
     },
     RetryConnect {
@@ -711,8 +774,20 @@ pub enum SessionError {
     #[error("not connected to a server")]
     NotConnected,
 
+    #[error("incorrect server password or password required")]
+    ServerPasswordRequired,
+
     #[error("incorrect channel password or password required")]
     ChannelPasswordRequired,
+
+    #[error("invalid or already used privilege key")]
+    PrivilegeKeyInvalid,
+
+    #[error("insufficient permission to redeem privilege key")]
+    PrivilegeKeyPermissionDenied,
+
+    #[error("local secret store is locked: {0}")]
+    SecretsLocked(String),
 
     #[error("not in a channel")]
     NotInChannel,
@@ -736,7 +811,7 @@ pub enum SessionError {
     Spawn(String),
 }
 
-/// 会话启动选项。集成测试可以关掉音频，避免在无麦克风/CI 环境里打开设备。
+/// 会话启动选项。集成测试可以关掉音频以独立验证协议层逻辑。
 #[derive(Debug, Clone, Copy)]
 pub struct SessionOptions {
     pub audio: bool,
@@ -828,7 +903,13 @@ impl SessionHandle {
                         SettingsManager::with(|s| s.network.servers.clone()).unwrap_or_default();
                     let registry = server::ServerRegistry::from_profiles(servers);
                     let _ = events.send(SessionEvent::Servers(registry.profiles().to_vec()));
-                    actor::Actor::new(
+                    if SettingsManager::is_secrets_locked() {
+                        let _ = events.send(SessionEvent::SecretsStoreState { locked: true });
+                        let _ = events.send(SessionEvent::Failed {
+                            message: notices::SESSION_SECRETS_LOCKED.into(),
+                        });
+                    }
+                    let mut actor = actor::Actor::new(
                         store_path,
                         registry,
                         events,
@@ -839,9 +920,8 @@ impl SessionHandle {
                             levels: level_publisher,
                             enabled: options.audio,
                         },
-                    )
-                    .run(command_rx)
-                    .await;
+                    );
+                    actor.run(command_rx).await;
                 });
             })
             .map_err(|err| SessionError::Spawn(err.to_string()))?;
@@ -876,10 +956,21 @@ impl SessionHandle {
         label: String,
         address: String,
     ) -> Result<ServerProfile, SessionError> {
+        self.register_server_with_options(label, address, ServerProfileOptions::default())
+            .await
+    }
+
+    pub async fn register_server_with_options(
+        &self,
+        label: String,
+        address: String,
+        options: ServerProfileOptions,
+    ) -> Result<ServerProfile, SessionError> {
         let (reply, rx) = oneshot::channel();
         self.send(SessionCommand::RegisterServer {
             label,
             address,
+            options,
             reply,
         })?;
         rx.await.map_err(|_| SessionError::Closed)?
@@ -897,13 +988,45 @@ impl SessionHandle {
         label: String,
         address: String,
     ) -> Result<ServerProfile, SessionError> {
+        let existing_channel = self
+            .list_servers()
+            .await?
+            .into_iter()
+            .find(|p| p.id == id)
+            .and_then(|p| p.default_channel);
+        self.update_server_with_options(
+            id,
+            label,
+            address,
+            ServerProfileOptions {
+                default_channel: existing_channel,
+                ..ServerProfileOptions::default()
+            },
+        )
+        .await
+    }
+
+    pub async fn update_server_with_options(
+        &self,
+        id: String,
+        label: String,
+        address: String,
+        options: ServerProfileOptions,
+    ) -> Result<ServerProfile, SessionError> {
         let (reply, rx) = oneshot::channel();
         self.send(SessionCommand::UpdateServer {
             id,
             label,
             address,
+            options,
             reply,
         })?;
+        rx.await.map_err(|_| SessionError::Closed)?
+    }
+
+    pub async fn reset_secret_store(&self) -> Result<(), SessionError> {
+        let (reply, rx) = oneshot::channel();
+        self.send(SessionCommand::ResetSecretStore { reply })?;
         rx.await.map_err(|_| SessionError::Closed)?
     }
 
@@ -932,12 +1055,29 @@ impl SessionHandle {
     }
 
     pub async fn connect(&self, id: String, nickname: String) -> Result<(), SessionError> {
+        self.connect_with_options(id, nickname, ConnectAuthOptions::default())
+            .await
+    }
+
+    pub async fn connect_with_options(
+        &self,
+        id: String,
+        nickname: String,
+        options: ConnectAuthOptions,
+    ) -> Result<(), SessionError> {
         let (reply, rx) = oneshot::channel();
         self.send(SessionCommand::Connect {
             id,
             nickname,
+            options,
             reply,
         })?;
+        rx.await.map_err(|_| SessionError::Closed)?
+    }
+
+    pub async fn use_privilege_key(&self, token: String) -> Result<(), SessionError> {
+        let (reply, rx) = oneshot::channel();
+        self.send(SessionCommand::UsePrivilegeKey { token, reply })?;
         rx.await.map_err(|_| SessionError::Closed)?
     }
 

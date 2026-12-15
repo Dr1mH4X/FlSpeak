@@ -596,9 +596,10 @@ impl Actor {
             SessionCommand::RegisterServer {
                 label,
                 address,
+                options,
                 reply,
             } => {
-                let _ = reply.send(self.register(label, address).await);
+                let _ = reply.send(self.register(label, address, options).await);
             }
             SessionCommand::RemoveServer { id, reply } => {
                 let _ = reply.send(self.remove(id).await);
@@ -607,9 +608,13 @@ impl Actor {
                 id,
                 label,
                 address,
+                options,
                 reply,
             } => {
-                let _ = reply.send(self.update_server(id, label, address));
+                let _ = reply.send(self.update_server(id, label, address, options));
+            }
+            SessionCommand::ResetSecretStore { reply } => {
+                let _ = reply.send(self.reset_secret_store());
             }
             SessionCommand::ListServers { reply } => {
                 let _ = reply.send(self.registry.profiles().to_vec());
@@ -640,18 +645,23 @@ impl Actor {
             SessionCommand::Connect {
                 id,
                 nickname,
+                options,
                 reply,
             } => {
                 if self.client.is_none() {
                     self.reconnect.begin_manual_connect(&id);
                 }
-                let _ = reply.send(self.connect(&id, &nickname, false).await);
+                let _ = reply.send(self.connect(&id, &nickname, options, false).await);
+            }
+            SessionCommand::UsePrivilegeKey { token, reply } => {
+                let _ = reply.send(self.use_privilege_key(token).await);
             }
             SessionCommand::RetryConnect { generation } => {
                 if self.client.is_none()
                     && let Some(target) = self.reconnect.retry_target_for_generation(generation)
                 {
-                    let _ = self.connect(&target.id, &target.nickname, true).await;
+                    let auth = target.to_reconnect_auth();
+                    let _ = self.connect(&target.id, &target.nickname, auth, true).await;
                 }
             }
             SessionCommand::Disconnect { reply } => {
@@ -1742,6 +1752,7 @@ impl Actor {
             connection_epoch: self.connection_epoch,
             active_server_id: self.active_server_id.clone(),
             servers: self.registry.profiles().to_vec(),
+            secrets_locked: SettingsManager::is_secrets_locked(),
             server_icons: self.media.list_server_icons(),
             channels,
             clients,

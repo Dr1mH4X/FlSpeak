@@ -9,7 +9,7 @@ import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 part 'session.freezed.dart';
 
 // These functions are ignored because they are not marked as `pub`: `cancel_events`, `from_snapshot`, `map_avatar_error`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
 
 /// 抓取第三方图片 URL。myTS 的 `ts.file.myts` 附件不经过这里。
 Future<Uint8List> fetchImage({required String url}) =>
@@ -123,7 +123,11 @@ abstract class CoreSession implements RustOpaqueInterface {
 
   Future<String> channelDescription({required int channelId});
 
-  Future<void> connect({required String id, required String nickname});
+  Future<void> connect({
+    required String id,
+    required String nickname,
+    ConnectAuthOptionsView? options,
+  });
 
   Future<void> deleteAvatar();
 
@@ -214,12 +218,16 @@ abstract class CoreSession implements RustOpaqueInterface {
   Future<ServerProfileView> registerServer({
     required String label,
     required String address,
+    ServerProfileOptionsView? options,
   });
 
   Future<void> removeServer({required String id});
 
-  /// 主动拉一次频道/成员快照。连接期间 actor 也会每 30 秒自动刷新。
+  /// 主动拉一次频道/成员快照；平时由实时频道通知与 5 分钟低频校对同步。
   Future<void> requestSnapshot();
+
+  /// 归档受损凭据文件并重建本地加密凭据库（用户显式确认后调用）。
+  Future<void> resetSecretStore();
 
   Future<void> respondStreamJoinRequest({
     required int viewerClid,
@@ -312,6 +320,7 @@ abstract class CoreSession implements RustOpaqueInterface {
     required String id,
     required String label,
     required String address,
+    ServerProfileOptionsView? options,
   });
 
   Future<void> uploadAvatar({required List<int> bytes});
@@ -323,6 +332,9 @@ abstract class CoreSession implements RustOpaqueInterface {
     String? password,
     required bool overwrite,
   });
+
+  /// 在已连接状态下兑换权限密钥。
+  Future<void> usePrivilegeKey({required String token});
 }
 
 class AccessView {
@@ -736,6 +748,43 @@ class ClientView {
           botCommandPrefix == other.botCommandPrefix;
 }
 
+class ConnectAuthOptionsView {
+  final String? serverPassword;
+  final String? defaultChannelPassword;
+  final bool skipDefaultChannel;
+  final bool saveServerPassword;
+  final bool saveDefaultChannelPassword;
+
+  const ConnectAuthOptionsView({
+    this.serverPassword,
+    this.defaultChannelPassword,
+    this.skipDefaultChannel = false,
+    this.saveServerPassword = false,
+    this.saveDefaultChannelPassword = false,
+  });
+
+  @override
+  int get hashCode =>
+      serverPassword.hashCode ^
+      defaultChannelPassword.hashCode ^
+      skipDefaultChannel.hashCode ^
+      saveServerPassword.hashCode ^
+      saveDefaultChannelPassword.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ConnectAuthOptionsView &&
+          runtimeType == other.runtimeType &&
+          serverPassword == other.serverPassword &&
+          defaultChannelPassword == other.defaultChannelPassword &&
+          skipDefaultChannel == other.skipDefaultChannel &&
+          saveServerPassword == other.saveServerPassword &&
+          saveDefaultChannelPassword == other.saveDefaultChannelPassword;
+}
+
+enum ConnectPasswordKindView { server, defaultChannel }
+
 @freezed
 sealed class CoreError with _$CoreError implements FrbException {
   const CoreError._();
@@ -751,8 +800,25 @@ sealed class CoreError with _$CoreError implements FrbException {
   /// 建连或协议层失败。
   const factory CoreError.connection({required String message}) =
       CoreError_Connection;
+
+  /// 服务器要求密码或密码错误（TS 错误码 `1028`）。
+  const factory CoreError.serverPasswordRequired({required String message}) =
+      CoreError_ServerPasswordRequired;
   const factory CoreError.channelPasswordRequired({required String message}) =
       CoreError_ChannelPasswordRequired;
+
+  /// 权限密钥无效或已被使用（TS 错误码 `3840`）。
+  const factory CoreError.privilegeKeyInvalid({required String message}) =
+      CoreError_PrivilegeKeyInvalid;
+
+  /// 当前无权限使用权限密钥（TS 错误码 `2568`）。
+  const factory CoreError.privilegeKeyPermissionDenied({
+    required String message,
+  }) = CoreError_PrivilegeKeyPermissionDenied;
+
+  /// 本地加密凭据库锁定（读取/解密失败），必须经用户确认重置后才可再次写入凭据。
+  const factory CoreError.secretsLocked({required String message}) =
+      CoreError_SecretsLocked;
 
   /// 头像超过客户端或服务器上限。
   const factory CoreError.avatarTooLarge({int? maxBytes}) =
@@ -793,6 +859,16 @@ sealed class CoreEvent with _$CoreEvent {
       CoreEvent_State;
   const factory CoreEvent.servers({required List<ServerProfileView> profiles}) =
       CoreEvent_Servers;
+
+  /// 本地凭据库锁定状态（密钥不可用或解密失败时为 `true`，阻断凭据写入直到用户重置）。
+  const factory CoreEvent.secretsStoreState({required bool locked}) =
+      CoreEvent_SecretsStoreState;
+
+  /// 自动重连遇到服务器密码或默认频道密码失效，需中止重连并转交前端弹窗输入。
+  const factory CoreEvent.connectPasswordRequired({
+    required String serverId,
+    required ConnectPasswordKindView kind,
+  }) = CoreEvent_ConnectPasswordRequired;
   const factory CoreEvent.serverIconUpdated({
     required String serverId,
     Uint8List? bytes,
@@ -1170,6 +1246,16 @@ sealed class PublisherSignal with _$PublisherSignal {
   }) = PublisherSignal_IceCandidate;
 }
 
+@freezed
+sealed class SecretUpdateView with _$SecretUpdateView {
+  const SecretUpdateView._();
+
+  const factory SecretUpdateView.unchanged() = SecretUpdateView_Unchanged;
+  const factory SecretUpdateView.clear() = SecretUpdateView_Clear;
+  const factory SecretUpdateView.set_({required String value}) =
+      SecretUpdateView_Set;
+}
+
 class SelectedMemberContextView {
   final String? serverId;
   final int clientId;
@@ -1223,22 +1309,71 @@ class ServerIconView {
           bytes == other.bytes;
 }
 
+class ServerProfileOptionsView {
+  final String? defaultChannel;
+  final SecretUpdateView? serverPassword;
+  final SecretUpdateView? defaultChannelPassword;
+  final SecretUpdateView? privilegeKey;
+
+  const ServerProfileOptionsView({
+    this.defaultChannel,
+    this.serverPassword,
+    this.defaultChannelPassword,
+    this.privilegeKey,
+  });
+
+  @override
+  int get hashCode =>
+      defaultChannel.hashCode ^
+      serverPassword.hashCode ^
+      defaultChannelPassword.hashCode ^
+      privilegeKey.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ServerProfileOptionsView &&
+          runtimeType == other.runtimeType &&
+          defaultChannel == other.defaultChannel &&
+          serverPassword == other.serverPassword &&
+          defaultChannelPassword == other.defaultChannelPassword &&
+          privilegeKey == other.privilegeKey;
+}
+
 class ServerProfileView {
   final String id;
   final String label;
   final String host;
   final int port;
+  final bool explicitPort;
+  final String? defaultChannel;
+  final bool hasServerPassword;
+  final bool hasDefaultChannelPassword;
+  final bool hasPrivilegeKey;
 
   const ServerProfileView({
     required this.id,
     required this.label,
     required this.host,
     required this.port,
+    this.explicitPort = false,
+    this.defaultChannel,
+    this.hasServerPassword = false,
+    this.hasDefaultChannelPassword = false,
+    this.hasPrivilegeKey = false,
   });
 
   @override
   int get hashCode =>
-      id.hashCode ^ label.hashCode ^ host.hashCode ^ port.hashCode;
+      id.hashCode ^
+      label.hashCode ^
+      host.hashCode ^
+      port.hashCode ^
+      explicitPort.hashCode ^
+      defaultChannel.hashCode ^
+      hasServerPassword.hashCode ^
+      hasDefaultChannelPassword.hashCode ^
+      hasPrivilegeKey.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1248,7 +1383,12 @@ class ServerProfileView {
           id == other.id &&
           label == other.label &&
           host == other.host &&
-          port == other.port;
+          port == other.port &&
+          explicitPort == other.explicitPort &&
+          defaultChannel == other.defaultChannel &&
+          hasServerPassword == other.hasServerPassword &&
+          hasDefaultChannelPassword == other.hasDefaultChannelPassword &&
+          hasPrivilegeKey == other.hasPrivilegeKey;
 }
 
 class SessionHydrationView {
@@ -1256,6 +1396,7 @@ class SessionHydrationView {
   final int connectionEpoch;
   final String? activeServerId;
   final List<ServerProfileView> servers;
+  final bool secretsLocked;
   final List<ServerIconView> serverIcons;
   final List<ChannelView> channels;
   final List<ClientView> clients;
@@ -1277,6 +1418,7 @@ class SessionHydrationView {
     required this.connectionEpoch,
     this.activeServerId,
     required this.servers,
+    this.secretsLocked = false,
     required this.serverIcons,
     required this.channels,
     required this.clients,
@@ -1300,6 +1442,7 @@ class SessionHydrationView {
       connectionEpoch.hashCode ^
       activeServerId.hashCode ^
       servers.hashCode ^
+      secretsLocked.hashCode ^
       serverIcons.hashCode ^
       channels.hashCode ^
       clients.hashCode ^
@@ -1325,6 +1468,7 @@ class SessionHydrationView {
           connectionEpoch == other.connectionEpoch &&
           activeServerId == other.activeServerId &&
           servers == other.servers &&
+          secretsLocked == other.secretsLocked &&
           serverIcons == other.serverIcons &&
           channels == other.channels &&
           clients == other.clients &&

@@ -1531,5 +1531,112 @@ class AppLocalizationsEn extends AppLocalizations {
   String get trayQuit => 'Quit';
 
   @override
+  String get serverConnectionOptions => 'Connection options';
+
+  @override
+  String get serverPasswordLabel => 'Server password';
+
+  @override
+  String get serverPasswordHint => 'Optional';
+
+  @override
+  String get serverDefaultChannelLabel => 'Default channel';
+
+  @override
+  String get serverDefaultChannelHint => 'Channel name or path';
+
+  @override
+  String get serverUseCurrentChannel => 'Use current channel';
+
+  @override
+  String get serverDefaultChannelPasswordLabel => 'Default channel password';
+
+  @override
+  String get serverPrivilegeKeyLabel => 'Privilege key';
+
+  @override
+  String get serverPrivilegeKeyHint => 'Optional';
+
+  @override
+  String get serverSecretSavedPlaceholder => 'Saved';
+
+  @override
+  String get serverSecretClear => 'Clear';
+
+  @override
+  String get serverPasswordTitle => 'Server password';
+
+  @override
+  String get serverPasswordWrong => 'Server password is required or incorrect.';
+
+  @override
+  String get serverDefaultChannelPasswordTitle => 'Default channel password';
+
+  @override
+  String get serverPasswordSaveOption => 'Save password for this server';
+
+  @override
+  String get serverDefaultChannelPasswordSaveOption =>
+      'Save default channel password';
+
+  @override
+  String get serverSkipDefaultChannel => 'Skip default channel';
+
+  @override
+  String get serverConnectAction => 'Connect';
+
+  @override
+  String get privilegeKeyMenu => 'Use privilege key';
+
+  @override
+  String get privilegeKeyTitle => 'Use privilege key';
+
+  @override
+  String get privilegeKeyLabel => 'Privilege key';
+
+  @override
+  String get privilegeKeyRequired => 'Enter a privilege key.';
+
+  @override
+  String get privilegeKeyRedeem => 'Redeem';
+
+  @override
+  String get privilegeKeyInvalid => 'Invalid or already used privilege key.';
+
+  @override
+  String get privilegeKeyPermissionDenied =>
+      'You do not have permission to use a privilege key.';
+
+  @override
+  String get privilegeKeySuccess => 'Privilege key redeemed.';
+
+  @override
+  String get secretsLockedNotice =>
+      'Saved server credentials could not be unlocked.';
+
+  @override
+  String get secretsLockedHint =>
+      'Reset local credentials to save new passwords.';
+
+  @override
+  String get secretsResetAction => 'Reset credentials';
+
+  @override
+  String get secretsResetTitle => 'Reset local credentials';
+
+  @override
+  String get secretsResetWarning =>
+      'Saved server passwords and keys will be cleared so you can save new ones.';
+
+  @override
+  String get secretsResetConfirm => 'Reset';
+
+  @override
+  String get secretsResetSuccess => 'Local credentials reset.';
+
+  @override
+  String get serverMenu => 'Server actions';
+
+  @override
   String get memberStatusPrioritySpeaker => 'Priority speaker';
 }

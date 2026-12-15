@@ -56,14 +56,18 @@ extension CoreErrorPatterns on CoreError {
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( CoreError_InvalidAddress value)?  invalidAddress,TResult Function( CoreError_BlockedAddress value)?  blockedAddress,TResult Function( CoreError_Connection value)?  connection,TResult Function( CoreError_ChannelPasswordRequired value)?  channelPasswordRequired,TResult Function( CoreError_AvatarTooLarge value)?  avatarTooLarge,TResult Function( CoreError_AvatarPermissionDenied value)?  avatarPermissionDenied,TResult Function( CoreError_AvatarUnsupportedFormat value)?  avatarUnsupportedFormat,TResult Function( CoreError_AvatarUnavailable value)?  avatarUnavailable,TResult Function( CoreError_ImageTooLarge value)?  imageTooLarge,TResult Function( CoreError_ImageUnsupportedFormat value)?  imageUnsupportedFormat,TResult Function( CoreError_Internal value)?  internal,required TResult orElse(),}){
+@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( CoreError_InvalidAddress value)?  invalidAddress,TResult Function( CoreError_BlockedAddress value)?  blockedAddress,TResult Function( CoreError_Connection value)?  connection,TResult Function( CoreError_ServerPasswordRequired value)?  serverPasswordRequired,TResult Function( CoreError_ChannelPasswordRequired value)?  channelPasswordRequired,TResult Function( CoreError_PrivilegeKeyInvalid value)?  privilegeKeyInvalid,TResult Function( CoreError_PrivilegeKeyPermissionDenied value)?  privilegeKeyPermissionDenied,TResult Function( CoreError_SecretsLocked value)?  secretsLocked,TResult Function( CoreError_AvatarTooLarge value)?  avatarTooLarge,TResult Function( CoreError_AvatarPermissionDenied value)?  avatarPermissionDenied,TResult Function( CoreError_AvatarUnsupportedFormat value)?  avatarUnsupportedFormat,TResult Function( CoreError_AvatarUnavailable value)?  avatarUnavailable,TResult Function( CoreError_ImageTooLarge value)?  imageTooLarge,TResult Function( CoreError_ImageUnsupportedFormat value)?  imageUnsupportedFormat,TResult Function( CoreError_Internal value)?  internal,required TResult orElse(),}){
 final _that = this;
 switch (_that) {
 case CoreError_InvalidAddress() when invalidAddress != null:
 return invalidAddress(_that);case CoreError_BlockedAddress() when blockedAddress != null:
 return blockedAddress(_that);case CoreError_Connection() when connection != null:
-return connection(_that);case CoreError_ChannelPasswordRequired() when channelPasswordRequired != null:
-return channelPasswordRequired(_that);case CoreError_AvatarTooLarge() when avatarTooLarge != null:
+return connection(_that);case CoreError_ServerPasswordRequired() when serverPasswordRequired != null:
+return serverPasswordRequired(_that);case CoreError_ChannelPasswordRequired() when channelPasswordRequired != null:
+return channelPasswordRequired(_that);case CoreError_PrivilegeKeyInvalid() when privilegeKeyInvalid != null:
+return privilegeKeyInvalid(_that);case CoreError_PrivilegeKeyPermissionDenied() when privilegeKeyPermissionDenied != null:
+return privilegeKeyPermissionDenied(_that);case CoreError_SecretsLocked() when secretsLocked != null:
+return secretsLocked(_that);case CoreError_AvatarTooLarge() when avatarTooLarge != null:
 return avatarTooLarge(_that);case CoreError_AvatarPermissionDenied() when avatarPermissionDenied != null:
 return avatarPermissionDenied(_that);case CoreError_AvatarUnsupportedFormat() when avatarUnsupportedFormat != null:
 return avatarUnsupportedFormat(_that);case CoreError_AvatarUnavailable() when avatarUnavailable != null:
@@ -88,14 +92,18 @@ return internal(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( CoreError_InvalidAddress value)  invalidAddress,required TResult Function( CoreError_BlockedAddress value)  blockedAddress,required TResult Function( CoreError_Connection value)  connection,required TResult Function( CoreError_ChannelPasswordRequired value)  channelPasswordRequired,required TResult Function( CoreError_AvatarTooLarge value)  avatarTooLarge,required TResult Function( CoreError_AvatarPermissionDenied value)  avatarPermissionDenied,required TResult Function( CoreError_AvatarUnsupportedFormat value)  avatarUnsupportedFormat,required TResult Function( CoreError_AvatarUnavailable value)  avatarUnavailable,required TResult Function( CoreError_ImageTooLarge value)  imageTooLarge,required TResult Function( CoreError_ImageUnsupportedFormat value)  imageUnsupportedFormat,required TResult Function( CoreError_Internal value)  internal,}){
+@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( CoreError_InvalidAddress value)  invalidAddress,required TResult Function( CoreError_BlockedAddress value)  blockedAddress,required TResult Function( CoreError_Connection value)  connection,required TResult Function( CoreError_ServerPasswordRequired value)  serverPasswordRequired,required TResult Function( CoreError_ChannelPasswordRequired value)  channelPasswordRequired,required TResult Function( CoreError_PrivilegeKeyInvalid value)  privilegeKeyInvalid,required TResult Function( CoreError_PrivilegeKeyPermissionDenied value)  privilegeKeyPermissionDenied,required TResult Function( CoreError_SecretsLocked value)  secretsLocked,required TResult Function( CoreError_AvatarTooLarge value)  avatarTooLarge,required TResult Function( CoreError_AvatarPermissionDenied value)  avatarPermissionDenied,required TResult Function( CoreError_AvatarUnsupportedFormat value)  avatarUnsupportedFormat,required TResult Function( CoreError_AvatarUnavailable value)  avatarUnavailable,required TResult Function( CoreError_ImageTooLarge value)  imageTooLarge,required TResult Function( CoreError_ImageUnsupportedFormat value)  imageUnsupportedFormat,required TResult Function( CoreError_Internal value)  internal,}){
 final _that = this;
 switch (_that) {
 case CoreError_InvalidAddress():
 return invalidAddress(_that);case CoreError_BlockedAddress():
 return blockedAddress(_that);case CoreError_Connection():
-return connection(_that);case CoreError_ChannelPasswordRequired():
-return channelPasswordRequired(_that);case CoreError_AvatarTooLarge():
+return connection(_that);case CoreError_ServerPasswordRequired():
+return serverPasswordRequired(_that);case CoreError_ChannelPasswordRequired():
+return channelPasswordRequired(_that);case CoreError_PrivilegeKeyInvalid():
+return privilegeKeyInvalid(_that);case CoreError_PrivilegeKeyPermissionDenied():
+return privilegeKeyPermissionDenied(_that);case CoreError_SecretsLocked():
+return secretsLocked(_that);case CoreError_AvatarTooLarge():
 return avatarTooLarge(_that);case CoreError_AvatarPermissionDenied():
 return avatarPermissionDenied(_that);case CoreError_AvatarUnsupportedFormat():
 return avatarUnsupportedFormat(_that);case CoreError_AvatarUnavailable():
@@ -116,14 +124,18 @@ return internal(_that);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( CoreError_InvalidAddress value)?  invalidAddress,TResult? Function( CoreError_BlockedAddress value)?  blockedAddress,TResult? Function( CoreError_Connection value)?  connection,TResult? Function( CoreError_ChannelPasswordRequired value)?  channelPasswordRequired,TResult? Function( CoreError_AvatarTooLarge value)?  avatarTooLarge,TResult? Function( CoreError_AvatarPermissionDenied value)?  avatarPermissionDenied,TResult? Function( CoreError_AvatarUnsupportedFormat value)?  avatarUnsupportedFormat,TResult? Function( CoreError_AvatarUnavailable value)?  avatarUnavailable,TResult? Function( CoreError_ImageTooLarge value)?  imageTooLarge,TResult? Function( CoreError_ImageUnsupportedFormat value)?  imageUnsupportedFormat,TResult? Function( CoreError_Internal value)?  internal,}){
+@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( CoreError_InvalidAddress value)?  invalidAddress,TResult? Function( CoreError_BlockedAddress value)?  blockedAddress,TResult? Function( CoreError_Connection value)?  connection,TResult? Function( CoreError_ServerPasswordRequired value)?  serverPasswordRequired,TResult? Function( CoreError_ChannelPasswordRequired value)?  channelPasswordRequired,TResult? Function( CoreError_PrivilegeKeyInvalid value)?  privilegeKeyInvalid,TResult? Function( CoreError_PrivilegeKeyPermissionDenied value)?  privilegeKeyPermissionDenied,TResult? Function( CoreError_SecretsLocked value)?  secretsLocked,TResult? Function( CoreError_AvatarTooLarge value)?  avatarTooLarge,TResult? Function( CoreError_AvatarPermissionDenied value)?  avatarPermissionDenied,TResult? Function( CoreError_AvatarUnsupportedFormat value)?  avatarUnsupportedFormat,TResult? Function( CoreError_AvatarUnavailable value)?  avatarUnavailable,TResult? Function( CoreError_ImageTooLarge value)?  imageTooLarge,TResult? Function( CoreError_ImageUnsupportedFormat value)?  imageUnsupportedFormat,TResult? Function( CoreError_Internal value)?  internal,}){
 final _that = this;
 switch (_that) {
 case CoreError_InvalidAddress() when invalidAddress != null:
 return invalidAddress(_that);case CoreError_BlockedAddress() when blockedAddress != null:
 return blockedAddress(_that);case CoreError_Connection() when connection != null:
-return connection(_that);case CoreError_ChannelPasswordRequired() when channelPasswordRequired != null:
-return channelPasswordRequired(_that);case CoreError_AvatarTooLarge() when avatarTooLarge != null:
+return connection(_that);case CoreError_ServerPasswordRequired() when serverPasswordRequired != null:
+return serverPasswordRequired(_that);case CoreError_ChannelPasswordRequired() when channelPasswordRequired != null:
+return channelPasswordRequired(_that);case CoreError_PrivilegeKeyInvalid() when privilegeKeyInvalid != null:
+return privilegeKeyInvalid(_that);case CoreError_PrivilegeKeyPermissionDenied() when privilegeKeyPermissionDenied != null:
+return privilegeKeyPermissionDenied(_that);case CoreError_SecretsLocked() when secretsLocked != null:
+return secretsLocked(_that);case CoreError_AvatarTooLarge() when avatarTooLarge != null:
 return avatarTooLarge(_that);case CoreError_AvatarPermissionDenied() when avatarPermissionDenied != null:
 return avatarPermissionDenied(_that);case CoreError_AvatarUnsupportedFormat() when avatarUnsupportedFormat != null:
 return avatarUnsupportedFormat(_that);case CoreError_AvatarUnavailable() when avatarUnavailable != null:
@@ -147,13 +159,17 @@ return internal(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( String message)?  invalidAddress,TResult Function( String message)?  blockedAddress,TResult Function( String message)?  connection,TResult Function( String message)?  channelPasswordRequired,TResult Function( int? maxBytes)?  avatarTooLarge,TResult Function()?  avatarPermissionDenied,TResult Function()?  avatarUnsupportedFormat,TResult Function()?  avatarUnavailable,TResult Function( int maxBytes)?  imageTooLarge,TResult Function()?  imageUnsupportedFormat,TResult Function( String message)?  internal,required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( String message)?  invalidAddress,TResult Function( String message)?  blockedAddress,TResult Function( String message)?  connection,TResult Function( String message)?  serverPasswordRequired,TResult Function( String message)?  channelPasswordRequired,TResult Function( String message)?  privilegeKeyInvalid,TResult Function( String message)?  privilegeKeyPermissionDenied,TResult Function( String message)?  secretsLocked,TResult Function( int? maxBytes)?  avatarTooLarge,TResult Function()?  avatarPermissionDenied,TResult Function()?  avatarUnsupportedFormat,TResult Function()?  avatarUnavailable,TResult Function( int maxBytes)?  imageTooLarge,TResult Function()?  imageUnsupportedFormat,TResult Function( String message)?  internal,required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case CoreError_InvalidAddress() when invalidAddress != null:
 return invalidAddress(_that.message);case CoreError_BlockedAddress() when blockedAddress != null:
 return blockedAddress(_that.message);case CoreError_Connection() when connection != null:
-return connection(_that.message);case CoreError_ChannelPasswordRequired() when channelPasswordRequired != null:
-return channelPasswordRequired(_that.message);case CoreError_AvatarTooLarge() when avatarTooLarge != null:
+return connection(_that.message);case CoreError_ServerPasswordRequired() when serverPasswordRequired != null:
+return serverPasswordRequired(_that.message);case CoreError_ChannelPasswordRequired() when channelPasswordRequired != null:
+return channelPasswordRequired(_that.message);case CoreError_PrivilegeKeyInvalid() when privilegeKeyInvalid != null:
+return privilegeKeyInvalid(_that.message);case CoreError_PrivilegeKeyPermissionDenied() when privilegeKeyPermissionDenied != null:
+return privilegeKeyPermissionDenied(_that.message);case CoreError_SecretsLocked() when secretsLocked != null:
+return secretsLocked(_that.message);case CoreError_AvatarTooLarge() when avatarTooLarge != null:
 return avatarTooLarge(_that.maxBytes);case CoreError_AvatarPermissionDenied() when avatarPermissionDenied != null:
 return avatarPermissionDenied();case CoreError_AvatarUnsupportedFormat() when avatarUnsupportedFormat != null:
 return avatarUnsupportedFormat();case CoreError_AvatarUnavailable() when avatarUnavailable != null:
@@ -178,13 +194,17 @@ return internal(_that.message);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( String message)  invalidAddress,required TResult Function( String message)  blockedAddress,required TResult Function( String message)  connection,required TResult Function( String message)  channelPasswordRequired,required TResult Function( int? maxBytes)  avatarTooLarge,required TResult Function()  avatarPermissionDenied,required TResult Function()  avatarUnsupportedFormat,required TResult Function()  avatarUnavailable,required TResult Function( int maxBytes)  imageTooLarge,required TResult Function()  imageUnsupportedFormat,required TResult Function( String message)  internal,}) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( String message)  invalidAddress,required TResult Function( String message)  blockedAddress,required TResult Function( String message)  connection,required TResult Function( String message)  serverPasswordRequired,required TResult Function( String message)  channelPasswordRequired,required TResult Function( String message)  privilegeKeyInvalid,required TResult Function( String message)  privilegeKeyPermissionDenied,required TResult Function( String message)  secretsLocked,required TResult Function( int? maxBytes)  avatarTooLarge,required TResult Function()  avatarPermissionDenied,required TResult Function()  avatarUnsupportedFormat,required TResult Function()  avatarUnavailable,required TResult Function( int maxBytes)  imageTooLarge,required TResult Function()  imageUnsupportedFormat,required TResult Function( String message)  internal,}) {final _that = this;
 switch (_that) {
 case CoreError_InvalidAddress():
 return invalidAddress(_that.message);case CoreError_BlockedAddress():
 return blockedAddress(_that.message);case CoreError_Connection():
-return connection(_that.message);case CoreError_ChannelPasswordRequired():
-return channelPasswordRequired(_that.message);case CoreError_AvatarTooLarge():
+return connection(_that.message);case CoreError_ServerPasswordRequired():
+return serverPasswordRequired(_that.message);case CoreError_ChannelPasswordRequired():
+return channelPasswordRequired(_that.message);case CoreError_PrivilegeKeyInvalid():
+return privilegeKeyInvalid(_that.message);case CoreError_PrivilegeKeyPermissionDenied():
+return privilegeKeyPermissionDenied(_that.message);case CoreError_SecretsLocked():
+return secretsLocked(_that.message);case CoreError_AvatarTooLarge():
 return avatarTooLarge(_that.maxBytes);case CoreError_AvatarPermissionDenied():
 return avatarPermissionDenied();case CoreError_AvatarUnsupportedFormat():
 return avatarUnsupportedFormat();case CoreError_AvatarUnavailable():
@@ -205,13 +225,17 @@ return internal(_that.message);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( String message)?  invalidAddress,TResult? Function( String message)?  blockedAddress,TResult? Function( String message)?  connection,TResult? Function( String message)?  channelPasswordRequired,TResult? Function( int? maxBytes)?  avatarTooLarge,TResult? Function()?  avatarPermissionDenied,TResult? Function()?  avatarUnsupportedFormat,TResult? Function()?  avatarUnavailable,TResult? Function( int maxBytes)?  imageTooLarge,TResult? Function()?  imageUnsupportedFormat,TResult? Function( String message)?  internal,}) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( String message)?  invalidAddress,TResult? Function( String message)?  blockedAddress,TResult? Function( String message)?  connection,TResult? Function( String message)?  serverPasswordRequired,TResult? Function( String message)?  channelPasswordRequired,TResult? Function( String message)?  privilegeKeyInvalid,TResult? Function( String message)?  privilegeKeyPermissionDenied,TResult? Function( String message)?  secretsLocked,TResult? Function( int? maxBytes)?  avatarTooLarge,TResult? Function()?  avatarPermissionDenied,TResult? Function()?  avatarUnsupportedFormat,TResult? Function()?  avatarUnavailable,TResult? Function( int maxBytes)?  imageTooLarge,TResult? Function()?  imageUnsupportedFormat,TResult? Function( String message)?  internal,}) {final _that = this;
 switch (_that) {
 case CoreError_InvalidAddress() when invalidAddress != null:
 return invalidAddress(_that.message);case CoreError_BlockedAddress() when blockedAddress != null:
 return blockedAddress(_that.message);case CoreError_Connection() when connection != null:
-return connection(_that.message);case CoreError_ChannelPasswordRequired() when channelPasswordRequired != null:
-return channelPasswordRequired(_that.message);case CoreError_AvatarTooLarge() when avatarTooLarge != null:
+return connection(_that.message);case CoreError_ServerPasswordRequired() when serverPasswordRequired != null:
+return serverPasswordRequired(_that.message);case CoreError_ChannelPasswordRequired() when channelPasswordRequired != null:
+return channelPasswordRequired(_that.message);case CoreError_PrivilegeKeyInvalid() when privilegeKeyInvalid != null:
+return privilegeKeyInvalid(_that.message);case CoreError_PrivilegeKeyPermissionDenied() when privilegeKeyPermissionDenied != null:
+return privilegeKeyPermissionDenied(_that.message);case CoreError_SecretsLocked() when secretsLocked != null:
+return secretsLocked(_that.message);case CoreError_AvatarTooLarge() when avatarTooLarge != null:
 return avatarTooLarge(_that.maxBytes);case CoreError_AvatarPermissionDenied() when avatarPermissionDenied != null:
 return avatarPermissionDenied();case CoreError_AvatarUnsupportedFormat() when avatarUnsupportedFormat != null:
 return avatarUnsupportedFormat();case CoreError_AvatarUnavailable() when avatarUnavailable != null:
@@ -433,6 +457,74 @@ as String,
 /// @nodoc
 
 
+class CoreError_ServerPasswordRequired extends CoreError {
+  const CoreError_ServerPasswordRequired({required this.message}): super._();
+  
+
+ final  String message;
+
+/// Create a copy of CoreError
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$CoreError_ServerPasswordRequiredCopyWith<CoreError_ServerPasswordRequired> get copyWith => _$CoreError_ServerPasswordRequiredCopyWithImpl<CoreError_ServerPasswordRequired>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is CoreError_ServerPasswordRequired&&(identical(other.message, message) || other.message == message));
+}
+
+
+@override
+int get hashCode {
+    return Object.hash(runtimeType,message);
+}
+
+@override
+String toString() {
+    return 'CoreError.serverPasswordRequired(message: $message)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $CoreError_ServerPasswordRequiredCopyWith<$Res> implements $CoreErrorCopyWith<$Res> {
+  factory $CoreError_ServerPasswordRequiredCopyWith(CoreError_ServerPasswordRequired value, $Res Function(CoreError_ServerPasswordRequired) _then) = _$CoreError_ServerPasswordRequiredCopyWithImpl;
+@useResult
+$Res call({
+ String message
+});
+
+
+
+
+}
+/// @nodoc
+class _$CoreError_ServerPasswordRequiredCopyWithImpl<$Res>
+    implements $CoreError_ServerPasswordRequiredCopyWith<$Res> {
+  _$CoreError_ServerPasswordRequiredCopyWithImpl(this._self, this._then);
+
+  final CoreError_ServerPasswordRequired _self;
+  final $Res Function(CoreError_ServerPasswordRequired) _then;
+
+/// Create a copy of CoreError
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? message = null,}) {
+  return _then(CoreError_ServerPasswordRequired(
+message: null == message ? _self.message : message // ignore: cast_nullable_to_non_nullable
+as String,
+  ));
+}
+
+
+}
+
+/// @nodoc
+
+
 class CoreError_ChannelPasswordRequired extends CoreError {
   const CoreError_ChannelPasswordRequired({required this.message}): super._();
   
@@ -490,6 +582,210 @@ class _$CoreError_ChannelPasswordRequiredCopyWithImpl<$Res>
 /// with the given fields replaced by the non-null parameter values.
 @pragma('vm:prefer-inline') $Res call({Object? message = null,}) {
   return _then(CoreError_ChannelPasswordRequired(
+message: null == message ? _self.message : message // ignore: cast_nullable_to_non_nullable
+as String,
+  ));
+}
+
+
+}
+
+/// @nodoc
+
+
+class CoreError_PrivilegeKeyInvalid extends CoreError {
+  const CoreError_PrivilegeKeyInvalid({required this.message}): super._();
+  
+
+ final  String message;
+
+/// Create a copy of CoreError
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$CoreError_PrivilegeKeyInvalidCopyWith<CoreError_PrivilegeKeyInvalid> get copyWith => _$CoreError_PrivilegeKeyInvalidCopyWithImpl<CoreError_PrivilegeKeyInvalid>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is CoreError_PrivilegeKeyInvalid&&(identical(other.message, message) || other.message == message));
+}
+
+
+@override
+int get hashCode {
+    return Object.hash(runtimeType,message);
+}
+
+@override
+String toString() {
+    return 'CoreError.privilegeKeyInvalid(message: $message)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $CoreError_PrivilegeKeyInvalidCopyWith<$Res> implements $CoreErrorCopyWith<$Res> {
+  factory $CoreError_PrivilegeKeyInvalidCopyWith(CoreError_PrivilegeKeyInvalid value, $Res Function(CoreError_PrivilegeKeyInvalid) _then) = _$CoreError_PrivilegeKeyInvalidCopyWithImpl;
+@useResult
+$Res call({
+ String message
+});
+
+
+
+
+}
+/// @nodoc
+class _$CoreError_PrivilegeKeyInvalidCopyWithImpl<$Res>
+    implements $CoreError_PrivilegeKeyInvalidCopyWith<$Res> {
+  _$CoreError_PrivilegeKeyInvalidCopyWithImpl(this._self, this._then);
+
+  final CoreError_PrivilegeKeyInvalid _self;
+  final $Res Function(CoreError_PrivilegeKeyInvalid) _then;
+
+/// Create a copy of CoreError
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? message = null,}) {
+  return _then(CoreError_PrivilegeKeyInvalid(
+message: null == message ? _self.message : message // ignore: cast_nullable_to_non_nullable
+as String,
+  ));
+}
+
+
+}
+
+/// @nodoc
+
+
+class CoreError_PrivilegeKeyPermissionDenied extends CoreError {
+  const CoreError_PrivilegeKeyPermissionDenied({required this.message}): super._();
+  
+
+ final  String message;
+
+/// Create a copy of CoreError
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$CoreError_PrivilegeKeyPermissionDeniedCopyWith<CoreError_PrivilegeKeyPermissionDenied> get copyWith => _$CoreError_PrivilegeKeyPermissionDeniedCopyWithImpl<CoreError_PrivilegeKeyPermissionDenied>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is CoreError_PrivilegeKeyPermissionDenied&&(identical(other.message, message) || other.message == message));
+}
+
+
+@override
+int get hashCode {
+    return Object.hash(runtimeType,message);
+}
+
+@override
+String toString() {
+    return 'CoreError.privilegeKeyPermissionDenied(message: $message)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $CoreError_PrivilegeKeyPermissionDeniedCopyWith<$Res> implements $CoreErrorCopyWith<$Res> {
+  factory $CoreError_PrivilegeKeyPermissionDeniedCopyWith(CoreError_PrivilegeKeyPermissionDenied value, $Res Function(CoreError_PrivilegeKeyPermissionDenied) _then) = _$CoreError_PrivilegeKeyPermissionDeniedCopyWithImpl;
+@useResult
+$Res call({
+ String message
+});
+
+
+
+
+}
+/// @nodoc
+class _$CoreError_PrivilegeKeyPermissionDeniedCopyWithImpl<$Res>
+    implements $CoreError_PrivilegeKeyPermissionDeniedCopyWith<$Res> {
+  _$CoreError_PrivilegeKeyPermissionDeniedCopyWithImpl(this._self, this._then);
+
+  final CoreError_PrivilegeKeyPermissionDenied _self;
+  final $Res Function(CoreError_PrivilegeKeyPermissionDenied) _then;
+
+/// Create a copy of CoreError
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? message = null,}) {
+  return _then(CoreError_PrivilegeKeyPermissionDenied(
+message: null == message ? _self.message : message // ignore: cast_nullable_to_non_nullable
+as String,
+  ));
+}
+
+
+}
+
+/// @nodoc
+
+
+class CoreError_SecretsLocked extends CoreError {
+  const CoreError_SecretsLocked({required this.message}): super._();
+  
+
+ final  String message;
+
+/// Create a copy of CoreError
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$CoreError_SecretsLockedCopyWith<CoreError_SecretsLocked> get copyWith => _$CoreError_SecretsLockedCopyWithImpl<CoreError_SecretsLocked>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is CoreError_SecretsLocked&&(identical(other.message, message) || other.message == message));
+}
+
+
+@override
+int get hashCode {
+    return Object.hash(runtimeType,message);
+}
+
+@override
+String toString() {
+    return 'CoreError.secretsLocked(message: $message)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $CoreError_SecretsLockedCopyWith<$Res> implements $CoreErrorCopyWith<$Res> {
+  factory $CoreError_SecretsLockedCopyWith(CoreError_SecretsLocked value, $Res Function(CoreError_SecretsLocked) _then) = _$CoreError_SecretsLockedCopyWithImpl;
+@useResult
+$Res call({
+ String message
+});
+
+
+
+
+}
+/// @nodoc
+class _$CoreError_SecretsLockedCopyWithImpl<$Res>
+    implements $CoreError_SecretsLockedCopyWith<$Res> {
+  _$CoreError_SecretsLockedCopyWithImpl(this._self, this._then);
+
+  final CoreError_SecretsLocked _self;
+  final $Res Function(CoreError_SecretsLocked) _then;
+
+/// Create a copy of CoreError
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? message = null,}) {
+  return _then(CoreError_SecretsLocked(
 message: null == message ? _self.message : message // ignore: cast_nullable_to_non_nullable
 as String,
   ));
@@ -874,14 +1170,16 @@ extension CoreEventPatterns on CoreEvent {
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( CoreEvent_Network value)?  network,TResult Function( CoreEvent_AccessChanged value)?  accessChanged,TResult Function( CoreEvent_State value)?  state,TResult Function( CoreEvent_Servers value)?  servers,TResult Function( CoreEvent_ServerIconUpdated value)?  serverIconUpdated,TResult Function( CoreEvent_AvatarUpdated value)?  avatarUpdated,TResult Function( CoreEvent_Snapshot value)?  snapshot,TResult Function( CoreEvent_History value)?  history,TResult Function( CoreEvent_TextMessage value)?  textMessage,TResult Function( CoreEvent_Poked value)?  poked,TResult Function( CoreEvent_ClientJoined value)?  clientJoined,TResult Function( CoreEvent_ClientLeft value)?  clientLeft,TResult Function( CoreEvent_ClientMoved value)?  clientMoved,TResult Function( CoreEvent_ClientUpdated value)?  clientUpdated,TResult Function( CoreEvent_Kicked value)?  kicked,TResult Function( CoreEvent_Voice value)?  voice,TResult Function( CoreEvent_AudioDevicesReset value)?  audioDevicesReset,TResult Function( CoreEvent_Speaking value)?  speaking,TResult Function( CoreEvent_SelfSpeaking value)?  selfSpeaking,TResult Function( CoreEvent_Levels value)?  levels,TResult Function( CoreEvent_IdentityUpgrade value)?  identityUpgrade,TResult Function( CoreEvent_IdentityUpgraded value)?  identityUpgraded,TResult Function( CoreEvent_TransferStarted value)?  transferStarted,TResult Function( CoreEvent_TransferProgress value)?  transferProgress,TResult Function( CoreEvent_TransferFinished value)?  transferFinished,TResult Function( CoreEvent_Streams value)?  streams,TResult Function( CoreEvent_StreamOffer value)?  streamOffer,TResult Function( CoreEvent_StreamIceCandidate value)?  streamIceCandidate,TResult Function( CoreEvent_StreamEnded value)?  streamEnded,TResult Function( CoreEvent_ScreenSharePublished value)?  screenSharePublished,TResult Function( CoreEvent_ScreenShareStopped value)?  screenShareStopped,TResult Function( CoreEvent_StreamViewerJoinRequested value)?  streamViewerJoinRequested,TResult Function( CoreEvent_PublisherSignalReceived value)?  publisherSignalReceived,TResult Function( CoreEvent_StreamViewerLeft value)?  streamViewerLeft,TResult Function( CoreEvent_Log value)?  log,TResult Function( CoreEvent_Denied value)?  denied,TResult Function( CoreEvent_Failed value)?  failed,required TResult orElse(),}){
+@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( CoreEvent_Network value)?  network,TResult Function( CoreEvent_AccessChanged value)?  accessChanged,TResult Function( CoreEvent_State value)?  state,TResult Function( CoreEvent_Servers value)?  servers,TResult Function( CoreEvent_SecretsStoreState value)?  secretsStoreState,TResult Function( CoreEvent_ConnectPasswordRequired value)?  connectPasswordRequired,TResult Function( CoreEvent_ServerIconUpdated value)?  serverIconUpdated,TResult Function( CoreEvent_AvatarUpdated value)?  avatarUpdated,TResult Function( CoreEvent_Snapshot value)?  snapshot,TResult Function( CoreEvent_History value)?  history,TResult Function( CoreEvent_TextMessage value)?  textMessage,TResult Function( CoreEvent_Poked value)?  poked,TResult Function( CoreEvent_ClientJoined value)?  clientJoined,TResult Function( CoreEvent_ClientLeft value)?  clientLeft,TResult Function( CoreEvent_ClientMoved value)?  clientMoved,TResult Function( CoreEvent_ClientUpdated value)?  clientUpdated,TResult Function( CoreEvent_Kicked value)?  kicked,TResult Function( CoreEvent_Voice value)?  voice,TResult Function( CoreEvent_AudioDevicesReset value)?  audioDevicesReset,TResult Function( CoreEvent_Speaking value)?  speaking,TResult Function( CoreEvent_SelfSpeaking value)?  selfSpeaking,TResult Function( CoreEvent_Levels value)?  levels,TResult Function( CoreEvent_IdentityUpgrade value)?  identityUpgrade,TResult Function( CoreEvent_IdentityUpgraded value)?  identityUpgraded,TResult Function( CoreEvent_TransferStarted value)?  transferStarted,TResult Function( CoreEvent_TransferProgress value)?  transferProgress,TResult Function( CoreEvent_TransferFinished value)?  transferFinished,TResult Function( CoreEvent_Streams value)?  streams,TResult Function( CoreEvent_StreamOffer value)?  streamOffer,TResult Function( CoreEvent_StreamIceCandidate value)?  streamIceCandidate,TResult Function( CoreEvent_StreamEnded value)?  streamEnded,TResult Function( CoreEvent_ScreenSharePublished value)?  screenSharePublished,TResult Function( CoreEvent_ScreenShareStopped value)?  screenShareStopped,TResult Function( CoreEvent_StreamViewerJoinRequested value)?  streamViewerJoinRequested,TResult Function( CoreEvent_PublisherSignalReceived value)?  publisherSignalReceived,TResult Function( CoreEvent_StreamViewerLeft value)?  streamViewerLeft,TResult Function( CoreEvent_Log value)?  log,TResult Function( CoreEvent_Denied value)?  denied,TResult Function( CoreEvent_Failed value)?  failed,required TResult orElse(),}){
 final _that = this;
 switch (_that) {
 case CoreEvent_Network() when network != null:
 return network(_that);case CoreEvent_AccessChanged() when accessChanged != null:
 return accessChanged(_that);case CoreEvent_State() when state != null:
 return state(_that);case CoreEvent_Servers() when servers != null:
-return servers(_that);case CoreEvent_ServerIconUpdated() when serverIconUpdated != null:
+return servers(_that);case CoreEvent_SecretsStoreState() when secretsStoreState != null:
+return secretsStoreState(_that);case CoreEvent_ConnectPasswordRequired() when connectPasswordRequired != null:
+return connectPasswordRequired(_that);case CoreEvent_ServerIconUpdated() when serverIconUpdated != null:
 return serverIconUpdated(_that);case CoreEvent_AvatarUpdated() when avatarUpdated != null:
 return avatarUpdated(_that);case CoreEvent_Snapshot() when snapshot != null:
 return snapshot(_that);case CoreEvent_History() when history != null:
@@ -932,14 +1230,16 @@ return failed(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( CoreEvent_Network value)  network,required TResult Function( CoreEvent_AccessChanged value)  accessChanged,required TResult Function( CoreEvent_State value)  state,required TResult Function( CoreEvent_Servers value)  servers,required TResult Function( CoreEvent_ServerIconUpdated value)  serverIconUpdated,required TResult Function( CoreEvent_AvatarUpdated value)  avatarUpdated,required TResult Function( CoreEvent_Snapshot value)  snapshot,required TResult Function( CoreEvent_History value)  history,required TResult Function( CoreEvent_TextMessage value)  textMessage,required TResult Function( CoreEvent_Poked value)  poked,required TResult Function( CoreEvent_ClientJoined value)  clientJoined,required TResult Function( CoreEvent_ClientLeft value)  clientLeft,required TResult Function( CoreEvent_ClientMoved value)  clientMoved,required TResult Function( CoreEvent_ClientUpdated value)  clientUpdated,required TResult Function( CoreEvent_Kicked value)  kicked,required TResult Function( CoreEvent_Voice value)  voice,required TResult Function( CoreEvent_AudioDevicesReset value)  audioDevicesReset,required TResult Function( CoreEvent_Speaking value)  speaking,required TResult Function( CoreEvent_SelfSpeaking value)  selfSpeaking,required TResult Function( CoreEvent_Levels value)  levels,required TResult Function( CoreEvent_IdentityUpgrade value)  identityUpgrade,required TResult Function( CoreEvent_IdentityUpgraded value)  identityUpgraded,required TResult Function( CoreEvent_TransferStarted value)  transferStarted,required TResult Function( CoreEvent_TransferProgress value)  transferProgress,required TResult Function( CoreEvent_TransferFinished value)  transferFinished,required TResult Function( CoreEvent_Streams value)  streams,required TResult Function( CoreEvent_StreamOffer value)  streamOffer,required TResult Function( CoreEvent_StreamIceCandidate value)  streamIceCandidate,required TResult Function( CoreEvent_StreamEnded value)  streamEnded,required TResult Function( CoreEvent_ScreenSharePublished value)  screenSharePublished,required TResult Function( CoreEvent_ScreenShareStopped value)  screenShareStopped,required TResult Function( CoreEvent_StreamViewerJoinRequested value)  streamViewerJoinRequested,required TResult Function( CoreEvent_PublisherSignalReceived value)  publisherSignalReceived,required TResult Function( CoreEvent_StreamViewerLeft value)  streamViewerLeft,required TResult Function( CoreEvent_Log value)  log,required TResult Function( CoreEvent_Denied value)  denied,required TResult Function( CoreEvent_Failed value)  failed,}){
+@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( CoreEvent_Network value)  network,required TResult Function( CoreEvent_AccessChanged value)  accessChanged,required TResult Function( CoreEvent_State value)  state,required TResult Function( CoreEvent_Servers value)  servers,required TResult Function( CoreEvent_SecretsStoreState value)  secretsStoreState,required TResult Function( CoreEvent_ConnectPasswordRequired value)  connectPasswordRequired,required TResult Function( CoreEvent_ServerIconUpdated value)  serverIconUpdated,required TResult Function( CoreEvent_AvatarUpdated value)  avatarUpdated,required TResult Function( CoreEvent_Snapshot value)  snapshot,required TResult Function( CoreEvent_History value)  history,required TResult Function( CoreEvent_TextMessage value)  textMessage,required TResult Function( CoreEvent_Poked value)  poked,required TResult Function( CoreEvent_ClientJoined value)  clientJoined,required TResult Function( CoreEvent_ClientLeft value)  clientLeft,required TResult Function( CoreEvent_ClientMoved value)  clientMoved,required TResult Function( CoreEvent_ClientUpdated value)  clientUpdated,required TResult Function( CoreEvent_Kicked value)  kicked,required TResult Function( CoreEvent_Voice value)  voice,required TResult Function( CoreEvent_AudioDevicesReset value)  audioDevicesReset,required TResult Function( CoreEvent_Speaking value)  speaking,required TResult Function( CoreEvent_SelfSpeaking value)  selfSpeaking,required TResult Function( CoreEvent_Levels value)  levels,required TResult Function( CoreEvent_IdentityUpgrade value)  identityUpgrade,required TResult Function( CoreEvent_IdentityUpgraded value)  identityUpgraded,required TResult Function( CoreEvent_TransferStarted value)  transferStarted,required TResult Function( CoreEvent_TransferProgress value)  transferProgress,required TResult Function( CoreEvent_TransferFinished value)  transferFinished,required TResult Function( CoreEvent_Streams value)  streams,required TResult Function( CoreEvent_StreamOffer value)  streamOffer,required TResult Function( CoreEvent_StreamIceCandidate value)  streamIceCandidate,required TResult Function( CoreEvent_StreamEnded value)  streamEnded,required TResult Function( CoreEvent_ScreenSharePublished value)  screenSharePublished,required TResult Function( CoreEvent_ScreenShareStopped value)  screenShareStopped,required TResult Function( CoreEvent_StreamViewerJoinRequested value)  streamViewerJoinRequested,required TResult Function( CoreEvent_PublisherSignalReceived value)  publisherSignalReceived,required TResult Function( CoreEvent_StreamViewerLeft value)  streamViewerLeft,required TResult Function( CoreEvent_Log value)  log,required TResult Function( CoreEvent_Denied value)  denied,required TResult Function( CoreEvent_Failed value)  failed,}){
 final _that = this;
 switch (_that) {
 case CoreEvent_Network():
 return network(_that);case CoreEvent_AccessChanged():
 return accessChanged(_that);case CoreEvent_State():
 return state(_that);case CoreEvent_Servers():
-return servers(_that);case CoreEvent_ServerIconUpdated():
+return servers(_that);case CoreEvent_SecretsStoreState():
+return secretsStoreState(_that);case CoreEvent_ConnectPasswordRequired():
+return connectPasswordRequired(_that);case CoreEvent_ServerIconUpdated():
 return serverIconUpdated(_that);case CoreEvent_AvatarUpdated():
 return avatarUpdated(_that);case CoreEvent_Snapshot():
 return snapshot(_that);case CoreEvent_History():
@@ -986,14 +1286,16 @@ return failed(_that);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( CoreEvent_Network value)?  network,TResult? Function( CoreEvent_AccessChanged value)?  accessChanged,TResult? Function( CoreEvent_State value)?  state,TResult? Function( CoreEvent_Servers value)?  servers,TResult? Function( CoreEvent_ServerIconUpdated value)?  serverIconUpdated,TResult? Function( CoreEvent_AvatarUpdated value)?  avatarUpdated,TResult? Function( CoreEvent_Snapshot value)?  snapshot,TResult? Function( CoreEvent_History value)?  history,TResult? Function( CoreEvent_TextMessage value)?  textMessage,TResult? Function( CoreEvent_Poked value)?  poked,TResult? Function( CoreEvent_ClientJoined value)?  clientJoined,TResult? Function( CoreEvent_ClientLeft value)?  clientLeft,TResult? Function( CoreEvent_ClientMoved value)?  clientMoved,TResult? Function( CoreEvent_ClientUpdated value)?  clientUpdated,TResult? Function( CoreEvent_Kicked value)?  kicked,TResult? Function( CoreEvent_Voice value)?  voice,TResult? Function( CoreEvent_AudioDevicesReset value)?  audioDevicesReset,TResult? Function( CoreEvent_Speaking value)?  speaking,TResult? Function( CoreEvent_SelfSpeaking value)?  selfSpeaking,TResult? Function( CoreEvent_Levels value)?  levels,TResult? Function( CoreEvent_IdentityUpgrade value)?  identityUpgrade,TResult? Function( CoreEvent_IdentityUpgraded value)?  identityUpgraded,TResult? Function( CoreEvent_TransferStarted value)?  transferStarted,TResult? Function( CoreEvent_TransferProgress value)?  transferProgress,TResult? Function( CoreEvent_TransferFinished value)?  transferFinished,TResult? Function( CoreEvent_Streams value)?  streams,TResult? Function( CoreEvent_StreamOffer value)?  streamOffer,TResult? Function( CoreEvent_StreamIceCandidate value)?  streamIceCandidate,TResult? Function( CoreEvent_StreamEnded value)?  streamEnded,TResult? Function( CoreEvent_ScreenSharePublished value)?  screenSharePublished,TResult? Function( CoreEvent_ScreenShareStopped value)?  screenShareStopped,TResult? Function( CoreEvent_StreamViewerJoinRequested value)?  streamViewerJoinRequested,TResult? Function( CoreEvent_PublisherSignalReceived value)?  publisherSignalReceived,TResult? Function( CoreEvent_StreamViewerLeft value)?  streamViewerLeft,TResult? Function( CoreEvent_Log value)?  log,TResult? Function( CoreEvent_Denied value)?  denied,TResult? Function( CoreEvent_Failed value)?  failed,}){
+@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( CoreEvent_Network value)?  network,TResult? Function( CoreEvent_AccessChanged value)?  accessChanged,TResult? Function( CoreEvent_State value)?  state,TResult? Function( CoreEvent_Servers value)?  servers,TResult? Function( CoreEvent_SecretsStoreState value)?  secretsStoreState,TResult? Function( CoreEvent_ConnectPasswordRequired value)?  connectPasswordRequired,TResult? Function( CoreEvent_ServerIconUpdated value)?  serverIconUpdated,TResult? Function( CoreEvent_AvatarUpdated value)?  avatarUpdated,TResult? Function( CoreEvent_Snapshot value)?  snapshot,TResult? Function( CoreEvent_History value)?  history,TResult? Function( CoreEvent_TextMessage value)?  textMessage,TResult? Function( CoreEvent_Poked value)?  poked,TResult? Function( CoreEvent_ClientJoined value)?  clientJoined,TResult? Function( CoreEvent_ClientLeft value)?  clientLeft,TResult? Function( CoreEvent_ClientMoved value)?  clientMoved,TResult? Function( CoreEvent_ClientUpdated value)?  clientUpdated,TResult? Function( CoreEvent_Kicked value)?  kicked,TResult? Function( CoreEvent_Voice value)?  voice,TResult? Function( CoreEvent_AudioDevicesReset value)?  audioDevicesReset,TResult? Function( CoreEvent_Speaking value)?  speaking,TResult? Function( CoreEvent_SelfSpeaking value)?  selfSpeaking,TResult? Function( CoreEvent_Levels value)?  levels,TResult? Function( CoreEvent_IdentityUpgrade value)?  identityUpgrade,TResult? Function( CoreEvent_IdentityUpgraded value)?  identityUpgraded,TResult? Function( CoreEvent_TransferStarted value)?  transferStarted,TResult? Function( CoreEvent_TransferProgress value)?  transferProgress,TResult? Function( CoreEvent_TransferFinished value)?  transferFinished,TResult? Function( CoreEvent_Streams value)?  streams,TResult? Function( CoreEvent_StreamOffer value)?  streamOffer,TResult? Function( CoreEvent_StreamIceCandidate value)?  streamIceCandidate,TResult? Function( CoreEvent_StreamEnded value)?  streamEnded,TResult? Function( CoreEvent_ScreenSharePublished value)?  screenSharePublished,TResult? Function( CoreEvent_ScreenShareStopped value)?  screenShareStopped,TResult? Function( CoreEvent_StreamViewerJoinRequested value)?  streamViewerJoinRequested,TResult? Function( CoreEvent_PublisherSignalReceived value)?  publisherSignalReceived,TResult? Function( CoreEvent_StreamViewerLeft value)?  streamViewerLeft,TResult? Function( CoreEvent_Log value)?  log,TResult? Function( CoreEvent_Denied value)?  denied,TResult? Function( CoreEvent_Failed value)?  failed,}){
 final _that = this;
 switch (_that) {
 case CoreEvent_Network() when network != null:
 return network(_that);case CoreEvent_AccessChanged() when accessChanged != null:
 return accessChanged(_that);case CoreEvent_State() when state != null:
 return state(_that);case CoreEvent_Servers() when servers != null:
-return servers(_that);case CoreEvent_ServerIconUpdated() when serverIconUpdated != null:
+return servers(_that);case CoreEvent_SecretsStoreState() when secretsStoreState != null:
+return secretsStoreState(_that);case CoreEvent_ConnectPasswordRequired() when connectPasswordRequired != null:
+return connectPasswordRequired(_that);case CoreEvent_ServerIconUpdated() when serverIconUpdated != null:
 return serverIconUpdated(_that);case CoreEvent_AvatarUpdated() when avatarUpdated != null:
 return avatarUpdated(_that);case CoreEvent_Snapshot() when snapshot != null:
 return snapshot(_that);case CoreEvent_History() when history != null:
@@ -1043,13 +1345,15 @@ return failed(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( NetworkTelemetry telemetry)?  network,TResult Function()?  accessChanged,TResult Function( CoreSessionState state)?  state,TResult Function( List<ServerProfileView> profiles)?  servers,TResult Function( String serverId,  Uint8List? bytes)?  serverIconUpdated,TResult Function( String uid)?  avatarUpdated,TResult Function( List<ChannelView> channels,  List<ClientView> clients)?  snapshot,TResult Function( List<CoreMessage> messages)?  history,TResult Function( int seq,  String from,  String fromUid,  int fromId,  String message,  int targetMode,  int targetId,  String peerUid,  bool fromSelf,  int at)?  textMessage,TResult Function( String from,  String message)?  poked,TResult Function( ClientView client)?  clientJoined,TResult Function( int id)?  clientLeft,TResult Function( ClientView client)?  clientMoved,TResult Function( ClientView client)?  clientUpdated,TResult Function( CoreKickKind kind,  String invokerName,  String reason,  int? banDurationMs)?  kicked,TResult Function( CoreVoiceState state)?  voice,TResult Function( bool input,  bool output)?  audioDevicesReset,TResult Function( Int32List clientIds)?  speaking,TResult Function( bool speaking)?  selfSpeaking,TResult Function( double mic,  double received)?  levels,TResult Function( int from,  int to)?  identityUpgrade,TResult Function( int level)?  identityUpgraded,TResult Function( int id,  CoreTransferDirection direction,  String remotePath,  int total)?  transferStarted,TResult Function( int id,  int transferred,  int total)?  transferProgress,TResult Function( int id,  String? error)?  transferFinished,TResult Function( List<StreamView> streams,  String? watching)?  streams,TResult Function( String streamId,  int sourceClientId,  String sdp)?  streamOffer,TResult Function( String streamId,  int sourceClientId,  String sdp,  String? mid,  int? mLine)?  streamIceCandidate,TResult Function( String streamId,  StreamEndReason reason)?  streamEnded,TResult Function( String streamId)?  screenSharePublished,TResult Function()?  screenShareStopped,TResult Function( String streamId,  int viewerClid)?  streamViewerJoinRequested,TResult Function( String streamId,  int viewerClid,  PublisherSignal signal)?  publisherSignalReceived,TResult Function( String streamId,  int viewerClid)?  streamViewerLeft,TResult Function( String level,  String message)?  log,TResult Function( String message)?  denied,TResult Function( String message)?  failed,required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( NetworkTelemetry telemetry)?  network,TResult Function()?  accessChanged,TResult Function( CoreSessionState state)?  state,TResult Function( List<ServerProfileView> profiles)?  servers,TResult Function( bool locked)?  secretsStoreState,TResult Function( String serverId,  ConnectPasswordKindView kind)?  connectPasswordRequired,TResult Function( String serverId,  Uint8List? bytes)?  serverIconUpdated,TResult Function( String uid)?  avatarUpdated,TResult Function( List<ChannelView> channels,  List<ClientView> clients)?  snapshot,TResult Function( List<CoreMessage> messages)?  history,TResult Function( int seq,  String from,  String fromUid,  int fromId,  String message,  int targetMode,  int targetId,  String peerUid,  bool fromSelf,  int at)?  textMessage,TResult Function( String from,  String message)?  poked,TResult Function( ClientView client)?  clientJoined,TResult Function( int id)?  clientLeft,TResult Function( ClientView client)?  clientMoved,TResult Function( ClientView client)?  clientUpdated,TResult Function( CoreKickKind kind,  String invokerName,  String reason,  int? banDurationMs)?  kicked,TResult Function( CoreVoiceState state)?  voice,TResult Function( bool input,  bool output)?  audioDevicesReset,TResult Function( Int32List clientIds)?  speaking,TResult Function( bool speaking)?  selfSpeaking,TResult Function( double mic,  double received)?  levels,TResult Function( int from,  int to)?  identityUpgrade,TResult Function( int level)?  identityUpgraded,TResult Function( int id,  CoreTransferDirection direction,  String remotePath,  int total)?  transferStarted,TResult Function( int id,  int transferred,  int total)?  transferProgress,TResult Function( int id,  String? error)?  transferFinished,TResult Function( List<StreamView> streams,  String? watching)?  streams,TResult Function( String streamId,  int sourceClientId,  String sdp)?  streamOffer,TResult Function( String streamId,  int sourceClientId,  String sdp,  String? mid,  int? mLine)?  streamIceCandidate,TResult Function( String streamId,  StreamEndReason reason)?  streamEnded,TResult Function( String streamId)?  screenSharePublished,TResult Function()?  screenShareStopped,TResult Function( String streamId,  int viewerClid)?  streamViewerJoinRequested,TResult Function( String streamId,  int viewerClid,  PublisherSignal signal)?  publisherSignalReceived,TResult Function( String streamId,  int viewerClid)?  streamViewerLeft,TResult Function( String level,  String message)?  log,TResult Function( String message)?  denied,TResult Function( String message)?  failed,required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case CoreEvent_Network() when network != null:
 return network(_that.telemetry);case CoreEvent_AccessChanged() when accessChanged != null:
 return accessChanged();case CoreEvent_State() when state != null:
 return state(_that.state);case CoreEvent_Servers() when servers != null:
-return servers(_that.profiles);case CoreEvent_ServerIconUpdated() when serverIconUpdated != null:
+return servers(_that.profiles);case CoreEvent_SecretsStoreState() when secretsStoreState != null:
+return secretsStoreState(_that.locked);case CoreEvent_ConnectPasswordRequired() when connectPasswordRequired != null:
+return connectPasswordRequired(_that.serverId,_that.kind);case CoreEvent_ServerIconUpdated() when serverIconUpdated != null:
 return serverIconUpdated(_that.serverId,_that.bytes);case CoreEvent_AvatarUpdated() when avatarUpdated != null:
 return avatarUpdated(_that.uid);case CoreEvent_Snapshot() when snapshot != null:
 return snapshot(_that.channels,_that.clients);case CoreEvent_History() when history != null:
@@ -1100,13 +1404,15 @@ return failed(_that.message);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( NetworkTelemetry telemetry)  network,required TResult Function()  accessChanged,required TResult Function( CoreSessionState state)  state,required TResult Function( List<ServerProfileView> profiles)  servers,required TResult Function( String serverId,  Uint8List? bytes)  serverIconUpdated,required TResult Function( String uid)  avatarUpdated,required TResult Function( List<ChannelView> channels,  List<ClientView> clients)  snapshot,required TResult Function( List<CoreMessage> messages)  history,required TResult Function( int seq,  String from,  String fromUid,  int fromId,  String message,  int targetMode,  int targetId,  String peerUid,  bool fromSelf,  int at)  textMessage,required TResult Function( String from,  String message)  poked,required TResult Function( ClientView client)  clientJoined,required TResult Function( int id)  clientLeft,required TResult Function( ClientView client)  clientMoved,required TResult Function( ClientView client)  clientUpdated,required TResult Function( CoreKickKind kind,  String invokerName,  String reason,  int? banDurationMs)  kicked,required TResult Function( CoreVoiceState state)  voice,required TResult Function( bool input,  bool output)  audioDevicesReset,required TResult Function( Int32List clientIds)  speaking,required TResult Function( bool speaking)  selfSpeaking,required TResult Function( double mic,  double received)  levels,required TResult Function( int from,  int to)  identityUpgrade,required TResult Function( int level)  identityUpgraded,required TResult Function( int id,  CoreTransferDirection direction,  String remotePath,  int total)  transferStarted,required TResult Function( int id,  int transferred,  int total)  transferProgress,required TResult Function( int id,  String? error)  transferFinished,required TResult Function( List<StreamView> streams,  String? watching)  streams,required TResult Function( String streamId,  int sourceClientId,  String sdp)  streamOffer,required TResult Function( String streamId,  int sourceClientId,  String sdp,  String? mid,  int? mLine)  streamIceCandidate,required TResult Function( String streamId,  StreamEndReason reason)  streamEnded,required TResult Function( String streamId)  screenSharePublished,required TResult Function()  screenShareStopped,required TResult Function( String streamId,  int viewerClid)  streamViewerJoinRequested,required TResult Function( String streamId,  int viewerClid,  PublisherSignal signal)  publisherSignalReceived,required TResult Function( String streamId,  int viewerClid)  streamViewerLeft,required TResult Function( String level,  String message)  log,required TResult Function( String message)  denied,required TResult Function( String message)  failed,}) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( NetworkTelemetry telemetry)  network,required TResult Function()  accessChanged,required TResult Function( CoreSessionState state)  state,required TResult Function( List<ServerProfileView> profiles)  servers,required TResult Function( bool locked)  secretsStoreState,required TResult Function( String serverId,  ConnectPasswordKindView kind)  connectPasswordRequired,required TResult Function( String serverId,  Uint8List? bytes)  serverIconUpdated,required TResult Function( String uid)  avatarUpdated,required TResult Function( List<ChannelView> channels,  List<ClientView> clients)  snapshot,required TResult Function( List<CoreMessage> messages)  history,required TResult Function( int seq,  String from,  String fromUid,  int fromId,  String message,  int targetMode,  int targetId,  String peerUid,  bool fromSelf,  int at)  textMessage,required TResult Function( String from,  String message)  poked,required TResult Function( ClientView client)  clientJoined,required TResult Function( int id)  clientLeft,required TResult Function( ClientView client)  clientMoved,required TResult Function( ClientView client)  clientUpdated,required TResult Function( CoreKickKind kind,  String invokerName,  String reason,  int? banDurationMs)  kicked,required TResult Function( CoreVoiceState state)  voice,required TResult Function( bool input,  bool output)  audioDevicesReset,required TResult Function( Int32List clientIds)  speaking,required TResult Function( bool speaking)  selfSpeaking,required TResult Function( double mic,  double received)  levels,required TResult Function( int from,  int to)  identityUpgrade,required TResult Function( int level)  identityUpgraded,required TResult Function( int id,  CoreTransferDirection direction,  String remotePath,  int total)  transferStarted,required TResult Function( int id,  int transferred,  int total)  transferProgress,required TResult Function( int id,  String? error)  transferFinished,required TResult Function( List<StreamView> streams,  String? watching)  streams,required TResult Function( String streamId,  int sourceClientId,  String sdp)  streamOffer,required TResult Function( String streamId,  int sourceClientId,  String sdp,  String? mid,  int? mLine)  streamIceCandidate,required TResult Function( String streamId,  StreamEndReason reason)  streamEnded,required TResult Function( String streamId)  screenSharePublished,required TResult Function()  screenShareStopped,required TResult Function( String streamId,  int viewerClid)  streamViewerJoinRequested,required TResult Function( String streamId,  int viewerClid,  PublisherSignal signal)  publisherSignalReceived,required TResult Function( String streamId,  int viewerClid)  streamViewerLeft,required TResult Function( String level,  String message)  log,required TResult Function( String message)  denied,required TResult Function( String message)  failed,}) {final _that = this;
 switch (_that) {
 case CoreEvent_Network():
 return network(_that.telemetry);case CoreEvent_AccessChanged():
 return accessChanged();case CoreEvent_State():
 return state(_that.state);case CoreEvent_Servers():
-return servers(_that.profiles);case CoreEvent_ServerIconUpdated():
+return servers(_that.profiles);case CoreEvent_SecretsStoreState():
+return secretsStoreState(_that.locked);case CoreEvent_ConnectPasswordRequired():
+return connectPasswordRequired(_that.serverId,_that.kind);case CoreEvent_ServerIconUpdated():
 return serverIconUpdated(_that.serverId,_that.bytes);case CoreEvent_AvatarUpdated():
 return avatarUpdated(_that.uid);case CoreEvent_Snapshot():
 return snapshot(_that.channels,_that.clients);case CoreEvent_History():
@@ -1153,13 +1459,15 @@ return failed(_that.message);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( NetworkTelemetry telemetry)?  network,TResult? Function()?  accessChanged,TResult? Function( CoreSessionState state)?  state,TResult? Function( List<ServerProfileView> profiles)?  servers,TResult? Function( String serverId,  Uint8List? bytes)?  serverIconUpdated,TResult? Function( String uid)?  avatarUpdated,TResult? Function( List<ChannelView> channels,  List<ClientView> clients)?  snapshot,TResult? Function( List<CoreMessage> messages)?  history,TResult? Function( int seq,  String from,  String fromUid,  int fromId,  String message,  int targetMode,  int targetId,  String peerUid,  bool fromSelf,  int at)?  textMessage,TResult? Function( String from,  String message)?  poked,TResult? Function( ClientView client)?  clientJoined,TResult? Function( int id)?  clientLeft,TResult? Function( ClientView client)?  clientMoved,TResult? Function( ClientView client)?  clientUpdated,TResult? Function( CoreKickKind kind,  String invokerName,  String reason,  int? banDurationMs)?  kicked,TResult? Function( CoreVoiceState state)?  voice,TResult? Function( bool input,  bool output)?  audioDevicesReset,TResult? Function( Int32List clientIds)?  speaking,TResult? Function( bool speaking)?  selfSpeaking,TResult? Function( double mic,  double received)?  levels,TResult? Function( int from,  int to)?  identityUpgrade,TResult? Function( int level)?  identityUpgraded,TResult? Function( int id,  CoreTransferDirection direction,  String remotePath,  int total)?  transferStarted,TResult? Function( int id,  int transferred,  int total)?  transferProgress,TResult? Function( int id,  String? error)?  transferFinished,TResult? Function( List<StreamView> streams,  String? watching)?  streams,TResult? Function( String streamId,  int sourceClientId,  String sdp)?  streamOffer,TResult? Function( String streamId,  int sourceClientId,  String sdp,  String? mid,  int? mLine)?  streamIceCandidate,TResult? Function( String streamId,  StreamEndReason reason)?  streamEnded,TResult? Function( String streamId)?  screenSharePublished,TResult? Function()?  screenShareStopped,TResult? Function( String streamId,  int viewerClid)?  streamViewerJoinRequested,TResult? Function( String streamId,  int viewerClid,  PublisherSignal signal)?  publisherSignalReceived,TResult? Function( String streamId,  int viewerClid)?  streamViewerLeft,TResult? Function( String level,  String message)?  log,TResult? Function( String message)?  denied,TResult? Function( String message)?  failed,}) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( NetworkTelemetry telemetry)?  network,TResult? Function()?  accessChanged,TResult? Function( CoreSessionState state)?  state,TResult? Function( List<ServerProfileView> profiles)?  servers,TResult? Function( bool locked)?  secretsStoreState,TResult? Function( String serverId,  ConnectPasswordKindView kind)?  connectPasswordRequired,TResult? Function( String serverId,  Uint8List? bytes)?  serverIconUpdated,TResult? Function( String uid)?  avatarUpdated,TResult? Function( List<ChannelView> channels,  List<ClientView> clients)?  snapshot,TResult? Function( List<CoreMessage> messages)?  history,TResult? Function( int seq,  String from,  String fromUid,  int fromId,  String message,  int targetMode,  int targetId,  String peerUid,  bool fromSelf,  int at)?  textMessage,TResult? Function( String from,  String message)?  poked,TResult? Function( ClientView client)?  clientJoined,TResult? Function( int id)?  clientLeft,TResult? Function( ClientView client)?  clientMoved,TResult? Function( ClientView client)?  clientUpdated,TResult? Function( CoreKickKind kind,  String invokerName,  String reason,  int? banDurationMs)?  kicked,TResult? Function( CoreVoiceState state)?  voice,TResult? Function( bool input,  bool output)?  audioDevicesReset,TResult? Function( Int32List clientIds)?  speaking,TResult? Function( bool speaking)?  selfSpeaking,TResult? Function( double mic,  double received)?  levels,TResult? Function( int from,  int to)?  identityUpgrade,TResult? Function( int level)?  identityUpgraded,TResult? Function( int id,  CoreTransferDirection direction,  String remotePath,  int total)?  transferStarted,TResult? Function( int id,  int transferred,  int total)?  transferProgress,TResult? Function( int id,  String? error)?  transferFinished,TResult? Function( List<StreamView> streams,  String? watching)?  streams,TResult? Function( String streamId,  int sourceClientId,  String sdp)?  streamOffer,TResult? Function( String streamId,  int sourceClientId,  String sdp,  String? mid,  int? mLine)?  streamIceCandidate,TResult? Function( String streamId,  StreamEndReason reason)?  streamEnded,TResult? Function( String streamId)?  screenSharePublished,TResult? Function()?  screenShareStopped,TResult? Function( String streamId,  int viewerClid)?  streamViewerJoinRequested,TResult? Function( String streamId,  int viewerClid,  PublisherSignal signal)?  publisherSignalReceived,TResult? Function( String streamId,  int viewerClid)?  streamViewerLeft,TResult? Function( String level,  String message)?  log,TResult? Function( String message)?  denied,TResult? Function( String message)?  failed,}) {final _that = this;
 switch (_that) {
 case CoreEvent_Network() when network != null:
 return network(_that.telemetry);case CoreEvent_AccessChanged() when accessChanged != null:
 return accessChanged();case CoreEvent_State() when state != null:
 return state(_that.state);case CoreEvent_Servers() when servers != null:
-return servers(_that.profiles);case CoreEvent_ServerIconUpdated() when serverIconUpdated != null:
+return servers(_that.profiles);case CoreEvent_SecretsStoreState() when secretsStoreState != null:
+return secretsStoreState(_that.locked);case CoreEvent_ConnectPasswordRequired() when connectPasswordRequired != null:
+return connectPasswordRequired(_that.serverId,_that.kind);case CoreEvent_ServerIconUpdated() when serverIconUpdated != null:
 return serverIconUpdated(_that.serverId,_that.bytes);case CoreEvent_AvatarUpdated() when avatarUpdated != null:
 return avatarUpdated(_that.uid);case CoreEvent_Snapshot() when snapshot != null:
 return snapshot(_that.channels,_that.clients);case CoreEvent_History() when history != null:
@@ -1445,6 +1753,144 @@ class _$CoreEvent_ServersCopyWithImpl<$Res>
   return _then(CoreEvent_Servers(
 profiles: null == profiles ? _self._profiles : profiles // ignore: cast_nullable_to_non_nullable
 as List<ServerProfileView>,
+  ));
+}
+
+
+}
+
+/// @nodoc
+
+
+class CoreEvent_SecretsStoreState extends CoreEvent {
+  const CoreEvent_SecretsStoreState({required this.locked}): super._();
+  
+
+ final  bool locked;
+
+/// Create a copy of CoreEvent
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$CoreEvent_SecretsStoreStateCopyWith<CoreEvent_SecretsStoreState> get copyWith => _$CoreEvent_SecretsStoreStateCopyWithImpl<CoreEvent_SecretsStoreState>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is CoreEvent_SecretsStoreState&&(identical(other.locked, locked) || other.locked == locked));
+}
+
+
+@override
+int get hashCode {
+    return Object.hash(runtimeType,locked);
+}
+
+@override
+String toString() {
+    return 'CoreEvent.secretsStoreState(locked: $locked)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $CoreEvent_SecretsStoreStateCopyWith<$Res> implements $CoreEventCopyWith<$Res> {
+  factory $CoreEvent_SecretsStoreStateCopyWith(CoreEvent_SecretsStoreState value, $Res Function(CoreEvent_SecretsStoreState) _then) = _$CoreEvent_SecretsStoreStateCopyWithImpl;
+@useResult
+$Res call({
+ bool locked
+});
+
+
+
+
+}
+/// @nodoc
+class _$CoreEvent_SecretsStoreStateCopyWithImpl<$Res>
+    implements $CoreEvent_SecretsStoreStateCopyWith<$Res> {
+  _$CoreEvent_SecretsStoreStateCopyWithImpl(this._self, this._then);
+
+  final CoreEvent_SecretsStoreState _self;
+  final $Res Function(CoreEvent_SecretsStoreState) _then;
+
+/// Create a copy of CoreEvent
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? locked = null,}) {
+  return _then(CoreEvent_SecretsStoreState(
+locked: null == locked ? _self.locked : locked // ignore: cast_nullable_to_non_nullable
+as bool,
+  ));
+}
+
+
+}
+
+/// @nodoc
+
+
+class CoreEvent_ConnectPasswordRequired extends CoreEvent {
+  const CoreEvent_ConnectPasswordRequired({required this.serverId, required this.kind}): super._();
+  
+
+ final  String serverId;
+ final  ConnectPasswordKindView kind;
+
+/// Create a copy of CoreEvent
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$CoreEvent_ConnectPasswordRequiredCopyWith<CoreEvent_ConnectPasswordRequired> get copyWith => _$CoreEvent_ConnectPasswordRequiredCopyWithImpl<CoreEvent_ConnectPasswordRequired>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is CoreEvent_ConnectPasswordRequired&&(identical(other.serverId, serverId) || other.serverId == serverId)&&(identical(other.kind, kind) || other.kind == kind));
+}
+
+
+@override
+int get hashCode {
+    return Object.hash(runtimeType,serverId,kind);
+}
+
+@override
+String toString() {
+    return 'CoreEvent.connectPasswordRequired(serverId: $serverId, kind: $kind)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $CoreEvent_ConnectPasswordRequiredCopyWith<$Res> implements $CoreEventCopyWith<$Res> {
+  factory $CoreEvent_ConnectPasswordRequiredCopyWith(CoreEvent_ConnectPasswordRequired value, $Res Function(CoreEvent_ConnectPasswordRequired) _then) = _$CoreEvent_ConnectPasswordRequiredCopyWithImpl;
+@useResult
+$Res call({
+ String serverId, ConnectPasswordKindView kind
+});
+
+
+
+
+}
+/// @nodoc
+class _$CoreEvent_ConnectPasswordRequiredCopyWithImpl<$Res>
+    implements $CoreEvent_ConnectPasswordRequiredCopyWith<$Res> {
+  _$CoreEvent_ConnectPasswordRequiredCopyWithImpl(this._self, this._then);
+
+  final CoreEvent_ConnectPasswordRequired _self;
+  final $Res Function(CoreEvent_ConnectPasswordRequired) _then;
+
+/// Create a copy of CoreEvent
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? serverId = null,Object? kind = null,}) {
+  return _then(CoreEvent_ConnectPasswordRequired(
+serverId: null == serverId ? _self.serverId : serverId // ignore: cast_nullable_to_non_nullable
+as String,kind: null == kind ? _self.kind : kind // ignore: cast_nullable_to_non_nullable
+as ConnectPasswordKindView,
   ));
 }
 
@@ -4473,6 +4919,304 @@ sdp: null == sdp ? _self.sdp : sdp // ignore: cast_nullable_to_non_nullable
 as String,mid: freezed == mid ? _self.mid : mid // ignore: cast_nullable_to_non_nullable
 as String?,mLine: freezed == mLine ? _self.mLine : mLine // ignore: cast_nullable_to_non_nullable
 as int?,
+  ));
+}
+
+
+}
+
+/// @nodoc
+mixin _$SecretUpdateView {
+
+
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is SecretUpdateView);
+}
+
+
+@override
+int get hashCode => runtimeType.hashCode;
+
+@override
+String toString() {
+    return 'SecretUpdateView()';
+}
+
+
+}
+
+/// @nodoc
+class $SecretUpdateViewCopyWith<$Res>  {
+$SecretUpdateViewCopyWith(SecretUpdateView _, $Res Function(SecretUpdateView) __);
+}
+
+
+/// Adds pattern-matching-related methods to [SecretUpdateView].
+extension SecretUpdateViewPatterns on SecretUpdateView {
+/// A variant of `map` that fallback to returning `orElse`.
+///
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case final Subclass value:
+///     return ...;
+///   case _:
+///     return orElse();
+/// }
+/// ```
+
+@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( SecretUpdateView_Unchanged value)?  unchanged,TResult Function( SecretUpdateView_Clear value)?  clear,TResult Function( SecretUpdateView_Set value)?  set_,required TResult orElse(),}){
+final _that = this;
+switch (_that) {
+case SecretUpdateView_Unchanged() when unchanged != null:
+return unchanged(_that);case SecretUpdateView_Clear() when clear != null:
+return clear(_that);case SecretUpdateView_Set() when set_ != null:
+return set_(_that);case _:
+  return orElse();
+
+}
+}
+/// A `switch`-like method, using callbacks.
+///
+/// Callbacks receives the raw object, upcasted.
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case final Subclass value:
+///     return ...;
+///   case final Subclass2 value:
+///     return ...;
+/// }
+/// ```
+
+@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( SecretUpdateView_Unchanged value)  unchanged,required TResult Function( SecretUpdateView_Clear value)  clear,required TResult Function( SecretUpdateView_Set value)  set_,}){
+final _that = this;
+switch (_that) {
+case SecretUpdateView_Unchanged():
+return unchanged(_that);case SecretUpdateView_Clear():
+return clear(_that);case SecretUpdateView_Set():
+return set_(_that);}
+}
+/// A variant of `map` that fallback to returning `null`.
+///
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case final Subclass value:
+///     return ...;
+///   case _:
+///     return null;
+/// }
+/// ```
+
+@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( SecretUpdateView_Unchanged value)?  unchanged,TResult? Function( SecretUpdateView_Clear value)?  clear,TResult? Function( SecretUpdateView_Set value)?  set_,}){
+final _that = this;
+switch (_that) {
+case SecretUpdateView_Unchanged() when unchanged != null:
+return unchanged(_that);case SecretUpdateView_Clear() when clear != null:
+return clear(_that);case SecretUpdateView_Set() when set_ != null:
+return set_(_that);case _:
+  return null;
+
+}
+}
+/// A variant of `when` that fallback to an `orElse` callback.
+///
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case Subclass(:final field):
+///     return ...;
+///   case _:
+///     return orElse();
+/// }
+/// ```
+
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function()?  unchanged,TResult Function()?  clear,TResult Function( String value)?  set_,required TResult orElse(),}) {final _that = this;
+switch (_that) {
+case SecretUpdateView_Unchanged() when unchanged != null:
+return unchanged();case SecretUpdateView_Clear() when clear != null:
+return clear();case SecretUpdateView_Set() when set_ != null:
+return set_(_that.value);case _:
+  return orElse();
+
+}
+}
+/// A `switch`-like method, using callbacks.
+///
+/// As opposed to `map`, this offers destructuring.
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case Subclass(:final field):
+///     return ...;
+///   case Subclass2(:final field2):
+///     return ...;
+/// }
+/// ```
+
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function()  unchanged,required TResult Function()  clear,required TResult Function( String value)  set_,}) {final _that = this;
+switch (_that) {
+case SecretUpdateView_Unchanged():
+return unchanged();case SecretUpdateView_Clear():
+return clear();case SecretUpdateView_Set():
+return set_(_that.value);}
+}
+/// A variant of `when` that fallback to returning `null`
+///
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case Subclass(:final field):
+///     return ...;
+///   case _:
+///     return null;
+/// }
+/// ```
+
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function()?  unchanged,TResult? Function()?  clear,TResult? Function( String value)?  set_,}) {final _that = this;
+switch (_that) {
+case SecretUpdateView_Unchanged() when unchanged != null:
+return unchanged();case SecretUpdateView_Clear() when clear != null:
+return clear();case SecretUpdateView_Set() when set_ != null:
+return set_(_that.value);case _:
+  return null;
+
+}
+}
+
+}
+
+/// @nodoc
+
+
+class SecretUpdateView_Unchanged extends SecretUpdateView {
+  const SecretUpdateView_Unchanged(): super._();
+  
+
+
+
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is SecretUpdateView_Unchanged);
+}
+
+
+@override
+int get hashCode => runtimeType.hashCode;
+
+@override
+String toString() {
+    return 'SecretUpdateView.unchanged()';
+}
+
+
+}
+
+
+
+
+/// @nodoc
+
+
+class SecretUpdateView_Clear extends SecretUpdateView {
+  const SecretUpdateView_Clear(): super._();
+  
+
+
+
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is SecretUpdateView_Clear);
+}
+
+
+@override
+int get hashCode => runtimeType.hashCode;
+
+@override
+String toString() {
+    return 'SecretUpdateView.clear()';
+}
+
+
+}
+
+
+
+
+/// @nodoc
+
+
+class SecretUpdateView_Set extends SecretUpdateView {
+  const SecretUpdateView_Set({required this.value}): super._();
+  
+
+ final  String value;
+
+/// Create a copy of SecretUpdateView
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$SecretUpdateView_SetCopyWith<SecretUpdateView_Set> get copyWith => _$SecretUpdateView_SetCopyWithImpl<SecretUpdateView_Set>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is SecretUpdateView_Set&&(identical(other.value, value) || other.value == value));
+}
+
+
+@override
+int get hashCode {
+    return Object.hash(runtimeType,value);
+}
+
+@override
+String toString() {
+    return 'SecretUpdateView.set_(value: $value)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $SecretUpdateView_SetCopyWith<$Res> implements $SecretUpdateViewCopyWith<$Res> {
+  factory $SecretUpdateView_SetCopyWith(SecretUpdateView_Set value, $Res Function(SecretUpdateView_Set) _then) = _$SecretUpdateView_SetCopyWithImpl;
+@useResult
+$Res call({
+ String value
+});
+
+
+
+
+}
+/// @nodoc
+class _$SecretUpdateView_SetCopyWithImpl<$Res>
+    implements $SecretUpdateView_SetCopyWith<$Res> {
+  _$SecretUpdateView_SetCopyWithImpl(this._self, this._then);
+
+  final SecretUpdateView_Set _self;
+  final $Res Function(SecretUpdateView_Set) _then;
+
+/// Create a copy of SecretUpdateView
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? value = null,}) {
+  return _then(SecretUpdateView_Set(
+value: null == value ? _self.value : value // ignore: cast_nullable_to_non_nullable
+as String,
   ));
 }
 

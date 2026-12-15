@@ -124,6 +124,8 @@ class SessionView {
     this.watchingStreamId,
     this.network,
     this.networkPanelPinned = false,
+    this.secretsLocked = false,
+    this.pendingConnectPassword,
   });
 
   final Map<int, FileTransfer> transfers;
@@ -232,6 +234,13 @@ class SessionView {
   /// 非空表示正在提升身份等级，值为目标等级。
   final int? identityUpgradeTarget;
 
+  /// 本地加密凭据库锁定状态（读取或解密失败时阻断写入，需用户确认重置后恢复）。
+  final bool secretsLocked;
+
+  /// 自动重连触发建连密码弹窗的待处理请求；由根视图消费并清空。
+  final ({String serverId, ConnectPasswordKindView kind, int seq})?
+  pendingConnectPassword;
+
   bool get connected => state is CoreSessionState_Connected;
   bool get connecting => state is CoreSessionState_Connecting;
   bool get reconnecting => state is CoreSessionState_Reconnecting;
@@ -278,6 +287,24 @@ class SessionView {
       }
     }
     return null;
+  }
+
+  /// 生成当前频道在树中的 `/` 分隔路径（按 TeamSpeak 默认频道格式转义 `\` 与 `/`）。
+  String? channelPathOf(int channelId) {
+    final segments = <String>[];
+    final visited = <int>{};
+    var current = channelById(channelId);
+    while (current != null && visited.add(current.id)) {
+      segments.add(current.name.replaceAll(r'\', r'\\').replaceAll('/', r'\/'));
+      if (current.parentId == 0) {
+        break;
+      }
+      current = channelById(current.parentId);
+    }
+    if (segments.isEmpty) {
+      return null;
+    }
+    return segments.reversed.join('/');
   }
 
   /// 父频道指向不存在的频道时（例如被权限过滤掉）也算根，避免整棵子树消失。
@@ -407,11 +434,18 @@ class SessionView {
     int? micGainDb,
     Object? identityUpgradeTarget = _unset,
     bool? networkPanelPinned,
+    bool? secretsLocked,
+    Object? pendingConnectPassword = _unset,
   }) => SessionView(
     network: identical(network, _unset)
         ? this.network
         : network as NetworkTelemetry?,
     networkPanelPinned: networkPanelPinned ?? this.networkPanelPinned,
+    secretsLocked: secretsLocked ?? this.secretsLocked,
+    pendingConnectPassword: identical(pendingConnectPassword, _unset)
+        ? this.pendingConnectPassword
+        : pendingConnectPassword
+              as ({String serverId, ConnectPasswordKindView kind, int seq})?,
     transfers: transfers ?? this.transfers,
     activeFileDownloads: activeFileDownloads ?? this.activeFileDownloads,
     hydratedActiveTransferCount:
@@ -478,7 +512,12 @@ String describeCoreError(CoreError error, AppLocalizations l10n) =>
       CoreError_InvalidAddress() => l10n.errorInvalidAddress,
       CoreError_BlockedAddress() => l10n.errorBlockedAddress,
       CoreError_Connection() => l10n.errorConnectionFailed,
+      CoreError_ServerPasswordRequired() => l10n.serverPasswordWrong,
       CoreError_ChannelPasswordRequired() => l10n.channelPasswordWrong,
+      CoreError_PrivilegeKeyInvalid() => l10n.privilegeKeyInvalid,
+      CoreError_PrivilegeKeyPermissionDenied() =>
+        l10n.privilegeKeyPermissionDenied,
+      CoreError_SecretsLocked() => l10n.secretsLockedHint,
       CoreError_AvatarTooLarge(:final maxBytes) =>
         maxBytes == null
             ? l10n.avatarTooLarge
@@ -515,6 +554,7 @@ String describeBackendNotice(String code, AppLocalizations l10n) =>
       'session.history_write_failed' => l10n.noticeHistoryWriteFailed,
       'session.history_compact_failed' => l10n.noticeHistoryCompactFailed,
       'session.settings_load_failed' => l10n.noticeSettingsLoadFailed,
+      'session.secrets_locked' => l10n.secretsLockedNotice,
       'session.actor_start_failed' => l10n.noticeActorStartFailed,
       _ => l10n.noticeUnknown,
     };
