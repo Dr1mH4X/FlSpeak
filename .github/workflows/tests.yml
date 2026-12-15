@@ -68,4 +68,4 @@ jobs:
       - name: Test
         run: |
           flutter test
-          flutter test tool/check_language_test.dart tool/check_repo_rules_test.dart
+          flutter test tool/check_language_test.dart tool/check_repo_rules_test.dart tool/bump_version_test.dart

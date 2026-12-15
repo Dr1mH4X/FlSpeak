@@ -38,6 +38,7 @@ List<RuleViolation> scanRepository(Directory root) {
     ...checkArbKeyParity(root),
     ...checkPlatformSecurity(root),
     ...checkCiVersionConsistency(root),
+    ...checkAppVersionConsistency(root),
     ...checkMarkdownIntegrity(root),
   ];
   final unique = <String, RuleViolation>{};
@@ -83,6 +84,7 @@ List<RuleViolation> checkRustBoundaries(Directory root) {
     'proto',
     'session',
     'audio',
+    'df3-weights',
   }, 'rust-server-pure');
   forbidDeps('core/audio/Cargo.toml', const {
     'server',
@@ -95,10 +97,32 @@ List<RuleViolation> checkRustBoundaries(Directory root) {
   forbidDeps('core/proto/Cargo.toml', const {
     'session',
     'audio',
+    'df3-weights',
   }, 'rust-proto-direction');
+  forbidDeps('core/session/Cargo.toml', const {
+    'df3-weights',
+  }, 'rust-df3-weights-audio-only');
   forbidDeps('plugins/flspeak_ffi/rust/Cargo.toml', const {
     'tsclient-rs',
   }, 'rust-ffi-no-tsclient');
+  forbidDeps('plugins/flspeak_ffi/rust/Cargo.toml', const {
+    'df3-weights',
+  }, 'rust-df3-weights-audio-only');
+
+  // core/df3-weights must stay a zero-dependency embedded weights crate.
+  final df3Cargo = File(p.join(root.path, 'core/df3-weights/Cargo.toml'));
+  if (df3Cargo.existsSync()) {
+    for (final entry in _parseCargoDeps(df3Cargo.readAsStringSync())) {
+      violations.add(
+        RuleViolation(
+          'core/df3-weights/Cargo.toml',
+          entry.line,
+          'rust-df3-weights-pure',
+          'df3-weights must stay a zero-dependency crate; found "${entry.name}"',
+        ),
+      );
+    }
+  }
 
   // FFI hand-written Rust must not reference tsclient_rs or call unwrap().
   final ffiSrc = Directory(
@@ -458,6 +482,8 @@ const _glossaryAvoidedZhTerms = <String>[
   '访客',
 ];
 
+final _glossaryAvoidedZhPatterns = <RegExp>[RegExp(r'(?<!关)闭麦')];
+
 List<RuleViolation> scanArbPair(
   String enPath,
   String enJson,
@@ -497,6 +523,18 @@ List<RuleViolation> scanArbPair(
     if (value is! String) continue;
     for (final term in _glossaryAvoidedZhTerms) {
       if (value.contains(term)) {
+        violations.add(
+          RuleViolation(
+            zhPath,
+            1,
+            'arb-glossary-avoided-term',
+            'key "$key" uses avoided glossary term (see GLOSSARY.md)',
+          ),
+        );
+      }
+    }
+    for (final pattern in _glossaryAvoidedZhPatterns) {
+      if (pattern.hasMatch(value)) {
         violations.add(
           RuleViolation(
             zhPath,
@@ -812,6 +850,127 @@ List<RuleViolation> checkCiVersionConsistency(Directory root) {
   }
 
   return violations;
+}
+
+// ── 6b. App version consistency across manifests & README download links ────
+
+final _readmeReleaseUrlPattern = RegExp(
+  r'https://github\.com/Dr1mH4X/FlSpeak/releases/download/v([^/]+)/([^)\s"'
+  "'"
+  r']+)',
+);
+final _readmeAssetVersionPattern = RegExp(
+  r'^flspeak-(.+?)-(?:windows|macos|android|linux)-',
+);
+
+List<RuleViolation> checkAppVersionConsistency(Directory root) {
+  final violations = <RuleViolation>[];
+  final versions = <String, String>{};
+
+  final rootPubspec = File(p.join(root.path, 'pubspec.yaml'));
+  if (rootPubspec.existsSync()) {
+    final m = RegExp(
+      r'^version:\s*([^+\s]+)(?:\+\d+)?\s*$',
+      multiLine: true,
+    ).firstMatch(rootPubspec.readAsStringSync());
+    if (m != null) {
+      versions['pubspec.yaml'] = m.group(1)!;
+    }
+  }
+
+  final ffiPubspec = File(
+    p.join(root.path, 'plugins/flspeak_ffi/pubspec.yaml'),
+  );
+  if (ffiPubspec.existsSync()) {
+    final m = RegExp(
+      r'^version:\s*([^+\s]+)(?:\+\d+)?\s*$',
+      multiLine: true,
+    ).firstMatch(ffiPubspec.readAsStringSync());
+    if (m != null) {
+      versions['plugins/flspeak_ffi/pubspec.yaml'] = m.group(1)!;
+    }
+  }
+
+  final rootCargo = File(p.join(root.path, 'Cargo.toml'));
+  if (rootCargo.existsSync()) {
+    final cargoVer = _parseWorkspaceCargoVersion(rootCargo.readAsStringSync());
+    if (cargoVer != null) {
+      versions['Cargo.toml'] = cargoVer;
+    }
+  }
+
+  if (versions.values.toSet().length > 1) {
+    final summary = versions.entries
+        .map((e) => '${e.key}=${e.value}')
+        .join(', ');
+    violations.add(
+      RuleViolation(
+        'pubspec.yaml',
+        1,
+        'app-version-sync',
+        'app version mismatch across manifests: $summary',
+      ),
+    );
+  }
+
+  final expected =
+      versions['pubspec.yaml'] ??
+      (versions.isEmpty ? null : versions.values.first);
+  if (expected == null) {
+    return violations;
+  }
+
+  for (final rel in const ['README.md', 'README.zh.md']) {
+    final file = File(p.join(root.path, rel));
+    if (!file.existsSync()) continue;
+    final content = file.readAsStringSync();
+    for (final match in _readmeReleaseUrlPattern.allMatches(content)) {
+      final tagVer = match.group(1)!;
+      final assetName = match.group(2)!;
+      final line = _lineAt(content, match.start);
+      if (tagVer != expected) {
+        violations.add(
+          RuleViolation(
+            rel,
+            line,
+            'readme-download-version-sync',
+            'README download tag "v$tagVer" does not match app version "$expected"',
+          ),
+        );
+      }
+      final assetMatch = _readmeAssetVersionPattern.firstMatch(assetName);
+      if (assetMatch != null && assetMatch.group(1) != expected) {
+        violations.add(
+          RuleViolation(
+            rel,
+            line,
+            'readme-download-version-sync',
+            'README download filename "$assetName" version "${assetMatch.group(1)}" does not match app version "$expected"',
+          ),
+        );
+      }
+    }
+  }
+
+  return violations;
+}
+
+String? _parseWorkspaceCargoVersion(String toml) {
+  var inWorkspacePackage = false;
+  for (final rawLine in toml.split('\n')) {
+    final line = rawLine.split('#').first.trim();
+    if (line.isEmpty) continue;
+    if (line.startsWith('[') && line.endsWith(']')) {
+      inWorkspacePackage = (line == '[workspace.package]');
+      continue;
+    }
+    if (!inWorkspacePackage) continue;
+    final m = RegExp(r'^version\s*=\s*"([^"]+)"').firstMatch(line);
+    if (m != null) {
+      return m.group(1);
+    }
+  }
+  return null;
 }
 
 // ── 7. Markdown links, release logs, agent notes & skill schemas ────────────

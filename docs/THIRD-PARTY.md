@@ -130,7 +130,7 @@ SOFTWARE.
 | 本仓库文件 | 原始文件 |
 | --- | --- |
 | `core/df3-weights/assets/DeepFilterNet3_onnx.tar.gz` | `models/DeepFilterNet3_onnx.tar.gz` |
-| `core/audio/src/denoise.rs` | `libDF/src/lib.rs`、`libDF/src/tract.rs` |
+| `core/audio/src/denoise/` | `libDF/src/lib.rs`、`libDF/src/tract.rs` |
 
 MIT 许可原文：
 

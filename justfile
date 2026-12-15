@@ -44,12 +44,6 @@ live-test server nickname='flspeak-probe':
 live-share target='x414':
     flutter test integration_test/live_publish_test.dart -d macos --timeout none --dart-define=LIVE_TARGET={{target}}
 
-# 保持在线抓消息的探针，Ctrl-C 结束：just probe example.com [昵称] [秒数]
-[group('manual')]
-[working-directory: 'plugins/flspeak_ffi/rust']
-probe server nickname='flspeak-probe' seconds='1800':
-    FLSPEAK_TEST_SERVER={{server}} FLSPEAK_TEST_NICKNAME={{nickname}} FLSPEAK_PROBE_SECONDS={{seconds}} cargo run -p session --example live_probe
-
 # ── FFI 绑定 ────────────────────────────────────────────────────────────────
 
 # 改了 plugins/flspeak_ffi/rust/src/api/** 之后重跑
@@ -108,12 +102,27 @@ rules-check:
 rules-test:
     flutter test tool/check_repo_rules_test.dart
 
+[group('lint')]
+bump-version-test:
+    flutter test tool/bump_version_test.dart
+
+# 检查全仓 Markdown 正文段落单物理行格式
+[group('lint')]
+md-wrap-check:
+    pnpm --dir website install --frozen-lockfile
+    pnpm --dir website run verify-md-wrap
+
 # 桌面运行，按当前平台自动选设备；显式传 -d 会覆盖（flutter 取最后一个 -d）
 [group('flutter')]
 run *args:
     flutter run -d {{os()}} {{args}}
 
 # ── 发版 ────────────────────────────────────────────────────────────────────
+
+# 同步全仓版本号与中英文 README 下载直链，例：just bump 0.2.0
+[group('release')]
+bump version:
+    dart tool/bump_version.dart {{version}}
 
 # 内置 flutter build + 归拢产物到 dist/，例：just setup macos arm64 0.2.0
 [group('release')]
@@ -127,14 +136,15 @@ website-check:
     pnpm --dir website install --frozen-lockfile
     pnpm --dir website run typecheck
     pnpm --dir website run build
+    pnpm --dir website run test
 
 # ── 聚合 ────────────────────────────────────────────────────────────────────
 
 # 提交前全量验证（AGENTS.md「验证」一节）
-check: fmt rust-clippy rust-test analyze test language-check language-test rules-check rules-test website-check
+check: fmt rust-clippy rust-test analyze test language-check language-test rules-check rules-test bump-version-test website-check md-wrap-check
 
 # 对齐 CI 的静态检查，只读不落盘；生成物一致性另跑 just codegen-check
-ci: fmt-check rust-clippy rust-test analyze analyze-plugin test language-check rules-check website-check
+ci: fmt-check rust-clippy rust-test analyze analyze-plugin test language-check language-test rules-check rules-test bump-version-test website-check md-wrap-check
 
 # 清理构建产物
 clean:

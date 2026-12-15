@@ -13,5 +13,4 @@
 以下测试默认忽略或位于 `integration_test/`，仅用于人工联调：
 
 - **真实服务器连接**（`core/session/tests/live_connect.rs`，关闭音频不触发麦克风权限）：`just live-test ts.example.com [昵称]`；额外设置 `FLSPEAK_TEST_ICON_DIR` 可验证并导出频道图标（需目标服务器含自定义图标）。
-- **在线消息探针**（`core/session/examples/live_probe.rs`，原文写 stdout 与 `/tmp/flspeak-probe.log`）：`just probe example.com [昵称] [秒数]`。
 - **macOS 真机屏幕共享联调**（`integration_test/live_publish_test.dart`，需本机已保存服务器且授予屏幕录制权限）：`just live-share [target]`（`target` 按昵称子串匹配观看方客户端）。
