@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart'
         FilledButton,
         IconButton,
         OutlinedButton,
+        PopupMenuItem,
         Slider,
         Switch,
         TextButton;
@@ -23,15 +24,26 @@ import '../../../core/stream_publisher.dart';
 import '../../../core/stream_viewer.dart';
 import '../../../l10n/app_localizations.dart';
 import '../../../theme/app_theme.dart';
+import '../../../widgets/common.dart';
+import '../../../widgets/monogram.dart';
 import '../../../widgets/pane_resizer.dart';
 import '../../../widgets/prism.dart';
+import 'member_avatar.dart';
 
 /// Top workspace section displaying active channel screen shares, the active
 /// publisher status banner, and the embedded WebRTC video viewer when watching.
 class StreamViewerSection extends ConsumerWidget {
-  const StreamViewerSection({this.view, super.key});
+  const StreamViewerSection({
+    this.view,
+    @visibleForTesting this.onVideoCanvasBuild,
+    super.key,
+  });
 
   final SessionView? view;
+
+  /// 测试探针：记录视频画布重建次数，验证 1 Hz 质量统计刷新不引起视频区域重建。
+  @visibleForTesting
+  final VoidCallback? onVideoCanvasBuild;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -141,6 +153,7 @@ class StreamViewerSection extends ConsumerWidget {
         children.add(
           _StreamPublisherBanner(
             publisher: publisher,
+            explicitView: explicitView,
             stageHeight: currentStageHeight,
           ),
         );
@@ -172,6 +185,7 @@ class StreamViewerSection extends ConsumerWidget {
             viewer: viewer,
             isWatching: true,
             stageHeight: currentStageHeight,
+            onVideoCanvasBuild: onVideoCanvasBuild,
           ),
         );
       }
@@ -186,6 +200,7 @@ class StreamViewerSection extends ConsumerWidget {
             viewer: viewer,
             isWatching: isWatching,
             stageHeight: currentStageHeight,
+            onVideoCanvasBuild: onVideoCanvasBuild,
           ),
         );
       }
@@ -338,9 +353,14 @@ class _StreamBanner extends StatelessWidget {
 }
 
 class _StreamPublisherBanner extends ConsumerWidget {
-  const _StreamPublisherBanner({required this.publisher, this.stageHeight});
+  const _StreamPublisherBanner({
+    required this.publisher,
+    this.explicitView,
+    this.stageHeight,
+  });
 
   final StreamPublisherState publisher;
+  final SessionView? explicitView;
   final double? stageHeight;
 
   @override
@@ -362,9 +382,9 @@ class _StreamPublisherBanner extends ConsumerWidget {
     return _StreamBanner(
       containerKey: const ValueKey('stream-publisher-banner'),
       title: '${l10n.streamPublishing} · $sourceLabel',
-      badge: MetaChip(
-        key: const ValueKey('stream-publisher-viewer-count'),
-        label: l10n.streamViewerCount(publisher.viewerCount),
+      badge: _PublisherViewerCountTrigger(
+        viewerCount: publisher.viewerCount,
+        explicitView: explicitView,
       ),
       actions: [
         if (publisher.isSharing &&
@@ -439,6 +459,7 @@ class _RemoteStreamBanner extends ConsumerStatefulWidget {
     required this.viewer,
     required this.isWatching,
     this.stageHeight,
+    this.onVideoCanvasBuild,
   });
 
   final SessionView? view;
@@ -446,6 +467,7 @@ class _RemoteStreamBanner extends ConsumerStatefulWidget {
   final StreamViewerState viewer;
   final bool isWatching;
   final double? stageHeight;
+  final VoidCallback? onVideoCanvasBuild;
 
   @override
   ConsumerState<_RemoteStreamBanner> createState() =>
@@ -592,6 +614,8 @@ class _RemoteStreamBannerState extends ConsumerState<_RemoteStreamBanner> {
               renderer: viewer.renderer,
               viewer: viewer,
               connectingLabel: l10n.streamConnecting,
+              onToggleQualityOverlay: viewerController.toggleQualityOverlay,
+              onBuildProbe: widget.onVideoCanvasBuild,
             )
           : null,
     );
@@ -606,11 +630,13 @@ class _RemoteStreamBannerState extends ConsumerState<_RemoteStreamBanner> {
         onToggleMute: () => unawaited(viewerController.toggleMute()),
         onVolumeChanged: (value) =>
             unawaited(viewerController.setVolume(value)),
+        onToggleQualityOverlay: viewerController.toggleQualityOverlay,
         onExitFullScreen: () =>
             unawaited(viewerController.setFullScreen(false)),
         onCloseStream: () => unawaited(
           sessionController.leaveStream(viewer.streamId ?? stream.id),
         ),
+        onVideoCanvasBuild: widget.onVideoCanvasBuild,
       ),
       child: banner,
     );
@@ -646,21 +672,244 @@ class _RemoteStreamBannerState extends ConsumerState<_RemoteStreamBanner> {
   }
 }
 
+class _PublisherViewerCountTrigger extends StatelessWidget {
+  const _PublisherViewerCountTrigger({
+    required this.viewerCount,
+    this.explicitView,
+  });
+
+  final int viewerCount;
+  final SessionView? explicitView;
+
+  Widget _buildChip(BuildContext context, VoidCallback onTap) {
+    final l10n = AppLocalizations.of(context);
+    final label = l10n.streamViewerCount(viewerCount);
+    return Semantics(
+      button: true,
+      label: '${l10n.streamViewersTitle}: $label',
+      child: PressSurface(
+        fill: Colors.transparent,
+        shape: AppShape.full,
+        look: PressLook.tint,
+        onPressed: onTap,
+        child: MetaChip(
+          key: const ValueKey('stream-publisher-viewer-count'),
+          label: label,
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
+    if (context.isCompact) {
+      return _buildChip(
+        context,
+        () => unawaited(
+          showAppModal<void>(
+            context,
+            title: l10n.streamViewersTitle,
+            builder: (modalContext) => _PublisherViewerListBody(
+              explicitView: explicitView,
+              onAutoClose: () => Navigator.of(modalContext).maybePop(),
+            ),
+          ),
+        ),
+      );
+    }
+    return PopupAnchor(
+      bare: true,
+      targetBuilder: (open) => _buildChip(context, open),
+      popupBuilder: (popupContext) => SurfaceCard(
+        key: const ValueKey('stream-publisher-viewer-list'),
+        shape: AppShape.md,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(
+            minWidth: 240,
+            maxWidth: 300,
+            maxHeight: 320,
+          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: _PublisherViewerListBody(
+              explicitView: explicitView,
+              showHeader: true,
+              onAutoClose: () => Navigator.of(popupContext).maybePop(),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _PublisherViewerListBody extends ConsumerStatefulWidget {
+  const _PublisherViewerListBody({
+    this.explicitView,
+    this.showHeader = false,
+    required this.onAutoClose,
+  });
+
+  final SessionView? explicitView;
+  final bool showHeader;
+  final VoidCallback onAutoClose;
+
+  @override
+  ConsumerState<_PublisherViewerListBody> createState() =>
+      _PublisherViewerListBodyState();
+}
+
+class _PublisherViewerListBodyState
+    extends ConsumerState<_PublisherViewerListBody> {
+  bool _autoClosed = false;
+
+  void _triggerAutoClose() {
+    if (_autoClosed || !mounted) return;
+    _autoClosed = true;
+    widget.onAutoClose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    ref.listen<({bool isActive, int count})>(
+      streamPublisherProvider.select(
+        (s) => (isActive: s.isActive, count: s.viewerCount),
+      ),
+      (previous, next) {
+        if (!next.isActive ||
+            (previous != null && previous.count > 0 && next.count == 0)) {
+          _triggerAutoClose();
+        }
+      },
+    );
+
+    final l10n = AppLocalizations.of(context);
+    final scheme = context.scheme;
+    final (:viewerIds, :kickingViewerIds) = ref.watch(
+      streamPublisherProvider.select(
+        (s) => (viewerIds: s.viewerIds, kickingViewerIds: s.kickingViewerIds),
+      ),
+    );
+    final explicitView = widget.explicitView;
+    final List<ClientView> clients = explicitView != null
+        ? explicitView.clients
+        : ref.watch(sessionViewProvider.select((v) => v.clients));
+    final sortedIds = viewerIds.toList()..sort();
+
+    final clientById = <int, ClientView>{
+      for (final client in clients) client.id: client,
+    };
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (widget.showHeader)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 4, 14, 8),
+            child: Text(
+              '${l10n.streamViewersTitle} (${sortedIds.length})',
+              style: context.texts.labelLarge?.copyWith(
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        if (sortedIds.isEmpty)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 16),
+            child: Text(
+              l10n.streamViewersEmpty,
+              textAlign: TextAlign.center,
+              style: context.texts.bodySmall?.copyWith(
+                color: scheme.onSurfaceVariant,
+              ),
+            ),
+          )
+        else
+          Flexible(
+            child: PrismListView(
+              shrinkWrap: true,
+              estimatedItemExtent: 48,
+              itemCount: sortedIds.length,
+              itemBuilder: (context, index) {
+                final clid = sortedIds[index];
+                final client = clientById[clid];
+                final nickname =
+                    client != null && client.nickname.trim().isNotEmpty
+                    ? client.nickname
+                    : '#$clid';
+                final uid = client?.uid ?? '';
+                final kicking = kickingViewerIds.contains(clid);
+                return Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                  child: ListRow(
+                    leading: widget.explicitView != null
+                        ? ClientAvatar(
+                            nickname: nickname,
+                            size: AvatarSize.small,
+                          )
+                        : SessionMemberAvatar(
+                            uid: uid,
+                            nickname: nickname,
+                            size: AvatarSize.small,
+                          ),
+                    title: Text(
+                      nickname,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    trailing: kicking
+                        ? const SizedBox(
+                            width: Sizes.touch,
+                            height: Sizes.touch,
+                            child: Center(child: ActivityIndicator(size: 16)),
+                          )
+                        : IconButton(
+                            key: ValueKey('stream-viewer-kick-$clid'),
+                            onPressed: () => unawaited(
+                              ref
+                                  .read(streamPublisherProvider.notifier)
+                                  .kickViewer(clid),
+                            ),
+                            icon: Icon(
+                              Icons.person_remove_rounded,
+                              size: IconSizes.medium,
+                              color: scheme.onSurfaceVariant,
+                              semanticLabel: l10n.streamViewerKick,
+                            ),
+                          ),
+                  ),
+                );
+              },
+            ),
+          ),
+      ],
+    );
+  }
+}
+
 class _StreamVideoCanvas extends StatelessWidget {
   const _StreamVideoCanvas({
     required this.renderer,
     required this.viewer,
     required this.connectingLabel,
+    required this.onToggleQualityOverlay,
+    this.onBuildProbe,
   });
 
   final RTCVideoRenderer? renderer;
   final StreamViewerState viewer;
   final String connectingLabel;
+  final VoidCallback onToggleQualityOverlay;
+  final VoidCallback? onBuildProbe;
 
   @override
   Widget build(BuildContext context) {
+    onBuildProbe?.call();
+    final l10n = AppLocalizations.of(context);
     final activeRenderer = renderer;
-    return DecoratedBox(
+    final videoSurface = DecoratedBox(
       decoration: const BoxDecoration(color: Color(0xFF0A0D12)),
       child: activeRenderer != null
           ? ValueListenableBuilder<RTCVideoValue>(
@@ -690,6 +939,132 @@ class _StreamVideoCanvas extends StatelessWidget {
             )
           : _ConnectingPlaceholder(label: connectingLabel),
     );
+
+    return ContextMenuRegion(
+      menuItems: [
+        PopupMenuItem(
+          label: l10n.streamQualityStats,
+          checked: viewer.showQualityOverlay,
+          onPressed: onToggleQualityOverlay,
+        ),
+      ],
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          videoSurface,
+          if (viewer.showQualityOverlay)
+            const Positioned(top: 10, left: 10, child: _StreamQualityOverlay()),
+        ],
+      ),
+    );
+  }
+}
+
+/// 隔离于视频画布之外的 1 Hz 流质量信息叶节点：仅订阅 `streamQualityStatsProvider`，
+/// 且包裹 `IgnorePointer` 以免遮挡右键菜单与全屏手势。
+class _StreamQualityOverlay extends ConsumerStatefulWidget {
+  const _StreamQualityOverlay();
+
+  @override
+  ConsumerState<_StreamQualityOverlay> createState() =>
+      _StreamQualityOverlayState();
+}
+
+class _StreamQualityOverlayState extends ConsumerState<_StreamQualityOverlay> {
+  bool? _lastTickerEnabled;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final enabled = TickerMode.valuesOf(context).enabled;
+    if (_lastTickerEnabled != enabled) {
+      _lastTickerEnabled = enabled;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        ref
+            .read(streamViewerProvider.notifier)
+            .setQualityOverlayTickerEnabled(enabled);
+      });
+    }
+  }
+
+  static String _formatBitrate(double kbps) {
+    if (kbps >= 1000.0) {
+      return '${(kbps / 1000.0).toStringAsFixed(1)} Mbps';
+    }
+    return '${kbps.round()} kbps';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
+    final stats = ref.watch(streamQualityStatsProvider);
+    final resolution = stats?.width != null && stats?.height != null
+        ? '${stats!.width}×${stats.height}'
+        : '—';
+    final fps = stats?.fps != null ? '${stats!.fps!.round()} fps' : '—';
+    final bitrate = stats?.bitrateKbps != null
+        ? _formatBitrate(stats!.bitrateKbps!)
+        : '—';
+    final packetLoss = stats?.packetLossPercent != null
+        ? '${stats!.packetLossPercent!.toStringAsFixed(1)}%'
+        : '—';
+    final codec = stats?.codec ?? '—';
+
+    final labelStyle = context.texts.labelSmall?.copyWith(
+      color: Colors.white70,
+      fontSize: 11,
+    );
+    final valueStyle = context.texts.labelSmall?.copyWith(
+      color: Colors.white,
+      fontSize: 11,
+      fontWeight: FontWeight.w600,
+      fontFeatures: const [FontFeature.tabularFigures()],
+    );
+
+    Widget statRow(String label, String value) => Padding(
+      padding: const EdgeInsets.symmetric(vertical: 1.5),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SizedBox(width: 68, child: Text(label, style: labelStyle)),
+          Text(value, style: valueStyle),
+        ],
+      ),
+    );
+
+    return RepaintBoundary(
+      child: IgnorePointer(
+        child: Semantics(
+          liveRegion: false,
+          label: l10n.streamQualityStats,
+          child: DecoratedBox(
+            key: const ValueKey('stream-quality-overlay'),
+            decoration: ShapeDecoration(
+              color: const Color(0xCC0D1117),
+              shape: RoundedSuperellipseBorder(
+                borderRadius: Radii.smallAll,
+                side: BorderSide(color: Colors.white.withValues(alpha: 0.14)),
+              ),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  statRow(l10n.streamQualityResolution, resolution),
+                  statRow(l10n.streamQualityFps, fps),
+                  statRow(l10n.streamQualityBitrate, bitrate),
+                  statRow(l10n.streamQualityPacketLoss, packetLoss),
+                  statRow(l10n.streamQualityCodec, codec),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 }
 
@@ -700,8 +1075,10 @@ class _StreamFullscreenStage extends StatelessWidget {
     required this.publisherName,
     required this.onToggleMute,
     required this.onVolumeChanged,
+    required this.onToggleQualityOverlay,
     required this.onExitFullScreen,
     required this.onCloseStream,
+    this.onVideoCanvasBuild,
   });
 
   final StreamViewerState viewer;
@@ -709,8 +1086,10 @@ class _StreamFullscreenStage extends StatelessWidget {
   final String publisherName;
   final VoidCallback onToggleMute;
   final ValueChanged<double> onVolumeChanged;
+  final VoidCallback onToggleQualityOverlay;
   final VoidCallback onExitFullScreen;
   final VoidCallback onCloseStream;
+  final VoidCallback? onVideoCanvasBuild;
 
   @override
   Widget build(BuildContext context) {
@@ -735,6 +1114,8 @@ class _StreamFullscreenStage extends StatelessWidget {
                   renderer: viewer.renderer,
                   viewer: viewer,
                   connectingLabel: l10n.streamConnecting,
+                  onToggleQualityOverlay: onToggleQualityOverlay,
+                  onBuildProbe: onVideoCanvasBuild,
                 ),
                 SafeArea(
                   child: Align(
@@ -758,8 +1139,8 @@ class _StreamFullscreenStage extends StatelessWidget {
                           ),
                         ),
                         child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 14,
+                          padding: EdgeInsets.symmetric(
+                            horizontal: compact ? 8 : 14,
                             vertical: 4,
                           ),
                           child: Row(
@@ -770,7 +1151,7 @@ class _StreamFullscreenStage extends StatelessWidget {
                                 size: IconSizes.medium,
                                 color: scheme.primary,
                               ),
-                              const SizedBox(width: 8),
+                              SizedBox(width: compact ? 6 : 8),
                               Flexible(
                                 child: ConstrainedBox(
                                   constraints: const BoxConstraints(
@@ -787,7 +1168,7 @@ class _StreamFullscreenStage extends StatelessWidget {
                                   ),
                                 ),
                               ),
-                              const SizedBox(width: 12),
+                              SizedBox(width: compact ? 6 : 12),
                               Container(
                                 width: 1,
                                 height: 18,
@@ -804,11 +1185,27 @@ class _StreamFullscreenStage extends StatelessWidget {
                                   ),
                                   volume: viewer.volume,
                                   isMuted: viewer.isMuted,
-                                  sliderWidth: compact ? 68.0 : 96.0,
+                                  sliderWidth: compact ? 48.0 : 96.0,
                                   onDarkOverlay: true,
                                   onToggleMute: onToggleMute,
                                   onVolumeChanged: onVolumeChanged,
                                 ),
+                              IconButton(
+                                key: const ValueKey(
+                                  'stream-fullscreen-stats-toggle',
+                                ),
+                                onPressed: onToggleQualityOverlay,
+                                icon: Icon(
+                                  Icons.query_stats_rounded,
+                                  size: IconSizes.medium,
+                                  color: viewer.showQualityOverlay
+                                      ? scheme.primary
+                                      : Colors.white70,
+                                  semanticLabel: viewer.showQualityOverlay
+                                      ? l10n.streamQualityStatsHide
+                                      : l10n.streamQualityStatsShow,
+                                ),
+                              ),
                               IconButton(
                                 key: const ValueKey(
                                   'stream-fullscreen-exit-button',

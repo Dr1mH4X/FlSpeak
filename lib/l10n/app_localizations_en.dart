@@ -1790,4 +1790,37 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get chatImageChannelUnavailable =>
       'Image is only available in its original channel';
+
+  @override
+  String get streamViewersTitle => 'Viewers';
+
+  @override
+  String get streamViewersEmpty => 'No viewers';
+
+  @override
+  String get streamViewerKick => 'Remove viewer';
+
+  @override
+  String get streamQualityStats => 'Stream stats';
+
+  @override
+  String get streamQualityStatsShow => 'Show stream stats';
+
+  @override
+  String get streamQualityStatsHide => 'Hide stream stats';
+
+  @override
+  String get streamQualityResolution => 'Resolution';
+
+  @override
+  String get streamQualityFps => 'FPS';
+
+  @override
+  String get streamQualityBitrate => 'Bitrate';
+
+  @override
+  String get streamQualityPacketLoss => 'Packet loss';
+
+  @override
+  String get streamQualityCodec => 'Codec';
 }

@@ -1722,4 +1722,37 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get chatImageChannelUnavailable => '图片仅可在原频道查看';
+
+  @override
+  String get streamViewersTitle => '观看成员';
+
+  @override
+  String get streamViewersEmpty => '暂无观看成员';
+
+  @override
+  String get streamViewerKick => '移出观看';
+
+  @override
+  String get streamQualityStats => '流质量信息';
+
+  @override
+  String get streamQualityStatsShow => '显示流质量信息';
+
+  @override
+  String get streamQualityStatsHide => '隐藏流质量信息';
+
+  @override
+  String get streamQualityResolution => '分辨率';
+
+  @override
+  String get streamQualityFps => '帧率';
+
+  @override
+  String get streamQualityBitrate => '码率';
+
+  @override
+  String get streamQualityPacketLoss => '丢包率';
+
+  @override
+  String get streamQualityCodec => '编码';
 }

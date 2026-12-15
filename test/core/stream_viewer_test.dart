@@ -234,6 +234,8 @@ class _FakePeerConnection extends Fake implements RTCPeerConnection {
   final List<_FakeTransceiver> addedTransceivers = [];
   final List<String> callOrder = [];
   final List<RTCIceCandidate> addedCandidates = [];
+  List<StatsReport> statsReports = const [];
+  int getStatsCalls = 0;
   RTCSessionDescription? remoteDescription;
   RTCSessionDescription? localDescription;
   bool closed = false;
@@ -299,6 +301,12 @@ class _FakePeerConnection extends Fake implements RTCPeerConnection {
     }
     localDescription = description;
     callOrder.add('setLocalDescription');
+  }
+
+  @override
+  Future<List<StatsReport>> getStats([MediaStreamTrack? track]) async {
+    getStatsCalls++;
+    return statsReports;
   }
 
   @override
@@ -2579,6 +2587,122 @@ void main() {
       expect(fakeBindings.volumeUpdates.map((u) => u.volume), [0.8, 0.2]);
       expect(container.read(streamViewerProvider).volume, 0.2);
       expect(audioTrack.enabled, isTrue);
+    });
+
+    test('parseInboundVideoStats computes resolution, fps, bitrate, loss, and codec', () {
+      final codecReport = StatsReport('codec-1', 'codec', 1000.0, {
+        'mimeType': 'video/VP8',
+      });
+      final sample1 = StatsReport('inbound-1', 'inbound-rtp', 1000.0, {
+        'kind': 'video',
+        'frameWidth': 1920,
+        'frameHeight': 1080,
+        'framesPerSecond': 60,
+        'codecId': 'codec-1',
+        'bytesReceived': 100000,
+        'packetsReceived': 100,
+        'packetsLost': 1,
+      });
+
+      final first = parseInboundVideoStats([codecReport, sample1]);
+      expect(first.stats.width, 1920);
+      expect(first.stats.height, 1080);
+      expect(first.stats.fps, 60.0);
+      expect(first.stats.codec, 'VP8');
+      expect(first.stats.bitrateKbps, isNull);
+      expect(first.stats.packetLossPercent, closeTo(0.99, 0.05));
+
+      final sample2 = StatsReport('inbound-1', 'inbound-rtp', 2000.0, {
+        'kind': 'video',
+        'frameWidth': 1920,
+        'frameHeight': 1080,
+        'framesPerSecond': 59.5,
+        'codecId': 'codec-1',
+        'bytesReceived': 400000, // +300,000 bytes in 1s = 2400 kbps
+        'packetsReceived': 298, // +198 received
+        'packetsLost': 3, // +2 lost -> 1.0% delta loss
+      });
+      final second = parseInboundVideoStats([
+        codecReport,
+        sample2,
+      ], previous: first.sample);
+      expect(second.stats.bitrateKbps, closeTo(2400.0, 0.1));
+      expect(second.stats.packetLossPercent, closeTo(1.0, 0.05));
+      expect(second.stats.codec, 'VP8');
+    });
+
+    test('quality stats polling runs only while overlay is visible, active, and awake', () async {
+      final events = StreamController<CoreEvent>.broadcast();
+      final fakeSession = _FakeCoreSession(events);
+      final fakeBindings = _FakeWebRtcBindings();
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(fakeSession),
+          webRtcBindingsProvider.overrideWithValue(fakeBindings),
+        ],
+      );
+      addTearDown(() async {
+        await events.close();
+        container.dispose();
+      });
+
+      final viewer = container.read(streamViewerProvider.notifier);
+      await viewer.handleOffer(
+        streamId: 'stream-stats',
+        sourceClientId: 40,
+        sdp: _sampleOfferSdp,
+      );
+      final peer = fakeBindings.createdPeers.single;
+      peer.statsReports = [
+        StatsReport('c1', 'codec', 1000.0, {'mimeType': 'video/H264'}),
+        StatsReport('v1', 'inbound-rtp', 1000.0, {
+          'kind': 'video',
+          'frameWidth': 1280,
+          'frameHeight': 720,
+          'framesPerSecond': 30,
+          'codecId': 'c1',
+          'bytesReceived': 50000,
+          'packetsReceived': 50,
+          'packetsLost': 0,
+        }),
+      ];
+
+      // Hidden by default: never polls.
+      expect(viewer.isQualityStatsPollingActive, isFalse);
+      expect(peer.getStatsCalls, 0);
+
+      // Toggle on -> polls immediately and arms periodic timer.
+      viewer.toggleQualityOverlay();
+      await _pumpEventQueue();
+      expect(container.read(streamViewerProvider).showQualityOverlay, isTrue);
+      expect(viewer.isQualityStatsPollingActive, isTrue);
+      expect(peer.getStatsCalls, 1);
+      final stats = container.read(streamQualityStatsProvider);
+      expect(stats?.width, 1280);
+      expect(stats?.height, 720);
+      expect(stats?.codec, 'H264');
+
+      // Deep sleep pauses polling without clearing user preference.
+      viewer.setBackgroundVideoSuspended(true);
+      expect(viewer.isQualityStatsPollingActive, isFalse);
+
+      // Resuming from deep sleep resumes polling.
+      viewer.setBackgroundVideoSuspended(false);
+      await _pumpEventQueue();
+      expect(viewer.isQualityStatsPollingActive, isTrue);
+
+      // Toggle off stops timer and clears cached stats.
+      viewer.toggleQualityOverlay();
+      expect(viewer.isQualityStatsPollingActive, isFalse);
+      expect(container.read(streamQualityStatsProvider), isNull);
+
+      // Re-enable then close session -> resets showQualityOverlay to false.
+      viewer.setQualityOverlayVisible(true);
+      await _pumpEventQueue();
+      await viewer.closeSession();
+      expect(container.read(streamViewerProvider).showQualityOverlay, isFalse);
+      expect(viewer.isQualityStatsPollingActive, isFalse);
+      expect(container.read(streamQualityStatsProvider), isNull);
     });
   });
 }

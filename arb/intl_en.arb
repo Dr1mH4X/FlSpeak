@@ -862,5 +862,16 @@
   "imageUploadModeTsServerNote": "Uploads channel images to the connected server automatically.",
   "chatImageTsChannelOnly": "Server file images are only available in your current channel. Switch to a custom image host for direct or server chat.",
   "chatImageChannelLocked": "Unlock this channel in Files to view images",
-  "chatImageChannelUnavailable": "Image is only available in its original channel"
+  "chatImageChannelUnavailable": "Image is only available in its original channel",
+  "streamViewersTitle": "Viewers",
+  "streamViewersEmpty": "No viewers",
+  "streamViewerKick": "Remove viewer",
+  "streamQualityStats": "Stream stats",
+  "streamQualityStatsShow": "Show stream stats",
+  "streamQualityStatsHide": "Hide stream stats",
+  "streamQualityResolution": "Resolution",
+  "streamQualityFps": "FPS",
+  "streamQualityBitrate": "Bitrate",
+  "streamQualityPacketLoss": "Packet loss",
+  "streamQualityCodec": "Codec"
 }

@@ -855,5 +855,16 @@
   "imageUploadModeTsServerNote": "自动上传至当前服务器的频道文件目录，无需额外配置。",
   "chatImageTsChannelOnly": "服务器文件发图仅支持当前频道聊天；私聊或服务器聊天请切换为自定义图床。",
   "chatImageChannelLocked": "需先在频道文件中解锁以查看图片",
-  "chatImageChannelUnavailable": "图片仅可在原频道查看"
+  "chatImageChannelUnavailable": "图片仅可在原频道查看",
+  "streamViewersTitle": "观看成员",
+  "streamViewersEmpty": "暂无观看成员",
+  "streamViewerKick": "移出观看",
+  "streamQualityStats": "流质量信息",
+  "streamQualityStatsShow": "显示流质量信息",
+  "streamQualityStatsHide": "隐藏流质量信息",
+  "streamQualityResolution": "分辨率",
+  "streamQualityFps": "帧率",
+  "streamQualityBitrate": "码率",
+  "streamQualityPacketLoss": "丢包率",
+  "streamQualityCodec": "编码"
 }

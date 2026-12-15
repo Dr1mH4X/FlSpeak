@@ -3328,6 +3328,72 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Image is only available in its original channel'**
   String get chatImageChannelUnavailable;
+
+  /// No description provided for @streamViewersTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Viewers'**
+  String get streamViewersTitle;
+
+  /// No description provided for @streamViewersEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'No viewers'**
+  String get streamViewersEmpty;
+
+  /// No description provided for @streamViewerKick.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove viewer'**
+  String get streamViewerKick;
+
+  /// No description provided for @streamQualityStats.
+  ///
+  /// In en, this message translates to:
+  /// **'Stream stats'**
+  String get streamQualityStats;
+
+  /// No description provided for @streamQualityStatsShow.
+  ///
+  /// In en, this message translates to:
+  /// **'Show stream stats'**
+  String get streamQualityStatsShow;
+
+  /// No description provided for @streamQualityStatsHide.
+  ///
+  /// In en, this message translates to:
+  /// **'Hide stream stats'**
+  String get streamQualityStatsHide;
+
+  /// No description provided for @streamQualityResolution.
+  ///
+  /// In en, this message translates to:
+  /// **'Resolution'**
+  String get streamQualityResolution;
+
+  /// No description provided for @streamQualityFps.
+  ///
+  /// In en, this message translates to:
+  /// **'FPS'**
+  String get streamQualityFps;
+
+  /// No description provided for @streamQualityBitrate.
+  ///
+  /// In en, this message translates to:
+  /// **'Bitrate'**
+  String get streamQualityBitrate;
+
+  /// No description provided for @streamQualityPacketLoss.
+  ///
+  /// In en, this message translates to:
+  /// **'Packet loss'**
+  String get streamQualityPacketLoss;
+
+  /// No description provided for @streamQualityCodec.
+  ///
+  /// In en, this message translates to:
+  /// **'Codec'**
+  String get streamQualityCodec;
 }
 
 class _AppLocalizationsDelegate

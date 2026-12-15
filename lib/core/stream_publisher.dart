@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 import 'logging/logger.dart';
+import 'models.dart';
 import 'notices.dart';
 import 'power_mode.dart';
 import 'preferences.dart';
@@ -68,6 +69,7 @@ class StreamPublisherState {
     this.isSharing = false,
     this.isPreviewExpanded = false,
     this.viewerIds = const <int>{},
+    this.kickingViewerIds = const <int>{},
     this.renderer,
   });
 
@@ -83,6 +85,7 @@ class StreamPublisherState {
   final bool isSharing;
   final bool isPreviewExpanded;
   final Set<int> viewerIds;
+  final Set<int> kickingViewerIds;
   final RTCVideoRenderer? renderer;
 
   bool get isActive => isSharing || isStarting;
@@ -105,6 +108,7 @@ class StreamPublisherState {
     bool? isSharing,
     bool? isPreviewExpanded,
     Set<int>? viewerIds,
+    Set<int>? kickingViewerIds,
     RTCVideoRenderer? renderer,
     bool clearRenderer = false,
   }) {
@@ -121,6 +125,7 @@ class StreamPublisherState {
       isSharing: isSharing ?? this.isSharing,
       isPreviewExpanded: isPreviewExpanded ?? this.isPreviewExpanded,
       viewerIds: viewerIds ?? this.viewerIds,
+      kickingViewerIds: kickingViewerIds ?? this.kickingViewerIds,
       renderer: clearRenderer ? null : (renderer ?? this.renderer),
     );
   }
@@ -1415,9 +1420,54 @@ class StreamPublisherController extends Notifier<StreamPublisherState> {
 
   void _syncViewerIds() {
     if (!ref.mounted) return;
+    final activeIds = Set<int>.unmodifiable(_viewerSessions.keys);
+    final remainingKicking = state.kickingViewerIds.intersection(activeIds);
     state = state.copyWith(
-      viewerIds: Set<int>.unmodifiable(_viewerSessions.keys),
+      viewerIds: activeIds,
+      kickingViewerIds: Set<int>.unmodifiable(remainingKicking),
     );
+  }
+
+  /// Removes a viewer from the active screen share with per-viewer debounce.
+  Future<bool> kickViewer(int viewerClid) async {
+    if (!state.isActive ||
+        !state.viewerIds.contains(viewerClid) ||
+        state.kickingViewerIds.contains(viewerClid)) {
+      return false;
+    }
+    state = state.copyWith(
+      kickingViewerIds: Set<int>.unmodifiable({
+        ...state.kickingViewerIds,
+        viewerClid,
+      }),
+    );
+    try {
+      await ref
+          .read(coreSessionProvider)
+          .kickStreamViewer(viewerClid: viewerClid);
+      if (!ref.mounted) return false;
+      await _closeViewerSession(viewerClid);
+      return true;
+    } on CoreError catch (error) {
+      if (ref.mounted) {
+        ref
+            .read(noticeCenterProvider.notifier)
+            .show(describeCoreError(error, ref.read(appLocalizationsProvider)));
+      }
+      return false;
+    } catch (error) {
+      logWarn(
+        'Failed to kick screen-share viewer $viewerClid',
+        target: 'stream',
+        error: error,
+      );
+      return false;
+    } finally {
+      if (ref.mounted && state.kickingViewerIds.contains(viewerClid)) {
+        final next = {...state.kickingViewerIds}..remove(viewerClid);
+        state = state.copyWith(kickingViewerIds: Set<int>.unmodifiable(next));
+      }
+    }
   }
 
   Future<void> _closeViewerSession(int viewerClid) async {
