@@ -9,7 +9,7 @@ import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 part 'session.freezed.dart';
 
 // These functions are ignored because they are not marked as `pub`: `cancel_events`, `from_snapshot`, `map_avatar_error`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
 
 /// 抓取第三方图片 URL。myTS 的 `ts.file.myts` 附件不经过这里。
 Future<Uint8List> fetchImage({required String url}) =>
@@ -122,6 +122,9 @@ abstract class CoreSession implements RustOpaqueInterface {
   Future<void> cancelIdentityUpgrade();
 
   Future<String> channelDescription({required int channelId});
+
+  /// 向私聊对端发送关闭私聊状态（`clientchatclosed`），忽略未连接或协议拒绝。
+  Future<void> closePrivateChat({required int clientId});
 
   Future<void> connect({
     required String id,
@@ -240,6 +243,9 @@ abstract class CoreSession implements RustOpaqueInterface {
 
   /// 引擎进入无头卸载前暂存纯文本 UI 上下文（草稿上限 32 条）。
   void saveUiContext({required UiTransientContextView context});
+
+  /// 向私聊对端发送正在输入状态（`clientchatcomposing`），忽略未连接或协议拒绝。
+  Future<void> sendChatComposing({required int clientId});
 
   Future<void> sendPublisherIceCandidate({
     required int viewerClid,
@@ -879,6 +885,19 @@ sealed class CoreEvent with _$CoreEvent {
     required List<ChannelView> channels,
     required List<ClientView> clients,
   }) = CoreEvent_Snapshot;
+
+  /// 纯频道目录增量同步事件，不触发权限探针缓存失效。
+  const factory CoreEvent.channels({required List<ChannelView> channels}) =
+      CoreEvent_Channels;
+
+  /// 指定频道描述缓存失效（描述被编辑或整棵子树被删除）。
+  const factory CoreEvent.channelDescriptionsInvalidated({
+    required List<int> channelIds,
+  }) = CoreEvent_ChannelDescriptionsInvalidated;
+
+  /// 私聊正在输入中的活跃对端列表（按 `client_id` 排序）。
+  const factory CoreEvent.typing({required List<TypingPeerView> peers}) =
+      CoreEvent_Typing;
   const factory CoreEvent.history({required List<CoreMessage> messages}) =
       CoreEvent_History;
   const factory CoreEvent.textMessage({
@@ -1405,6 +1424,7 @@ class SessionHydrationView {
   final CoreVoiceState voice;
   final Int32List speaking;
   final bool selfSpeaking;
+  final List<TypingPeerView> typingPeers;
   final List<StreamView> streams;
   final String? watchingStreamId;
   final NetworkTelemetry? network;
@@ -1427,6 +1447,7 @@ class SessionHydrationView {
     required this.voice,
     required this.speaking,
     required this.selfSpeaking,
+    this.typingPeers = const [],
     required this.streams,
     this.watchingStreamId,
     this.network,
@@ -1451,6 +1472,7 @@ class SessionHydrationView {
       voice.hashCode ^
       speaking.hashCode ^
       selfSpeaking.hashCode ^
+      typingPeers.hashCode ^
       streams.hashCode ^
       watchingStreamId.hashCode ^
       network.hashCode ^
@@ -1477,6 +1499,7 @@ class SessionHydrationView {
           voice == other.voice &&
           speaking == other.speaking &&
           selfSpeaking == other.selfSpeaking &&
+          typingPeers == other.typingPeers &&
           streams == other.streams &&
           watchingStreamId == other.watchingStreamId &&
           network == other.network &&
@@ -1523,6 +1546,24 @@ class StreamView {
           clientId == other.clientId &&
           name == other.name &&
           hasAudio == other.hasAudio;
+}
+
+class TypingPeerView {
+  final int clientId;
+  final String uid;
+
+  const TypingPeerView({required this.clientId, required this.uid});
+
+  @override
+  int get hashCode => clientId.hashCode ^ uid.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is TypingPeerView &&
+          runtimeType == other.runtimeType &&
+          clientId == other.clientId &&
+          uid == other.uid;
 }
 
 class UiTransientContextView {

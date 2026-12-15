@@ -79,8 +79,14 @@ impl Actor {
         if let Some(uid) = commit.self_uid {
             self.self_uid = Some(uid);
         }
-        if let Some((channels, clients)) = commit.emitted {
-            self.emit_ui_snapshot(channels, clients, false);
+        match commit.emitted {
+            Some(super::directory::SnapshotDiff::Full(channels, clients)) => {
+                self.emit_ui_snapshot(channels, clients, false);
+            }
+            Some(super::directory::SnapshotDiff::ChannelsOnly(channels)) => {
+                self.emit_ui_channels(channels, false);
+            }
+            None => {}
         }
     }
 

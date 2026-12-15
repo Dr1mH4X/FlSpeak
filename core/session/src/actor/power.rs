@@ -9,6 +9,7 @@ pub(super) struct DeepSleepReconciliation {
     pub(super) network_dirty: bool,
     pub(super) access_dirty: bool,
     pub(super) dirty_avatars: Vec<String>,
+    pub(super) dirty_channel_descriptions: Vec<u64>,
     pub(super) open_protocol_probe_timer_deferred: bool,
     pub(super) open_protocol_sync_deferred: bool,
 }
@@ -28,6 +29,7 @@ pub(super) struct PowerSleepState {
     network_dirty: bool,
     access_dirty: bool,
     dirty_avatars: HashSet<String>,
+    dirty_channel_descriptions: HashSet<u64>,
     open_protocol_probe_timer_deferred: bool,
     open_protocol_sync_deferred: bool,
     last_emitted_channel_ids: HashSet<u64>,
@@ -67,6 +69,9 @@ impl PowerSleepState {
         if self.dirty_avatars.is_empty() {
             self.dirty_avatars.shrink_to_fit();
         }
+        if self.dirty_channel_descriptions.is_empty() {
+            self.dirty_channel_descriptions.shrink_to_fit();
+        }
         if self.last_emitted_channel_ids.is_empty() {
             self.last_emitted_channel_ids.shrink_to_fit();
         }
@@ -85,6 +90,8 @@ impl PowerSleepState {
         self.access_dirty = false;
         self.dirty_avatars.clear();
         self.dirty_avatars.shrink_to_fit();
+        self.dirty_channel_descriptions.clear();
+        self.dirty_channel_descriptions.shrink_to_fit();
         self.open_protocol_probe_timer_deferred = false;
         self.open_protocol_sync_deferred = false;
     }
@@ -153,6 +160,11 @@ impl PowerSleepState {
         }
     }
 
+    pub(super) fn mark_channel_descriptions_dirty(&mut self, channel_ids: &[u64]) {
+        self.dirty_channel_descriptions
+            .extend(channel_ids.iter().copied());
+    }
+
     pub(super) fn mark_open_protocol_probe_timer_deferred(&mut self) {
         self.open_protocol_probe_timer_deferred = true;
     }
@@ -175,6 +187,10 @@ impl PowerSleepState {
         let mut dirty_avatars: Vec<String> = self.dirty_avatars.drain().collect();
         self.dirty_avatars.shrink_to_fit();
         dirty_avatars.sort();
+        let mut dirty_channel_descriptions: Vec<u64> =
+            self.dirty_channel_descriptions.drain().collect();
+        self.dirty_channel_descriptions.shrink_to_fit();
+        dirty_channel_descriptions.sort_unstable();
         DeepSleepReconciliation {
             directory_dirty: std::mem::take(&mut self.directory_dirty),
             directory_poll_skipped: std::mem::take(&mut self.directory_poll_skipped),
@@ -182,6 +198,7 @@ impl PowerSleepState {
             network_dirty: std::mem::take(&mut self.network_dirty),
             access_dirty: std::mem::take(&mut self.access_dirty),
             dirty_avatars,
+            dirty_channel_descriptions,
             open_protocol_probe_timer_deferred: std::mem::take(
                 &mut self.open_protocol_probe_timer_deferred,
             ),
@@ -219,6 +236,7 @@ impl Actor {
             self.directory.shrink_idle_on_deep_sleep();
             self.media.shrink_idle_on_deep_sleep();
             self.power.shrink_idle_on_deep_sleep();
+            self.dm_typing.shrink_idle();
         }
 
         if mode == PowerMode::Foreground {
@@ -232,12 +250,16 @@ impl Actor {
             return;
         }
 
-        // 浅休眠与深休眠唤醒均立即下发最新说话状态，消除休眠期间积压的过时指示。
+        // 浅休眠与深休眠唤醒均立即下发最新说话状态与私聊输入状态，消除休眠期间积压的过时指示。
         self.emit(SessionEvent::Speaking {
             client_ids: self.power.latest_talkers().to_vec(),
         });
         self.emit(SessionEvent::SelfSpeaking {
             speaking: self.power.latest_self_speaking() && self.voice_gate_open(),
+        });
+        self.dm_typing.prune_expired(Instant::now());
+        self.emit(SessionEvent::Typing {
+            peers: self.dm_typing.active_peers(),
         });
 
         let directory_poll_skipped = if prev == PowerMode::DeepSleep {
@@ -271,6 +293,11 @@ impl Actor {
             }
             for uid in wakeup.dirty_avatars {
                 self.emit(SessionEvent::AvatarUpdated { uid });
+            }
+            if !wakeup.dirty_channel_descriptions.is_empty() {
+                self.emit(SessionEvent::ChannelDescriptionsInvalidated {
+                    channel_ids: wakeup.dirty_channel_descriptions,
+                });
             }
             self.resume_open_protocol_probing(
                 wakeup.open_protocol_probe_timer_deferred,
@@ -314,6 +341,32 @@ impl Actor {
             self.emit(SessionEvent::Snapshot { channels, clients });
         } else {
             self.power.mark_directory_dirty();
+        }
+    }
+
+    pub(super) fn emit_ui_channels(&mut self, channels: Vec<ChannelView>, force: bool) {
+        if force || !self.power.is_deep_sleep() {
+            self.power.record_emitted_channels(&channels);
+            self.emit(SessionEvent::Channels { channels });
+        } else {
+            self.power.mark_directory_dirty();
+        }
+    }
+
+    pub(super) fn emit_ui_channel_descriptions_invalidated(&mut self, channel_ids: Vec<u64>) {
+        if channel_ids.is_empty() {
+            return;
+        }
+        if !self.power.is_deep_sleep() {
+            self.emit(SessionEvent::ChannelDescriptionsInvalidated { channel_ids });
+        } else {
+            self.power.mark_channel_descriptions_dirty(&channel_ids);
+        }
+    }
+
+    pub(super) fn emit_typing(&mut self, peers: Vec<crate::TypingPeerView>) {
+        if !self.power.is_sleeping() {
+            self.emit(SessionEvent::Typing { peers });
         }
     }
 
@@ -772,7 +825,7 @@ mod tests {
                     99,
                     ChannelInfoLookup {
                         codec: Some(4),
-                        codec_quality: None,
+                        codec_quality: Some(6),
                         channel: Some(sample_channel(99, "Raid Room")),
                     },
                 );

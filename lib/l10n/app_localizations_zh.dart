@@ -1580,4 +1580,9 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get memberStatusPrioritySpeaker => '优先发言人';
+
+  @override
+  String chatTyping(String name) {
+    return '$name 正在输入…';
+  }
 }

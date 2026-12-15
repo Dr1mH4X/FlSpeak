@@ -758,5 +758,13 @@
   "secretsResetConfirm": "Reset",
   "secretsResetSuccess": "Local credentials reset.",
   "serverMenu": "Server actions",
-  "memberStatusPrioritySpeaker": "Priority speaker"
+  "memberStatusPrioritySpeaker": "Priority speaker",
+  "chatTyping": "{name} is typing…",
+  "@chatTyping": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  }
 }

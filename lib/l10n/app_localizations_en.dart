@@ -1639,4 +1639,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get memberStatusPrioritySpeaker => 'Priority speaker';
+
+  @override
+  String chatTyping(String name) {
+    return '$name is typing…';
+  }
 }

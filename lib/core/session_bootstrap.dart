@@ -228,6 +228,9 @@ HydratedBootstrapData buildHydratedBootstrapData(
     network: hasSession ? hydration.network : null,
     networkPanelPinned: networkPanelPinned,
     secretsLocked: hydration.secretsLocked,
+    typingPeers: hasSession
+        ? List<TypingPeerView>.unmodifiable(hydration.typingPeers)
+        : const <TypingPeerView>[],
   );
 
   return HydratedBootstrapData(

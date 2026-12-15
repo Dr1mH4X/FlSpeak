@@ -55,6 +55,9 @@ pub const EVENT_CHANNEL_CAPACITY: usize = 256;
 /// 服务端不支持实时视图时刷新频道/成员快照的兜底间隔。
 pub const SNAPSHOT_INTERVAL: Duration = Duration::from_secs(30);
 
+/// 实时视图（`ViewStatus::Live`）正常推送时的低频一致性兜底对齐间隔（5 分钟）。
+pub const LIVE_VIEW_SNAPSHOT_INTERVAL: Duration = Duration::from_secs(300);
+
 /// 每台服务器保留的历史消息条数。
 pub const HISTORY_LIMIT: usize = 500;
 
@@ -271,6 +274,13 @@ pub enum ConnectPasswordKind {
     DefaultChannel,
 }
 
+/// 正在向本端输入私聊消息的对端在线客户端（以 `client_id` 为主键，附带 `uid`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypingPeerView {
+    pub client_id: i32,
+    pub uid: String,
+}
+
 /// 前端引擎重建时单次往返恢复完整状态所需的零 IO 会话快照。
 #[derive(Debug, Clone)]
 pub struct SessionHydrationSnapshot {
@@ -287,6 +297,7 @@ pub struct SessionHydrationSnapshot {
     pub voice: VoiceStateView,
     pub speaking: Vec<i32>,
     pub self_speaking: bool,
+    pub typing_peers: Vec<TypingPeerView>,
     pub streams: Vec<StreamView>,
     pub watching_stream_id: Option<String>,
     pub network: Option<NetworkTelemetry>,
@@ -341,6 +352,18 @@ pub enum SessionEvent {
     Snapshot {
         channels: Vec<ChannelView>,
         clients: Vec<ClientView>,
+    },
+    /// 纯频道目录实时增量更新（创建/编辑/移动/删除/密码变更）；不触发权限重查。
+    Channels {
+        channels: Vec<ChannelView>,
+    },
+    /// 指定频道（或被删除频道整棵子树）的简介缓存已失效，前端应按 `channel_id` 清理/重拉。
+    ChannelDescriptionsInvalidated {
+        channel_ids: Vec<u64>,
+    },
+    /// 私聊“对方正在输入”活跃在线客户端列表（以 `client_id` 为主键）。
+    Typing {
+        peers: Vec<TypingPeerView>,
     },
     History {
         messages: Vec<TextMessageView>,
@@ -516,6 +539,12 @@ pub enum SessionCommand {
         target_id: u64,
         message: String,
         reply: oneshot::Sender<Result<(), SessionError>>,
+    },
+    SendChatComposing {
+        client_id: i32,
+    },
+    ClosePrivateChat {
+        client_id: i32,
     },
     Poke {
         client_id: i32,
@@ -811,15 +840,19 @@ pub enum SessionError {
     Spawn(String),
 }
 
-/// 会话启动选项。集成测试可以关掉音频以独立验证协议层逻辑。
+/// 会话启动选项。集成测试可以关掉音频或关闭定时兜底轮询以独立验证实时事件。
 #[derive(Debug, Clone, Copy)]
 pub struct SessionOptions {
     pub audio: bool,
+    pub fallback_sync_interval: Option<Duration>,
 }
 
 impl Default for SessionOptions {
     fn default() -> Self {
-        Self { audio: true }
+        Self {
+            audio: true,
+            fallback_sync_interval: Some(LIVE_VIEW_SNAPSHOT_INTERVAL),
+        }
     }
 }
 
@@ -921,6 +954,7 @@ impl SessionHandle {
                             enabled: options.audio,
                         },
                     );
+                    actor.set_fallback_sync_interval(options.fallback_sync_interval);
                     actor.run(command_rx).await;
                 });
             })
@@ -1101,6 +1135,14 @@ impl SessionHandle {
             reply,
         })?;
         rx.await.map_err(|_| SessionError::Closed)?
+    }
+
+    pub fn send_chat_composing(&self, client_id: i32) -> Result<(), SessionError> {
+        self.send(SessionCommand::SendChatComposing { client_id })
+    }
+
+    pub fn close_private_chat(&self, client_id: i32) -> Result<(), SessionError> {
+        self.send(SessionCommand::ClosePrivateChat { client_id })
     }
 
     pub async fn poke(&self, client_id: i32, message: String) -> Result<(), SessionError> {
@@ -1607,7 +1649,10 @@ mod tests {
             tokio::fs::create_dir_all(&root).await.unwrap();
             let handle = SessionHandle::spawn_with_options(
                 root.join("preferences.json"),
-                SessionOptions { audio: false },
+                SessionOptions {
+                    audio: false,
+                    ..SessionOptions::default()
+                },
             )
             .unwrap();
             handle.list_servers().await.unwrap();
@@ -1643,9 +1688,14 @@ mod tests {
         tokio::fs::create_dir_all(&dir).await.unwrap();
         let path = dir.join("preferences.json");
         tokio::fs::write(&path, b"{invalid registry").await.unwrap();
-        let handle =
-            SessionHandle::spawn_with_options(path.clone(), SessionOptions { audio: false })
-                .unwrap();
+        let handle = SessionHandle::spawn_with_options(
+            path.clone(),
+            SessionOptions {
+                audio: false,
+                ..SessionOptions::default()
+            },
+        )
+        .unwrap();
         let result = tokio::time::timeout(Duration::from_secs(2), handle.list_servers())
             .await
             .unwrap();
@@ -1673,7 +1723,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("flspeak-kick-test-{}", rand::random::<u64>()));
         let handle = SessionHandle::spawn_with_options(
             dir.join("preferences.json"),
-            SessionOptions { audio: false },
+            SessionOptions {
+                audio: false,
+                ..SessionOptions::default()
+            },
         )
         .unwrap();
         assert!(

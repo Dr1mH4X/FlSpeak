@@ -182,12 +182,17 @@ final memberGroupsProvider = FutureProvider.autoDispose
           .memberGroups(uid: target.uid, clientId: target.clientId);
     });
 
-/// 频道简介缓存；同一连接内共用，重连或切换服务器时重查。
+/// 频道简介缓存；同一连接内共用，重连、切服或收到该频道失效通知时重查。
 final channelDescriptionProvider = FutureProvider.autoDispose
     .family<String, int>((ref, channelId) async {
       final session = ref.watch(
         sessionViewProvider.select(
-          (v) => (v.activeServerId, v.connectionEpoch, v.connected),
+          (v) => (
+            v.activeServerId,
+            v.connectionEpoch,
+            v.connected,
+            v.channelDescriptionRevisions[channelId] ?? 0,
+          ),
         ),
       );
       if (!session.$3 || session.$1 == null) {
@@ -894,6 +899,28 @@ class SessionController extends Notifier<SessionView> {
   /// 在已连接状态下兑换权限密钥；无效密钥或权限不足直接抛出给表单就地校验。
   Future<void> usePrivilegeKey(String token) async {
     await ref.read(coreSessionProvider).usePrivilegeKey(token: token);
+  }
+
+  /// 私聊输入中状态（尽力而为，忽略未连接或协议拒绝）。
+  void sendChatComposing(int clientId) {
+    final session = _session;
+    if (session == null || !state.connected || clientId <= 0) return;
+    try {
+      session.sendChatComposing(clientId: clientId);
+    } on CoreError {
+      // 忽略瞬态或协议拒绝错误。
+    }
+  }
+
+  /// 私聊关闭状态（尽力而为，忽略未连接或协议拒绝）。
+  void closePrivateChat(int clientId) {
+    final session = _session;
+    if (session == null || !state.connected || clientId <= 0) return;
+    try {
+      session.closePrivateChat(clientId: clientId);
+    } on CoreError {
+      // 忽略瞬态或协议拒绝错误。
+    }
   }
 
   Future<bool> disconnect() {
@@ -1820,6 +1847,8 @@ class SessionController extends Notifier<SessionView> {
             watchingStreamId: null,
             speaking: const {},
             selfSpeaking: false,
+            typingPeers: const [],
+            channelDescriptionRevisions: const {},
             identityUpgradeTarget: null,
             chatScope: ChatScope.server,
             directRecipientUid: null,
@@ -1847,6 +1876,8 @@ class SessionController extends Notifier<SessionView> {
             unreadPeers: const {},
             speaking: const {},
             selfSpeaking: false,
+            typingPeers: const [],
+            channelDescriptionRevisions: const {},
           ),
           CoreSessionState_Reconnecting() => current.copyWith(
             network: null,
@@ -1861,6 +1892,7 @@ class SessionController extends Notifier<SessionView> {
             watchingStreamId: null,
             speaking: const {},
             selfSpeaking: false,
+            typingPeers: const [],
           ),
           _ => current.copyWith(
             state: next,
@@ -1912,6 +1944,22 @@ class SessionController extends Notifier<SessionView> {
           channels: channels,
           clients: sortClients(clients),
           accessRevision: current.accessRevision + 1,
+        );
+      case CoreEvent_Channels(:final channels):
+        // 纯频道目录变更不推进 accessRevision，避免无关权限探针缓存失效。
+        return current.copyWith(channels: channels);
+      case CoreEvent_ChannelDescriptionsInvalidated(:final channelIds):
+        if (channelIds.isEmpty) return current;
+        final nextRevisions = {...current.channelDescriptionRevisions};
+        for (final id in channelIds) {
+          nextRevisions[id] = (nextRevisions[id] ?? 0) + 1;
+        }
+        return current.copyWith(
+          channelDescriptionRevisions: Map.unmodifiable(nextRevisions),
+        );
+      case CoreEvent_Typing(:final peers):
+        return current.copyWith(
+          typingPeers: List<TypingPeerView>.unmodifiable(peers),
         );
       case CoreEvent_History(:final messages):
         for (final message in messages) {

@@ -215,12 +215,17 @@ class ChatPane extends StatefulWidget {
     required this.recipients,
     required this.recipientUid,
     required this.onRecipientChanged,
+    this.channelId,
     this.selfClientId,
     this.selfChannelId,
     this.recipientId,
     this.onRecipientSelected,
     this.unreadScopes = const <ChatScope>{},
     this.unreadPeers = const <String>{},
+    this.typingPeers = const <TypingPeerView>[],
+    this.onTypingComposing,
+    this.onDirectChatClosed,
+    this.now,
     this.description = '',
     this.onPickImage,
     this.onPasteImage,
@@ -232,6 +237,7 @@ class ChatPane extends StatefulWidget {
     super.key,
   });
 
+  final int? channelId;
   final String channelName;
   final List<ChatMessage> messages;
   final ChatScope scope;
@@ -250,6 +256,10 @@ class ChatPane extends StatefulWidget {
   /// 当前范围之外收到消息的来源，由输入框范围按钮提示。
   final Set<ChatScope> unreadScopes;
   final Set<String> unreadPeers;
+  final List<TypingPeerView> typingPeers;
+  final ValueChanged<int>? onTypingComposing;
+  final ValueChanged<int>? onDirectChatClosed;
+  final DateTime Function()? now;
   final String description;
   final Future<PickedChatImage?> Function()? onPickImage;
   final Future<ChatImagePasteResult> Function()? onPasteImage;
@@ -284,15 +294,27 @@ class _ChatPaneState extends State<ChatPane> {
 
   bool _sending = false;
   bool _restoringDraft = false;
+  bool _clearingAfterSend = false;
+  String _lastObservedText = '';
+  DateTime? _lastComposingSentAt;
+  int? _lastComposingRecipientId;
   PickedChatImage? _image;
   String? _uploadedImageUrl;
   final _drafts = <_DraftTarget, _ComposerDraft>{};
+
+  static const Duration _typingThrottle = Duration(seconds: 4);
+  static const Duration _directCloseWindow = Duration(seconds: 6);
+
+  DateTime _currentTime() => widget.now?.call() ?? DateTime.now();
 
   _DraftTarget _target(ChatPane pane) => (
     scope: pane.scope,
     uid: pane.scope == ChatScope.direct ? pane.recipientUid : null,
     clientId: pane.scope == ChatScope.direct ? pane.recipientId : null,
-    channel: pane.channelName,
+    channelId: pane.scope == ChatScope.channel ? pane.channelId : null,
+    channelFallback: pane.scope == ChatScope.channel && pane.channelId == null
+        ? pane.channelName
+        : '',
   );
 
   _ComposerDraft _snapshot() => _ComposerDraft(
@@ -353,6 +375,7 @@ class _ChatPaneState extends State<ChatPane> {
     if (widget.initialDraft != null) {
       _input.value = widget.initialDraft!;
     }
+    _lastObservedText = _input.text;
     _input.addListener(_handleInputChanged);
     _recipientName = _selectedRecipient?.nickname;
     _scheduleScrollToEnd();
@@ -361,6 +384,68 @@ class _ChatPaneState extends State<ChatPane> {
   void _handleInputChanged() {
     if (_restoringDraft) return;
     widget.onDraftChanged?.call(_input.value);
+    final currentText = _input.text;
+    final textChanged = currentText != _lastObservedText;
+    _lastObservedText = currentText;
+    if (!textChanged || _clearingAfterSend) {
+      return;
+    }
+    if (widget.scope != ChatScope.direct || currentText.trim().isEmpty) {
+      return;
+    }
+    final recipient = _selectedRecipient;
+    if (recipient == null) {
+      return;
+    }
+    final now = _currentTime();
+    final withinThrottle =
+        _lastComposingRecipientId == recipient.id &&
+        _lastComposingSentAt != null &&
+        now.difference(_lastComposingSentAt!) < _typingThrottle;
+    if (withinThrottle) {
+      return;
+    }
+    _lastComposingRecipientId = recipient.id;
+    _lastComposingSentAt = now;
+    widget.onTypingComposing?.call(recipient.id);
+  }
+
+  void _notifyDirectChatClosedIfRecent() {
+    final recipientId = _lastComposingRecipientId;
+    final sentAt = _lastComposingSentAt;
+    _lastComposingRecipientId = null;
+    _lastComposingSentAt = null;
+    if (recipientId == null || sentAt == null) {
+      return;
+    }
+    if (_currentTime().difference(sentAt) < _directCloseWindow) {
+      widget.onDirectChatClosed?.call(recipientId);
+    }
+  }
+
+  String? _activeTypingDisplayName() {
+    if (widget.scope != ChatScope.direct || widget.typingPeers.isEmpty) {
+      return null;
+    }
+    final selected = _selectedRecipient;
+    if (selected != null) {
+      for (final peer in widget.typingPeers) {
+        if (peer.clientId == selected.id) {
+          return selected.nickname;
+        }
+      }
+      return null;
+    }
+    final uid = widget.recipientUid;
+    if (uid == null || uid.isEmpty) {
+      return null;
+    }
+    for (final peer in widget.typingPeers) {
+      if (peer.uid == uid) {
+        return _recipientName;
+      }
+    }
+    return null;
   }
 
   /// 私聊对象离线后仍保留会话标题，历史还能读。
@@ -408,6 +493,12 @@ class _ChatPaneState extends State<ChatPane> {
     } else if (oldWidget.recipientUid != widget.recipientUid) {
       _recipientName = null;
     }
+    if (oldWidget.scope == ChatScope.direct &&
+        (widget.scope != ChatScope.direct ||
+            oldWidget.recipientUid != widget.recipientUid ||
+            oldWidget.recipientId != widget.recipientId)) {
+      _notifyDirectChatClosedIfRecent();
+    }
     if (changed) {
       if (_input.text.isNotEmpty || _image != null) {
         _drafts[previous] = _snapshot();
@@ -419,6 +510,7 @@ class _ChatPaneState extends State<ChatPane> {
               : const _ComposerDraft());
       _restoringDraft = true;
       _input.value = draft.value;
+      _lastObservedText = draft.value.text;
       _restoringDraft = false;
       _image = draft.image;
       _uploadedImageUrl = draft.uploadedUrl;
@@ -448,6 +540,7 @@ class _ChatPaneState extends State<ChatPane> {
 
   @override
   void dispose() {
+    _notifyDirectChatClosedIfRecent();
     _input.removeListener(_handleInputChanged);
     _input.dispose();
     _focus.dispose();
@@ -559,7 +652,14 @@ class _ChatPaneState extends State<ChatPane> {
     if (!mounted || (height - _dockInset.value).abs() <= 0.5) {
       return;
     }
+    final grew = height > _dockInset.value;
     _dockInset.value = height;
+    if (grew &&
+        _followingMessages &&
+        _scroll.hasClients &&
+        _scroll.position.userScrollDirection == ScrollDirection.idle) {
+      _scheduleScrollToEnd();
+    }
   }
 
   void _scheduleScrollToEnd() {
@@ -610,7 +710,14 @@ class _ChatPaneState extends State<ChatPane> {
     if ((ModalRoute.of(context)?.isCurrent ?? false) && !_focus.hasFocus) {
       _focus.requestFocus();
     }
+    if (widget.scope == ChatScope.direct) {
+      _lastComposingRecipientId = null;
+      _lastComposingSentAt = null;
+    }
+    _clearingAfterSend = true;
     _input.clear();
+    _lastObservedText = '';
+    _clearingAfterSend = false;
     setState(() {
       _sending = true;
       _image = null;
@@ -904,6 +1011,7 @@ class _ChatPaneState extends State<ChatPane> {
                             // 没有当前投递目标时保留范围选择入口，禁止发送。
                             if (_image != null)
                               _buildImagePreview(context, l10n),
+                            _buildTypingIndicator(context, l10n),
                             context.isCompact
                                 ? _CompactWorkspaceBottomBar(
                                     key: _compactBottomBarKey,
@@ -940,6 +1048,43 @@ class _ChatPaneState extends State<ChatPane> {
           ),
         ],
       ),
+    );
+  }
+
+  Widget _buildTypingIndicator(BuildContext context, AppLocalizations l10n) {
+    final typingName = _activeTypingDisplayName();
+    final horizontal = context.isCompact ? 20.0 : 40.0;
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    final Widget child = typingName == null
+        ? const SizedBox.shrink(key: ValueKey('typing-none'))
+        : Padding(
+            key: ValueKey('typing-$typingName'),
+            padding: EdgeInsets.fromLTRB(horizontal, 0, horizontal, 6),
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: _contentMaxWidth),
+                child: Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: Text(
+                    l10n.chatTyping(typingName),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: context.texts.bodySmall?.copyWith(
+                      color: context.scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+    if (reduceMotion) {
+      return child;
+    }
+    return AnimatedSwitcher(
+      duration: Motion.effectsFast,
+      switchInCurve: Motion.effectsFastCurve,
+      switchOutCurve: Motion.effectsFastCurve.flipped,
+      child: child,
     );
   }
 
@@ -2092,7 +2237,8 @@ typedef _DraftTarget = ({
   ChatScope scope,
   String? uid,
   int? clientId,
-  String channel,
+  int? channelId,
+  String channelFallback,
 });
 
 class _ComposerDraft {

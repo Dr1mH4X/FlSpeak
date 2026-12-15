@@ -125,6 +125,8 @@ class SessionView {
     this.network,
     this.networkPanelPinned = false,
     this.secretsLocked = false,
+    this.typingPeers = const <TypingPeerView>[],
+    this.channelDescriptionRevisions = const <int, int>{},
     this.pendingConnectPassword,
   });
 
@@ -236,6 +238,12 @@ class SessionView {
 
   /// 本地加密凭据库锁定状态（读取或解密失败时阻断写入，需用户确认重置后恢复）。
   final bool secretsLocked;
+
+  /// 私聊正在输入中的活跃对端列表（按 `clientId` 排序）。
+  final List<TypingPeerView> typingPeers;
+
+  /// 按频道 ID 记录的描述缓存失效版本号，收到编辑或删子树通知后仅使受影响频道重查。
+  final Map<int, int> channelDescriptionRevisions;
 
   /// 自动重连触发建连密码弹窗的待处理请求；由根视图消费并清空。
   final ({String serverId, ConnectPasswordKindView kind, int seq})?
@@ -435,6 +443,8 @@ class SessionView {
     Object? identityUpgradeTarget = _unset,
     bool? networkPanelPinned,
     bool? secretsLocked,
+    List<TypingPeerView>? typingPeers,
+    Map<int, int>? channelDescriptionRevisions,
     Object? pendingConnectPassword = _unset,
   }) => SessionView(
     network: identical(network, _unset)
@@ -442,6 +452,9 @@ class SessionView {
         : network as NetworkTelemetry?,
     networkPanelPinned: networkPanelPinned ?? this.networkPanelPinned,
     secretsLocked: secretsLocked ?? this.secretsLocked,
+    typingPeers: typingPeers ?? this.typingPeers,
+    channelDescriptionRevisions:
+        channelDescriptionRevisions ?? this.channelDescriptionRevisions,
     pendingConnectPassword: identical(pendingConnectPassword, _unset)
         ? this.pendingConnectPassword
         : pendingConnectPassword

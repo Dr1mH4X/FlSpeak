@@ -1118,6 +1118,8 @@ impl Actor {
         self.last_network_sample_error = None;
         self.last_connection_info_query = None;
         self.connection_info_denied = false;
+        self.last_directory_sync = None;
+        self.clear_dm_typing();
         self.current_codec_quality = None;
         self.reset_adaptive_fec();
         self.clear_priority_speakers();
@@ -1395,6 +1397,107 @@ fn register_handlers(
         }
         if let ProtocolEvent::Kicked(ev) = event {
             let _ = channel.send(SessionSignal::Kicked { epoch, event: ev });
+        }
+    }));
+
+    let channel = signals.clone();
+    let live = Arc::clone(&current);
+    client.on_channel_created(Arc::new(move |event: ProtocolEvent| {
+        if live.load(Ordering::Relaxed) != epoch {
+            return;
+        }
+        if let ProtocolEvent::ChannelCreated(ev) = event {
+            let _ = channel.send(SessionSignal::ChannelCreated { epoch, event: ev });
+        }
+    }));
+
+    let channel = signals.clone();
+    let live = Arc::clone(&current);
+    client.on_channel_edited(Arc::new(move |event: ProtocolEvent| {
+        if live.load(Ordering::Relaxed) != epoch {
+            return;
+        }
+        if let ProtocolEvent::ChannelEdited(ev) = event {
+            let _ = channel.send(SessionSignal::ChannelEdited { epoch, event: ev });
+        }
+    }));
+
+    let channel = signals.clone();
+    let live = Arc::clone(&current);
+    client.on_channel_moved(Arc::new(move |event: ProtocolEvent| {
+        if live.load(Ordering::Relaxed) != epoch {
+            return;
+        }
+        if let ProtocolEvent::ChannelMoved(ev) = event {
+            let _ = channel.send(SessionSignal::ChannelMoved { epoch, event: ev });
+        }
+    }));
+
+    let channel = signals.clone();
+    let live = Arc::clone(&current);
+    client.on_channel_deleted(Arc::new(move |event: ProtocolEvent| {
+        if live.load(Ordering::Relaxed) != epoch {
+            return;
+        }
+        if let ProtocolEvent::ChannelDeleted(ev) = event {
+            let _ = channel.send(SessionSignal::ChannelDeleted { epoch, event: ev });
+        }
+    }));
+
+    let channel = signals.clone();
+    let live = Arc::clone(&current);
+    client.on_channel_description_changed(Arc::new(move |event: ProtocolEvent| {
+        if live.load(Ordering::Relaxed) != epoch {
+            return;
+        }
+        if let ProtocolEvent::ChannelDescriptionChanged(ev) = event {
+            let _ = channel.send(SessionSignal::ChannelDescriptionChanged {
+                epoch,
+                channel_id: ev.channel_id,
+            });
+        }
+    }));
+
+    let channel = signals.clone();
+    let live = Arc::clone(&current);
+    client.on_channel_password_changed(Arc::new(move |event: ProtocolEvent| {
+        if live.load(Ordering::Relaxed) != epoch {
+            return;
+        }
+        if let ProtocolEvent::ChannelPasswordChanged(ev) = event {
+            let _ = channel.send(SessionSignal::ChannelPasswordChanged {
+                epoch,
+                channel_id: ev.channel_id,
+            });
+        }
+    }));
+
+    let channel = signals.clone();
+    let live = Arc::clone(&current);
+    client.on_client_chat_composing(Arc::new(move |event: ProtocolEvent| {
+        if live.load(Ordering::Relaxed) != epoch {
+            return;
+        }
+        if let ProtocolEvent::ClientChatComposing(ev) = event {
+            let _ = channel.send(SessionSignal::ClientChatComposing {
+                epoch,
+                client_id: ev.client_id,
+                uid: ev.uid,
+            });
+        }
+    }));
+
+    let channel = signals.clone();
+    let live = Arc::clone(&current);
+    client.on_client_chat_closed(Arc::new(move |event: ProtocolEvent| {
+        if live.load(Ordering::Relaxed) != epoch {
+            return;
+        }
+        if let ProtocolEvent::ClientChatClosed(ev) = event {
+            let _ = channel.send(SessionSignal::ClientChatClosed {
+                epoch,
+                client_id: ev.client_id,
+            });
         }
     }));
 

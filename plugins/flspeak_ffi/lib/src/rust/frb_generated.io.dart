@@ -227,6 +227,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<StreamView> dco_decode_list_stream_view(dynamic raw);
 
   @protected
+  List<TypingPeerView> dco_decode_list_typing_peer_view(dynamic raw);
+
+  @protected
   MemberGroupView dco_decode_member_group_view(dynamic raw);
 
   @protected
@@ -308,6 +311,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   StreamView dco_decode_stream_view(dynamic raw);
+
+  @protected
+  TypingPeerView dco_decode_typing_peer_view(dynamic raw);
 
   @protected
   int dco_decode_u_16(dynamic raw);
@@ -571,6 +577,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<StreamView> sse_decode_list_stream_view(SseDeserializer deserializer);
 
   @protected
+  List<TypingPeerView> sse_decode_list_typing_peer_view(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   MemberGroupView sse_decode_member_group_view(SseDeserializer deserializer);
 
   @protected
@@ -666,6 +677,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   StreamView sse_decode_stream_view(SseDeserializer deserializer);
+
+  @protected
+  TypingPeerView sse_decode_typing_peer_view(SseDeserializer deserializer);
 
   @protected
   int sse_decode_u_16(SseDeserializer deserializer);
@@ -1000,6 +1014,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_typing_peer_view(
+    List<TypingPeerView> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_member_group_view(
     MemberGroupView self,
     SseSerializer serializer,
@@ -1124,6 +1144,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_stream_view(StreamView self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_typing_peer_view(
+    TypingPeerView self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_u_16(int self, SseSerializer serializer);

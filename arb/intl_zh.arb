@@ -751,5 +751,13 @@
   "secretsResetConfirm": "重置",
   "secretsResetSuccess": "已重置本地凭据库",
   "serverMenu": "服务器操作",
-  "memberStatusPrioritySpeaker": "优先发言人"
+  "memberStatusPrioritySpeaker": "优先发言人",
+  "chatTyping": "{name} 正在输入…",
+  "@chatTyping": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  }
 }

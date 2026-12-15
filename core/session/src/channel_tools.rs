@@ -104,6 +104,10 @@ async fn query(client: &Client, command: &str) -> Result<Vec<Row>, SessionError>
 }
 
 impl ChannelTools {
+    pub(crate) fn reset_definitions(&mut self) {
+        self.definitions = None;
+    }
+
     async fn ensure_permission_ids(
         &mut self,
         client: &Client,

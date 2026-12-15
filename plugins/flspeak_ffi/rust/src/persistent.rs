@@ -248,6 +248,7 @@ pub(crate) fn attach_or_init(
         store_path,
         SessionOptions {
             audio: audio_enabled,
+            ..SessionOptions::default()
         },
     )?);
     let subscription = handle.subscribe_events();
@@ -612,7 +613,7 @@ fn apply_event_to_headless(event: SessionEvent) -> bool {
             guard.servers = servers;
             before != projection(&guard)
         }
-        SessionEvent::Snapshot { channels, .. } => {
+        SessionEvent::Snapshot { channels, .. } | SessionEvent::Channels { channels } => {
             let mut guard = write_headless();
             if guard.channels == channels {
                 return false;

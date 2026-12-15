@@ -796,6 +796,7 @@ class _ChannelChatBodyState extends ConsumerState<_ChannelChatBody> {
       :directRecipientId,
       :unreadScopes,
       :unreadPeers,
+      :typingPeers,
     ) = ref.watch(
       sessionViewProvider.select(
         (view) => (
@@ -810,6 +811,9 @@ class _ChannelChatBodyState extends ConsumerState<_ChannelChatBody> {
           directRecipientId: view.directRecipientId,
           unreadScopes: view.unreadScopes,
           unreadPeers: view.unreadPeers,
+          typingPeers: view.chatScope == ChatScope.direct
+              ? view.typingPeers
+              : const <TypingPeerView>[],
         ),
       ),
     );
@@ -867,6 +871,7 @@ class _ChannelChatBodyState extends ConsumerState<_ChannelChatBody> {
           ? ServerBadge(id: activeServerId, size: AvatarSize.medium)
           : SessionMemberAvatar(uid: message.fromUid, nickname: message.from),
       key: ValueKey(channel.id),
+      channelId: channel.id,
       channelName: channelDisplayName(channel),
       messages: _cachedVisible,
       scope: chatScope,
@@ -892,6 +897,9 @@ class _ChannelChatBodyState extends ConsumerState<_ChannelChatBody> {
       recipientId: directRecipientId,
       unreadScopes: unreadScopes,
       unreadPeers: unreadPeers,
+      typingPeers: typingPeers,
+      onTypingComposing: controller.sendChatComposing,
+      onDirectChatClosed: controller.closePrivateChat,
       selfClientId: selfClientId,
       selfChannelId: selfChannelId,
       onRecipientChanged: controller.selectDirectRecipient,

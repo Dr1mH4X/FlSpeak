@@ -18,6 +18,7 @@ use session::{
     SessionHydrationSnapshot, SessionState as SessionStateCore,
     StreamEndReason as CoreStreamEndReason, StreamView as CoreStreamView,
     TextMessageView as CoreTextMessage, TransferDirection as SessionTransferDirection,
+    TypingPeerView as CoreTypingPeerView,
 };
 
 use crate::frb_generated::StreamSink;
@@ -73,6 +74,12 @@ pub struct ConnectAuthOptionsView {
 pub enum ConnectPasswordKindView {
     Server,
     DefaultChannel,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypingPeerView {
+    pub client_id: i32,
+    pub uid: String,
 }
 
 #[derive(Debug, Clone)]
@@ -320,6 +327,18 @@ pub enum CoreEvent {
     Snapshot {
         channels: Vec<ChannelView>,
         clients: Vec<ClientView>,
+    },
+    /// 纯频道目录增量同步事件，不触发权限探针缓存失效。
+    Channels {
+        channels: Vec<ChannelView>,
+    },
+    /// 指定频道描述缓存失效（描述被编辑或整棵子树被删除）。
+    ChannelDescriptionsInvalidated {
+        channel_ids: Vec<u64>,
+    },
+    /// 私聊正在输入中的活跃对端列表（按 `client_id` 排序）。
+    Typing {
+        peers: Vec<TypingPeerView>,
     },
     History {
         messages: Vec<CoreMessage>,
@@ -616,6 +635,8 @@ pub struct SessionHydrationView {
     pub voice: CoreVoiceState,
     pub speaking: Vec<i32>,
     pub self_speaking: bool,
+    #[frb(default = "const []")]
+    pub typing_peers: Vec<TypingPeerView>,
     pub streams: Vec<StreamView>,
     pub watching_stream_id: Option<String>,
     pub network: Option<NetworkTelemetry>,
@@ -681,6 +702,7 @@ impl CoreSession {
                 PathBuf::from(store_path),
                 session::SessionOptions {
                     audio: audio_enabled.unwrap_or(true),
+                    ..session::SessionOptions::default()
                 },
             )?),
             events_cancel: Mutex::new(None),
@@ -883,6 +905,16 @@ impl CoreSession {
             .handle
             .send_text(target_mode, target_id, message)
             .await?)
+    }
+
+    /// 向私聊对端发送正在输入状态（`clientchatcomposing`），忽略未连接或协议拒绝。
+    pub fn send_chat_composing(&self, client_id: i32) -> Result<(), CoreError> {
+        Ok(self.handle.send_chat_composing(client_id)?)
+    }
+
+    /// 向私聊对端发送关闭私聊状态（`clientchatclosed`），忽略未连接或协议拒绝。
+    pub fn close_private_chat(&self, client_id: i32) -> Result<(), CoreError> {
+        Ok(self.handle.close_private_chat(client_id)?)
     }
 
     pub async fn poke(&self, client_id: i32, message: String) -> Result<(), CoreError> {
@@ -1351,6 +1383,11 @@ impl SessionHydrationView {
             voice: snapshot.voice.into(),
             speaking: snapshot.speaking,
             self_speaking: snapshot.self_speaking,
+            typing_peers: snapshot
+                .typing_peers
+                .into_iter()
+                .map(TypingPeerView::from)
+                .collect(),
             streams: snapshot.streams.into_iter().map(StreamView::from).collect(),
             watching_stream_id: snapshot.watching_stream_id,
             network: snapshot.network.map(NetworkTelemetry::from),
@@ -1428,6 +1465,15 @@ impl From<CoreConnectPasswordKind> for ConnectPasswordKindView {
         match kind {
             CoreConnectPasswordKind::Server => Self::Server,
             CoreConnectPasswordKind::DefaultChannel => Self::DefaultChannel,
+        }
+    }
+}
+
+impl From<CoreTypingPeerView> for TypingPeerView {
+    fn from(peer: CoreTypingPeerView) -> Self {
+        Self {
+            client_id: peer.client_id,
+            uid: peer.uid,
         }
     }
 }
@@ -1672,6 +1718,15 @@ impl From<SessionEvent> for CoreEvent {
             SessionEvent::Snapshot { channels, clients } => CoreEvent::Snapshot {
                 channels: channels.into_iter().map(ChannelView::from).collect(),
                 clients: clients.into_iter().map(ClientView::from).collect(),
+            },
+            SessionEvent::Channels { channels } => CoreEvent::Channels {
+                channels: channels.into_iter().map(ChannelView::from).collect(),
+            },
+            SessionEvent::ChannelDescriptionsInvalidated { channel_ids } => {
+                CoreEvent::ChannelDescriptionsInvalidated { channel_ids }
+            }
+            SessionEvent::Typing { peers } => CoreEvent::Typing {
+                peers: peers.into_iter().map(TypingPeerView::from).collect(),
             },
             SessionEvent::History { messages } => CoreEvent::History {
                 messages: messages.into_iter().map(CoreMessage::from).collect(),
@@ -2443,6 +2498,27 @@ mod tests {
                 server_id,
                 kind: ConnectPasswordKindView::DefaultChannel,
             } if server_id == "s1"
+        ));
+        assert!(matches!(
+            CoreEvent::from(SessionEvent::Channels {
+                channels: Vec::new(),
+            }),
+            CoreEvent::Channels { channels } if channels.is_empty()
+        ));
+        assert!(matches!(
+            CoreEvent::from(SessionEvent::ChannelDescriptionsInvalidated {
+                channel_ids: vec![10, 11],
+            }),
+            CoreEvent::ChannelDescriptionsInvalidated { channel_ids } if channel_ids == vec![10, 11]
+        ));
+        assert!(matches!(
+            CoreEvent::from(SessionEvent::Typing {
+                peers: vec![CoreTypingPeerView {
+                    client_id: 9,
+                    uid: "u9".into(),
+                }],
+            }),
+            CoreEvent::Typing { peers } if peers.len() == 1 && peers[0].client_id == 9
         ));
     }
 }

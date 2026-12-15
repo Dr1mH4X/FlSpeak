@@ -50,6 +50,7 @@ use crate::{
 
 use connect::{IdentityUpgradeFinish, ReconnectState, validate_port};
 use directory::{ClientFlagsPatch, DirectoryState};
+use messaging::DmTypingState;
 use open_protocol::*;
 use power::PowerSleepState;
 use streams::StreamCoordinatorState;
@@ -100,6 +101,47 @@ pub(crate) enum SessionSignal {
     ChannelUnsubscribed {
         epoch: u64,
         channel_id: u64,
+    },
+    /// 服务端实时频道创建通知（`notifychannelcreated`）。
+    ChannelCreated {
+        epoch: u64,
+        event: Box<tsclient_rs::ChannelCreatedEvent>,
+    },
+    /// 服务端实时频道属性编辑通知（`notifychanneledited`）。
+    ChannelEdited {
+        epoch: u64,
+        event: Box<tsclient_rs::ChannelEditedEvent>,
+    },
+    /// 服务端实时频道移动/排序通知（`notifychannelmoved`）。
+    ChannelMoved {
+        epoch: u64,
+        event: tsclient_rs::ChannelMovedEvent,
+    },
+    /// 服务端实时频道删除通知（`notifychanneldeleted`）。
+    ChannelDeleted {
+        epoch: u64,
+        event: Box<tsclient_rs::ChannelDeletedEvent>,
+    },
+    /// 服务端频道描述变更通知（`notifychanneldescriptionchanged`）。
+    ChannelDescriptionChanged {
+        epoch: u64,
+        channel_id: u64,
+    },
+    /// 服务端频道密码状态变更通知（`notifychannelpasswordchanged`）。
+    ChannelPasswordChanged {
+        epoch: u64,
+        channel_id: u64,
+    },
+    /// 私聊对端正在输入通知（`notifyclientchatcomposing`）。
+    ClientChatComposing {
+        epoch: u64,
+        client_id: i32,
+        uid: String,
+    },
+    /// 私聊对端关闭私聊通知（`notifyclientchatclosed`）。
+    ClientChatClosed {
+        epoch: u64,
+        client_id: i32,
     },
     /// 成员属性差量或合并快照变更：经 Actor 统一处理头像三态补丁、自身权限组与语音标志。
     ClientUpdated {
@@ -337,6 +379,9 @@ pub(crate) struct Actor {
     audio_enabled: bool,
     voice_tx_gate: Rc<RefCell<VoiceTxGate>>,
     directory: DirectoryState,
+    fallback_sync_interval: Option<Duration>,
+    last_directory_sync: Option<Instant>,
+    dm_typing: DmTypingState,
     current_codec: i32,
     current_codec_quality: Option<i32>,
     last_priority_speakers: Vec<i32>,
@@ -457,6 +502,9 @@ impl Actor {
             audio_enabled,
             voice_tx_gate: Rc::new(RefCell::new(VoiceTxGate::default())),
             directory: DirectoryState::default(),
+            fallback_sync_interval: Some(crate::LIVE_VIEW_SNAPSHOT_INTERVAL),
+            last_directory_sync: None,
+            dm_typing: DmTypingState::default(),
             current_codec: VOICE_CODEC,
             current_codec_quality: None,
             last_priority_speakers: Vec::new(),
@@ -485,6 +533,10 @@ impl Actor {
         }
     }
 
+    pub(crate) fn set_fallback_sync_interval(&mut self, interval: Option<Duration>) {
+        self.fallback_sync_interval = interval;
+    }
+
     pub(crate) async fn run(&mut self, mut commands: mpsc::UnboundedReceiver<SessionCommand>) {
         let mut snapshots = tokio::time::interval(crate::SNAPSHOT_INTERVAL);
         snapshots.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -494,6 +546,10 @@ impl Actor {
         let mut fec_telemetry = tokio::time::interval(telemetry::FEC_TELEMETRY_INTERVAL);
         fec_telemetry.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         fec_telemetry.tick().await;
+
+        let mut dm_typing_sweep = tokio::time::interval(messaging::DM_TYPING_SWEEP_INTERVAL);
+        dm_typing_sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        dm_typing_sweep.tick().await;
 
         self.sync_voice_gate();
         self.schedule_startup_audio_devices();
@@ -571,6 +627,9 @@ impl Actor {
                 _ = fec_telemetry.tick() => {
                     self.handle_fec_telemetry_tick().await;
                 }
+                _ = dm_typing_sweep.tick() => {
+                    self.sweep_expired_dm_typing(Instant::now());
+                }
             }
         }
         let _ = stop_audio_tx.send(());
@@ -582,12 +641,30 @@ impl Actor {
         if !matches!(self.state, SessionState::Connected { .. }) {
             return;
         }
+        let Some(fallback_interval) = self.fallback_sync_interval else {
+            return;
+        };
         if self.power.is_sleeping() {
             self.power.mark_directory_poll_skipped();
             return;
         }
-        self.media.interrupt_active_image();
-        self.poll_snapshot().await;
+        let view_live = self
+            .client
+            .as_ref()
+            .is_some_and(|client| client.view_status() == tsclient_rs::ViewStatus::Live);
+        if view_live {
+            let now = Instant::now();
+            if let Some(last) = self.last_directory_sync
+                && now.saturating_duration_since(last) < fallback_interval
+            {
+                return;
+            }
+            self.media.interrupt_active_image();
+            self.poll_fallback_snapshot().await;
+        } else {
+            self.media.interrupt_active_image();
+            self.poll_snapshot().await;
+        }
     }
 
     pub(super) async fn handle(&mut self, command: SessionCommand) -> bool {
@@ -674,6 +751,12 @@ impl Actor {
                 reply,
             } => {
                 let _ = reply.send(self.send_text(target_mode, target_id, message).await);
+            }
+            SessionCommand::SendChatComposing { client_id } => {
+                let _ = self.send_chat_composing(client_id).await;
+            }
+            SessionCommand::ClosePrivateChat { client_id } => {
+                let _ = self.close_private_chat(client_id).await;
             }
             SessionCommand::Poke {
                 client_id,
@@ -1092,6 +1175,9 @@ impl Actor {
                     return;
                 }
                 self.resolve_text_message_routing(&mut message);
+                if message.target_mode == 1 && !message.from_self && message.from_id > 0 {
+                    self.clear_dm_typing_peer(message.from_id);
+                }
                 message.seq = self.alloc_message_seq();
                 self.push_recent_message(message.clone());
                 if let Some(server_id) = self.active_server_id.clone() {
@@ -1192,6 +1278,7 @@ impl Actor {
             SessionSignal::ClientLeft { epoch, id } => {
                 if epoch == self.connection_epoch {
                     self.directory.remove_client(id);
+                    self.clear_dm_typing_peer(id);
                     self.open_protocol_peer_left(id);
                     self.on_stream_peer_left(id);
                     self.sync_priority_speakers();
@@ -1342,6 +1429,50 @@ impl Actor {
             SessionSignal::ChannelUnsubscribed { epoch, channel_id } => {
                 if epoch == self.connection_epoch {
                     self.directory.remove_subscribed_channel(channel_id);
+                }
+            }
+            SessionSignal::ChannelCreated { epoch, event } => {
+                if epoch == self.connection_epoch {
+                    self.handle_channel_created(*event);
+                }
+            }
+            SessionSignal::ChannelEdited { epoch, event } => {
+                if epoch == self.connection_epoch {
+                    self.handle_channel_edited(*event);
+                }
+            }
+            SessionSignal::ChannelMoved { epoch, event } => {
+                if epoch == self.connection_epoch {
+                    self.handle_channel_moved(event);
+                }
+            }
+            SessionSignal::ChannelDeleted { epoch, event } => {
+                if epoch == self.connection_epoch {
+                    self.handle_channel_deleted(*event);
+                }
+            }
+            SessionSignal::ChannelDescriptionChanged { epoch, channel_id } => {
+                if epoch == self.connection_epoch {
+                    self.handle_channel_description_changed(channel_id);
+                }
+            }
+            SessionSignal::ChannelPasswordChanged { epoch, channel_id } => {
+                if epoch == self.connection_epoch {
+                    self.handle_channel_password_changed(channel_id).await;
+                }
+            }
+            SessionSignal::ClientChatComposing {
+                epoch,
+                client_id,
+                uid,
+            } => {
+                if epoch == self.connection_epoch {
+                    self.handle_client_chat_composing(client_id, uid, Instant::now());
+                }
+            }
+            SessionSignal::ClientChatClosed { epoch, client_id } => {
+                if epoch == self.connection_epoch {
+                    self.clear_dm_typing_peer(client_id);
                 }
             }
             SessionSignal::ClientUpdated { epoch, event } => {
@@ -1765,6 +1896,11 @@ impl Actor {
                 Vec::new()
             },
             self_speaking: self.power.latest_self_speaking() && self.voice_gate_open(),
+            typing_peers: if connected {
+                self.dm_typing.active_peers_at(Instant::now())
+            } else {
+                Vec::new()
+            },
             streams,
             watching_stream_id,
             network: if connected {
