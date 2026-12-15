@@ -33,6 +33,8 @@ pub(crate) const AVATAR_FAILURE_COOLDOWN: Duration = Duration::from_secs(30);
 pub(crate) const MAX_AVATAR_FAILURE_ATTEMPTS: u8 = 3;
 const IMAGE_QUEUE_CAPACITY: usize = 32;
 const MAX_SERVER_IMAGE_BYTES: usize = 1024 * 1024;
+const MAX_CONCURRENT_CHANNEL_IMAGE_DOWNLOADS: usize = 3;
+const MAX_PENDING_CHANNEL_IMAGES: usize = 64;
 
 /// 跟踪并自动清理单次传输或批量文件操作的取消句柄。
 pub(super) struct TransferAbortGuard {
@@ -65,6 +67,23 @@ impl Drop for TransferAbortGuard {
             guard.remove(&self.id);
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ChannelImageDirState {
+    SubdirReady,
+    FallbackRoot,
+}
+
+type ChannelImageFetchKey = (u64, String, u64, String);
+type ChannelImageWaiters = Vec<oneshot::Sender<Result<Vec<u8>, SessionError>>>;
+
+#[derive(Debug)]
+struct PendingChannelImage {
+    epoch: u64,
+    server_id: String,
+    channel_id: u64,
+    remote_path: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -353,7 +372,12 @@ pub(super) struct MediaTransferState {
     in_flight_avatars: HashMap<AvatarFetchKey, AvatarWaiters>,
     avatar_disk: crate::media::AvatarDiskQueue,
     icon_disk: crate::media::IconDiskQueue,
+    channel_image_disk: crate::media::ChannelImageDiskQueue,
     channel_passwords: HashMap<u64, String>,
+    channel_image_dirs: HashMap<u64, ChannelImageDirState>,
+    in_flight_channel_images: HashMap<ChannelImageFetchKey, ChannelImageWaiters>,
+    pending_channel_images: VecDeque<PendingChannelImage>,
+    active_channel_image_downloads: usize,
     transfer_aborts: Arc<std::sync::Mutex<HashMap<u64, AbortSignal>>>,
     tcp_transfer_ids: HashMap<u64, i32>,
 }
@@ -363,12 +387,14 @@ impl MediaTransferState {
         let icons = crate::media::IconCache::load_server_icons_only(store_path, active_server_ids);
         let avatar_disk = crate::media::AvatarDiskQueue::new();
         let icon_disk = crate::media::IconDiskQueue::new();
+        let channel_image_disk = crate::media::ChannelImageDiskQueue::new();
         let active_ids: Vec<String> = active_server_ids
             .iter()
             .map(|id| (*id).to_owned())
             .collect();
         avatar_disk.prune_orphans(store_path.to_path_buf(), active_ids.clone());
-        icon_disk.prune_channel_icon_orphans(store_path.to_path_buf(), active_ids);
+        icon_disk.prune_channel_icon_orphans(store_path.to_path_buf(), active_ids.clone());
+        channel_image_disk.prune_orphans(store_path.to_path_buf(), active_ids);
         Self {
             pending_images: VecDeque::new(),
             active_image: None,
@@ -384,7 +410,12 @@ impl MediaTransferState {
             in_flight_avatars: HashMap::new(),
             avatar_disk,
             icon_disk,
+            channel_image_disk,
             channel_passwords: HashMap::new(),
+            channel_image_dirs: HashMap::new(),
+            in_flight_channel_images: HashMap::new(),
+            pending_channel_images: VecDeque::new(),
+            active_channel_image_downloads: 0,
             transfer_aborts: Arc::new(std::sync::Mutex::new(HashMap::new())),
             tcp_transfer_ids: HashMap::new(),
         }
@@ -466,8 +497,19 @@ impl MediaTransferState {
             }
         }
         self.in_flight_channel_icons.shrink_to_fit();
+        for (_, waiters) in self.in_flight_channel_images.drain() {
+            for reply in waiters {
+                let _ = reply.send(Err(SessionError::NotConnected));
+            }
+        }
+        self.in_flight_channel_images.shrink_to_fit();
+        self.pending_channel_images.clear();
+        self.pending_channel_images.shrink_to_fit();
+        self.active_channel_image_downloads = 0;
         self.channel_passwords.clear();
         self.channel_passwords.shrink_to_fit();
+        self.channel_image_dirs.clear();
+        self.channel_image_dirs.shrink_to_fit();
         self.tcp_transfer_ids.clear();
         self.tcp_transfer_ids.shrink_to_fit();
         if let Ok(mut guard) = self.transfer_aborts.lock() {
@@ -613,6 +655,8 @@ impl MediaTransferState {
     pub(super) fn remove_server(&mut self, store_path: &std::path::Path, server_id: &str) -> bool {
         self.avatar_disk
             .remove_server(store_path.to_path_buf(), server_id.to_owned());
+        self.channel_image_disk
+            .remove_server(store_path.to_path_buf(), server_id.to_owned());
         let (removed, index) = self.icons.clear_server_icon_in_memory(server_id);
         self.icon_disk.remove_server(
             store_path.to_path_buf(),
@@ -630,6 +674,11 @@ impl MediaTransferState {
         new_id: &str,
     ) -> Option<Vec<u8>> {
         self.avatar_disk.move_server(
+            store_path.to_path_buf(),
+            old_id.to_owned(),
+            new_id.to_owned(),
+        );
+        self.channel_image_disk.move_server(
             store_path.to_path_buf(),
             old_id.to_owned(),
             new_id.to_owned(),
@@ -2221,6 +2270,621 @@ impl Actor {
             Err(_) => {}
         }
         result
+    }
+
+    /// 将聊天图片上传至当前所在频道的文件区（TS6 S3 自动走 S3，否则走 TCP）。
+    pub(super) async fn upload_channel_image(
+        &mut self,
+        channel_id: u64,
+        bytes: Vec<u8>,
+        password: Option<String>,
+    ) -> Result<String, SessionError> {
+        let client = self.connected()?;
+        if channel_id == 0 || channel_id != self.self_channel_id {
+            return Err(SessionError::NotInChannel);
+        }
+        if bytes.is_empty() {
+            return Err(SessionError::ImageUnsupportedFormat);
+        }
+        if bytes.len() > crate::media::MAX_IMAGE_BYTES {
+            return Err(SessionError::ImageTooLarge {
+                max_bytes: crate::media::MAX_IMAGE_BYTES as u64,
+            });
+        }
+        let Some((mime, ext)) = crate::media::raster_image_format(&bytes) else {
+            return Err(SessionError::ImageUnsupportedFormat);
+        };
+
+        let filename = crate::media::generate_chat_image_filename(ext);
+        let clean_password = self.media.resolved_channel_password(channel_id, password);
+        let use_s3 = matches!(
+            TransferTransport::for_capabilities(&client.server_capabilities()),
+            TransferTransport::S3
+        );
+        let size = bytes.len() as u64;
+
+        let remote_path = if use_s3 {
+            let remote_path = format!("{}/{filename}", crate::media::CHANNEL_IMAGES_SUBDIR);
+            let info = tsclient_rs::init_s3_file_upload(
+                &client,
+                channel_id,
+                &remote_path,
+                size,
+                &tsclient_rs::S3FileOptions {
+                    password: clean_password.clone(),
+                    timeout_ms: Some(15_000),
+                },
+            )
+            .await
+            .map_err(|err| {
+                let mapped = crate::channel_tools::file_protocol_error(err);
+                if matches!(mapped, SessionError::ChannelPasswordRequired) {
+                    self.media.clear_channel_password(channel_id);
+                }
+                mapped
+            })?;
+            validate_s3_presigned_url(&info.url)?;
+            self.media
+                .record_channel_password(channel_id, clean_password.as_deref());
+
+            let http = crate::downloads::s3_http_client();
+            let epoch = self.connection_epoch;
+            let disconnect_rx = self.disconnect_rx.clone();
+            let response = tokio::select! {
+                biased;
+                _ = wait_for_epoch_change(disconnect_rx, epoch) => {
+                    return Err(SessionError::NotConnected);
+                }
+                res = tokio::time::timeout(
+                    Duration::from_secs(60),
+                    http.put(&info.url)
+                        .header(reqwest::header::CONTENT_TYPE, mime)
+                        .header(reqwest::header::CONTENT_LENGTH, size.to_string())
+                        .body(bytes.clone())
+                        .send(),
+                ) => match res {
+                    Ok(Ok(response)) => response,
+                    Ok(Err(err)) => return Err(s3_upload_error(&info.path, &err)),
+                    Err(_) => return Err(SessionError::Timeout),
+                }
+            };
+            if !response.status().is_success() {
+                let status = response.status().as_u16();
+                return Err(match status {
+                    401 | 403 => SessionError::FilePermissionDenied,
+                    413 | 507 => SessionError::FileQuotaExceeded,
+                    _ => SessionError::Transfer(format!(
+                        "storage refused the image upload with HTTP {status}"
+                    )),
+                });
+            }
+            let etag = response
+                .headers()
+                .get(reqwest::header::ETAG)
+                .and_then(|value| value.to_str().ok())
+                .map(ToOwned::to_owned);
+            tsclient_rs::complete_s3_file_upload(
+                &client,
+                &info,
+                &tsclient_rs::CompleteS3UploadOptions {
+                    password: clean_password,
+                    etag,
+                    timeout_ms: Some(15_000),
+                },
+            )
+            .await
+            .map_err(crate::channel_tools::file_protocol_error)?;
+            remote_path
+        } else {
+            let target = self
+                .transfer_target
+                .as_ref()
+                .ok_or(SessionError::NotConnected)?;
+            proto::check_transfer_host(target, &target.host)?;
+            let host = target.host.clone();
+
+            let dir_state = match self.media.channel_image_dirs.get(&channel_id).copied() {
+                Some(cached) => cached,
+                None => {
+                    let mkdir_res = tsclient_rs::create_directory(
+                        &client,
+                        channel_id,
+                        crate::media::CHANNEL_IMAGES_SUBDIR,
+                        &tsclient_rs::FileOptions {
+                            password: clean_password.clone(),
+                            timeout_ms: Some(10_000),
+                        },
+                    )
+                    .await;
+                    match mkdir_res {
+                        Ok(()) => {
+                            self.media
+                                .channel_image_dirs
+                                .insert(channel_id, ChannelImageDirState::SubdirReady);
+                            ChannelImageDirState::SubdirReady
+                        }
+                        Err(err)
+                            if err.is_server_error_code(
+                                tsclient_rs::ErrorCode::FileAlreadyExists,
+                            ) =>
+                        {
+                            self.media
+                                .channel_image_dirs
+                                .insert(channel_id, ChannelImageDirState::SubdirReady);
+                            ChannelImageDirState::SubdirReady
+                        }
+                        Err(err)
+                            if err.is_server_error_code(
+                                tsclient_rs::ErrorCode::FileInvalidPermissions,
+                            ) || err.is_server_error_code(
+                                tsclient_rs::ErrorCode::PermissionsClientInsufficient,
+                            ) || err.is_server_error_code(
+                                tsclient_rs::ErrorCode::PermissionsInsufficientGroupPower,
+                            ) || err.is_server_error_code(
+                                tsclient_rs::ErrorCode::PermissionsInsufficientPermissionPower,
+                            ) || err
+                                .is_server_error_code(tsclient_rs::ErrorCode::Permissions) =>
+                        {
+                            self.media
+                                .channel_image_dirs
+                                .insert(channel_id, ChannelImageDirState::FallbackRoot);
+                            ChannelImageDirState::FallbackRoot
+                        }
+                        Err(err) => {
+                            let mapped = crate::channel_tools::file_protocol_error(err);
+                            if matches!(mapped, SessionError::ChannelPasswordRequired) {
+                                self.media.clear_channel_password(channel_id);
+                            }
+                            return Err(mapped);
+                        }
+                    }
+                }
+            };
+
+            let remote_path = match dir_state {
+                ChannelImageDirState::SubdirReady => {
+                    format!("{}/{filename}", crate::media::CHANNEL_IMAGES_SUBDIR)
+                }
+                ChannelImageDirState::FallbackRoot => format!("/{filename}"),
+            };
+
+            let info = tsclient_rs::init_file_upload(
+                &client,
+                channel_id,
+                &remote_path,
+                size,
+                &tsclient_rs::FileUploadOptions {
+                    password: clean_password.clone(),
+                    overwrite: false,
+                    resume: false,
+                    timeout_ms: Some(15_000),
+                },
+            )
+            .await
+            .map_err(|err| {
+                let mapped = crate::channel_tools::file_protocol_error(err);
+                if matches!(mapped, SessionError::ChannelPasswordRequired) {
+                    self.media.clear_channel_password(channel_id);
+                }
+                mapped
+            })?;
+            validate_port(info.port)?;
+            self.media
+                .record_channel_password(channel_id, clean_password.as_deref());
+
+            let abort = AbortSignal::new();
+            let options = tsclient_rs::FileTransferOptions {
+                signal: Some(abort.clone()),
+                ..Default::default()
+            };
+            let epoch = self.connection_epoch;
+            let disconnect_rx = self.disconnect_rx.clone();
+            let cursor = std::io::Cursor::new(bytes.clone());
+            tokio::select! {
+                biased;
+                _ = wait_for_epoch_change(disconnect_rx, epoch) => {
+                    abort.abort();
+                    return Err(SessionError::NotConnected);
+                }
+                res = tokio::time::timeout(
+                    Duration::from_secs(60),
+                    tsclient_rs::upload_file_data_with_options(&host, &info, cursor, &options),
+                ) => match res {
+                    Ok(Ok(())) => {}
+                    Ok(Err(err)) => return Err(crate::channel_tools::file_protocol_error(err)),
+                    Err(_) => {
+                        abort.abort();
+                        return Err(SessionError::Timeout);
+                    }
+                }
+            }
+            remote_path
+        };
+
+        if let Some(server_id) = self.active_server_id.clone() {
+            self.media.channel_image_disk.save(
+                self.store_path.clone(),
+                server_id,
+                channel_id,
+                remote_path.clone(),
+                bytes,
+            );
+        }
+        crate::media::format_tsfile_uri(channel_id, &remote_path)
+    }
+
+    /// 按 `(server_id, channel_id, remote_path)` 单飞合并并带磁盘缓存与并发上限拉取频道图片。
+    pub(super) fn fetch_channel_image(
+        &mut self,
+        channel_id: u64,
+        remote_path: String,
+        reply: oneshot::Sender<Result<Vec<u8>, SessionError>>,
+    ) {
+        if channel_id == 0 {
+            let _ = reply.send(Err(SessionError::FileInvalidPath));
+            return;
+        }
+        let decoded_path = match crate::media::decode_channel_image_path(&remote_path) {
+            Ok(path) => path,
+            Err(err) => {
+                let _ = reply.send(Err(err));
+                return;
+            }
+        };
+        let Some(server_id) = self.active_server_id.clone() else {
+            let _ = reply.send(Err(SessionError::NotConnected));
+            return;
+        };
+        if self.client.is_none() {
+            let _ = reply.send(Err(SessionError::NotConnected));
+            return;
+        }
+        let epoch = self.connection_epoch;
+        let key = (epoch, server_id.clone(), channel_id, decoded_path.clone());
+        if let Some(waiters) = self.media.in_flight_channel_images.get_mut(&key) {
+            waiters.push(reply);
+            return;
+        }
+        self.media.in_flight_channel_images.insert(key, vec![reply]);
+
+        let signals = self.signals.clone();
+        let store_path = self.store_path.clone();
+        let disk_server_id = server_id.clone();
+        let disk_path = decoded_path.clone();
+        self.media.channel_image_disk.load(
+            store_path,
+            disk_server_id,
+            channel_id,
+            disk_path,
+            move |bytes| {
+                let _ = signals.send(SessionSignal::ChannelImageDiskLoaded {
+                    epoch,
+                    server_id,
+                    channel_id,
+                    remote_path: decoded_path,
+                    bytes,
+                });
+            },
+        );
+    }
+
+    pub(super) async fn handle_channel_image_disk_loaded(
+        &mut self,
+        epoch: u64,
+        server_id: String,
+        channel_id: u64,
+        remote_path: String,
+        bytes: Option<Vec<u8>>,
+    ) {
+        let key = (epoch, server_id.clone(), channel_id, remote_path.clone());
+        if !self.media.in_flight_channel_images.contains_key(&key) {
+            return;
+        }
+        if epoch != self.connection_epoch
+            || self.active_server_id.as_deref() != Some(server_id.as_str())
+        {
+            self.finish_channel_image_waiters(&key, Err(SessionError::NotConnected));
+            return;
+        }
+        if let Some(bytes) = bytes {
+            self.finish_channel_image_waiters(&key, Ok(bytes));
+            return;
+        }
+        if self.media.pending_channel_images.len() >= MAX_PENDING_CHANNEL_IMAGES {
+            self.finish_channel_image_waiters(
+                &key,
+                Err(SessionError::Transfer(
+                    "channel image request queue is full".into(),
+                )),
+            );
+            return;
+        }
+        self.media
+            .pending_channel_images
+            .push_back(PendingChannelImage {
+                epoch,
+                server_id,
+                channel_id,
+                remote_path,
+            });
+        self.pump_channel_image_downloads().await;
+    }
+
+    pub(super) async fn pump_channel_image_downloads(&mut self) {
+        while self.media.active_channel_image_downloads < MAX_CONCURRENT_CHANNEL_IMAGE_DOWNLOADS {
+            let Some(request) = self.media.pending_channel_images.pop_front() else {
+                break;
+            };
+            let key = (
+                request.epoch,
+                request.server_id.clone(),
+                request.channel_id,
+                request.remote_path.clone(),
+            );
+            if !self.media.in_flight_channel_images.contains_key(&key) {
+                continue;
+            }
+            if request.epoch != self.connection_epoch
+                || self.active_server_id.as_deref() != Some(request.server_id.as_str())
+            {
+                self.finish_channel_image_waiters(&key, Err(SessionError::NotConnected));
+                continue;
+            }
+            let Ok(client) = self.connected() else {
+                self.finish_channel_image_waiters(&key, Err(SessionError::NotConnected));
+                continue;
+            };
+
+            let password = self
+                .media
+                .channel_passwords
+                .get(&request.channel_id)
+                .cloned();
+            let use_s3 = matches!(
+                TransferTransport::for_capabilities(&client.server_capabilities()),
+                TransferTransport::S3
+            );
+
+            let negotiated = if use_s3 {
+                match tsclient_rs::init_s3_file_download(
+                    &client,
+                    request.channel_id,
+                    &request.remote_path,
+                    &tsclient_rs::S3FileOptions {
+                        password,
+                        timeout_ms: Some(10_000),
+                    },
+                )
+                .await
+                {
+                    Ok(info) => match validate_s3_presigned_url(&info.url) {
+                        Ok(()) => Ok(NegotiatedImage::S3 { info }),
+                        Err(err) => Err(err),
+                    },
+                    Err(err) => {
+                        let mapped = crate::channel_tools::file_protocol_error(err);
+                        if matches!(mapped, SessionError::ChannelPasswordRequired) {
+                            self.media.clear_channel_password(request.channel_id);
+                        }
+                        Err(mapped)
+                    }
+                }
+            } else {
+                match self.transfer_target.as_ref() {
+                    None => Err(SessionError::NotConnected),
+                    Some(target) => match proto::check_transfer_host(target, &target.host) {
+                        Err(err) => Err(err.into()),
+                        Ok(()) => {
+                            let host = target.host.clone();
+                            match tsclient_rs::init_file_download(
+                                &client,
+                                request.channel_id,
+                                &request.remote_path,
+                                &tsclient_rs::FileDownloadOptions {
+                                    password,
+                                    seek_position: 0,
+                                    timeout_ms: Some(10_000),
+                                },
+                            )
+                            .await
+                            {
+                                Ok(info) => {
+                                    // 第一阶段体积限制：建连前校验 ftinitdownload 声明大小。
+                                    if info.size == 0
+                                        || info.size > crate::media::MAX_IMAGE_BYTES as u64
+                                    {
+                                        let _ = tsclient_rs::stop_file_transfer(
+                                            &client,
+                                            info.server_file_transfer_id,
+                                            &tsclient_rs::FileTransferStopOptions {
+                                                remove_partial_file: false,
+                                                timeout_ms: Some(2_000),
+                                            },
+                                        )
+                                        .await;
+                                        Err(if info.size == 0 {
+                                            SessionError::ImageUnsupportedFormat
+                                        } else {
+                                            SessionError::ImageTooLarge {
+                                                max_bytes: crate::media::MAX_IMAGE_BYTES as u64,
+                                            }
+                                        })
+                                    } else if let Err(err) = validate_port(info.port) {
+                                        Err(err)
+                                    } else {
+                                        Ok(NegotiatedImage::Tcp { host, info })
+                                    }
+                                }
+                                Err(err) => {
+                                    let mapped = crate::channel_tools::file_protocol_error(err);
+                                    if matches!(mapped, SessionError::ChannelPasswordRequired) {
+                                        self.media.clear_channel_password(request.channel_id);
+                                    }
+                                    Err(mapped)
+                                }
+                            }
+                        }
+                    },
+                }
+            };
+
+            let negotiated = match negotiated {
+                Ok(n) => n,
+                Err(err) => {
+                    self.finish_channel_image_waiters(&key, Err(err));
+                    continue;
+                }
+            };
+
+            self.media.active_channel_image_downloads += 1;
+            let signals = self.signals.clone();
+            let disconnect_rx = self.disconnect_rx.clone();
+            let epoch = request.epoch;
+            let server_id = request.server_id;
+            let channel_id = request.channel_id;
+            let remote_path = request.remote_path;
+            tokio::task::spawn_local(async move {
+                let abort = AbortSignal::new();
+                let abort_on_disconnect = abort.clone();
+                let download = async {
+                    let mut writer = LimitedVecWriter::new(crate::media::MAX_IMAGE_BYTES);
+                    match negotiated {
+                        NegotiatedImage::Tcp { host, info } => {
+                            let options = tsclient_rs::FileTransferOptions {
+                                signal: Some(abort.clone()),
+                                ..Default::default()
+                            };
+                            tsclient_rs::download_file_data_with_options(
+                                &host,
+                                &info,
+                                &mut writer,
+                                &options,
+                            )
+                            .await
+                            .map_err(|err| {
+                                if writer.buf.len() >= crate::media::MAX_IMAGE_BYTES {
+                                    SessionError::ImageTooLarge {
+                                        max_bytes: crate::media::MAX_IMAGE_BYTES as u64,
+                                    }
+                                } else {
+                                    crate::channel_tools::file_protocol_error(err)
+                                }
+                            })?;
+                        }
+                        NegotiatedImage::S3 { info } => {
+                            let options = tsclient_rs::S3DownloadDataOptions {
+                                seek_position: 0,
+                                transfer: tsclient_rs::S3TransferOptions {
+                                    http_client: Some(crate::downloads::s3_http_client()),
+                                    signal: Some(abort.clone()),
+                                    on_progress: None,
+                                },
+                            };
+                            tsclient_rs::download_s3_file_data(&info, &mut writer, &options)
+                                .await
+                                .map_err(|err| {
+                                    if writer.buf.len() >= crate::media::MAX_IMAGE_BYTES {
+                                        SessionError::ImageTooLarge {
+                                            max_bytes: crate::media::MAX_IMAGE_BYTES as u64,
+                                        }
+                                    } else {
+                                        crate::channel_tools::file_protocol_error(err)
+                                    }
+                                })?;
+                        }
+                    }
+                    if writer.buf.is_empty() {
+                        return Err(SessionError::ImageUnsupportedFormat);
+                    }
+                    if writer.buf.len() > crate::media::MAX_IMAGE_BYTES {
+                        return Err(SessionError::ImageTooLarge {
+                            max_bytes: crate::media::MAX_IMAGE_BYTES as u64,
+                        });
+                    }
+                    if !crate::media::is_supported_raster_image(&writer.buf) {
+                        return Err(SessionError::ImageUnsupportedFormat);
+                    }
+                    Ok(writer.buf)
+                };
+                let result = tokio::select! {
+                    biased;
+                    _ = wait_for_epoch_change(disconnect_rx, epoch) => {
+                        abort_on_disconnect.abort();
+                        Err(SessionError::NotConnected)
+                    }
+                    res = tokio::time::timeout(Duration::from_secs(30), download) => {
+                        match res {
+                            Ok(outcome) => outcome,
+                            Err(_) => {
+                                abort_on_disconnect.abort();
+                                Err(SessionError::Timeout)
+                            }
+                        }
+                    }
+                };
+                let _ = signals.send(SessionSignal::ChannelImageDownloaded {
+                    epoch,
+                    server_id,
+                    channel_id,
+                    remote_path,
+                    result,
+                });
+            });
+        }
+    }
+
+    pub(super) async fn handle_channel_image_downloaded(
+        &mut self,
+        epoch: u64,
+        server_id: String,
+        channel_id: u64,
+        remote_path: String,
+        result: Result<Vec<u8>, SessionError>,
+    ) {
+        if epoch == self.connection_epoch {
+            self.media.active_channel_image_downloads =
+                self.media.active_channel_image_downloads.saturating_sub(1);
+        }
+        let key = (epoch, server_id.clone(), channel_id, remote_path.clone());
+        if epoch != self.connection_epoch
+            || self.active_server_id.as_deref() != Some(server_id.as_str())
+        {
+            self.finish_channel_image_waiters(&key, Err(SessionError::NotConnected));
+            return;
+        }
+        if let Ok(ref bytes) = result {
+            self.media.channel_image_disk.save(
+                self.store_path.clone(),
+                server_id,
+                channel_id,
+                remote_path,
+                bytes.clone(),
+            );
+        }
+        self.finish_channel_image_waiters(&key, result);
+        self.pump_channel_image_downloads().await;
+    }
+
+    fn finish_channel_image_waiters(
+        &mut self,
+        key: &ChannelImageFetchKey,
+        result: Result<Vec<u8>, SessionError>,
+    ) {
+        let Some(waiters) = self.media.in_flight_channel_images.remove(key) else {
+            return;
+        };
+        match result {
+            Ok(bytes) => {
+                for reply in waiters {
+                    let _ = reply.send(Ok(bytes.clone()));
+                }
+            }
+            Err(error) => {
+                for reply in waiters {
+                    let _ = reply.send(Err(clone_image_error(&error)));
+                }
+            }
+        }
     }
 
     pub(super) async fn upload_avatar(&mut self, bytes: Vec<u8>) -> Result<(), SessionError> {

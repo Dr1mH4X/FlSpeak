@@ -306,6 +306,22 @@ pub(crate) enum SessionSignal {
     TransferFinishedCleanup {
         id: u64,
     },
+    /// 频道聊天图片磁盘缓存读取完成。
+    ChannelImageDiskLoaded {
+        epoch: u64,
+        server_id: String,
+        channel_id: u64,
+        remote_path: String,
+        bytes: Option<Vec<u8>>,
+    },
+    /// 频道聊天图片远端拉取完成。
+    ChannelImageDownloaded {
+        epoch: u64,
+        server_id: String,
+        channel_id: u64,
+        remote_path: String,
+        result: Result<Vec<u8>, SessionError>,
+    },
     /// 开放协议延迟定时器触发（去抖尾随广播或失败单次重试）。
     OpenProtocolTimer {
         epoch: u64,
@@ -611,6 +627,7 @@ impl Actor {
                                 command,
                                 SessionCommand::FetchAvatar { .. }
                                     | SessionCommand::FetchIcon { .. }
+                                    | SessionCommand::FetchChannelImage { .. }
                             );
                             if !is_image_request {
                                 self.media.interrupt_active_image();
@@ -1162,6 +1179,21 @@ impl Actor {
                     self.delete_file(channel_id, path, is_directory, password)
                         .await,
                 );
+            }
+            SessionCommand::UploadChannelImage {
+                channel_id,
+                bytes,
+                password,
+                reply,
+            } => {
+                let _ = reply.send(self.upload_channel_image(channel_id, bytes, password).await);
+            }
+            SessionCommand::FetchChannelImage {
+                channel_id,
+                remote_path,
+                reply,
+            } => {
+                self.fetch_channel_image(channel_id, remote_path, reply);
             }
             SessionCommand::JoinStream {
                 stream_id,
@@ -1892,6 +1924,38 @@ impl Actor {
             }
             SessionSignal::TransferFinishedCleanup { id } => {
                 self.media.clear_tcp_transfer_id(id);
+            }
+            SessionSignal::ChannelImageDiskLoaded {
+                epoch,
+                server_id,
+                channel_id,
+                remote_path,
+                bytes,
+            } => {
+                self.handle_channel_image_disk_loaded(
+                    epoch,
+                    server_id,
+                    channel_id,
+                    remote_path,
+                    bytes,
+                )
+                .await;
+            }
+            SessionSignal::ChannelImageDownloaded {
+                epoch,
+                server_id,
+                channel_id,
+                remote_path,
+                result,
+            } => {
+                self.handle_channel_image_downloaded(
+                    epoch,
+                    server_id,
+                    channel_id,
+                    remote_path,
+                    result,
+                )
+                .await;
             }
             SessionSignal::OpenProtocolTimer { epoch, token } => {
                 if epoch != self.connection_epoch {

@@ -42,7 +42,8 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::LocalSet;
 
 pub use media::{
-    ImageError, MAX_AVATAR_BYTES, MAX_IMAGE_BYTES, fetch_image, upload_image, validate_image_host,
+    HttpPutUploader, ImageError, ImageUploader, MAX_AVATAR_BYTES, MAX_IMAGE_BYTES,
+    TsServerUploader, fetch_image, upload_image, validate_image_host,
 };
 pub use proto::ConnectError;
 pub use streams::DEFAULT_MAX_STREAM_VIEWERS;
@@ -692,6 +693,17 @@ pub enum SessionCommand {
         is_directory: bool,
         password: Option<String>,
         reply: oneshot::Sender<Result<BatchFileOperationView, SessionError>>,
+    },
+    UploadChannelImage {
+        channel_id: u64,
+        bytes: Vec<u8>,
+        password: Option<String>,
+        reply: oneshot::Sender<Result<String, SessionError>>,
+    },
+    FetchChannelImage {
+        channel_id: u64,
+        remote_path: String,
+        reply: oneshot::Sender<Result<Vec<u8>, SessionError>>,
     },
     FetchIcon {
         icon_id: u32,
@@ -1584,6 +1596,36 @@ impl SessionHandle {
             path,
             is_directory,
             password,
+            reply,
+        })?;
+        rx.await.map_err(|_| SessionError::Closed)?
+    }
+
+    pub async fn upload_channel_image(
+        &self,
+        channel_id: u64,
+        bytes: Vec<u8>,
+        password: Option<String>,
+    ) -> Result<String, SessionError> {
+        let (reply, rx) = oneshot::channel();
+        self.send(SessionCommand::UploadChannelImage {
+            channel_id,
+            bytes,
+            password,
+            reply,
+        })?;
+        rx.await.map_err(|_| SessionError::Closed)?
+    }
+
+    pub async fn fetch_channel_image(
+        &self,
+        channel_id: u64,
+        remote_path: String,
+    ) -> Result<Vec<u8>, SessionError> {
+        let (reply, rx) = oneshot::channel();
+        self.send(SessionCommand::FetchChannelImage {
+            channel_id,
+            remote_path,
             reply,
         })?;
         rx.await.map_err(|_| SessionError::Closed)?

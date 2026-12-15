@@ -1257,6 +1257,7 @@ impl Actor {
     }
 
     pub(super) async fn handle_channel_password_changed(&mut self, channel_id: u64) {
+        self.media.clear_channel_password(channel_id);
         let Some(client) = self.client.clone() else {
             return;
         };

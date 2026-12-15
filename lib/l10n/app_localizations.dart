@@ -3292,6 +3292,42 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'More actions'**
   String get fileMoreActions;
+
+  /// No description provided for @imageUploadModeTsServer.
+  ///
+  /// In en, this message translates to:
+  /// **'Server files'**
+  String get imageUploadModeTsServer;
+
+  /// No description provided for @imageUploadModeHttpPut.
+  ///
+  /// In en, this message translates to:
+  /// **'Custom image host'**
+  String get imageUploadModeHttpPut;
+
+  /// No description provided for @imageUploadModeTsServerNote.
+  ///
+  /// In en, this message translates to:
+  /// **'Uploads channel images to the connected server automatically.'**
+  String get imageUploadModeTsServerNote;
+
+  /// No description provided for @chatImageTsChannelOnly.
+  ///
+  /// In en, this message translates to:
+  /// **'Server file images are only available in your current channel. Switch to a custom image host for direct or server chat.'**
+  String get chatImageTsChannelOnly;
+
+  /// No description provided for @chatImageChannelLocked.
+  ///
+  /// In en, this message translates to:
+  /// **'Unlock this channel in Files to view images'**
+  String get chatImageChannelLocked;
+
+  /// No description provided for @chatImageChannelUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Image is only available in its original channel'**
+  String get chatImageChannelUnavailable;
 }
 
 class _AppLocalizationsDelegate

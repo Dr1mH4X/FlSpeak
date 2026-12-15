@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart'
         Switch,
         TextButton;
 
+import '../../../core/image_host.dart';
 import '../../../core/models.dart';
 import '../../../l10n/app_localizations.dart';
 import '../../../theme/app_theme.dart';
@@ -20,23 +21,39 @@ const Color _viewerBackground = Color(0xFF0B0F0E);
 const Color _viewerForeground = Colors.white;
 const Color _viewerMutedForeground = Color(0xB3FFFFFF);
 
-/// 从一条消息正文里按行提取图片地址；解析规则复用聊天正文的 [parseImageUrl]，
-/// 保证媒体页和消息里看到的「哪些内容算图片」完全一致。
-List<String> imageUrlsInMessages(Iterable<ChatMessage> messages) {
-  final urls = <String>[];
+/// 从消息列表按行提取图片项（携带频道归属，保证 `tsfile://` 不越界）。
+List<MediaImageItem> mediaItemsInMessages(Iterable<ChatMessage> messages) {
+  final items = <MediaImageItem>[];
   for (final message in messages) {
+    final pinnedChannelId =
+        message.scope == ChatScope.channel && message.targetId > 0
+        ? message.targetId
+        : null;
     for (final line in message.text.split('\n')) {
-      final url = parseImageUrl(line);
+      final url = parseImageUrl(line, pinnedChannelId: pinnedChannelId);
       if (url != null) {
-        urls.add(url);
+        items.add(MediaImageItem(url: url, channelId: pinnedChannelId));
       }
     }
   }
-  return urls;
+  return items;
 }
+
+/// 从一条消息正文里按行提取图片地址；解析规则复用聊天正文的 [parseImageUrl]，
+/// 保证媒体页和消息里看到的「哪些内容算图片」完全一致。
+List<String> imageUrlsInMessages(Iterable<ChatMessage> messages) =>
+    mediaItemsInMessages(messages).map((item) => item.url).toList();
 
 /// 图片地址末段文件名，作为浏览层的标题；地址没有文件名时退回空串。
 String mediaFileName(String url) {
+  final tsRef = parseTsFileImageRef(url);
+  if (tsRef != null) {
+    final segments = tsRef.remotePath
+        .split('/')
+        .where((segment) => segment.isNotEmpty)
+        .toList();
+    return segments.isEmpty ? '' : segments.last;
+  }
   final uri = Uri.tryParse(url);
   final segments = uri == null
       ? const <String>[]
@@ -51,9 +68,11 @@ String mediaFileName(String url) {
 Future<void> showMediaViewer(
   BuildContext context, {
   required List<String> urls,
+  List<MediaImageItem>? items,
   int initialIndex = 0,
 }) {
-  if (urls.isEmpty) {
+  final effectiveCount = items?.length ?? urls.length;
+  if (effectiveCount == 0) {
     return Future<void>.value();
   }
   return showGeneralDialog<void>(
@@ -63,7 +82,7 @@ Future<void> showMediaViewer(
     barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
     transitionDuration: const Duration(milliseconds: 180),
     pageBuilder: (context, animation, secondaryAnimation) =>
-        MediaViewer(urls: urls, initialIndex: initialIndex),
+        MediaViewer(urls: urls, items: items, initialIndex: initialIndex),
     transitionBuilder: (context, animation, secondaryAnimation, child) =>
         FadeTransition(opacity: animation, child: child),
   );
@@ -73,9 +92,15 @@ Future<void> showMediaViewer(
 ///
 /// 没有下载入口：当前没有保存文件的 API，放一个点不动的下载按钮比没有更糟。
 class MediaViewer extends StatefulWidget {
-  const MediaViewer({required this.urls, this.initialIndex = 0, super.key});
+  const MediaViewer({
+    required this.urls,
+    this.items,
+    this.initialIndex = 0,
+    super.key,
+  });
 
   final List<String> urls;
+  final List<MediaImageItem>? items;
   final int initialIndex;
 
   @override
@@ -83,6 +108,10 @@ class MediaViewer extends StatefulWidget {
 }
 
 class _MediaViewerState extends State<MediaViewer> {
+  List<MediaImageItem> get _items =>
+      widget.items ??
+      widget.urls.map((url) => MediaImageItem(url: url)).toList(growable: false);
+
   late final PageController _controller = PageController(
     initialPage: widget.initialIndex,
   );
@@ -97,7 +126,7 @@ class _MediaViewerState extends State<MediaViewer> {
   void _close() => Navigator.of(context).maybePop();
 
   void _goTo(int index) {
-    if (index < 0 || index >= widget.urls.length) {
+    if (index < 0 || index >= _items.length) {
       return;
     }
     _controller.animateToPage(
@@ -108,15 +137,16 @@ class _MediaViewerState extends State<MediaViewer> {
   }
 
   String _title(AppLocalizations l10n) {
-    final name = mediaFileName(widget.urls[_index]);
+    final name = mediaFileName(_items[_index].url);
     return name.isEmpty ? l10n.mediaViewerTitle : name;
   }
 
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
+    final items = _items;
     final hasPrevious = _index > 0;
-    final hasNext = _index < widget.urls.length - 1;
+    final hasNext = _index < items.length - 1;
 
     return Material(
       color: _viewerBackground,
@@ -159,7 +189,7 @@ class _MediaViewerState extends State<MediaViewer> {
                     ),
                     const SizedBox(width: 12),
                     Text(
-                      '${_index + 1} / ${widget.urls.length}',
+                      '${_index + 1} / ${items.length}',
                       style: const TextStyle(
                         color: _viewerMutedForeground,
                         fontSize: 14,
@@ -182,7 +212,7 @@ class _MediaViewerState extends State<MediaViewer> {
                       onTap: _close,
                       child: PageView.builder(
                         controller: _controller,
-                        itemCount: widget.urls.length,
+                        itemCount: items.length,
                         onPageChanged: (index) =>
                             setState(() => _index = index),
                         itemBuilder: (context, index) => Padding(
@@ -192,7 +222,8 @@ class _MediaViewerState extends State<MediaViewer> {
                             behavior: HitTestBehavior.opaque,
                             onTap: () {},
                             child: RemoteImage(
-                              url: widget.urls[index],
+                              url: items[index].url,
+                              channelId: items[index].channelId,
                               foregroundColor: _viewerForeground,
                             ),
                           ),

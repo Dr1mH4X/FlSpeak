@@ -1704,4 +1704,22 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get fileMoreActions => '更多操作';
+
+  @override
+  String get imageUploadModeTsServer => '服务器文件';
+
+  @override
+  String get imageUploadModeHttpPut => '自定义图床';
+
+  @override
+  String get imageUploadModeTsServerNote => '自动上传至当前服务器的频道文件目录，无需额外配置。';
+
+  @override
+  String get chatImageTsChannelOnly => '服务器文件发图仅支持当前频道聊天；私聊或服务器聊天请切换为自定义图床。';
+
+  @override
+  String get chatImageChannelLocked => '需先在频道文件中解锁以查看图片';
+
+  @override
+  String get chatImageChannelUnavailable => '图片仅可在原频道查看';
 }

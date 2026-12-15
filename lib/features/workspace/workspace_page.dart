@@ -751,13 +751,19 @@ class _ChannelMediaBody extends ConsumerWidget {
       directRecipientUid: directRecipientUid,
       directRecipientId: directRecipientId,
     );
-    final urls = imageUrlsInMessages(
+    final items = mediaItemsInMessages(
       scopedView.visibleMessages(channelId: channelId),
     );
+    final urls = items.map((item) => item.url).toList(growable: false);
     return MediaGrid(
       urls: urls,
-      onOpen: (index) =>
-          showMediaViewer(context, urls: urls, initialIndex: index),
+      items: items,
+      onOpen: (index) => showMediaViewer(
+        context,
+        urls: urls,
+        items: items,
+        initialIndex: index,
+      ),
     );
   }
 }

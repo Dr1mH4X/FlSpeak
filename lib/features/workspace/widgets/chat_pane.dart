@@ -841,14 +841,25 @@ class _ChatPaneState extends State<ChatPane> {
   }
 
   /// 正文里的图片交给全屏浏览；浏览列表取当前频道所有图片，翻页才能连续。
-  void _openImage(String url) {
-    final urls = imageUrlsInMessages(widget.messages);
-    final index = urls.indexOf(url);
+  void _openImage(String url, {int? channelId}) {
+    final items = mediaItemsInMessages(widget.messages);
+    final index = items.indexWhere(
+      (item) => item.url == url && item.channelId == channelId,
+    );
     if (index < 0) {
-      showMediaViewer(context, urls: [url]);
+      showMediaViewer(
+        context,
+        urls: [url],
+        items: [MediaImageItem(url: url, channelId: channelId)],
+      );
       return;
     }
-    showMediaViewer(context, urls: urls, initialIndex: index);
+    showMediaViewer(
+      context,
+      urls: items.map((item) => item.url).toList(growable: false),
+      items: items,
+      initialIndex: index,
+    );
   }
 
   @override
@@ -959,7 +970,14 @@ class _ChatPaneState extends State<ChatPane> {
                                 builder: (context) => _MessageRow(
                                   avatar: widget.avatarBuilder?.call(message),
                                   message: message,
-                                  onImageTap: _openImage,
+                                  onImageTap: (url) => _openImage(
+                                    url,
+                                    channelId:
+                                        message.scope == ChatScope.channel &&
+                                            message.targetId > 0
+                                        ? message.targetId
+                                        : null,
+                                  ),
                                   animateEntry: animateEntry,
                                   selecting: _selecting,
                                   selected: isSelected,
@@ -2700,6 +2718,9 @@ class _MessageRow extends StatelessWidget {
 
     final bodyContent = MessageContent(
       text: message.text,
+      channelId: message.scope == ChatScope.channel && message.targetId > 0
+          ? message.targetId
+          : null,
       selectable: false,
       style:
           texts.bodyMedium?.copyWith(color: scheme.onSurface, height: 1.5) ??

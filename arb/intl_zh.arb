@@ -849,5 +849,11 @@
       }
     }
   },
-  "fileMoreActions": "更多操作"
+  "fileMoreActions": "更多操作",
+  "imageUploadModeTsServer": "服务器文件",
+  "imageUploadModeHttpPut": "自定义图床",
+  "imageUploadModeTsServerNote": "自动上传至当前服务器的频道文件目录，无需额外配置。",
+  "chatImageTsChannelOnly": "服务器文件发图仅支持当前频道聊天；私聊或服务器聊天请切换为自定义图床。",
+  "chatImageChannelLocked": "需先在频道文件中解锁以查看图片",
+  "chatImageChannelUnavailable": "图片仅可在原频道查看"
 }

@@ -1768,4 +1768,26 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get fileMoreActions => 'More actions';
+
+  @override
+  String get imageUploadModeTsServer => 'Server files';
+
+  @override
+  String get imageUploadModeHttpPut => 'Custom image host';
+
+  @override
+  String get imageUploadModeTsServerNote =>
+      'Uploads channel images to the connected server automatically.';
+
+  @override
+  String get chatImageTsChannelOnly =>
+      'Server file images are only available in your current channel. Switch to a custom image host for direct or server chat.';
+
+  @override
+  String get chatImageChannelLocked =>
+      'Unlock this channel in Files to view images';
+
+  @override
+  String get chatImageChannelUnavailable =>
+      'Image is only available in its original channel';
 }

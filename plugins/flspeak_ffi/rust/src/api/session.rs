@@ -1311,6 +1311,29 @@ impl CoreSession {
         })
     }
 
+    pub async fn upload_channel_image(
+        &self,
+        channel_id: u64,
+        bytes: Vec<u8>,
+        password: Option<String>,
+    ) -> Result<String, CoreError> {
+        Ok(self
+            .handle
+            .upload_channel_image(channel_id, bytes, password)
+            .await?)
+    }
+
+    pub async fn fetch_channel_image(
+        &self,
+        channel_id: u64,
+        remote_path: String,
+    ) -> Result<Vec<u8>, CoreError> {
+        Ok(self
+            .handle
+            .fetch_channel_image(channel_id, remote_path)
+            .await?)
+    }
+
     pub async fn join_stream(&self, stream_id: String, source_clid: i32) -> Result<(), CoreError> {
         Ok(self.handle.join_stream(stream_id, source_clid).await?)
     }

@@ -175,6 +175,11 @@ abstract class CoreSession implements RustOpaqueInterface {
     required String targetUid,
   });
 
+  Future<Uint8List> fetchChannelImage({
+    required int channelId,
+    required String remotePath,
+  });
+
   Future<Uint8List> fetchIcon({required int iconId});
 
   /// 单次往返拉取完整会话快照并消费暂存的 UI 瞬态上下文。
@@ -361,6 +366,12 @@ abstract class CoreSession implements RustOpaqueInterface {
   });
 
   Future<void> uploadAvatar({required List<int> bytes});
+
+  Future<String> uploadChannelImage({
+    required int channelId,
+    required List<int> bytes,
+    String? password,
+  });
 
   Future<int> uploadFile({
     required String localPath,

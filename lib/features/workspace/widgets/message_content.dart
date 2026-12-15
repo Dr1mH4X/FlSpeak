@@ -8,6 +8,7 @@ import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:markdown/markdown.dart' as md;
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../../core/image_host.dart';
 import '../../../core/models.dart';
 import '../../../l10n/app_localizations.dart';
 import '../../../theme/app_theme.dart';
@@ -67,8 +68,9 @@ Ts6Attachment? parseTs6Attachment(String raw) {
 /// 从一条消息里提取显式的图片 URL。
 ///
 /// 支持 TS6 Markdown 图片、TS3 风格 `[img]...[/img]`，以及整行裸图片 URL。
+/// `tsfile://` 仅在 [pinnedChannelId] 非空且与引用频道一致时放行，避免跨频道抓取。
 /// 普通链接不会触发抓取，避免把每条消息都变成网络请求。
-String? parseImageUrl(String raw) {
+String? parseImageUrl(String raw, {int? pinnedChannelId}) {
   final text = raw.trim();
   if (text.isEmpty) {
     return null;
@@ -76,7 +78,10 @@ String? parseImageUrl(String raw) {
   final markdown = RegExp(r'^!\[[^\]]*\]\(\s*<?(\S+?)>?(?:\s+"[^"]*")?\s*\)$')
       .firstMatch(text);
   if (markdown != null) {
-    return _httpImageUrl(markdown.group(1)!);
+    return _allowedImageUrl(
+      markdown.group(1)!,
+      pinnedChannelId: pinnedChannelId,
+    );
   }
   final bbcode = RegExp(
     r'^\[img\](.+?)\[/img\]$',
@@ -84,13 +89,31 @@ String? parseImageUrl(String raw) {
     dotAll: true,
   ).firstMatch(text);
   if (bbcode != null) {
-    return _httpImageUrl(bbcode.group(1)!.trim());
+    return _allowedImageUrl(
+      bbcode.group(1)!.trim(),
+      pinnedChannelId: pinnedChannelId,
+    );
   }
   if (!text.contains('\n')) {
     final url = _httpImageUrl(text);
     if (url != null && _looksLikeImagePath(url)) {
       return url;
     }
+  }
+  return null;
+}
+
+String? _allowedImageUrl(String raw, {int? pinnedChannelId}) {
+  final httpUrl = _httpImageUrl(raw);
+  if (httpUrl != null) {
+    return httpUrl;
+  }
+  if (pinnedChannelId == null) {
+    return null;
+  }
+  final tsRef = parseTsFileImageRef(raw);
+  if (tsRef != null && tsRef.channelId == pinnedChannelId) {
+    return raw.trim();
   }
   return null;
 }
@@ -152,6 +175,7 @@ class MessageContent extends StatefulWidget {
   const MessageContent({
     required this.text,
     required this.style,
+    this.channelId,
     this.selectable = true,
     this.onImageTap,
     this.onLinkTap,
@@ -160,6 +184,9 @@ class MessageContent extends StatefulWidget {
 
   final String text;
   final TextStyle style;
+
+  /// 消息所属频道 ID；仅频道聊天传入，用于钉死 `tsfile://` 不可跨频道读取。
+  final int? channelId;
 
   /// 独立使用时默认开启 `SelectableText`；处于外层 `SelectionArea` 内时关闭以支持跨消息连续拖选。
   final bool selectable;
@@ -248,11 +275,18 @@ class _MessageContentState extends State<MessageContent> {
       return _AttachmentCard(attachment: attachment, style: style);
     }
 
-    final standaloneImage = parseImageUrl(text);
+    final standaloneImage = parseImageUrl(
+      text,
+      pinnedChannelId: widget.channelId,
+    );
     if (standaloneImage != null) {
       _lastParsedDocument = null;
       _disposeRecognizers();
-      return _UrlImage(url: standaloneImage, onTap: widget.onImageTap);
+      return _UrlImage(
+        url: standaloneImage,
+        channelId: widget.channelId,
+        onTap: widget.onImageTap,
+      );
     }
 
     final theme = Theme.of(context);
@@ -343,7 +377,16 @@ class _MessageContentState extends State<MessageContent> {
         }
       },
       imageBuilder: (uri, title, alt) {
-        return _UrlImage(url: uri.toString(), onTap: widget.onImageTap);
+        final rawUrl = uri.toString();
+        final isAllowedTs =
+            uri.scheme.toLowerCase() != 'tsfile' ||
+            (widget.channelId != null &&
+                parseTsFileImageRef(rawUrl)?.channelId == widget.channelId);
+        return _UrlImage(
+          url: rawUrl,
+          channelId: widget.channelId,
+          onTap: isAllowedTs ? widget.onImageTap : null,
+        );
       },
     );
   }
@@ -595,9 +638,10 @@ Color? _parseHexColor(String raw) {
 }
 
 class _UrlImage extends StatelessWidget {
-  const _UrlImage({required this.url, required this.onTap});
+  const _UrlImage({required this.url, this.channelId, required this.onTap});
 
   final String url;
+  final int? channelId;
   final ValueChanged<String>? onTap;
 
   @override
@@ -605,7 +649,11 @@ class _UrlImage extends StatelessWidget {
     final maxDecodeWidth = (460 * MediaQuery.devicePixelRatioOf(context))
         .round()
         .clamp(1, 1024);
-    final image = RemoteImage(url: url, cacheWidth: maxDecodeWidth);
+    final image = RemoteImage(
+      url: url,
+      channelId: channelId,
+      cacheWidth: maxDecodeWidth,
+    );
     return _ImageFrame(
       child: onTap == null
           ? image

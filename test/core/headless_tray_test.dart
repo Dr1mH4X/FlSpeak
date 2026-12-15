@@ -43,13 +43,14 @@ class _RecordingPreferencesStore extends PreferencesStore {
   }
 }
 
-class _PendingImageHostController extends ImageHostController {
-  _PendingImageHostController(this._future);
+class _PendingImageUploadSettingsController
+    extends ImageUploadSettingsController {
+  _PendingImageUploadSettingsController(this._future);
 
-  final Future<ImageHostConfiguration?> _future;
+  final Future<ImageUploadSettings> _future;
 
   @override
-  Future<ImageHostConfiguration?> build() => _future;
+  Future<ImageUploadSettings> build() => _future;
 }
 
 class _FakeTrayGateway implements DesktopTrayGateway {
@@ -848,12 +849,12 @@ void main() {
     'uploadChatImage tracks activeChatImageUploadsProvider in try/finally',
     () async {
       final core = _FakeCoreSession();
-      final completer = Completer<ImageHostConfiguration?>();
+      final completer = Completer<ImageUploadSettings>();
       final container = ProviderContainer(
         overrides: [
           coreSessionProvider.overrideWithValue(core),
-          imageHostProvider.overrideWith(
-            () => _PendingImageHostController(completer.future),
+          imageUploadSettingsProvider.overrideWith(
+            () => _PendingImageUploadSettingsController(completer.future),
           ),
         ],
       );
@@ -868,7 +869,7 @@ void main() {
         container.read(headlessUnloadBlockersProvider).activeFileTransfer,
         isTrue,
       );
-      completer.complete(null);
+      completer.complete(const ImageUploadSettings());
       await future;
       expect(container.read(activeChatImageUploadsProvider), 0);
       expect(

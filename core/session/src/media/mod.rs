@@ -1,17 +1,24 @@
 mod avatars;
 mod cache;
+mod channel_images;
 mod icons;
 mod image_upload;
 mod images;
 mod self_avatar;
 
 pub use avatars::MAX_AVATAR_BYTES;
-pub use image_upload::{upload_image, validate_image_host};
+pub use image_upload::{
+    HttpPutUploader, ImageUploader, TsServerUploader, upload_image, validate_image_host,
+};
 pub use images::{ImageError, MAX_IMAGE_BYTES, fetch_image};
 
 pub(crate) use avatars::{
     AvatarDiskQueue, is_supported_image as is_supported_avatar_image,
     validate_size as validate_avatar_size,
+};
+pub(crate) use channel_images::{
+    CHANNEL_IMAGES_SUBDIR, ChannelImageDiskQueue, decode_channel_image_path, format_tsfile_uri,
+    generate_chat_image_filename, is_supported_raster_image, raster_image_format,
 };
 pub(crate) use icons::{IconCache, IconDiskQueue};
 

@@ -238,6 +238,37 @@ final channelIconProvider = FutureProvider.autoDispose.family<Uint8List, int>((
   return ref.read(coreSessionProvider).fetchIcon(iconId: iconId);
 }, retry: (retryCount, error) => null);
 
+typedef ChannelImageKey = ({
+  String? serverId,
+  int connectionEpoch,
+  int channelId,
+  String remotePath,
+});
+
+/// 频道内 `tsfile://` 图片按服务器与连接周期缓存；切服、重连或离开视图时释放。
+final channelImageProvider = FutureProvider.autoDispose
+    .family<Uint8List, ChannelImageKey>((ref, key) async {
+      final connected = ref.watch(
+        sessionViewProvider.select(
+          (view) =>
+              view.connected &&
+              view.activeServerId == key.serverId &&
+              view.connectionEpoch == key.connectionEpoch,
+        ),
+      );
+      if (!connected) {
+        throw const CoreError.connection(
+          message: 'Channel image requires an active connection',
+        );
+      }
+      return ref
+          .read(coreSessionProvider)
+          .fetchChannelImage(
+            channelId: key.channelId,
+            remotePath: key.remotePath,
+          );
+    }, retry: (retryCount, error) => null);
+
 typedef _TransferReply = ({bool ok, bool cancelled});
 
 class SessionController extends Notifier<SessionView> {
@@ -1434,18 +1465,31 @@ class SessionController extends Notifier<SessionView> {
     final l10n = ref.read(appLocalizationsProvider);
     ref.read(activeChatImageUploadsProvider.notifier).increment();
     try {
-      final config = await ref.read(imageHostProvider.future);
+      final settings = await ref.read(imageUploadSettingsProvider.future);
       if (!ref.mounted) return null;
-      if (config == null) {
-        _notify(l10n.imageHostRequired);
-        return null;
+      final ChatImageUploader uploader;
+      switch (settings.mode) {
+        case ImageUploadMode.tsServer:
+          final channelId = state.selfChannelId;
+          if (!state.connected ||
+              state.chatScope != ChatScope.channel ||
+              channelId == null) {
+            _notify(l10n.chatImageTsChannelOnly);
+            return null;
+          }
+          uploader = TsServerChatImageUploader(
+            core: ref.read(coreSessionProvider),
+            channelId: channelId,
+          );
+        case ImageUploadMode.customHttpPut:
+          final config = settings.httpPut;
+          if (config == null) {
+            _notify(l10n.imageHostRequired);
+            return null;
+          }
+          uploader = HttpPutChatImageUploader(config);
       }
-      return await uploadImage(
-        uploadBase: config.uploadBase,
-        publicBase: config.publicBase,
-        token: config.token.isEmpty ? null : config.token,
-        bytes: bytes,
-      );
+      return await uploader.upload(bytes);
     } on CoreError catch (error) {
       if (ref.mounted) {
         _notifyCoreError(error);
@@ -1485,13 +1529,24 @@ class SessionController extends Notifier<SessionView> {
 
   Future<bool> _ensureImageHostConfigured(AppLocalizations l10n) async {
     try {
-      final config = await ref.read(imageHostProvider.future);
+      final settings = await ref.read(imageUploadSettingsProvider.future);
       if (!ref.mounted) return false;
-      if (config == null) {
-        _notify(l10n.imageHostRequired);
-        return false;
+      switch (settings.mode) {
+        case ImageUploadMode.tsServer:
+          if (!state.connected ||
+              state.chatScope != ChatScope.channel ||
+              state.selfChannelId == null) {
+            _notify(l10n.chatImageTsChannelOnly);
+            return false;
+          }
+          return true;
+        case ImageUploadMode.customHttpPut:
+          if (settings.httpPut == null) {
+            _notify(l10n.imageHostRequired);
+            return false;
+          }
+          return true;
       }
-      return true;
     } on Exception {
       if (ref.mounted) _notify(l10n.imageHostStorageFailed);
       return false;

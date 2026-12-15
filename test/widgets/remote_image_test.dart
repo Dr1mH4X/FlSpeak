@@ -6,6 +6,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:flspeak/core/models.dart';
+import 'package:flspeak/core/providers.dart';
 import 'package:flspeak/features/workspace/widgets/media_grid.dart';
 import 'package:flspeak/features/workspace/widgets/media_viewer.dart';
 import 'package:flspeak/features/workspace/widgets/message_content.dart';
@@ -205,6 +207,124 @@ void main() {
     );
     expect(viewerImage.image, isNot(isA<ResizeImage>()));
   });
+
+  testWidgets(
+    'tsfile image fetches within pinned channel, rejects cross-channel, and degrades in place when locked',
+    (tester) async {
+      final core = _TsImageCore();
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(core),
+          sessionViewProvider.overrideWith(_ConnectedSession.new),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      // Matching channelId succeeds.
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const MaterialApp(
+            locale: Locale('en'),
+            localizationsDelegates: appLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: MessageContent(
+                text: '![](<tsfile://5/flspeak-images/shot.png>)',
+                channelId: 5,
+                style: TextStyle(),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(core.fetches, [(5, '/flspeak-images/shot.png')]);
+      expect(find.byType(Image), findsOneWidget);
+
+      // Cross-channel tsfile:// must NOT call FFI and must render unavailable.
+      core.fetches.clear();
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const MaterialApp(
+            locale: Locale('en'),
+            localizationsDelegates: appLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: RemoteImage(
+                url: 'tsfile://9/flspeak-images/secret.png',
+                channelId: 5,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(core.fetches, isEmpty);
+      expect(
+        find.text('Image is only available in its original channel'),
+        findsOneWidget,
+      );
+
+      // Locked channel degrades in place with retry and no password dialog.
+      core.locked = true;
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const MaterialApp(
+            locale: Locale('en'),
+            localizationsDelegates: appLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: RemoteImage(
+                url: 'tsfile://5/flspeak-images/locked.png',
+                channelId: 5,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Unlock this channel in Files to view images'),
+        findsOneWidget,
+      );
+      expect(find.byType(TextField), findsNothing);
+
+      // Retry succeeds after channel is unlocked.
+      core.locked = false;
+      await tester.tap(find.text('Retry'));
+      await tester.pumpAndSettle();
+      expect(find.byType(Image), findsOneWidget);
+    },
+  );
+}
+
+class _TsImageCore extends Fake implements CoreSession {
+  final fetches = <(int, String)>[];
+  bool locked = false;
+
+  @override
+  Future<Uint8List> fetchChannelImage({
+    required int channelId,
+    required String remotePath,
+  }) async {
+    fetches.add((channelId, remotePath));
+    if (locked) {
+      throw const CoreError.channelPasswordRequired(message: 'locked');
+    }
+    return _png;
+  }
+}
+
+class _ConnectedSession extends SessionController {
+  @override
+  SessionView build() => const SessionView(
+    state: CoreSessionState.connected(clientId: 1, channelId: 5),
+    activeServerId: 'srv-1',
+    connectionEpoch: 1,
+  );
 }
 
 void _noopOpen(int _) {}

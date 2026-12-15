@@ -715,6 +715,10 @@ impl Actor {
                 self.self_client_id = Some(client_id);
                 self.open_protocol.set_self_client_id(Some(client_id));
                 self.self_channel_id = channel_id;
+                self.media.record_channel_password(
+                    channel_id,
+                    effective_profile.default_channel_password.as_deref(),
+                );
                 self.active_server_id = Some(profile.id.clone());
                 self.finalize_connected_profile_secrets(id, &options, reconnecting);
                 self.reconnect

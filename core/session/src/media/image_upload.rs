@@ -1,9 +1,62 @@
 use std::net::IpAddr;
 use std::time::Duration;
 
+use async_trait::async_trait;
 use reqwest::{Client, Request, Url, redirect::Policy};
 
 use super::images::{ImageError, MAX_IMAGE_BYTES, image_format};
+use crate::{SessionError, SessionHandle};
+
+/// 聊天图片上传策略抽象：由模式显式路由至 TS 服务器文件或自定义 HTTP PUT 图床，禁止静默跨后端回退。
+#[async_trait]
+pub trait ImageUploader: Send + Sync {
+    async fn upload(&self, bytes: Vec<u8>) -> Result<String, SessionError>;
+}
+
+/// 外部自定义 HTTP PUT 图床上传器。
+#[derive(Debug, Clone)]
+pub struct HttpPutUploader {
+    pub upload_base: String,
+    pub public_base: String,
+    pub token: Option<String>,
+}
+
+#[async_trait]
+impl ImageUploader for HttpPutUploader {
+    async fn upload(&self, bytes: Vec<u8>) -> Result<String, SessionError> {
+        upload_image(
+            &self.upload_base,
+            &self.public_base,
+            self.token.as_deref(),
+            bytes,
+        )
+        .await
+        .map_err(|err| match err {
+            ImageError::TooLarge => SessionError::ImageTooLarge {
+                max_bytes: MAX_IMAGE_BYTES as u64,
+            },
+            ImageError::UnsupportedContent(_) => SessionError::ImageUnsupportedFormat,
+            other => SessionError::Transfer(other.to_string()),
+        })
+    }
+}
+
+/// TS 服务器文件区图片上传器（自动探测 TS6 S3 或 TS3 TCP 传输）。
+#[derive(Clone)]
+pub struct TsServerUploader {
+    pub session: SessionHandle,
+    pub channel_id: u64,
+    pub password: Option<String>,
+}
+
+#[async_trait]
+impl ImageUploader for TsServerUploader {
+    async fn upload(&self, bytes: Vec<u8>) -> Result<String, SessionError> {
+        self.session
+            .upload_channel_image(self.channel_id, bytes, self.password.clone())
+            .await
+    }
+}
 
 pub fn validate_image_host(upload_base: &str, public_base: &str) -> Result<(), ImageError> {
     base_url(upload_base)?;
