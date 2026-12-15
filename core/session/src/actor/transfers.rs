@@ -34,6 +34,39 @@ pub(crate) const MAX_AVATAR_FAILURE_ATTEMPTS: u8 = 3;
 const IMAGE_QUEUE_CAPACITY: usize = 32;
 const MAX_SERVER_IMAGE_BYTES: usize = 1024 * 1024;
 
+/// 跟踪并自动清理单次传输或批量文件操作的取消句柄。
+pub(super) struct TransferAbortGuard {
+    aborts: Arc<std::sync::Mutex<HashMap<u64, AbortSignal>>>,
+    id: u64,
+}
+
+impl TransferAbortGuard {
+    fn register(
+        aborts: &Arc<std::sync::Mutex<HashMap<u64, AbortSignal>>>,
+        id: u64,
+    ) -> (AbortSignal, Self) {
+        let signal = AbortSignal::new();
+        if let Ok(mut guard) = aborts.lock() {
+            guard.insert(id, signal.clone());
+        }
+        (
+            signal,
+            Self {
+                aborts: Arc::clone(aborts),
+                id,
+            },
+        )
+    }
+}
+
+impl Drop for TransferAbortGuard {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.aborts.lock() {
+            guard.remove(&self.id);
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TransferTransport {
     Tcp,
@@ -289,11 +322,22 @@ fn clone_image_error(error: &SessionError) -> SessionError {
         SessionError::Closed => SessionError::Closed,
         SessionError::ChannelPasswordRequired => SessionError::ChannelPasswordRequired,
         SessionError::NotInChannel => SessionError::NotInChannel,
+        SessionError::FileAlreadyExists => SessionError::FileAlreadyExists,
+        SessionError::FileNotFound => SessionError::FileNotFound,
+        SessionError::FilePermissionDenied => SessionError::FilePermissionDenied,
+        SessionError::FileQuotaExceeded => SessionError::FileQuotaExceeded,
+        SessionError::FileInvalidPath => SessionError::FileInvalidPath,
+        SessionError::OperationUnsupported => SessionError::OperationUnsupported,
+        SessionError::TransferCancelled => SessionError::TransferCancelled,
+        SessionError::ImageTooLarge { max_bytes } => SessionError::ImageTooLarge {
+            max_bytes: *max_bytes,
+        },
+        SessionError::ImageUnsupportedFormat => SessionError::ImageUnsupportedFormat,
         other => SessionError::Transfer(other.to_string()),
     }
 }
 
-/// 服务器/频道图标与成员头像的在途协商队列、会话缓存与磁盘调度状态。
+/// 服务器/频道图标、频道图片与成员头像的在途协商队列、会话缓存与磁盘调度状态。
 pub(super) struct MediaTransferState {
     pending_images: VecDeque<PendingImage>,
     active_image: Option<ActiveImage>,
@@ -309,6 +353,9 @@ pub(super) struct MediaTransferState {
     in_flight_avatars: HashMap<AvatarFetchKey, AvatarWaiters>,
     avatar_disk: crate::media::AvatarDiskQueue,
     icon_disk: crate::media::IconDiskQueue,
+    channel_passwords: HashMap<u64, String>,
+    transfer_aborts: Arc<std::sync::Mutex<HashMap<u64, AbortSignal>>>,
+    tcp_transfer_ids: HashMap<u64, i32>,
 }
 
 impl MediaTransferState {
@@ -337,7 +384,72 @@ impl MediaTransferState {
             in_flight_avatars: HashMap::new(),
             avatar_disk,
             icon_disk,
+            channel_passwords: HashMap::new(),
+            transfer_aborts: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            tcp_transfer_ids: HashMap::new(),
         }
+    }
+
+    pub(super) fn set_transfer_aborts(
+        &mut self,
+        aborts: Arc<std::sync::Mutex<HashMap<u64, AbortSignal>>>,
+    ) {
+        self.transfer_aborts = aborts;
+    }
+
+    pub(super) fn record_channel_password(&mut self, channel_id: u64, password: Option<&str>) {
+        if channel_id == 0 {
+            return;
+        }
+        if let Some(pw) = password.filter(|p| !p.is_empty()) {
+            self.channel_passwords.insert(channel_id, pw.to_string());
+        }
+    }
+
+    pub(super) fn clear_channel_password(&mut self, channel_id: u64) {
+        self.channel_passwords.remove(&channel_id);
+    }
+
+    pub(super) fn resolved_channel_password(
+        &self,
+        channel_id: u64,
+        explicit: Option<String>,
+    ) -> Option<String> {
+        explicit
+            .filter(|p| !p.is_empty())
+            .or_else(|| self.channel_passwords.get(&channel_id).cloned())
+    }
+
+    pub(super) fn register_transfer_abort(
+        &mut self,
+        id: u64,
+        server_transfer_id: Option<i32>,
+    ) -> (AbortSignal, TransferAbortGuard) {
+        if let Some(sftid) = server_transfer_id {
+            self.tcp_transfer_ids.insert(id, sftid);
+        }
+        TransferAbortGuard::register(&self.transfer_aborts, id)
+    }
+
+    pub(super) fn clear_tcp_transfer_id(&mut self, id: u64) {
+        self.tcp_transfer_ids.remove(&id);
+    }
+
+    pub(super) fn abort_transfer(&mut self, id: u64) -> Option<i32> {
+        if let Ok(guard) = self.transfer_aborts.lock()
+            && let Some(signal) = guard.get(&id)
+        {
+            signal.abort();
+        }
+        self.tcp_transfer_ids.remove(&id)
+    }
+
+    pub(super) fn is_transfer_aborted(&self, id: u64) -> bool {
+        self.transfer_aborts
+            .lock()
+            .ok()
+            .and_then(|guard| guard.get(&id).map(AbortSignal::is_aborted))
+            .unwrap_or(false)
     }
 
     pub(super) fn reset_on_disconnect(&mut self) {
@@ -354,6 +466,15 @@ impl MediaTransferState {
             }
         }
         self.in_flight_channel_icons.shrink_to_fit();
+        self.channel_passwords.clear();
+        self.channel_passwords.shrink_to_fit();
+        self.tcp_transfer_ids.clear();
+        self.tcp_transfer_ids.shrink_to_fit();
+        if let Ok(mut guard) = self.transfer_aborts.lock() {
+            for (_, signal) in guard.drain() {
+                signal.abort();
+            }
+        }
         self.reset_avatar_session_state();
         self.active_server_icon_id = None;
         self.fetching_server_icon = None;
@@ -1488,7 +1609,7 @@ impl Actor {
         password: Option<String>,
         overwrite: bool,
     ) -> Result<u64, SessionError> {
-        crate::channel_tools::remote_path(&remote_path)?;
+        crate::channel_tools::remote_file_path(&remote_path)?;
         if channel_id == 0 {
             return Err(SessionError::NotInChannel);
         }
@@ -1511,14 +1632,33 @@ impl Actor {
         let file = tokio::fs::File::open(&local_path).await.map_err(|err| {
             SessionError::Transfer(format!("failed to open the local file: {err}"))
         })?;
-        let size = file
-            .metadata()
-            .await
-            .map_err(|err| SessionError::Transfer(format!("failed to read the file size: {err}")))?
-            .len();
-        let clean_password = password.filter(|p| !p.is_empty());
+        let meta = file.metadata().await.map_err(|err| {
+            SessionError::Transfer(format!("failed to read the file size: {err}"))
+        })?;
+        if !meta.is_file() {
+            return Err(SessionError::Transfer(
+                "local path is not a regular file".into(),
+            ));
+        }
+        let size = meta.len();
+        let clean_password = self.media.resolved_channel_password(channel_id, password);
 
         if use_s3 {
+            if !overwrite {
+                let existing = tsclient_rs::list_s3_files(
+                    &client,
+                    channel_id,
+                    &tsclient_rs::S3FileOptions {
+                        password: clean_password.clone(),
+                        timeout_ms: Some(10_000),
+                    },
+                )
+                .await
+                .map_err(crate::channel_tools::file_protocol_error)?;
+                if existing.iter().any(|entry| entry.path == remote_path) {
+                    return Err(SessionError::FileAlreadyExists);
+                }
+            }
             let info = tsclient_rs::init_s3_file_upload(
                 &client,
                 channel_id,
@@ -1530,11 +1670,20 @@ impl Actor {
                 },
             )
             .await
-            .map_err(protocol_error)?;
+            .map_err(|err| {
+                let mapped = crate::channel_tools::file_protocol_error(err);
+                if matches!(mapped, SessionError::ChannelPasswordRequired) {
+                    self.media.clear_channel_password(channel_id);
+                }
+                mapped
+            })?;
             validate_s3_presigned_url(&info.url)?;
+            self.media
+                .record_channel_password(channel_id, clean_password.as_deref());
 
             let id = self.next_transfer_id;
             self.next_transfer_id = self.next_transfer_id.wrapping_add(1);
+            let (abort, abort_guard) = self.media.register_transfer_abort(id, None);
             self.emit(SessionEvent::TransferStarted {
                 id,
                 direction: TransferDirection::Upload,
@@ -1558,6 +1707,7 @@ impl Actor {
                     events.clone(),
                     epoch,
                     disconnect_rx,
+                    abort.clone(),
                 )
                 .await
                 {
@@ -1568,12 +1718,17 @@ impl Actor {
                             info,
                             password: clean_password,
                             etag,
+                            abort,
                         });
+                        drop(abort_guard);
                     }
                     Err(err) => {
+                        drop(abort_guard);
+                        let cancelled = matches!(err, SessionError::TransferCancelled);
                         let _ = events.send(SessionEvent::TransferFinished {
                             id,
-                            error: Some(err.to_string()),
+                            error: (!cancelled).then(|| err.to_string()),
+                            cancelled,
                         });
                     }
                 }
@@ -1588,18 +1743,29 @@ impl Actor {
             &remote_path,
             size,
             &tsclient_rs::FileUploadOptions {
-                password: clean_password,
+                password: clean_password.clone(),
                 overwrite,
                 resume: false,
                 timeout_ms: None,
             },
         )
         .await
-        .map_err(protocol_error)?;
+        .map_err(|err| {
+            let mapped = crate::channel_tools::file_protocol_error(err);
+            if matches!(mapped, SessionError::ChannelPasswordRequired) {
+                self.media.clear_channel_password(channel_id);
+            }
+            mapped
+        })?;
         validate_port(info.port)?;
+        self.media
+            .record_channel_password(channel_id, clean_password.as_deref());
 
         let id = self.next_transfer_id;
         self.next_transfer_id = self.next_transfer_id.wrapping_add(1);
+        let (abort, abort_guard) = self
+            .media
+            .register_transfer_abort(id, Some(info.server_file_transfer_id));
         self.emit(SessionEvent::TransferStarted {
             id,
             direction: TransferDirection::Upload,
@@ -1608,29 +1774,56 @@ impl Actor {
         });
 
         let events = self.events.clone();
+        let signals = self.signals.clone();
         let epoch = self.connection_epoch;
         let disconnect_rx = self.disconnect_rx.clone();
         let transfer_guard = ActiveTransferGuard::enter(&self.active_transfers);
         tokio::task::spawn_local(async move {
             let _transfer_guard = transfer_guard;
-            let outcome =
-                run_tcp_upload(&host, &info, file, id, events.clone(), epoch, disconnect_rx).await;
+            let _abort_guard = abort_guard;
+            let outcome = run_tcp_upload(
+                &host,
+                &info,
+                file,
+                id,
+                events.clone(),
+                epoch,
+                disconnect_rx,
+                abort,
+            )
+            .await;
+            let _ = signals.send(SessionSignal::TransferFinishedCleanup { id });
+            let cancelled = matches!(outcome, Err(SessionError::TransferCancelled));
             let _ = events.send(SessionEvent::TransferFinished {
                 id,
-                error: outcome.err().map(|err| err.to_string()),
+                error: if cancelled {
+                    None
+                } else {
+                    outcome.err().map(|err| err.to_string())
+                },
+                cancelled,
             });
         });
         Ok(id)
     }
 
     pub(super) async fn handle_complete_s3_upload(
-        &self,
+        &mut self,
         epoch: u64,
         id: u64,
         info: tsclient_rs::S3FileUploadInfo,
         password: Option<String>,
         etag: Option<String>,
+        abort: AbortSignal,
     ) {
+        if abort.is_aborted() || self.media.is_transfer_aborted(id) {
+            let _ = self.events.send(SessionEvent::TransferFinished {
+                id,
+                error: None,
+                cancelled: true,
+            });
+            return;
+        }
         let error = if epoch != self.connection_epoch {
             Some(SessionError::NotConnected.to_string())
         } else if let Some(client) = self.client.as_ref() {
@@ -1645,13 +1838,15 @@ impl Actor {
             )
             .await
             .err()
-            .map(|err| protocol_error(err).to_string())
+            .map(|err| crate::channel_tools::file_protocol_error(err).to_string())
         } else {
             Some(SessionError::NotConnected.to_string())
         };
-        let _ = self
-            .events
-            .send(SessionEvent::TransferFinished { id, error });
+        let _ = self.events.send(SessionEvent::TransferFinished {
+            id,
+            error,
+            cancelled: false,
+        });
     }
 
     pub(super) async fn download_file(
@@ -1661,7 +1856,7 @@ impl Actor {
         channel_id: u64,
         password: Option<String>,
     ) -> Result<u64, SessionError> {
-        crate::channel_tools::remote_path(&remote_path)?;
+        crate::channel_tools::remote_file_path(&remote_path)?;
         if PathBuf::from(&local_path)
             .try_exists()
             .map_err(|error| SessionError::Transfer(error.to_string()))?
@@ -1676,7 +1871,7 @@ impl Actor {
             TransferTransport::for_capabilities(&client.server_capabilities()),
             TransferTransport::S3
         );
-        let clean_password = password.filter(|p| !p.is_empty());
+        let clean_password = self.media.resolved_channel_password(channel_id, password);
 
         if use_s3 {
             let info = tsclient_rs::init_s3_file_download(
@@ -1684,16 +1879,25 @@ impl Actor {
                 channel_id,
                 &remote_path,
                 &tsclient_rs::S3FileOptions {
-                    password: clean_password,
+                    password: clean_password.clone(),
                     timeout_ms: None,
                 },
             )
             .await
-            .map_err(protocol_error)?;
+            .map_err(|err| {
+                let mapped = crate::channel_tools::file_protocol_error(err);
+                if matches!(mapped, SessionError::ChannelPasswordRequired) {
+                    self.media.clear_channel_password(channel_id);
+                }
+                mapped
+            })?;
             validate_s3_presigned_url(&info.url)?;
+            self.media
+                .record_channel_password(channel_id, clean_password.as_deref());
 
             let id = self.next_transfer_id;
             self.next_transfer_id = self.next_transfer_id.wrapping_add(1);
+            let (abort, abort_guard) = self.media.register_transfer_abort(id, None);
             self.emit(SessionEvent::TransferStarted {
                 id,
                 direction: TransferDirection::Download,
@@ -1706,6 +1910,7 @@ impl Actor {
             let transfer_guard = ActiveTransferGuard::enter(&self.active_transfers);
             tokio::task::spawn_local(async move {
                 let _transfer_guard = transfer_guard;
+                let _abort_guard = abort_guard;
                 let outcome = crate::downloads::receive_s3(
                     info,
                     PathBuf::from(local_path),
@@ -1713,11 +1918,18 @@ impl Actor {
                     events.clone(),
                     epoch,
                     current,
+                    abort,
                 )
                 .await;
+                let cancelled = matches!(outcome, Err(SessionError::TransferCancelled));
                 let _ = events.send(SessionEvent::TransferFinished {
                     id,
-                    error: outcome.err().map(|error| error.to_string()),
+                    error: if cancelled {
+                        None
+                    } else {
+                        outcome.err().map(|error| error.to_string())
+                    },
+                    cancelled,
                 });
             });
             return Ok(id);
@@ -1734,17 +1946,28 @@ impl Actor {
             channel_id,
             &remote_path,
             &tsclient_rs::FileDownloadOptions {
-                password: clean_password,
+                password: clean_password.clone(),
                 seek_position: 0,
                 timeout_ms: None,
             },
         )
         .await
-        .map_err(protocol_error)?;
+        .map_err(|err| {
+            let mapped = crate::channel_tools::file_protocol_error(err);
+            if matches!(mapped, SessionError::ChannelPasswordRequired) {
+                self.media.clear_channel_password(channel_id);
+            }
+            mapped
+        })?;
         validate_port(info.port)?;
+        self.media
+            .record_channel_password(channel_id, clean_password.as_deref());
 
         let id = self.next_transfer_id;
         self.next_transfer_id = self.next_transfer_id.wrapping_add(1);
+        let (abort, abort_guard) = self
+            .media
+            .register_transfer_abort(id, Some(info.server_file_transfer_id));
         self.emit(SessionEvent::TransferStarted {
             id,
             direction: TransferDirection::Download,
@@ -1752,12 +1975,14 @@ impl Actor {
             total: info.size,
         });
         let events = self.events.clone();
+        let signals = self.signals.clone();
         let host = target.host.clone();
         let epoch = self.connection_epoch;
         let current = Arc::clone(&self.epoch);
         let transfer_guard = ActiveTransferGuard::enter(&self.active_transfers);
         tokio::task::spawn_local(async move {
             let _transfer_guard = transfer_guard;
+            let _abort_guard = abort_guard;
             let outcome = crate::downloads::receive(
                 host,
                 info,
@@ -1766,14 +1991,236 @@ impl Actor {
                 events.clone(),
                 epoch,
                 current,
+                abort,
             )
             .await;
+            let _ = signals.send(SessionSignal::TransferFinishedCleanup { id });
+            let cancelled = matches!(outcome, Err(SessionError::TransferCancelled));
             let _ = events.send(SessionEvent::TransferFinished {
                 id,
-                error: outcome.err().map(|error| error.to_string()),
+                error: if cancelled {
+                    None
+                } else {
+                    outcome.err().map(|error| error.to_string())
+                },
+                cancelled,
             });
         });
         Ok(id)
+    }
+
+    pub(super) async fn cancel_transfer(&mut self, id: u64) -> Result<(), SessionError> {
+        let server_transfer_id = self.media.abort_transfer(id);
+        if let Some(sftid) = server_transfer_id
+            && let Ok(client) = self.connected()
+        {
+            let _ = tsclient_rs::stop_file_transfer(
+                &client,
+                sftid,
+                &tsclient_rs::FileTransferStopOptions {
+                    remove_partial_file: true,
+                    timeout_ms: Some(3_000),
+                },
+            )
+            .await;
+        }
+        Ok(())
+    }
+
+    pub(super) async fn create_directory(
+        &mut self,
+        channel_id: u64,
+        path: String,
+        password: Option<String>,
+    ) -> Result<(), SessionError> {
+        let client = self.connected()?;
+        let clean_password = self.media.resolved_channel_password(channel_id, password);
+        let result = crate::channel_tools::create_directory(
+            &client,
+            channel_id,
+            &path,
+            clean_password.as_deref().unwrap_or(""),
+        )
+        .await;
+        match &result {
+            Ok(()) => self
+                .media
+                .record_channel_password(channel_id, clean_password.as_deref()),
+            Err(SessionError::ChannelPasswordRequired) => {
+                self.media.clear_channel_password(channel_id);
+            }
+            Err(_) => {}
+        }
+        result
+    }
+
+    pub(super) async fn inspect_directory(
+        &mut self,
+        channel_id: u64,
+        path: String,
+        password: Option<String>,
+    ) -> Result<crate::DirectorySummaryView, SessionError> {
+        let client = self.connected()?;
+        let clean_password = self.media.resolved_channel_password(channel_id, password);
+        let result = crate::channel_tools::inspect_directory(
+            &client,
+            channel_id,
+            &path,
+            clean_password.as_deref().unwrap_or(""),
+        )
+        .await;
+        match &result {
+            Ok(_) => self
+                .media
+                .record_channel_password(channel_id, clean_password.as_deref()),
+            Err(SessionError::ChannelPasswordRequired) => {
+                self.media.clear_channel_password(channel_id);
+            }
+            Err(_) => {}
+        }
+        result
+    }
+
+    pub(super) async fn rename_file(
+        &mut self,
+        channel_id: u64,
+        old_path: String,
+        new_path: String,
+        is_directory: bool,
+        password: Option<String>,
+    ) -> Result<crate::BatchFileOperationView, SessionError> {
+        let client = self.connected()?;
+        let clean_password = self.media.resolved_channel_password(channel_id, password);
+        let is_s3_dir = is_directory && client.server_capabilities().supports_s3();
+        let batch_progress = if is_s3_dir {
+            let id = self.next_transfer_id;
+            self.next_transfer_id = self.next_transfer_id.wrapping_add(1);
+            let (abort, guard) = self.media.register_transfer_abort(id, None);
+            self.emit(SessionEvent::TransferStarted {
+                id,
+                direction: TransferDirection::Upload,
+                remote_path: old_path.clone(),
+                total: 0,
+            });
+            Some((id, abort, guard))
+        } else {
+            None
+        };
+        let events = self.events.clone();
+        let result = crate::channel_tools::rename_entry(
+            &client,
+            channel_id,
+            &old_path,
+            &new_path,
+            is_directory,
+            clean_password.as_deref().unwrap_or(""),
+            batch_progress.as_ref().map(|(_, abort, _)| abort),
+            |done, total| {
+                if let Some((id, _, _)) = &batch_progress {
+                    let _ = events.send(SessionEvent::TransferProgress {
+                        id: *id,
+                        transferred: done,
+                        total,
+                    });
+                }
+            },
+        )
+        .await;
+        if let Some((id, _, guard)) = batch_progress {
+            drop(guard);
+            let (cancelled, error) = match &result {
+                Ok(summary) => (
+                    summary.cancelled,
+                    (summary.failed > 0).then(|| format!("{} items failed", summary.failed)),
+                ),
+                Err(err) => (false, Some(err.to_string())),
+            };
+            self.emit(SessionEvent::TransferFinished {
+                id,
+                error,
+                cancelled,
+            });
+        }
+        match &result {
+            Ok(_) => self
+                .media
+                .record_channel_password(channel_id, clean_password.as_deref()),
+            Err(SessionError::ChannelPasswordRequired) => {
+                self.media.clear_channel_password(channel_id);
+            }
+            Err(_) => {}
+        }
+        result
+    }
+
+    pub(super) async fn delete_file(
+        &mut self,
+        channel_id: u64,
+        path: String,
+        is_directory: bool,
+        password: Option<String>,
+    ) -> Result<crate::BatchFileOperationView, SessionError> {
+        let client = self.connected()?;
+        let clean_password = self.media.resolved_channel_password(channel_id, password);
+        let is_s3_dir = is_directory && client.server_capabilities().supports_s3();
+        let batch_progress = if is_s3_dir {
+            let id = self.next_transfer_id;
+            self.next_transfer_id = self.next_transfer_id.wrapping_add(1);
+            let (abort, guard) = self.media.register_transfer_abort(id, None);
+            self.emit(SessionEvent::TransferStarted {
+                id,
+                direction: TransferDirection::Upload,
+                remote_path: path.clone(),
+                total: 0,
+            });
+            Some((id, abort, guard))
+        } else {
+            None
+        };
+        let events = self.events.clone();
+        let result = crate::channel_tools::delete_entry(
+            &client,
+            channel_id,
+            &path,
+            is_directory,
+            clean_password.as_deref().unwrap_or(""),
+            batch_progress.as_ref().map(|(_, abort, _)| abort),
+            |done, total| {
+                if let Some((id, _, _)) = &batch_progress {
+                    let _ = events.send(SessionEvent::TransferProgress {
+                        id: *id,
+                        transferred: done,
+                        total,
+                    });
+                }
+            },
+        )
+        .await;
+        if let Some((id, _, guard)) = batch_progress {
+            drop(guard);
+            let (cancelled, error) = match &result {
+                Ok(summary) => (
+                    summary.cancelled,
+                    (summary.failed > 0).then(|| format!("{} items failed", summary.failed)),
+                ),
+                Err(err) => (false, Some(err.to_string())),
+            };
+            self.emit(SessionEvent::TransferFinished {
+                id,
+                error,
+                cancelled,
+            });
+        }
+        match &result {
+            Ok(_) => self
+                .media
+                .record_channel_password(channel_id, clean_password.as_deref()),
+            Err(SessionError::ChannelPasswordRequired) => {
+                self.media.clear_channel_password(channel_id);
+            }
+            Err(_) => {}
+        }
+        result
     }
 
     pub(super) async fn upload_avatar(&mut self, bytes: Vec<u8>) -> Result<(), SessionError> {
@@ -2152,6 +2599,7 @@ fn s3_upload_error(path: &str, err: &reqwest::Error) -> SessionError {
     ))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn run_s3_upload(
     client: &reqwest::Client,
     info: &tsclient_rs::S3FileUploadInfo,
@@ -2160,7 +2608,11 @@ pub(super) async fn run_s3_upload(
     events: broadcast::Sender<SessionEvent>,
     epoch: u64,
     disconnect_rx: watch::Receiver<u64>,
+    abort: AbortSignal,
 ) -> Result<Option<String>, SessionError> {
+    if abort.is_aborted() {
+        return Err(SessionError::TransferCancelled);
+    }
     let actual_size = file
         .metadata()
         .await
@@ -2187,6 +2639,9 @@ pub(super) async fn run_s3_upload(
         _ = wait_for_epoch_change(disconnect_rx, epoch) => {
             return Err(SessionError::NotConnected);
         }
+        () = abort.wait_for_abort() => {
+            return Err(SessionError::TransferCancelled);
+        }
         res = request.send() => res.map_err(|err| s3_upload_error(&info.path, &err))?,
     };
     if !response.status().is_success() {
@@ -2209,6 +2664,7 @@ pub(super) async fn run_s3_upload(
     Ok(etag)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn run_tcp_upload(
     host: &str,
     info: &tsclient_rs::FileUploadInfo,
@@ -2217,22 +2673,31 @@ pub(super) async fn run_tcp_upload(
     events: broadcast::Sender<SessionEvent>,
     epoch: u64,
     disconnect_rx: watch::Receiver<u64>,
+    abort: AbortSignal,
 ) -> Result<(), SessionError> {
+    if abort.is_aborted() {
+        return Err(SessionError::TransferCancelled);
+    }
     let reader = ProgressReader::new(file, id, info.size, events);
-    let abort = AbortSignal::new();
-    let abort_on_disconnect = abort.clone();
     let options = tsclient_rs::FileTransferOptions {
-        signal: Some(abort),
+        signal: Some(abort.clone()),
         ..Default::default()
     };
     tokio::select! {
         biased;
         _ = wait_for_epoch_change(disconnect_rx, epoch) => {
-            abort_on_disconnect.abort();
+            abort.abort();
             Err(SessionError::NotConnected)
         }
+        () = abort.wait_for_abort() => Err(SessionError::TransferCancelled),
         res = tsclient_rs::upload_file_data_with_options(host, info, reader, &options) => {
-            res.map_err(protocol_error)
+            res.map_err(|err| {
+                if abort.is_aborted() {
+                    SessionError::TransferCancelled
+                } else {
+                    crate::channel_tools::file_protocol_error(err)
+                }
+            })
         }
     }
 }
@@ -4366,9 +4831,18 @@ mod tests {
             url: format!("http://127.0.0.1:{ok_port}/upload?X-Amz-Signature={secret_token}"),
         };
         let file = tokio::fs::File::open(&file_path).await.unwrap();
-        let etag = run_s3_upload(&client, &info, file, 42, events.clone(), 1, disconnect_rx)
-            .await
-            .unwrap();
+        let etag = run_s3_upload(
+            &client,
+            &info,
+            file,
+            42,
+            events.clone(),
+            1,
+            disconnect_rx,
+            AbortSignal::new(),
+        )
+        .await
+        .unwrap();
         assert_eq!(etag.as_deref(), Some("\"stream-etag-1\""));
         let received = server_task.await.unwrap();
         assert_eq!(received, payload);
@@ -4405,9 +4879,18 @@ mod tests {
             };
             let (_tx, rx_epoch) = watch::channel(1u64);
             let file = tokio::fs::File::open(&file_path).await.unwrap();
-            let err = run_s3_upload(&client, &bad_info, file, 43, events.clone(), 1, rx_epoch)
-                .await
-                .unwrap_err();
+            let err = run_s3_upload(
+                &client,
+                &bad_info,
+                file,
+                43,
+                events.clone(),
+                1,
+                rx_epoch,
+                AbortSignal::new(),
+            )
+            .await
+            .unwrap_err();
             let msg = err.to_string();
             assert!(
                 !msg.contains(secret_token),
@@ -4467,6 +4950,7 @@ mod tests {
             events.clone(),
             1,
             rx_epoch,
+            AbortSignal::new(),
         )
         .await
         .unwrap_err();
@@ -4498,7 +4982,19 @@ mod tests {
         let upload_task = tokio::spawn({
             let client = client.clone();
             let events = events.clone();
-            async move { run_s3_upload(&client, &stall_info, file, 45, events, 5, disconnect_rx).await }
+            async move {
+                run_s3_upload(
+                    &client,
+                    &stall_info,
+                    file,
+                    45,
+                    events,
+                    5,
+                    disconnect_rx,
+                    AbortSignal::new(),
+                )
+                .await
+            }
         });
         accepted_rx.await.unwrap();
         disconnect_tx.send(6).unwrap();
@@ -4568,7 +5064,19 @@ mod tests {
         let upload_task = tokio::spawn({
             let info = info.clone();
             let events = events.clone();
-            async move { run_tcp_upload("127.0.0.1", &info, file, 77, events, 10, disconnect_rx).await }
+            async move {
+                run_tcp_upload(
+                    "127.0.0.1",
+                    &info,
+                    file,
+                    77,
+                    events,
+                    10,
+                    disconnect_rx,
+                    AbortSignal::new(),
+                )
+                .await
+            }
         });
 
         // Wait until TCP transfer is active, then bump connection epoch (disconnect / server switch).
@@ -4591,9 +5099,27 @@ mod tests {
         // Pre-changed epoch before upload starts must abort immediately without dialing.
         let (_tx2, pre_changed_rx) = watch::channel(99u64);
         let file2 = tokio::fs::File::open(&file_path).await.unwrap();
-        let immediate =
-            run_tcp_upload("127.0.0.1", &info, file2, 78, events, 10, pre_changed_rx).await;
+        let immediate = run_tcp_upload(
+            "127.0.0.1",
+            &info,
+            file2,
+            78,
+            events.clone(),
+            10,
+            pre_changed_rx,
+            AbortSignal::new(),
+        )
+        .await;
         assert!(matches!(immediate, Err(SessionError::NotConnected)));
+
+        // Explicit per-transfer abort returns TransferCancelled without dialing.
+        let abort = AbortSignal::new();
+        abort.abort();
+        let (_tx3, active_rx) = watch::channel(10u64);
+        let file3 = tokio::fs::File::open(&file_path).await.unwrap();
+        let cancelled =
+            run_tcp_upload("127.0.0.1", &info, file3, 79, events, 10, active_rx, abort).await;
+        assert!(matches!(cancelled, Err(SessionError::TransferCancelled)));
 
         let _ = tokio::fs::remove_dir_all(&dir).await;
     }

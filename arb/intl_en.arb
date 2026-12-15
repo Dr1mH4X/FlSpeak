@@ -766,5 +766,95 @@
         "type": "String"
       }
     }
-  }
+  },
+  "fileAlreadyExists": "A file or folder with this name already exists.",
+  "fileNotFound": "The file or folder no longer exists.",
+  "filePermissionDenied": "You do not have permission for this file action.",
+  "fileQuotaExceeded": "File transfer limit exceeded.",
+  "fileInvalidPath": "Invalid file or folder name.",
+  "fileOperationUnsupported": "This server does not support this operation.",
+  "fileTransferCancelled": "Transfer cancelled",
+  "fileUpload": "Upload files",
+  "fileUploadSuccess": "File uploaded",
+  "fileUploadFailed": "Could not upload the file. Try again.",
+  "fileDropHint": "Drop files here to upload",
+  "fileDropDirectoriesUnsupported": "Folders cannot be uploaded; skipped {count}.",
+  "@fileDropDirectoriesUnsupported": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "fileDropInvalidSkipped": "Skipped {count} unreadable items.",
+  "@fileDropInvalidSkipped": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "fileOverwriteTitle": "Replace existing file?",
+  "fileOverwriteBody": "“{name}” already exists in this folder.",
+  "@fileOverwriteBody": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "fileOverwriteConfirm": "Replace",
+  "fileTransferCancel": "Cancel transfer",
+  "fileNewFolder": "New folder",
+  "fileNewFolderTitle": "New folder",
+  "fileNewFolderHint": "Folder name",
+  "fileNewFolderConfirm": "Create",
+  "fileNewFolderUnsupportedS3": "Object storage does not support empty folders. Upload a file directly instead.",
+  "fileRename": "Rename",
+  "fileRenameTitle": "Rename",
+  "fileRenameHint": "New name",
+  "fileRenameConfirm": "Rename",
+  "fileDelete": "Delete",
+  "fileDeleteTitle": "Delete “{name}”?",
+  "@fileDeleteTitle": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "fileDeleteBody": "This cannot be undone.",
+  "fileDeleteDirBody": "Contains {count} files ({size}). This cannot be undone.",
+  "@fileDeleteDirBody": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "size": {
+        "type": "String"
+      }
+    }
+  },
+  "fileDeleteDirEmptyBody": "Delete this folder? This cannot be undone.",
+  "fileDeleteConfirm": "Delete",
+  "fileBatchPartialFailure": "Completed {succeeded}, failed {failed}.",
+  "@fileBatchPartialFailure": {
+    "placeholders": {
+      "succeeded": {
+        "type": "int"
+      },
+      "failed": {
+        "type": "int"
+      }
+    }
+  },
+  "fileBatchCancelled": "Cancelled after {succeeded} items.",
+  "@fileBatchCancelled": {
+    "placeholders": {
+      "succeeded": {
+        "type": "int"
+      }
+    }
+  },
+  "fileMoreActions": "More actions"
 }

@@ -759,5 +759,95 @@
         "type": "String"
       }
     }
-  }
+  },
+  "fileAlreadyExists": "同名文件或目录已存在。",
+  "fileNotFound": "文件或目录不存在。",
+  "filePermissionDenied": "没有执行该文件操作的权限。",
+  "fileQuotaExceeded": "文件传输超出配额限制。",
+  "fileInvalidPath": "文件或目录名称无效。",
+  "fileOperationUnsupported": "当前服务器不支持该操作。",
+  "fileTransferCancelled": "已取消传输",
+  "fileUpload": "上传文件",
+  "fileUploadSuccess": "文件已上传",
+  "fileUploadFailed": "文件上传失败，请重试。",
+  "fileDropHint": "松开鼠标即可上传文件",
+  "fileDropDirectoriesUnsupported": "暂不支持拖拽目录，已跳过 {count} 项。",
+  "@fileDropDirectoriesUnsupported": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "fileDropInvalidSkipped": "已跳过 {count} 个无法读取的项目。",
+  "@fileDropInvalidSkipped": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "fileOverwriteTitle": "覆盖已有文件？",
+  "fileOverwriteBody": "当前目录已存在“{name}”。",
+  "@fileOverwriteBody": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "fileOverwriteConfirm": "覆盖",
+  "fileTransferCancel": "取消传输",
+  "fileNewFolder": "新建目录",
+  "fileNewFolderTitle": "新建目录",
+  "fileNewFolderHint": "目录名称",
+  "fileNewFolderConfirm": "创建",
+  "fileNewFolderUnsupportedS3": "对象存储不支持创建空目录，请直接上传文件。",
+  "fileRename": "重命名",
+  "fileRenameTitle": "重命名",
+  "fileRenameHint": "新名称",
+  "fileRenameConfirm": "重命名",
+  "fileDelete": "删除",
+  "fileDeleteTitle": "删除“{name}”？",
+  "@fileDeleteTitle": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "fileDeleteBody": "删除后无法恢复。",
+  "fileDeleteDirBody": "包含 {count} 个文件（共 {size}），删除后无法恢复。",
+  "@fileDeleteDirBody": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "size": {
+        "type": "String"
+      }
+    }
+  },
+  "fileDeleteDirEmptyBody": "确定删除该目录？删除后无法恢复。",
+  "fileDeleteConfirm": "删除",
+  "fileBatchPartialFailure": "已完成 {succeeded} 项，失败 {failed} 项。",
+  "@fileBatchPartialFailure": {
+    "placeholders": {
+      "succeeded": {
+        "type": "int"
+      },
+      "failed": {
+        "type": "int"
+      }
+    }
+  },
+  "fileBatchCancelled": "已取消，已完成 {succeeded} 项。",
+  "@fileBatchCancelled": {
+    "placeholders": {
+      "succeeded": {
+        "type": "int"
+      }
+    }
+  },
+  "fileMoreActions": "更多操作"
 }

@@ -1585,4 +1585,123 @@ class AppLocalizationsZh extends AppLocalizations {
   String chatTyping(String name) {
     return '$name 正在输入…';
   }
+
+  @override
+  String get fileAlreadyExists => '同名文件或目录已存在。';
+
+  @override
+  String get fileNotFound => '文件或目录不存在。';
+
+  @override
+  String get filePermissionDenied => '没有执行该文件操作的权限。';
+
+  @override
+  String get fileQuotaExceeded => '文件传输超出配额限制。';
+
+  @override
+  String get fileInvalidPath => '文件或目录名称无效。';
+
+  @override
+  String get fileOperationUnsupported => '当前服务器不支持该操作。';
+
+  @override
+  String get fileTransferCancelled => '已取消传输';
+
+  @override
+  String get fileUpload => '上传文件';
+
+  @override
+  String get fileUploadSuccess => '文件已上传';
+
+  @override
+  String get fileUploadFailed => '文件上传失败，请重试。';
+
+  @override
+  String get fileDropHint => '松开鼠标即可上传文件';
+
+  @override
+  String fileDropDirectoriesUnsupported(int count) {
+    return '暂不支持拖拽目录，已跳过 $count 项。';
+  }
+
+  @override
+  String fileDropInvalidSkipped(int count) {
+    return '已跳过 $count 个无法读取的项目。';
+  }
+
+  @override
+  String get fileOverwriteTitle => '覆盖已有文件？';
+
+  @override
+  String fileOverwriteBody(String name) {
+    return '当前目录已存在“$name”。';
+  }
+
+  @override
+  String get fileOverwriteConfirm => '覆盖';
+
+  @override
+  String get fileTransferCancel => '取消传输';
+
+  @override
+  String get fileNewFolder => '新建目录';
+
+  @override
+  String get fileNewFolderTitle => '新建目录';
+
+  @override
+  String get fileNewFolderHint => '目录名称';
+
+  @override
+  String get fileNewFolderConfirm => '创建';
+
+  @override
+  String get fileNewFolderUnsupportedS3 => '对象存储不支持创建空目录，请直接上传文件。';
+
+  @override
+  String get fileRename => '重命名';
+
+  @override
+  String get fileRenameTitle => '重命名';
+
+  @override
+  String get fileRenameHint => '新名称';
+
+  @override
+  String get fileRenameConfirm => '重命名';
+
+  @override
+  String get fileDelete => '删除';
+
+  @override
+  String fileDeleteTitle(String name) {
+    return '删除“$name”？';
+  }
+
+  @override
+  String get fileDeleteBody => '删除后无法恢复。';
+
+  @override
+  String fileDeleteDirBody(int count, String size) {
+    return '包含 $count 个文件（共 $size），删除后无法恢复。';
+  }
+
+  @override
+  String get fileDeleteDirEmptyBody => '确定删除该目录？删除后无法恢复。';
+
+  @override
+  String get fileDeleteConfirm => '删除';
+
+  @override
+  String fileBatchPartialFailure(int succeeded, int failed) {
+    return '已完成 $succeeded 项，失败 $failed 项。';
+  }
+
+  @override
+  String fileBatchCancelled(int succeeded) {
+    return '已取消，已完成 $succeeded 项。';
+  }
+
+  @override
+  String get fileMoreActions => '更多操作';
 }

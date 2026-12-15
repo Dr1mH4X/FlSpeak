@@ -10,7 +10,8 @@ use std::time::{Duration, Instant};
 use tokio::io::AsyncWrite;
 use tokio::sync::broadcast;
 use tsclient_rs::{
-    AbortSignal, FileDownloadInfo, S3DownloadDataOptions, S3FileDownloadInfo, S3TransferOptions,
+    AbortSignal, FileDownloadInfo, FileTransferOptions, S3DownloadDataOptions, S3FileDownloadInfo,
+    S3TransferOptions,
 };
 const TRANSFER_PROGRESS_BYTES: u64 = 256 * 1024;
 const TRANSFER_PROGRESS_INTERVAL: Duration = Duration::from_millis(200);
@@ -28,6 +29,7 @@ pub(crate) fn s3_http_client() -> reqwest::Client {
         .clone()
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn receive(
     host: String,
     info: FileDownloadInfo,
@@ -36,12 +38,16 @@ pub(crate) async fn receive(
     events: broadcast::Sender<SessionEvent>,
     epoch: u64,
     current: Arc<AtomicU64>,
+    abort: AbortSignal,
 ) -> Result<(), SessionError> {
     if destination
         .try_exists()
         .map_err(|error| SessionError::Transfer(error.to_string()))?
     {
         return Err(SessionError::Transfer("destination already exists".into()));
+    }
+    if abort.is_aborted() {
+        return Err(SessionError::TransferCancelled);
     }
     let staging =
         destination.with_file_name(format!(".flspeak-{:032x}.part", rand::random::<u128>()));
@@ -51,27 +57,47 @@ pub(crate) async fn receive(
         .open(&staging)
         .await
         .map_err(|error| SessionError::Transfer(error.to_string()))?;
+    let options = FileTransferOptions {
+        signal: Some(abort.clone()),
+        ..Default::default()
+    };
     let transfer = async {
         let mut writer = ProgressWriter::new(file, id, info.size, events);
-        tsclient_rs::download_file_data(&host, &info, &mut writer)
+        tsclient_rs::download_file_data_with_options(&host, &info, &mut writer, &options)
             .await
-            .map_err(crate::channel_tools::protocol_error)?;
+            .map_err(|err| {
+                if abort.is_aborted() {
+                    SessionError::TransferCancelled
+                } else {
+                    crate::channel_tools::protocol_error(err)
+                }
+            })?;
         writer
             .inner
             .sync_all()
             .await
             .map_err(|error| SessionError::Transfer(error.to_string()))?;
         drop(writer);
+        if abort.is_aborted() {
+            return Err(SessionError::TransferCancelled);
+        }
         let link_result = tokio::fs::hard_link(&staging, &destination).await;
         finish_staging(&staging, &destination, link_result).await
     };
-    let cancelled = async {
+    let disconnected = async {
         while current.load(Ordering::SeqCst) == epoch {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     };
-    let outcome =
-        tokio::select! {result=transfer=>result, ()=cancelled=>Err(SessionError::NotConnected)};
+    let outcome = tokio::select! {
+        biased;
+        () = disconnected => {
+            abort.abort();
+            Err(SessionError::NotConnected)
+        }
+        () = abort.wait_for_abort() => Err(SessionError::TransferCancelled),
+        result = transfer => result,
+    };
     let cleanup = match tokio::fs::remove_file(&staging).await {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -80,6 +106,7 @@ pub(crate) async fn receive(
     outcome.and(cleanup)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn receive_s3(
     info: S3FileDownloadInfo,
     destination: PathBuf,
@@ -87,12 +114,16 @@ pub(crate) async fn receive_s3(
     events: broadcast::Sender<SessionEvent>,
     epoch: u64,
     current: Arc<AtomicU64>,
+    abort: AbortSignal,
 ) -> Result<(), SessionError> {
     if destination
         .try_exists()
         .map_err(|error| SessionError::Transfer(error.to_string()))?
     {
         return Err(SessionError::Transfer("destination already exists".into()));
+    }
+    if abort.is_aborted() {
+        return Err(SessionError::TransferCancelled);
     }
     let staging =
         destination.with_file_name(format!(".flspeak-{:032x}.part", rand::random::<u128>()));
@@ -102,7 +133,6 @@ pub(crate) async fn receive_s3(
         .open(&staging)
         .await
         .map_err(|error| SessionError::Transfer(error.to_string()))?;
-    let abort = AbortSignal::new();
     let throttle = Arc::new(Mutex::new((0u64, Instant::now())));
     let progress_events = events.clone();
     let options = S3DownloadDataOptions {
@@ -133,23 +163,37 @@ pub(crate) async fn receive_s3(
     let transfer = async {
         tsclient_rs::download_s3_file_data(&info, &mut file, &options)
             .await
-            .map_err(crate::channel_tools::protocol_error)?;
+            .map_err(|err| {
+                if abort.is_aborted() {
+                    SessionError::TransferCancelled
+                } else {
+                    crate::channel_tools::protocol_error(err)
+                }
+            })?;
         file.sync_all()
             .await
             .map_err(|error| SessionError::Transfer(error.to_string()))?;
         drop(file);
+        if abort.is_aborted() {
+            return Err(SessionError::TransferCancelled);
+        }
         let link_result = tokio::fs::hard_link(&staging, &destination).await;
         finish_staging(&staging, &destination, link_result).await
     };
-    let abort_on_cancel = abort.clone();
-    let cancelled = async {
+    let disconnected = async {
         while current.load(Ordering::SeqCst) == epoch {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        abort_on_cancel.abort();
     };
-    let outcome =
-        tokio::select! {result=transfer=>result, ()=cancelled=>Err(SessionError::NotConnected)};
+    let outcome = tokio::select! {
+        biased;
+        () = disconnected => {
+            abort.abort();
+            Err(SessionError::NotConnected)
+        }
+        () = abort.wait_for_abort() => Err(SessionError::TransferCancelled),
+        result = transfer => result,
+    };
     let cleanup = match tokio::fs::remove_file(&staging).await {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -298,6 +342,7 @@ mod tests {
             events.clone(),
             1,
             current.clone(),
+            AbortSignal::new(),
         )
         .await
         .unwrap();
@@ -310,7 +355,8 @@ mod tests {
                 2,
                 events,
                 1,
-                current
+                current,
+                AbortSignal::new(),
             )
             .await
             .is_err()
@@ -334,7 +380,8 @@ mod tests {
                 1,
                 events,
                 1,
-                Arc::new(AtomicU64::new(1))
+                Arc::new(AtomicU64::new(1)),
+                AbortSignal::new(),
             )
             .await
             .is_err()
@@ -383,7 +430,8 @@ mod tests {
                 1,
                 events,
                 1,
-                current
+                current,
+                AbortSignal::new(),
             )
             .await,
             Err(SessionError::NotConnected)
@@ -473,6 +521,7 @@ mod tests {
             events.clone(),
             1,
             Arc::new(AtomicU64::new(1)),
+            AbortSignal::new(),
         )
         .await
         .unwrap();
@@ -502,14 +551,38 @@ mod tests {
                 missing_info,
                 missing_dest.clone(),
                 11,
-                events,
+                events.clone(),
                 1,
                 Arc::new(AtomicU64::new(1)),
+                AbortSignal::new(),
             )
             .await
             .is_err()
         );
         assert!(!missing_dest.try_exists().unwrap());
+
+        let abort = AbortSignal::new();
+        abort.abort();
+        let cancelled_dest = root.join("cancelled.bin");
+        let cancelled_info = S3FileDownloadInfo {
+            channel_id: 5,
+            path: "/cancelled.bin".into(),
+            url: format!("http://127.0.0.1:{err_port}/cancelled.bin"),
+        };
+        assert!(matches!(
+            receive_s3(
+                cancelled_info,
+                cancelled_dest.clone(),
+                12,
+                events,
+                1,
+                Arc::new(AtomicU64::new(1)),
+                abort,
+            )
+            .await,
+            Err(SessionError::TransferCancelled)
+        ));
+        assert!(!cancelled_dest.try_exists().unwrap());
         tokio::fs::remove_dir_all(root).await.unwrap();
     }
 }

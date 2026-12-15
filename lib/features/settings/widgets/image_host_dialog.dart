@@ -41,6 +41,13 @@ String _describeImageHostError(CoreError error, AppLocalizations l10n) =>
       CoreError_ImageTooLarge(:final maxBytes) =>
         l10n.chatImageTooLargeWithLimit(formatByteSize(maxBytes)),
       CoreError_ImageUnsupportedFormat() => l10n.chatImageUnsupportedFormat,
+      CoreError_FileAlreadyExists() => l10n.fileAlreadyExists,
+      CoreError_FileNotFound() => l10n.fileNotFound,
+      CoreError_FilePermissionDenied() => l10n.filePermissionDenied,
+      CoreError_FileQuotaExceeded() => l10n.fileQuotaExceeded,
+      CoreError_FileInvalidPath() => l10n.fileInvalidPath,
+      CoreError_OperationUnsupported() => l10n.fileOperationUnsupported,
+      CoreError_TransferCancelled() => l10n.fileTransferCancelled,
       CoreError_Internal() => l10n.imageHostErrorInternal,
     };
 

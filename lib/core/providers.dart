@@ -156,6 +156,25 @@ final sessionAccessProvider = FutureProvider.autoDispose<AccessView>((
   return ref.read(coreSessionProvider).access();
 });
 
+/// 频道文件操作权限与能力门控（如对象存储是否支持新建空目录）。
+final channelFileAccessProvider = FutureProvider.autoDispose
+    .family<ChannelFileAccessView, int>((ref, channelId) async {
+      final target = ref.watch(
+        sessionViewProvider.select(
+          (v) => (
+            v.connected,
+            v.connectionEpoch,
+            v.selfChannelId,
+            v.accessRevision,
+          ),
+        ),
+      );
+      if (!target.$1) return const ChannelFileAccessView();
+      return ref
+          .read(coreSessionProvider)
+          .channelFileAccess(channelId: channelId);
+    });
+
 extension AccessViewCapabilities on AccessView {
   bool canKick(KickTarget target) => switch (target) {
     KickTarget.channel => canKickChannel,
@@ -219,8 +238,12 @@ final channelIconProvider = FutureProvider.autoDispose.family<Uint8List, int>((
   return ref.read(coreSessionProvider).fetchIcon(iconId: iconId);
 }, retry: (retryCount, error) => null);
 
+typedef _TransferReply = ({bool ok, bool cancelled});
+
 class SessionController extends Notifier<SessionView> {
-  final _transferReplies = <int, Completer<bool>>{};
+  final _transferReplies = <int, Completer<_TransferReply>>{};
+  final _activeDownloadCounts = <(int, int), int>{};
+  final _inFlightDownloadKeys = <(int, int, String)>{};
   final _levels = StreamController<VoiceLevels>.broadcast();
   final _avatarUpdates = StreamController<String>.broadcast(sync: true);
   VoiceLevels _latestLevels = VoiceLevels.silent;
@@ -294,6 +317,8 @@ class SessionController extends Notifier<SessionView> {
     _pendingMicGain = null;
     _syncingMicGain = false;
     _postHydrationTransferIds.clear();
+    _activeDownloadCounts.clear();
+    _inFlightDownloadKeys.clear();
 
     final session = ref.watch(coreSessionProvider);
     _session = session;
@@ -319,7 +344,9 @@ class SessionController extends Notifier<SessionView> {
     ref.onDispose(_avatarUpdates.close);
     ref.onDispose(() {
       for (final reply in _transferReplies.values) {
-        if (!reply.isCompleted) reply.complete(false);
+        if (!reply.isCompleted) {
+          reply.complete((ok: false, cancelled: false));
+        }
       }
     });
 
@@ -1557,6 +1584,41 @@ class SessionController extends Notifier<SessionView> {
     return sent;
   }
 
+  void _trackChannelTransfer(int epoch, int channelId, int transferId) {
+    if (!ref.mounted) return;
+    final key = (epoch, channelId);
+    final existing = state.channelTransferIds[key] ?? const <int>[];
+    if (existing.contains(transferId)) return;
+    state = state.copyWith(
+      channelTransferIds: {
+        ...state.channelTransferIds,
+        key: [...existing, transferId],
+      },
+    );
+  }
+
+  Map<(int, int), List<int>> _withoutChannelTransfer(
+    Map<(int, int), List<int>> current,
+    int transferId,
+  ) {
+    var changed = false;
+    final next = <(int, int), List<int>>{};
+    for (final entry in current.entries) {
+      if (entry.value.contains(transferId)) {
+        changed = true;
+        final remaining = entry.value
+            .where((id) => id != transferId)
+            .toList(growable: false);
+        if (remaining.isNotEmpty) {
+          next[entry.key] = remaining;
+        }
+      } else {
+        next[entry.key] = entry.value;
+      }
+    }
+    return changed ? next : current;
+  }
+
   Future<bool> saveChannelFile(
     int channelId,
     String remotePath,
@@ -1565,10 +1627,13 @@ class SessionController extends Notifier<SessionView> {
     ValueChanged<int>? onStarted,
   }) async {
     final l10n = ref.read(appLocalizationsProvider);
-    final key = (state.connectionEpoch, channelId);
-    if (state.activeFileDownloads.containsKey(key)) return false;
-    final target = (state.activeServerId, state.connectionEpoch);
+    final epoch = state.connectionEpoch;
+    final key = (epoch, channelId);
+    final fileKey = (epoch, channelId, remotePath);
+    if (!_inFlightDownloadKeys.add(fileKey)) return false;
+    final target = (state.activeServerId, epoch);
     final export = ref.read(fileExportProvider);
+    _activeDownloadCounts[key] = (_activeDownloadCounts[key] ?? 0) + 1;
     state = state.copyWith(
       activeFileDownloads: {...state.activeFileDownloads, key: null},
     );
@@ -1609,9 +1674,16 @@ class SessionController extends Notifier<SessionView> {
       if (ref.mounted) _notify(l10n.fileDownloadFailed);
       return false;
     } finally {
-      if (ref.mounted && state.activeFileDownloads.containsKey(key)) {
-        final next = {...state.activeFileDownloads}..remove(key);
-        state = state.copyWith(activeFileDownloads: next);
+      _inFlightDownloadKeys.remove(fileKey);
+      final remaining = (_activeDownloadCounts[key] ?? 1) - 1;
+      if (remaining <= 0) {
+        _activeDownloadCounts.remove(key);
+        if (ref.mounted && state.activeFileDownloads.containsKey(key)) {
+          final next = {...state.activeFileDownloads}..remove(key);
+          state = state.copyWith(activeFileDownloads: next);
+        }
+      } else {
+        _activeDownloadCounts[key] = remaining;
       }
       try {
         if (directory != null && await directory.exists()) {
@@ -1630,6 +1702,7 @@ class SessionController extends Notifier<SessionView> {
     String? password,
     ValueChanged<int>? onStarted,
   }) async {
+    final epoch = state.connectionEpoch;
     int? transferId;
     final started = await _run(() async {
       transferId = await ref
@@ -1643,15 +1716,186 @@ class SessionController extends Notifier<SessionView> {
     }, passwordPrompt: true);
     if (!started || !ref.mounted) return false;
     final id = transferId!;
-    onStarted?.call(id);
     final transfer = state.transfers[id];
-    final success = transfer?.finished == true
-        ? transfer!.error == null
-        : await _transferReplies.putIfAbsent(id, Completer<bool>.new).future;
-    if (!success && ref.mounted) {
-      _notify(ref.read(appLocalizationsProvider).fileDownloadFailed);
+    if (transfer?.finished != true) {
+      _trackChannelTransfer(epoch, channelId, id);
     }
-    return success;
+    onStarted?.call(id);
+    final reply = transfer?.finished == true
+        ? (
+            ok: transfer!.error == null && !transfer.cancelled,
+            cancelled: transfer.cancelled,
+          )
+        : await _transferReplies
+              .putIfAbsent(id, Completer<_TransferReply>.new)
+              .future;
+    if (ref.mounted) {
+      if (reply.cancelled) {
+        _notify(
+          ref.read(appLocalizationsProvider).fileTransferCancelled,
+          tone: NoticeTone.info,
+        );
+      } else if (!reply.ok) {
+        _notify(ref.read(appLocalizationsProvider).fileDownloadFailed);
+      }
+    }
+    return reply.ok;
+  }
+
+  Future<bool> uploadChannelFile(
+    int channelId,
+    String localPath,
+    String remotePath, {
+    String? password,
+    bool overwrite = false,
+    ValueChanged<int>? onStarted,
+  }) async {
+    final epoch = state.connectionEpoch;
+    final int id;
+    try {
+      id = await ref
+          .read(coreSessionProvider)
+          .uploadFile(
+            localPath: localPath,
+            remotePath: remotePath,
+            channelId: channelId,
+            password: password,
+            overwrite: overwrite,
+          );
+    } on CoreError_ChannelPasswordRequired {
+      rethrow;
+    } on CoreError_FileAlreadyExists {
+      rethrow;
+    } on CoreError catch (error) {
+      if (ref.mounted) _notifyCoreError(error);
+      return false;
+    }
+    if (!ref.mounted) return false;
+    final transfer = state.transfers[id];
+    if (transfer?.finished != true) {
+      _trackChannelTransfer(epoch, channelId, id);
+    }
+    onStarted?.call(id);
+    final reply = transfer?.finished == true
+        ? (
+            ok: transfer!.error == null && !transfer.cancelled,
+            cancelled: transfer.cancelled,
+          )
+        : await _transferReplies
+              .putIfAbsent(id, Completer<_TransferReply>.new)
+              .future;
+    if (ref.mounted) {
+      final l10n = ref.read(appLocalizationsProvider);
+      if (reply.cancelled) {
+        _notify(l10n.fileTransferCancelled, tone: NoticeTone.info);
+      } else if (reply.ok) {
+        _notify(l10n.fileUploadSuccess, tone: NoticeTone.info);
+      } else {
+        _notify(l10n.fileUploadFailed);
+      }
+    }
+    return reply.ok;
+  }
+
+  Future<void> cancelFileTransfer(int transferId) async {
+    try {
+      await ref.read(coreSessionProvider).cancelTransfer(id: transferId);
+    } on CoreError_TransferCancelled {
+      return;
+    } on CoreError catch (error) {
+      if (ref.mounted) _notifyCoreError(error);
+    }
+  }
+
+  Future<bool> createChannelDirectory(
+    int channelId,
+    String path, {
+    String? password,
+  }) async {
+    try {
+      await ref
+          .read(coreSessionProvider)
+          .createDirectory(
+            channelId: channelId,
+            path: path,
+            password: password,
+          );
+      return true;
+    } on CoreError_ChannelPasswordRequired {
+      rethrow;
+    } on CoreError catch (error) {
+      if (ref.mounted) _notifyCoreError(error);
+      return false;
+    }
+  }
+
+  Future<DirectorySummaryView?> inspectChannelDirectory(
+    int channelId,
+    String path, {
+    String? password,
+  }) async {
+    try {
+      return await ref
+          .read(coreSessionProvider)
+          .inspectDirectory(
+            channelId: channelId,
+            path: path,
+            password: password,
+          );
+    } on CoreError_ChannelPasswordRequired {
+      rethrow;
+    } on CoreError catch (error) {
+      if (ref.mounted) _notifyCoreError(error);
+      return null;
+    }
+  }
+
+  Future<BatchFileOperationView?> renameChannelFile(
+    int channelId,
+    String oldPath,
+    String newPath, {
+    required bool isDirectory,
+    String? password,
+  }) async {
+    try {
+      return await ref
+          .read(coreSessionProvider)
+          .renameFile(
+            channelId: channelId,
+            oldPath: oldPath,
+            newPath: newPath,
+            isDirectory: isDirectory,
+            password: password,
+          );
+    } on CoreError_ChannelPasswordRequired {
+      rethrow;
+    } on CoreError catch (error) {
+      if (ref.mounted) _notifyCoreError(error);
+      return null;
+    }
+  }
+
+  Future<BatchFileOperationView?> deleteChannelFile(
+    int channelId,
+    String path, {
+    required bool isDirectory,
+    String? password,
+  }) async {
+    try {
+      return await ref
+          .read(coreSessionProvider)
+          .deleteFile(
+            channelId: channelId,
+            path: path,
+            isDirectory: isDirectory,
+            password: password,
+          );
+    } on CoreError_ChannelPasswordRequired {
+      rethrow;
+    } on CoreError catch (error) {
+      if (ref.mounted) _notifyCoreError(error);
+      return null;
+    }
   }
 
   /// 按当前范围发送。频道范围要求已进入某个频道，否则拒绝发送而不是发错地方。
@@ -1814,6 +2058,14 @@ class SessionController extends Notifier<SessionView> {
         if (next is CoreSessionState_Disconnected) {
           _awaitingDisconnect = false;
           _postHydrationTransferIds.clear();
+          _activeDownloadCounts.clear();
+          _inFlightDownloadKeys.clear();
+          for (final reply in _transferReplies.values) {
+            if (!reply.isCompleted) {
+              reply.complete((ok: false, cancelled: false));
+            }
+          }
+          _transferReplies.clear();
         }
         if (allowSideEffects) {
           if (next is! CoreSessionState_Connected) {
@@ -1854,6 +2106,7 @@ class SessionController extends Notifier<SessionView> {
             directRecipientUid: null,
             directRecipientId: null,
             activeFileDownloads: const {},
+            channelTransferIds: const {},
             hydratedActiveTransferCount: 0,
             busy: _pendingActions != 0,
           ),
@@ -2153,6 +2406,7 @@ class SessionController extends Notifier<SessionView> {
         return current.copyWith(identityUpgradeTarget: null);
       case CoreEvent_TransferStarted(
         :final id,
+        :final direction,
         :final remotePath,
         :final total,
       ):
@@ -2166,24 +2420,37 @@ class SessionController extends Notifier<SessionView> {
               .firstOrNull;
           if (old != null) transfers.remove(old);
         }
-        transfers[id] = FileTransfer(remotePath: remotePath, total: total);
+        transfers[id] = FileTransfer(
+          direction: direction,
+          remotePath: remotePath,
+          total: total,
+        );
         return current.copyWith(transfers: transfers);
-      case CoreEvent_TransferProgress(:final id, :final transferred):
+      case CoreEvent_TransferProgress(
+        :final id,
+        :final transferred,
+        :final total,
+      ):
         final transfer = current.transfers[id];
         if (transfer != null) {
           return current.copyWith(
             transfers: {
               ...current.transfers,
               id: FileTransfer(
+                direction: transfer.direction,
                 remotePath: transfer.remotePath,
-                total: transfer.total,
+                total: total > 0 ? total : transfer.total,
                 transferred: transferred,
               ),
             },
           );
         }
         return current;
-      case CoreEvent_TransferFinished(:final id, :final error):
+      case CoreEvent_TransferFinished(
+        :final id,
+        :final error,
+        :final cancelled,
+      ):
         final isPostHydration = _postHydrationTransferIds.remove(id);
         final transfer =
             current.transfers[id] ??
@@ -2196,19 +2463,28 @@ class SessionController extends Notifier<SessionView> {
           transfers: {
             ...current.transfers,
             id: FileTransfer(
+              direction: transfer.direction,
               remotePath: transfer.remotePath,
               total: transfer.total,
-              transferred: error == null
+              transferred: error == null && !cancelled
                   ? transfer.total
                   : transfer.transferred,
               finished: true,
+              cancelled: cancelled,
               error: error,
             ),
           },
+          channelTransferIds: _withoutChannelTransfer(
+            current.channelTransferIds,
+            id,
+          ),
           hydratedActiveTransferCount: nextHydratedActiveCount,
         );
         if (allowSideEffects) {
-          _transferReplies.remove(id)?.complete(error == null);
+          _transferReplies.remove(id)?.complete((
+            ok: error == null && !cancelled,
+            cancelled: cancelled,
+          ));
         }
         return nextView;
       case CoreEvent_Streams(:final streams, :final watching):

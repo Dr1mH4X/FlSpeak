@@ -119,6 +119,7 @@ class SessionView {
     this.identityUpgradeTarget,
     this.transfers = const {},
     this.activeFileDownloads = const {},
+    this.channelTransferIds = const {},
     this.hydratedActiveTransferCount = 0,
     this.streams = const <StreamView>[],
     this.watchingStreamId,
@@ -132,6 +133,9 @@ class SessionView {
 
   final Map<int, FileTransfer> transfers;
   final Map<(int, int), int?> activeFileDownloads;
+
+  /// 按 `(connectionEpoch, channelId)` 记录当前频道仍在进行中的文件传输 ID（含上传、下载与批量操作）。
+  final Map<(int, int), List<int>> channelTransferIds;
 
   /// 水合快照携带的进行中文件传输数量；在新传输事件抵达前继续阻止无头卸载。
   final int hydratedActiveTransferCount;
@@ -411,6 +415,7 @@ class SessionView {
     Object? network = _unset,
     Map<int, FileTransfer>? transfers,
     Map<(int, int), int?>? activeFileDownloads,
+    Map<(int, int), List<int>>? channelTransferIds,
     int? hydratedActiveTransferCount,
     List<StreamView>? streams,
     Object? watchingStreamId = _unset,
@@ -461,6 +466,7 @@ class SessionView {
               as ({String serverId, ConnectPasswordKindView kind, int seq})?,
     transfers: transfers ?? this.transfers,
     activeFileDownloads: activeFileDownloads ?? this.activeFileDownloads,
+    channelTransferIds: channelTransferIds ?? this.channelTransferIds,
     hydratedActiveTransferCount:
         hydratedActiveTransferCount ?? this.hydratedActiveTransferCount,
     streams: streams ?? this.streams,
@@ -541,6 +547,13 @@ String describeCoreError(CoreError error, AppLocalizations l10n) =>
       CoreError_ImageTooLarge(:final maxBytes) =>
         l10n.chatImageTooLargeWithLimit(formatByteSize(maxBytes)),
       CoreError_ImageUnsupportedFormat() => l10n.chatImageUnsupportedFormat,
+      CoreError_FileAlreadyExists() => l10n.fileAlreadyExists,
+      CoreError_FileNotFound() => l10n.fileNotFound,
+      CoreError_FilePermissionDenied() => l10n.filePermissionDenied,
+      CoreError_FileQuotaExceeded() => l10n.fileQuotaExceeded,
+      CoreError_FileInvalidPath() => l10n.fileInvalidPath,
+      CoreError_OperationUnsupported() => l10n.fileOperationUnsupported,
+      CoreError_TransferCancelled() => l10n.fileTransferCancelled,
       CoreError_Internal() => l10n.errorInternal,
     };
 
@@ -623,15 +636,43 @@ class FileTransfer {
   const FileTransfer({
     required this.remotePath,
     required this.total,
+    this.direction = CoreTransferDirection.download,
     this.transferred = 0,
     this.finished = false,
+    this.cancelled = false,
     this.error,
   });
+
+  final CoreTransferDirection direction;
   final String remotePath;
   final int total;
   final int transferred;
   final bool finished;
+  final bool cancelled;
   final String? error;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FileTransfer &&
+          direction == other.direction &&
+          remotePath == other.remotePath &&
+          total == other.total &&
+          transferred == other.transferred &&
+          finished == other.finished &&
+          cancelled == other.cancelled &&
+          error == other.error;
+
+  @override
+  int get hashCode => Object.hash(
+    direction,
+    remotePath,
+    total,
+    transferred,
+    finished,
+    cancelled,
+    error,
+  );
 }
 
 /// 两路音频的聚合电平，取值 0–1。

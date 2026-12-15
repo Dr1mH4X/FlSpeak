@@ -1644,4 +1644,128 @@ class AppLocalizationsEn extends AppLocalizations {
   String chatTyping(String name) {
     return '$name is typing…';
   }
+
+  @override
+  String get fileAlreadyExists =>
+      'A file or folder with this name already exists.';
+
+  @override
+  String get fileNotFound => 'The file or folder no longer exists.';
+
+  @override
+  String get filePermissionDenied =>
+      'You do not have permission for this file action.';
+
+  @override
+  String get fileQuotaExceeded => 'File transfer limit exceeded.';
+
+  @override
+  String get fileInvalidPath => 'Invalid file or folder name.';
+
+  @override
+  String get fileOperationUnsupported =>
+      'This server does not support this operation.';
+
+  @override
+  String get fileTransferCancelled => 'Transfer cancelled';
+
+  @override
+  String get fileUpload => 'Upload files';
+
+  @override
+  String get fileUploadSuccess => 'File uploaded';
+
+  @override
+  String get fileUploadFailed => 'Could not upload the file. Try again.';
+
+  @override
+  String get fileDropHint => 'Drop files here to upload';
+
+  @override
+  String fileDropDirectoriesUnsupported(int count) {
+    return 'Folders cannot be uploaded; skipped $count.';
+  }
+
+  @override
+  String fileDropInvalidSkipped(int count) {
+    return 'Skipped $count unreadable items.';
+  }
+
+  @override
+  String get fileOverwriteTitle => 'Replace existing file?';
+
+  @override
+  String fileOverwriteBody(String name) {
+    return '“$name” already exists in this folder.';
+  }
+
+  @override
+  String get fileOverwriteConfirm => 'Replace';
+
+  @override
+  String get fileTransferCancel => 'Cancel transfer';
+
+  @override
+  String get fileNewFolder => 'New folder';
+
+  @override
+  String get fileNewFolderTitle => 'New folder';
+
+  @override
+  String get fileNewFolderHint => 'Folder name';
+
+  @override
+  String get fileNewFolderConfirm => 'Create';
+
+  @override
+  String get fileNewFolderUnsupportedS3 =>
+      'Object storage does not support empty folders. Upload a file directly instead.';
+
+  @override
+  String get fileRename => 'Rename';
+
+  @override
+  String get fileRenameTitle => 'Rename';
+
+  @override
+  String get fileRenameHint => 'New name';
+
+  @override
+  String get fileRenameConfirm => 'Rename';
+
+  @override
+  String get fileDelete => 'Delete';
+
+  @override
+  String fileDeleteTitle(String name) {
+    return 'Delete “$name”?';
+  }
+
+  @override
+  String get fileDeleteBody => 'This cannot be undone.';
+
+  @override
+  String fileDeleteDirBody(int count, String size) {
+    return 'Contains $count files ($size). This cannot be undone.';
+  }
+
+  @override
+  String get fileDeleteDirEmptyBody =>
+      'Delete this folder? This cannot be undone.';
+
+  @override
+  String get fileDeleteConfirm => 'Delete';
+
+  @override
+  String fileBatchPartialFailure(int succeeded, int failed) {
+    return 'Completed $succeeded, failed $failed.';
+  }
+
+  @override
+  String fileBatchCancelled(int succeeded) {
+    return 'Cancelled after $succeeded items.';
+  }
+
+  @override
+  String get fileMoreActions => 'More actions';
 }

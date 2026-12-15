@@ -9,7 +9,7 @@ import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 part 'session.freezed.dart';
 
 // These functions are ignored because they are not marked as `pub`: `cancel_events`, `from_snapshot`, `map_avatar_error`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
 
 /// 抓取第三方图片 URL。myTS 的 `ts.file.myts` 附件不经过这里。
 Future<Uint8List> fetchImage({required String url}) =>
@@ -121,7 +121,11 @@ abstract class CoreSession implements RustOpaqueInterface {
 
   Future<void> cancelIdentityUpgrade();
 
+  Future<void> cancelTransfer({required int id});
+
   Future<String> channelDescription({required int channelId});
+
+  Future<ChannelFileAccessView> channelFileAccess({required int channelId});
 
   /// 向私聊对端发送关闭私聊状态（`clientchatclosed`），忽略未连接或协议拒绝。
   Future<void> closePrivateChat({required int clientId});
@@ -132,7 +136,20 @@ abstract class CoreSession implements RustOpaqueInterface {
     ConnectAuthOptionsView? options,
   });
 
+  Future<void> createDirectory({
+    required int channelId,
+    required String path,
+    String? password,
+  });
+
   Future<void> deleteAvatar();
+
+  Future<BatchFileOperationView> deleteFile({
+    required int channelId,
+    required String path,
+    required bool isDirectory,
+    String? password,
+  });
 
   /// 主动解除当前前端视图事件转发，不停止后台持久化会话。
   void detachView();
@@ -162,6 +179,12 @@ abstract class CoreSession implements RustOpaqueInterface {
 
   /// 单次往返拉取完整会话快照并消费暂存的 UI 瞬态上下文。
   Future<SessionHydrationView> hydrate();
+
+  Future<DirectorySummaryView> inspectDirectory({
+    required int channelId,
+    required String path,
+    String? password,
+  });
 
   Future<void> joinStream({required String streamId, required int sourceClid});
 
@@ -225,6 +248,14 @@ abstract class CoreSession implements RustOpaqueInterface {
   });
 
   Future<void> removeServer({required String id});
+
+  Future<BatchFileOperationView> renameFile({
+    required int channelId,
+    required String oldPath,
+    required String newPath,
+    required bool isDirectory,
+    String? password,
+  });
 
   /// 主动拉一次频道/成员快照；平时由实时频道通知与 5 分钟低频校对同步。
   Future<void> requestSnapshot();
@@ -445,6 +476,37 @@ class AudioDevicesView {
           currentOutputId == other.currentOutputId;
 }
 
+class BatchFileOperationView {
+  final int succeeded;
+  final int failed;
+  final bool cancelled;
+  final List<String> failedPaths;
+
+  const BatchFileOperationView({
+    this.succeeded = 0,
+    this.failed = 0,
+    this.cancelled = false,
+    this.failedPaths = const [],
+  });
+
+  @override
+  int get hashCode =>
+      succeeded.hashCode ^
+      failed.hashCode ^
+      cancelled.hashCode ^
+      failedPaths.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is BatchFileOperationView &&
+          runtimeType == other.runtimeType &&
+          succeeded == other.succeeded &&
+          failed == other.failed &&
+          cancelled == other.cancelled &&
+          failedPaths == other.failedPaths;
+}
+
 class BotCommandView {
   final String name;
   final String args;
@@ -467,6 +529,49 @@ class BotCommandView {
           name == other.name &&
           args == other.args &&
           desc == other.desc;
+}
+
+class ChannelFileAccessView {
+  final bool supportsCreateDirectory;
+  final bool canBrowse;
+  final bool canUpload;
+  final bool canDownload;
+  final bool canCreateDirectory;
+  final bool canRename;
+  final bool canDelete;
+
+  const ChannelFileAccessView({
+    this.supportsCreateDirectory = false,
+    this.canBrowse = false,
+    this.canUpload = false,
+    this.canDownload = false,
+    this.canCreateDirectory = false,
+    this.canRename = false,
+    this.canDelete = false,
+  });
+
+  @override
+  int get hashCode =>
+      supportsCreateDirectory.hashCode ^
+      canBrowse.hashCode ^
+      canUpload.hashCode ^
+      canDownload.hashCode ^
+      canCreateDirectory.hashCode ^
+      canRename.hashCode ^
+      canDelete.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ChannelFileAccessView &&
+          runtimeType == other.runtimeType &&
+          supportsCreateDirectory == other.supportsCreateDirectory &&
+          canBrowse == other.canBrowse &&
+          canUpload == other.canUpload &&
+          canDownload == other.canDownload &&
+          canCreateDirectory == other.canCreateDirectory &&
+          canRename == other.canRename &&
+          canDelete == other.canDelete;
 }
 
 class ChannelFileView {
@@ -849,6 +954,29 @@ sealed class CoreError with _$CoreError implements FrbException {
   const factory CoreError.imageUnsupportedFormat() =
       CoreError_ImageUnsupportedFormat;
 
+  /// 目标文件或目录已存在。
+  const factory CoreError.fileAlreadyExists() = CoreError_FileAlreadyExists;
+
+  /// 远端文件或目录不存在。
+  const factory CoreError.fileNotFound() = CoreError_FileNotFound;
+
+  /// 当前无权执行该频道文件操作。
+  const factory CoreError.filePermissionDenied() =
+      CoreError_FilePermissionDenied;
+
+  /// 文件传输超出服务器或客户端配额。
+  const factory CoreError.fileQuotaExceeded() = CoreError_FileQuotaExceeded;
+
+  /// 远端文件路径或名称非法。
+  const factory CoreError.fileInvalidPath() = CoreError_FileInvalidPath;
+
+  /// 当前服务器不支持该操作（如 S3 模式创建空目录）。
+  const factory CoreError.operationUnsupported() =
+      CoreError_OperationUnsupported;
+
+  /// 文件传输已被用户主动取消。
+  const factory CoreError.transferCancelled() = CoreError_TransferCancelled;
+
   /// 桥自身的问题。
   const factory CoreError.internal({required String message}) =
       CoreError_Internal;
@@ -970,8 +1098,11 @@ sealed class CoreEvent with _$CoreEvent {
     required int transferred,
     required int total,
   }) = CoreEvent_TransferProgress;
-  const factory CoreEvent.transferFinished({required int id, String? error}) =
-      CoreEvent_TransferFinished;
+  const factory CoreEvent.transferFinished({
+    required int id,
+    String? error,
+    @Default(false) bool cancelled,
+  }) = CoreEvent_TransferFinished;
   const factory CoreEvent.streams({
     required List<StreamView> streams,
     String? watching,
@@ -1152,6 +1283,30 @@ class CoreVoiceState {
           message == other.message &&
           testingMic == other.testingMic &&
           micGainDb == other.micGainDb;
+}
+
+class DirectorySummaryView {
+  final int fileCount;
+  final int totalBytes;
+  final bool isS3;
+
+  const DirectorySummaryView({
+    this.fileCount = 0,
+    this.totalBytes = 0,
+    this.isS3 = false,
+  });
+
+  @override
+  int get hashCode => fileCount.hashCode ^ totalBytes.hashCode ^ isS3.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is DirectorySummaryView &&
+          runtimeType == other.runtimeType &&
+          fileCount == other.fileCount &&
+          totalBytes == other.totalBytes &&
+          isS3 == other.isS3;
 }
 
 enum GroupKind { server, channel }

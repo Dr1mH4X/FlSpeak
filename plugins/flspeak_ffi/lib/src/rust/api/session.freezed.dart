@@ -56,7 +56,7 @@ extension CoreErrorPatterns on CoreError {
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( CoreError_InvalidAddress value)?  invalidAddress,TResult Function( CoreError_BlockedAddress value)?  blockedAddress,TResult Function( CoreError_Connection value)?  connection,TResult Function( CoreError_ServerPasswordRequired value)?  serverPasswordRequired,TResult Function( CoreError_ChannelPasswordRequired value)?  channelPasswordRequired,TResult Function( CoreError_PrivilegeKeyInvalid value)?  privilegeKeyInvalid,TResult Function( CoreError_PrivilegeKeyPermissionDenied value)?  privilegeKeyPermissionDenied,TResult Function( CoreError_SecretsLocked value)?  secretsLocked,TResult Function( CoreError_AvatarTooLarge value)?  avatarTooLarge,TResult Function( CoreError_AvatarPermissionDenied value)?  avatarPermissionDenied,TResult Function( CoreError_AvatarUnsupportedFormat value)?  avatarUnsupportedFormat,TResult Function( CoreError_AvatarUnavailable value)?  avatarUnavailable,TResult Function( CoreError_ImageTooLarge value)?  imageTooLarge,TResult Function( CoreError_ImageUnsupportedFormat value)?  imageUnsupportedFormat,TResult Function( CoreError_Internal value)?  internal,required TResult orElse(),}){
+@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( CoreError_InvalidAddress value)?  invalidAddress,TResult Function( CoreError_BlockedAddress value)?  blockedAddress,TResult Function( CoreError_Connection value)?  connection,TResult Function( CoreError_ServerPasswordRequired value)?  serverPasswordRequired,TResult Function( CoreError_ChannelPasswordRequired value)?  channelPasswordRequired,TResult Function( CoreError_PrivilegeKeyInvalid value)?  privilegeKeyInvalid,TResult Function( CoreError_PrivilegeKeyPermissionDenied value)?  privilegeKeyPermissionDenied,TResult Function( CoreError_SecretsLocked value)?  secretsLocked,TResult Function( CoreError_AvatarTooLarge value)?  avatarTooLarge,TResult Function( CoreError_AvatarPermissionDenied value)?  avatarPermissionDenied,TResult Function( CoreError_AvatarUnsupportedFormat value)?  avatarUnsupportedFormat,TResult Function( CoreError_AvatarUnavailable value)?  avatarUnavailable,TResult Function( CoreError_ImageTooLarge value)?  imageTooLarge,TResult Function( CoreError_ImageUnsupportedFormat value)?  imageUnsupportedFormat,TResult Function( CoreError_FileAlreadyExists value)?  fileAlreadyExists,TResult Function( CoreError_FileNotFound value)?  fileNotFound,TResult Function( CoreError_FilePermissionDenied value)?  filePermissionDenied,TResult Function( CoreError_FileQuotaExceeded value)?  fileQuotaExceeded,TResult Function( CoreError_FileInvalidPath value)?  fileInvalidPath,TResult Function( CoreError_OperationUnsupported value)?  operationUnsupported,TResult Function( CoreError_TransferCancelled value)?  transferCancelled,TResult Function( CoreError_Internal value)?  internal,required TResult orElse(),}){
 final _that = this;
 switch (_that) {
 case CoreError_InvalidAddress() when invalidAddress != null:
@@ -73,7 +73,14 @@ return avatarPermissionDenied(_that);case CoreError_AvatarUnsupportedFormat() wh
 return avatarUnsupportedFormat(_that);case CoreError_AvatarUnavailable() when avatarUnavailable != null:
 return avatarUnavailable(_that);case CoreError_ImageTooLarge() when imageTooLarge != null:
 return imageTooLarge(_that);case CoreError_ImageUnsupportedFormat() when imageUnsupportedFormat != null:
-return imageUnsupportedFormat(_that);case CoreError_Internal() when internal != null:
+return imageUnsupportedFormat(_that);case CoreError_FileAlreadyExists() when fileAlreadyExists != null:
+return fileAlreadyExists(_that);case CoreError_FileNotFound() when fileNotFound != null:
+return fileNotFound(_that);case CoreError_FilePermissionDenied() when filePermissionDenied != null:
+return filePermissionDenied(_that);case CoreError_FileQuotaExceeded() when fileQuotaExceeded != null:
+return fileQuotaExceeded(_that);case CoreError_FileInvalidPath() when fileInvalidPath != null:
+return fileInvalidPath(_that);case CoreError_OperationUnsupported() when operationUnsupported != null:
+return operationUnsupported(_that);case CoreError_TransferCancelled() when transferCancelled != null:
+return transferCancelled(_that);case CoreError_Internal() when internal != null:
 return internal(_that);case _:
   return orElse();
 
@@ -92,7 +99,7 @@ return internal(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( CoreError_InvalidAddress value)  invalidAddress,required TResult Function( CoreError_BlockedAddress value)  blockedAddress,required TResult Function( CoreError_Connection value)  connection,required TResult Function( CoreError_ServerPasswordRequired value)  serverPasswordRequired,required TResult Function( CoreError_ChannelPasswordRequired value)  channelPasswordRequired,required TResult Function( CoreError_PrivilegeKeyInvalid value)  privilegeKeyInvalid,required TResult Function( CoreError_PrivilegeKeyPermissionDenied value)  privilegeKeyPermissionDenied,required TResult Function( CoreError_SecretsLocked value)  secretsLocked,required TResult Function( CoreError_AvatarTooLarge value)  avatarTooLarge,required TResult Function( CoreError_AvatarPermissionDenied value)  avatarPermissionDenied,required TResult Function( CoreError_AvatarUnsupportedFormat value)  avatarUnsupportedFormat,required TResult Function( CoreError_AvatarUnavailable value)  avatarUnavailable,required TResult Function( CoreError_ImageTooLarge value)  imageTooLarge,required TResult Function( CoreError_ImageUnsupportedFormat value)  imageUnsupportedFormat,required TResult Function( CoreError_Internal value)  internal,}){
+@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( CoreError_InvalidAddress value)  invalidAddress,required TResult Function( CoreError_BlockedAddress value)  blockedAddress,required TResult Function( CoreError_Connection value)  connection,required TResult Function( CoreError_ServerPasswordRequired value)  serverPasswordRequired,required TResult Function( CoreError_ChannelPasswordRequired value)  channelPasswordRequired,required TResult Function( CoreError_PrivilegeKeyInvalid value)  privilegeKeyInvalid,required TResult Function( CoreError_PrivilegeKeyPermissionDenied value)  privilegeKeyPermissionDenied,required TResult Function( CoreError_SecretsLocked value)  secretsLocked,required TResult Function( CoreError_AvatarTooLarge value)  avatarTooLarge,required TResult Function( CoreError_AvatarPermissionDenied value)  avatarPermissionDenied,required TResult Function( CoreError_AvatarUnsupportedFormat value)  avatarUnsupportedFormat,required TResult Function( CoreError_AvatarUnavailable value)  avatarUnavailable,required TResult Function( CoreError_ImageTooLarge value)  imageTooLarge,required TResult Function( CoreError_ImageUnsupportedFormat value)  imageUnsupportedFormat,required TResult Function( CoreError_FileAlreadyExists value)  fileAlreadyExists,required TResult Function( CoreError_FileNotFound value)  fileNotFound,required TResult Function( CoreError_FilePermissionDenied value)  filePermissionDenied,required TResult Function( CoreError_FileQuotaExceeded value)  fileQuotaExceeded,required TResult Function( CoreError_FileInvalidPath value)  fileInvalidPath,required TResult Function( CoreError_OperationUnsupported value)  operationUnsupported,required TResult Function( CoreError_TransferCancelled value)  transferCancelled,required TResult Function( CoreError_Internal value)  internal,}){
 final _that = this;
 switch (_that) {
 case CoreError_InvalidAddress():
@@ -109,7 +116,14 @@ return avatarPermissionDenied(_that);case CoreError_AvatarUnsupportedFormat():
 return avatarUnsupportedFormat(_that);case CoreError_AvatarUnavailable():
 return avatarUnavailable(_that);case CoreError_ImageTooLarge():
 return imageTooLarge(_that);case CoreError_ImageUnsupportedFormat():
-return imageUnsupportedFormat(_that);case CoreError_Internal():
+return imageUnsupportedFormat(_that);case CoreError_FileAlreadyExists():
+return fileAlreadyExists(_that);case CoreError_FileNotFound():
+return fileNotFound(_that);case CoreError_FilePermissionDenied():
+return filePermissionDenied(_that);case CoreError_FileQuotaExceeded():
+return fileQuotaExceeded(_that);case CoreError_FileInvalidPath():
+return fileInvalidPath(_that);case CoreError_OperationUnsupported():
+return operationUnsupported(_that);case CoreError_TransferCancelled():
+return transferCancelled(_that);case CoreError_Internal():
 return internal(_that);}
 }
 /// A variant of `map` that fallback to returning `null`.
@@ -124,7 +138,7 @@ return internal(_that);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( CoreError_InvalidAddress value)?  invalidAddress,TResult? Function( CoreError_BlockedAddress value)?  blockedAddress,TResult? Function( CoreError_Connection value)?  connection,TResult? Function( CoreError_ServerPasswordRequired value)?  serverPasswordRequired,TResult? Function( CoreError_ChannelPasswordRequired value)?  channelPasswordRequired,TResult? Function( CoreError_PrivilegeKeyInvalid value)?  privilegeKeyInvalid,TResult? Function( CoreError_PrivilegeKeyPermissionDenied value)?  privilegeKeyPermissionDenied,TResult? Function( CoreError_SecretsLocked value)?  secretsLocked,TResult? Function( CoreError_AvatarTooLarge value)?  avatarTooLarge,TResult? Function( CoreError_AvatarPermissionDenied value)?  avatarPermissionDenied,TResult? Function( CoreError_AvatarUnsupportedFormat value)?  avatarUnsupportedFormat,TResult? Function( CoreError_AvatarUnavailable value)?  avatarUnavailable,TResult? Function( CoreError_ImageTooLarge value)?  imageTooLarge,TResult? Function( CoreError_ImageUnsupportedFormat value)?  imageUnsupportedFormat,TResult? Function( CoreError_Internal value)?  internal,}){
+@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( CoreError_InvalidAddress value)?  invalidAddress,TResult? Function( CoreError_BlockedAddress value)?  blockedAddress,TResult? Function( CoreError_Connection value)?  connection,TResult? Function( CoreError_ServerPasswordRequired value)?  serverPasswordRequired,TResult? Function( CoreError_ChannelPasswordRequired value)?  channelPasswordRequired,TResult? Function( CoreError_PrivilegeKeyInvalid value)?  privilegeKeyInvalid,TResult? Function( CoreError_PrivilegeKeyPermissionDenied value)?  privilegeKeyPermissionDenied,TResult? Function( CoreError_SecretsLocked value)?  secretsLocked,TResult? Function( CoreError_AvatarTooLarge value)?  avatarTooLarge,TResult? Function( CoreError_AvatarPermissionDenied value)?  avatarPermissionDenied,TResult? Function( CoreError_AvatarUnsupportedFormat value)?  avatarUnsupportedFormat,TResult? Function( CoreError_AvatarUnavailable value)?  avatarUnavailable,TResult? Function( CoreError_ImageTooLarge value)?  imageTooLarge,TResult? Function( CoreError_ImageUnsupportedFormat value)?  imageUnsupportedFormat,TResult? Function( CoreError_FileAlreadyExists value)?  fileAlreadyExists,TResult? Function( CoreError_FileNotFound value)?  fileNotFound,TResult? Function( CoreError_FilePermissionDenied value)?  filePermissionDenied,TResult? Function( CoreError_FileQuotaExceeded value)?  fileQuotaExceeded,TResult? Function( CoreError_FileInvalidPath value)?  fileInvalidPath,TResult? Function( CoreError_OperationUnsupported value)?  operationUnsupported,TResult? Function( CoreError_TransferCancelled value)?  transferCancelled,TResult? Function( CoreError_Internal value)?  internal,}){
 final _that = this;
 switch (_that) {
 case CoreError_InvalidAddress() when invalidAddress != null:
@@ -141,7 +155,14 @@ return avatarPermissionDenied(_that);case CoreError_AvatarUnsupportedFormat() wh
 return avatarUnsupportedFormat(_that);case CoreError_AvatarUnavailable() when avatarUnavailable != null:
 return avatarUnavailable(_that);case CoreError_ImageTooLarge() when imageTooLarge != null:
 return imageTooLarge(_that);case CoreError_ImageUnsupportedFormat() when imageUnsupportedFormat != null:
-return imageUnsupportedFormat(_that);case CoreError_Internal() when internal != null:
+return imageUnsupportedFormat(_that);case CoreError_FileAlreadyExists() when fileAlreadyExists != null:
+return fileAlreadyExists(_that);case CoreError_FileNotFound() when fileNotFound != null:
+return fileNotFound(_that);case CoreError_FilePermissionDenied() when filePermissionDenied != null:
+return filePermissionDenied(_that);case CoreError_FileQuotaExceeded() when fileQuotaExceeded != null:
+return fileQuotaExceeded(_that);case CoreError_FileInvalidPath() when fileInvalidPath != null:
+return fileInvalidPath(_that);case CoreError_OperationUnsupported() when operationUnsupported != null:
+return operationUnsupported(_that);case CoreError_TransferCancelled() when transferCancelled != null:
+return transferCancelled(_that);case CoreError_Internal() when internal != null:
 return internal(_that);case _:
   return null;
 
@@ -159,7 +180,7 @@ return internal(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( String message)?  invalidAddress,TResult Function( String message)?  blockedAddress,TResult Function( String message)?  connection,TResult Function( String message)?  serverPasswordRequired,TResult Function( String message)?  channelPasswordRequired,TResult Function( String message)?  privilegeKeyInvalid,TResult Function( String message)?  privilegeKeyPermissionDenied,TResult Function( String message)?  secretsLocked,TResult Function( int? maxBytes)?  avatarTooLarge,TResult Function()?  avatarPermissionDenied,TResult Function()?  avatarUnsupportedFormat,TResult Function()?  avatarUnavailable,TResult Function( int maxBytes)?  imageTooLarge,TResult Function()?  imageUnsupportedFormat,TResult Function( String message)?  internal,required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( String message)?  invalidAddress,TResult Function( String message)?  blockedAddress,TResult Function( String message)?  connection,TResult Function( String message)?  serverPasswordRequired,TResult Function( String message)?  channelPasswordRequired,TResult Function( String message)?  privilegeKeyInvalid,TResult Function( String message)?  privilegeKeyPermissionDenied,TResult Function( String message)?  secretsLocked,TResult Function( int? maxBytes)?  avatarTooLarge,TResult Function()?  avatarPermissionDenied,TResult Function()?  avatarUnsupportedFormat,TResult Function()?  avatarUnavailable,TResult Function( int maxBytes)?  imageTooLarge,TResult Function()?  imageUnsupportedFormat,TResult Function()?  fileAlreadyExists,TResult Function()?  fileNotFound,TResult Function()?  filePermissionDenied,TResult Function()?  fileQuotaExceeded,TResult Function()?  fileInvalidPath,TResult Function()?  operationUnsupported,TResult Function()?  transferCancelled,TResult Function( String message)?  internal,required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case CoreError_InvalidAddress() when invalidAddress != null:
 return invalidAddress(_that.message);case CoreError_BlockedAddress() when blockedAddress != null:
@@ -175,7 +196,14 @@ return avatarPermissionDenied();case CoreError_AvatarUnsupportedFormat() when av
 return avatarUnsupportedFormat();case CoreError_AvatarUnavailable() when avatarUnavailable != null:
 return avatarUnavailable();case CoreError_ImageTooLarge() when imageTooLarge != null:
 return imageTooLarge(_that.maxBytes);case CoreError_ImageUnsupportedFormat() when imageUnsupportedFormat != null:
-return imageUnsupportedFormat();case CoreError_Internal() when internal != null:
+return imageUnsupportedFormat();case CoreError_FileAlreadyExists() when fileAlreadyExists != null:
+return fileAlreadyExists();case CoreError_FileNotFound() when fileNotFound != null:
+return fileNotFound();case CoreError_FilePermissionDenied() when filePermissionDenied != null:
+return filePermissionDenied();case CoreError_FileQuotaExceeded() when fileQuotaExceeded != null:
+return fileQuotaExceeded();case CoreError_FileInvalidPath() when fileInvalidPath != null:
+return fileInvalidPath();case CoreError_OperationUnsupported() when operationUnsupported != null:
+return operationUnsupported();case CoreError_TransferCancelled() when transferCancelled != null:
+return transferCancelled();case CoreError_Internal() when internal != null:
 return internal(_that.message);case _:
   return orElse();
 
@@ -194,7 +222,7 @@ return internal(_that.message);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( String message)  invalidAddress,required TResult Function( String message)  blockedAddress,required TResult Function( String message)  connection,required TResult Function( String message)  serverPasswordRequired,required TResult Function( String message)  channelPasswordRequired,required TResult Function( String message)  privilegeKeyInvalid,required TResult Function( String message)  privilegeKeyPermissionDenied,required TResult Function( String message)  secretsLocked,required TResult Function( int? maxBytes)  avatarTooLarge,required TResult Function()  avatarPermissionDenied,required TResult Function()  avatarUnsupportedFormat,required TResult Function()  avatarUnavailable,required TResult Function( int maxBytes)  imageTooLarge,required TResult Function()  imageUnsupportedFormat,required TResult Function( String message)  internal,}) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( String message)  invalidAddress,required TResult Function( String message)  blockedAddress,required TResult Function( String message)  connection,required TResult Function( String message)  serverPasswordRequired,required TResult Function( String message)  channelPasswordRequired,required TResult Function( String message)  privilegeKeyInvalid,required TResult Function( String message)  privilegeKeyPermissionDenied,required TResult Function( String message)  secretsLocked,required TResult Function( int? maxBytes)  avatarTooLarge,required TResult Function()  avatarPermissionDenied,required TResult Function()  avatarUnsupportedFormat,required TResult Function()  avatarUnavailable,required TResult Function( int maxBytes)  imageTooLarge,required TResult Function()  imageUnsupportedFormat,required TResult Function()  fileAlreadyExists,required TResult Function()  fileNotFound,required TResult Function()  filePermissionDenied,required TResult Function()  fileQuotaExceeded,required TResult Function()  fileInvalidPath,required TResult Function()  operationUnsupported,required TResult Function()  transferCancelled,required TResult Function( String message)  internal,}) {final _that = this;
 switch (_that) {
 case CoreError_InvalidAddress():
 return invalidAddress(_that.message);case CoreError_BlockedAddress():
@@ -210,7 +238,14 @@ return avatarPermissionDenied();case CoreError_AvatarUnsupportedFormat():
 return avatarUnsupportedFormat();case CoreError_AvatarUnavailable():
 return avatarUnavailable();case CoreError_ImageTooLarge():
 return imageTooLarge(_that.maxBytes);case CoreError_ImageUnsupportedFormat():
-return imageUnsupportedFormat();case CoreError_Internal():
+return imageUnsupportedFormat();case CoreError_FileAlreadyExists():
+return fileAlreadyExists();case CoreError_FileNotFound():
+return fileNotFound();case CoreError_FilePermissionDenied():
+return filePermissionDenied();case CoreError_FileQuotaExceeded():
+return fileQuotaExceeded();case CoreError_FileInvalidPath():
+return fileInvalidPath();case CoreError_OperationUnsupported():
+return operationUnsupported();case CoreError_TransferCancelled():
+return transferCancelled();case CoreError_Internal():
 return internal(_that.message);}
 }
 /// A variant of `when` that fallback to returning `null`
@@ -225,7 +260,7 @@ return internal(_that.message);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( String message)?  invalidAddress,TResult? Function( String message)?  blockedAddress,TResult? Function( String message)?  connection,TResult? Function( String message)?  serverPasswordRequired,TResult? Function( String message)?  channelPasswordRequired,TResult? Function( String message)?  privilegeKeyInvalid,TResult? Function( String message)?  privilegeKeyPermissionDenied,TResult? Function( String message)?  secretsLocked,TResult? Function( int? maxBytes)?  avatarTooLarge,TResult? Function()?  avatarPermissionDenied,TResult? Function()?  avatarUnsupportedFormat,TResult? Function()?  avatarUnavailable,TResult? Function( int maxBytes)?  imageTooLarge,TResult? Function()?  imageUnsupportedFormat,TResult? Function( String message)?  internal,}) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( String message)?  invalidAddress,TResult? Function( String message)?  blockedAddress,TResult? Function( String message)?  connection,TResult? Function( String message)?  serverPasswordRequired,TResult? Function( String message)?  channelPasswordRequired,TResult? Function( String message)?  privilegeKeyInvalid,TResult? Function( String message)?  privilegeKeyPermissionDenied,TResult? Function( String message)?  secretsLocked,TResult? Function( int? maxBytes)?  avatarTooLarge,TResult? Function()?  avatarPermissionDenied,TResult? Function()?  avatarUnsupportedFormat,TResult? Function()?  avatarUnavailable,TResult? Function( int maxBytes)?  imageTooLarge,TResult? Function()?  imageUnsupportedFormat,TResult? Function()?  fileAlreadyExists,TResult? Function()?  fileNotFound,TResult? Function()?  filePermissionDenied,TResult? Function()?  fileQuotaExceeded,TResult? Function()?  fileInvalidPath,TResult? Function()?  operationUnsupported,TResult? Function()?  transferCancelled,TResult? Function( String message)?  internal,}) {final _that = this;
 switch (_that) {
 case CoreError_InvalidAddress() when invalidAddress != null:
 return invalidAddress(_that.message);case CoreError_BlockedAddress() when blockedAddress != null:
@@ -241,7 +276,14 @@ return avatarPermissionDenied();case CoreError_AvatarUnsupportedFormat() when av
 return avatarUnsupportedFormat();case CoreError_AvatarUnavailable() when avatarUnavailable != null:
 return avatarUnavailable();case CoreError_ImageTooLarge() when imageTooLarge != null:
 return imageTooLarge(_that.maxBytes);case CoreError_ImageUnsupportedFormat() when imageUnsupportedFormat != null:
-return imageUnsupportedFormat();case CoreError_Internal() when internal != null:
+return imageUnsupportedFormat();case CoreError_FileAlreadyExists() when fileAlreadyExists != null:
+return fileAlreadyExists();case CoreError_FileNotFound() when fileNotFound != null:
+return fileNotFound();case CoreError_FilePermissionDenied() when filePermissionDenied != null:
+return filePermissionDenied();case CoreError_FileQuotaExceeded() when fileQuotaExceeded != null:
+return fileQuotaExceeded();case CoreError_FileInvalidPath() when fileInvalidPath != null:
+return fileInvalidPath();case CoreError_OperationUnsupported() when operationUnsupported != null:
+return operationUnsupported();case CoreError_TransferCancelled() when transferCancelled != null:
+return transferCancelled();case CoreError_Internal() when internal != null:
 return internal(_that.message);case _:
   return null;
 
@@ -1061,6 +1103,230 @@ String toString() {
 /// @nodoc
 
 
+class CoreError_FileAlreadyExists extends CoreError {
+  const CoreError_FileAlreadyExists(): super._();
+  
+
+
+
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is CoreError_FileAlreadyExists);
+}
+
+
+@override
+int get hashCode => runtimeType.hashCode;
+
+@override
+String toString() {
+    return 'CoreError.fileAlreadyExists()';
+}
+
+
+}
+
+
+
+
+/// @nodoc
+
+
+class CoreError_FileNotFound extends CoreError {
+  const CoreError_FileNotFound(): super._();
+  
+
+
+
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is CoreError_FileNotFound);
+}
+
+
+@override
+int get hashCode => runtimeType.hashCode;
+
+@override
+String toString() {
+    return 'CoreError.fileNotFound()';
+}
+
+
+}
+
+
+
+
+/// @nodoc
+
+
+class CoreError_FilePermissionDenied extends CoreError {
+  const CoreError_FilePermissionDenied(): super._();
+  
+
+
+
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is CoreError_FilePermissionDenied);
+}
+
+
+@override
+int get hashCode => runtimeType.hashCode;
+
+@override
+String toString() {
+    return 'CoreError.filePermissionDenied()';
+}
+
+
+}
+
+
+
+
+/// @nodoc
+
+
+class CoreError_FileQuotaExceeded extends CoreError {
+  const CoreError_FileQuotaExceeded(): super._();
+  
+
+
+
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is CoreError_FileQuotaExceeded);
+}
+
+
+@override
+int get hashCode => runtimeType.hashCode;
+
+@override
+String toString() {
+    return 'CoreError.fileQuotaExceeded()';
+}
+
+
+}
+
+
+
+
+/// @nodoc
+
+
+class CoreError_FileInvalidPath extends CoreError {
+  const CoreError_FileInvalidPath(): super._();
+  
+
+
+
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is CoreError_FileInvalidPath);
+}
+
+
+@override
+int get hashCode => runtimeType.hashCode;
+
+@override
+String toString() {
+    return 'CoreError.fileInvalidPath()';
+}
+
+
+}
+
+
+
+
+/// @nodoc
+
+
+class CoreError_OperationUnsupported extends CoreError {
+  const CoreError_OperationUnsupported(): super._();
+  
+
+
+
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is CoreError_OperationUnsupported);
+}
+
+
+@override
+int get hashCode => runtimeType.hashCode;
+
+@override
+String toString() {
+    return 'CoreError.operationUnsupported()';
+}
+
+
+}
+
+
+
+
+/// @nodoc
+
+
+class CoreError_TransferCancelled extends CoreError {
+  const CoreError_TransferCancelled(): super._();
+  
+
+
+
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is CoreError_TransferCancelled);
+}
+
+
+@override
+int get hashCode => runtimeType.hashCode;
+
+@override
+String toString() {
+    return 'CoreError.transferCancelled()';
+}
+
+
+}
+
+
+
+
+/// @nodoc
+
+
 class CoreError_Internal extends CoreError {
   const CoreError_Internal({required this.message}): super._();
   
@@ -1354,7 +1620,7 @@ return failed(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( NetworkTelemetry telemetry)?  network,TResult Function()?  accessChanged,TResult Function( CoreSessionState state)?  state,TResult Function( List<ServerProfileView> profiles)?  servers,TResult Function( bool locked)?  secretsStoreState,TResult Function( String serverId,  ConnectPasswordKindView kind)?  connectPasswordRequired,TResult Function( String serverId,  Uint8List? bytes)?  serverIconUpdated,TResult Function( String uid)?  avatarUpdated,TResult Function( List<ChannelView> channels,  List<ClientView> clients)?  snapshot,TResult Function( List<ChannelView> channels)?  channels,TResult Function( List<int> channelIds)?  channelDescriptionsInvalidated,TResult Function( List<TypingPeerView> peers)?  typing,TResult Function( List<CoreMessage> messages)?  history,TResult Function( int seq,  String from,  String fromUid,  int fromId,  String message,  int targetMode,  int targetId,  String peerUid,  bool fromSelf,  int at)?  textMessage,TResult Function( String from,  String message)?  poked,TResult Function( ClientView client)?  clientJoined,TResult Function( int id)?  clientLeft,TResult Function( ClientView client)?  clientMoved,TResult Function( ClientView client)?  clientUpdated,TResult Function( CoreKickKind kind,  String invokerName,  String reason,  int? banDurationMs)?  kicked,TResult Function( CoreVoiceState state)?  voice,TResult Function( bool input,  bool output)?  audioDevicesReset,TResult Function( Int32List clientIds)?  speaking,TResult Function( bool speaking)?  selfSpeaking,TResult Function( double mic,  double received)?  levels,TResult Function( int from,  int to)?  identityUpgrade,TResult Function( int level)?  identityUpgraded,TResult Function( int id,  CoreTransferDirection direction,  String remotePath,  int total)?  transferStarted,TResult Function( int id,  int transferred,  int total)?  transferProgress,TResult Function( int id,  String? error)?  transferFinished,TResult Function( List<StreamView> streams,  String? watching)?  streams,TResult Function( String streamId,  int sourceClientId,  String sdp)?  streamOffer,TResult Function( String streamId,  int sourceClientId,  String sdp,  String? mid,  int? mLine)?  streamIceCandidate,TResult Function( String streamId,  StreamEndReason reason)?  streamEnded,TResult Function( String streamId)?  screenSharePublished,TResult Function()?  screenShareStopped,TResult Function( String streamId,  int viewerClid)?  streamViewerJoinRequested,TResult Function( String streamId,  int viewerClid,  PublisherSignal signal)?  publisherSignalReceived,TResult Function( String streamId,  int viewerClid)?  streamViewerLeft,TResult Function( String level,  String message)?  log,TResult Function( String message)?  denied,TResult Function( String message)?  failed,required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( NetworkTelemetry telemetry)?  network,TResult Function()?  accessChanged,TResult Function( CoreSessionState state)?  state,TResult Function( List<ServerProfileView> profiles)?  servers,TResult Function( bool locked)?  secretsStoreState,TResult Function( String serverId,  ConnectPasswordKindView kind)?  connectPasswordRequired,TResult Function( String serverId,  Uint8List? bytes)?  serverIconUpdated,TResult Function( String uid)?  avatarUpdated,TResult Function( List<ChannelView> channels,  List<ClientView> clients)?  snapshot,TResult Function( List<ChannelView> channels)?  channels,TResult Function( List<int> channelIds)?  channelDescriptionsInvalidated,TResult Function( List<TypingPeerView> peers)?  typing,TResult Function( List<CoreMessage> messages)?  history,TResult Function( int seq,  String from,  String fromUid,  int fromId,  String message,  int targetMode,  int targetId,  String peerUid,  bool fromSelf,  int at)?  textMessage,TResult Function( String from,  String message)?  poked,TResult Function( ClientView client)?  clientJoined,TResult Function( int id)?  clientLeft,TResult Function( ClientView client)?  clientMoved,TResult Function( ClientView client)?  clientUpdated,TResult Function( CoreKickKind kind,  String invokerName,  String reason,  int? banDurationMs)?  kicked,TResult Function( CoreVoiceState state)?  voice,TResult Function( bool input,  bool output)?  audioDevicesReset,TResult Function( Int32List clientIds)?  speaking,TResult Function( bool speaking)?  selfSpeaking,TResult Function( double mic,  double received)?  levels,TResult Function( int from,  int to)?  identityUpgrade,TResult Function( int level)?  identityUpgraded,TResult Function( int id,  CoreTransferDirection direction,  String remotePath,  int total)?  transferStarted,TResult Function( int id,  int transferred,  int total)?  transferProgress,TResult Function( int id,  String? error,  bool cancelled)?  transferFinished,TResult Function( List<StreamView> streams,  String? watching)?  streams,TResult Function( String streamId,  int sourceClientId,  String sdp)?  streamOffer,TResult Function( String streamId,  int sourceClientId,  String sdp,  String? mid,  int? mLine)?  streamIceCandidate,TResult Function( String streamId,  StreamEndReason reason)?  streamEnded,TResult Function( String streamId)?  screenSharePublished,TResult Function()?  screenShareStopped,TResult Function( String streamId,  int viewerClid)?  streamViewerJoinRequested,TResult Function( String streamId,  int viewerClid,  PublisherSignal signal)?  publisherSignalReceived,TResult Function( String streamId,  int viewerClid)?  streamViewerLeft,TResult Function( String level,  String message)?  log,TResult Function( String message)?  denied,TResult Function( String message)?  failed,required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case CoreEvent_Network() when network != null:
 return network(_that.telemetry);case CoreEvent_AccessChanged() when accessChanged != null:
@@ -1386,7 +1652,7 @@ return identityUpgrade(_that.from,_that.to);case CoreEvent_IdentityUpgraded() wh
 return identityUpgraded(_that.level);case CoreEvent_TransferStarted() when transferStarted != null:
 return transferStarted(_that.id,_that.direction,_that.remotePath,_that.total);case CoreEvent_TransferProgress() when transferProgress != null:
 return transferProgress(_that.id,_that.transferred,_that.total);case CoreEvent_TransferFinished() when transferFinished != null:
-return transferFinished(_that.id,_that.error);case CoreEvent_Streams() when streams != null:
+return transferFinished(_that.id,_that.error,_that.cancelled);case CoreEvent_Streams() when streams != null:
 return streams(_that.streams,_that.watching);case CoreEvent_StreamOffer() when streamOffer != null:
 return streamOffer(_that.streamId,_that.sourceClientId,_that.sdp);case CoreEvent_StreamIceCandidate() when streamIceCandidate != null:
 return streamIceCandidate(_that.streamId,_that.sourceClientId,_that.sdp,_that.mid,_that.mLine);case CoreEvent_StreamEnded() when streamEnded != null:
@@ -1416,7 +1682,7 @@ return failed(_that.message);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( NetworkTelemetry telemetry)  network,required TResult Function()  accessChanged,required TResult Function( CoreSessionState state)  state,required TResult Function( List<ServerProfileView> profiles)  servers,required TResult Function( bool locked)  secretsStoreState,required TResult Function( String serverId,  ConnectPasswordKindView kind)  connectPasswordRequired,required TResult Function( String serverId,  Uint8List? bytes)  serverIconUpdated,required TResult Function( String uid)  avatarUpdated,required TResult Function( List<ChannelView> channels,  List<ClientView> clients)  snapshot,required TResult Function( List<ChannelView> channels)  channels,required TResult Function( List<int> channelIds)  channelDescriptionsInvalidated,required TResult Function( List<TypingPeerView> peers)  typing,required TResult Function( List<CoreMessage> messages)  history,required TResult Function( int seq,  String from,  String fromUid,  int fromId,  String message,  int targetMode,  int targetId,  String peerUid,  bool fromSelf,  int at)  textMessage,required TResult Function( String from,  String message)  poked,required TResult Function( ClientView client)  clientJoined,required TResult Function( int id)  clientLeft,required TResult Function( ClientView client)  clientMoved,required TResult Function( ClientView client)  clientUpdated,required TResult Function( CoreKickKind kind,  String invokerName,  String reason,  int? banDurationMs)  kicked,required TResult Function( CoreVoiceState state)  voice,required TResult Function( bool input,  bool output)  audioDevicesReset,required TResult Function( Int32List clientIds)  speaking,required TResult Function( bool speaking)  selfSpeaking,required TResult Function( double mic,  double received)  levels,required TResult Function( int from,  int to)  identityUpgrade,required TResult Function( int level)  identityUpgraded,required TResult Function( int id,  CoreTransferDirection direction,  String remotePath,  int total)  transferStarted,required TResult Function( int id,  int transferred,  int total)  transferProgress,required TResult Function( int id,  String? error)  transferFinished,required TResult Function( List<StreamView> streams,  String? watching)  streams,required TResult Function( String streamId,  int sourceClientId,  String sdp)  streamOffer,required TResult Function( String streamId,  int sourceClientId,  String sdp,  String? mid,  int? mLine)  streamIceCandidate,required TResult Function( String streamId,  StreamEndReason reason)  streamEnded,required TResult Function( String streamId)  screenSharePublished,required TResult Function()  screenShareStopped,required TResult Function( String streamId,  int viewerClid)  streamViewerJoinRequested,required TResult Function( String streamId,  int viewerClid,  PublisherSignal signal)  publisherSignalReceived,required TResult Function( String streamId,  int viewerClid)  streamViewerLeft,required TResult Function( String level,  String message)  log,required TResult Function( String message)  denied,required TResult Function( String message)  failed,}) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( NetworkTelemetry telemetry)  network,required TResult Function()  accessChanged,required TResult Function( CoreSessionState state)  state,required TResult Function( List<ServerProfileView> profiles)  servers,required TResult Function( bool locked)  secretsStoreState,required TResult Function( String serverId,  ConnectPasswordKindView kind)  connectPasswordRequired,required TResult Function( String serverId,  Uint8List? bytes)  serverIconUpdated,required TResult Function( String uid)  avatarUpdated,required TResult Function( List<ChannelView> channels,  List<ClientView> clients)  snapshot,required TResult Function( List<ChannelView> channels)  channels,required TResult Function( List<int> channelIds)  channelDescriptionsInvalidated,required TResult Function( List<TypingPeerView> peers)  typing,required TResult Function( List<CoreMessage> messages)  history,required TResult Function( int seq,  String from,  String fromUid,  int fromId,  String message,  int targetMode,  int targetId,  String peerUid,  bool fromSelf,  int at)  textMessage,required TResult Function( String from,  String message)  poked,required TResult Function( ClientView client)  clientJoined,required TResult Function( int id)  clientLeft,required TResult Function( ClientView client)  clientMoved,required TResult Function( ClientView client)  clientUpdated,required TResult Function( CoreKickKind kind,  String invokerName,  String reason,  int? banDurationMs)  kicked,required TResult Function( CoreVoiceState state)  voice,required TResult Function( bool input,  bool output)  audioDevicesReset,required TResult Function( Int32List clientIds)  speaking,required TResult Function( bool speaking)  selfSpeaking,required TResult Function( double mic,  double received)  levels,required TResult Function( int from,  int to)  identityUpgrade,required TResult Function( int level)  identityUpgraded,required TResult Function( int id,  CoreTransferDirection direction,  String remotePath,  int total)  transferStarted,required TResult Function( int id,  int transferred,  int total)  transferProgress,required TResult Function( int id,  String? error,  bool cancelled)  transferFinished,required TResult Function( List<StreamView> streams,  String? watching)  streams,required TResult Function( String streamId,  int sourceClientId,  String sdp)  streamOffer,required TResult Function( String streamId,  int sourceClientId,  String sdp,  String? mid,  int? mLine)  streamIceCandidate,required TResult Function( String streamId,  StreamEndReason reason)  streamEnded,required TResult Function( String streamId)  screenSharePublished,required TResult Function()  screenShareStopped,required TResult Function( String streamId,  int viewerClid)  streamViewerJoinRequested,required TResult Function( String streamId,  int viewerClid,  PublisherSignal signal)  publisherSignalReceived,required TResult Function( String streamId,  int viewerClid)  streamViewerLeft,required TResult Function( String level,  String message)  log,required TResult Function( String message)  denied,required TResult Function( String message)  failed,}) {final _that = this;
 switch (_that) {
 case CoreEvent_Network():
 return network(_that.telemetry);case CoreEvent_AccessChanged():
@@ -1448,7 +1714,7 @@ return identityUpgrade(_that.from,_that.to);case CoreEvent_IdentityUpgraded():
 return identityUpgraded(_that.level);case CoreEvent_TransferStarted():
 return transferStarted(_that.id,_that.direction,_that.remotePath,_that.total);case CoreEvent_TransferProgress():
 return transferProgress(_that.id,_that.transferred,_that.total);case CoreEvent_TransferFinished():
-return transferFinished(_that.id,_that.error);case CoreEvent_Streams():
+return transferFinished(_that.id,_that.error,_that.cancelled);case CoreEvent_Streams():
 return streams(_that.streams,_that.watching);case CoreEvent_StreamOffer():
 return streamOffer(_that.streamId,_that.sourceClientId,_that.sdp);case CoreEvent_StreamIceCandidate():
 return streamIceCandidate(_that.streamId,_that.sourceClientId,_that.sdp,_that.mid,_that.mLine);case CoreEvent_StreamEnded():
@@ -1474,7 +1740,7 @@ return failed(_that.message);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( NetworkTelemetry telemetry)?  network,TResult? Function()?  accessChanged,TResult? Function( CoreSessionState state)?  state,TResult? Function( List<ServerProfileView> profiles)?  servers,TResult? Function( bool locked)?  secretsStoreState,TResult? Function( String serverId,  ConnectPasswordKindView kind)?  connectPasswordRequired,TResult? Function( String serverId,  Uint8List? bytes)?  serverIconUpdated,TResult? Function( String uid)?  avatarUpdated,TResult? Function( List<ChannelView> channels,  List<ClientView> clients)?  snapshot,TResult? Function( List<ChannelView> channels)?  channels,TResult? Function( List<int> channelIds)?  channelDescriptionsInvalidated,TResult? Function( List<TypingPeerView> peers)?  typing,TResult? Function( List<CoreMessage> messages)?  history,TResult? Function( int seq,  String from,  String fromUid,  int fromId,  String message,  int targetMode,  int targetId,  String peerUid,  bool fromSelf,  int at)?  textMessage,TResult? Function( String from,  String message)?  poked,TResult? Function( ClientView client)?  clientJoined,TResult? Function( int id)?  clientLeft,TResult? Function( ClientView client)?  clientMoved,TResult? Function( ClientView client)?  clientUpdated,TResult? Function( CoreKickKind kind,  String invokerName,  String reason,  int? banDurationMs)?  kicked,TResult? Function( CoreVoiceState state)?  voice,TResult? Function( bool input,  bool output)?  audioDevicesReset,TResult? Function( Int32List clientIds)?  speaking,TResult? Function( bool speaking)?  selfSpeaking,TResult? Function( double mic,  double received)?  levels,TResult? Function( int from,  int to)?  identityUpgrade,TResult? Function( int level)?  identityUpgraded,TResult? Function( int id,  CoreTransferDirection direction,  String remotePath,  int total)?  transferStarted,TResult? Function( int id,  int transferred,  int total)?  transferProgress,TResult? Function( int id,  String? error)?  transferFinished,TResult? Function( List<StreamView> streams,  String? watching)?  streams,TResult? Function( String streamId,  int sourceClientId,  String sdp)?  streamOffer,TResult? Function( String streamId,  int sourceClientId,  String sdp,  String? mid,  int? mLine)?  streamIceCandidate,TResult? Function( String streamId,  StreamEndReason reason)?  streamEnded,TResult? Function( String streamId)?  screenSharePublished,TResult? Function()?  screenShareStopped,TResult? Function( String streamId,  int viewerClid)?  streamViewerJoinRequested,TResult? Function( String streamId,  int viewerClid,  PublisherSignal signal)?  publisherSignalReceived,TResult? Function( String streamId,  int viewerClid)?  streamViewerLeft,TResult? Function( String level,  String message)?  log,TResult? Function( String message)?  denied,TResult? Function( String message)?  failed,}) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( NetworkTelemetry telemetry)?  network,TResult? Function()?  accessChanged,TResult? Function( CoreSessionState state)?  state,TResult? Function( List<ServerProfileView> profiles)?  servers,TResult? Function( bool locked)?  secretsStoreState,TResult? Function( String serverId,  ConnectPasswordKindView kind)?  connectPasswordRequired,TResult? Function( String serverId,  Uint8List? bytes)?  serverIconUpdated,TResult? Function( String uid)?  avatarUpdated,TResult? Function( List<ChannelView> channels,  List<ClientView> clients)?  snapshot,TResult? Function( List<ChannelView> channels)?  channels,TResult? Function( List<int> channelIds)?  channelDescriptionsInvalidated,TResult? Function( List<TypingPeerView> peers)?  typing,TResult? Function( List<CoreMessage> messages)?  history,TResult? Function( int seq,  String from,  String fromUid,  int fromId,  String message,  int targetMode,  int targetId,  String peerUid,  bool fromSelf,  int at)?  textMessage,TResult? Function( String from,  String message)?  poked,TResult? Function( ClientView client)?  clientJoined,TResult? Function( int id)?  clientLeft,TResult? Function( ClientView client)?  clientMoved,TResult? Function( ClientView client)?  clientUpdated,TResult? Function( CoreKickKind kind,  String invokerName,  String reason,  int? banDurationMs)?  kicked,TResult? Function( CoreVoiceState state)?  voice,TResult? Function( bool input,  bool output)?  audioDevicesReset,TResult? Function( Int32List clientIds)?  speaking,TResult? Function( bool speaking)?  selfSpeaking,TResult? Function( double mic,  double received)?  levels,TResult? Function( int from,  int to)?  identityUpgrade,TResult? Function( int level)?  identityUpgraded,TResult? Function( int id,  CoreTransferDirection direction,  String remotePath,  int total)?  transferStarted,TResult? Function( int id,  int transferred,  int total)?  transferProgress,TResult? Function( int id,  String? error,  bool cancelled)?  transferFinished,TResult? Function( List<StreamView> streams,  String? watching)?  streams,TResult? Function( String streamId,  int sourceClientId,  String sdp)?  streamOffer,TResult? Function( String streamId,  int sourceClientId,  String sdp,  String? mid,  int? mLine)?  streamIceCandidate,TResult? Function( String streamId,  StreamEndReason reason)?  streamEnded,TResult? Function( String streamId)?  screenSharePublished,TResult? Function()?  screenShareStopped,TResult? Function( String streamId,  int viewerClid)?  streamViewerJoinRequested,TResult? Function( String streamId,  int viewerClid,  PublisherSignal signal)?  publisherSignalReceived,TResult? Function( String streamId,  int viewerClid)?  streamViewerLeft,TResult? Function( String level,  String message)?  log,TResult? Function( String message)?  denied,TResult? Function( String message)?  failed,}) {final _that = this;
 switch (_that) {
 case CoreEvent_Network() when network != null:
 return network(_that.telemetry);case CoreEvent_AccessChanged() when accessChanged != null:
@@ -1506,7 +1772,7 @@ return identityUpgrade(_that.from,_that.to);case CoreEvent_IdentityUpgraded() wh
 return identityUpgraded(_that.level);case CoreEvent_TransferStarted() when transferStarted != null:
 return transferStarted(_that.id,_that.direction,_that.remotePath,_that.total);case CoreEvent_TransferProgress() when transferProgress != null:
 return transferProgress(_that.id,_that.transferred,_that.total);case CoreEvent_TransferFinished() when transferFinished != null:
-return transferFinished(_that.id,_that.error);case CoreEvent_Streams() when streams != null:
+return transferFinished(_that.id,_that.error,_that.cancelled);case CoreEvent_Streams() when streams != null:
 return streams(_that.streams,_that.watching);case CoreEvent_StreamOffer() when streamOffer != null:
 return streamOffer(_that.streamId,_that.sourceClientId,_that.sdp);case CoreEvent_StreamIceCandidate() when streamIceCandidate != null:
 return streamIceCandidate(_that.streamId,_that.sourceClientId,_that.sdp,_that.mid,_that.mLine);case CoreEvent_StreamEnded() when streamEnded != null:
@@ -3566,11 +3832,12 @@ as int,
 
 
 class CoreEvent_TransferFinished extends CoreEvent {
-  const CoreEvent_TransferFinished({required this.id, this.error}): super._();
+  const CoreEvent_TransferFinished({required this.id, this.error, this.cancelled = false}): super._();
   
 
  final  int id;
  final  String? error;
+@JsonKey() final  bool cancelled;
 
 /// Create a copy of CoreEvent
 /// with the given fields replaced by the non-null parameter values.
@@ -3582,18 +3849,18 @@ $CoreEvent_TransferFinishedCopyWith<CoreEvent_TransferFinished> get copyWith => 
 
 @override
 bool operator ==(Object other) {
-    return identical(this, other) || (other.runtimeType == runtimeType&&other is CoreEvent_TransferFinished&&(identical(other.id, id) || other.id == id)&&(identical(other.error, error) || other.error == error));
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is CoreEvent_TransferFinished&&(identical(other.id, id) || other.id == id)&&(identical(other.error, error) || other.error == error)&&(identical(other.cancelled, cancelled) || other.cancelled == cancelled));
 }
 
 
 @override
 int get hashCode {
-    return Object.hash(runtimeType,id,error);
+    return Object.hash(runtimeType,id,error,cancelled);
 }
 
 @override
 String toString() {
-    return 'CoreEvent.transferFinished(id: $id, error: $error)';
+    return 'CoreEvent.transferFinished(id: $id, error: $error, cancelled: $cancelled)';
 }
 
 
@@ -3604,7 +3871,7 @@ abstract mixin class $CoreEvent_TransferFinishedCopyWith<$Res> implements $CoreE
   factory $CoreEvent_TransferFinishedCopyWith(CoreEvent_TransferFinished value, $Res Function(CoreEvent_TransferFinished) _then) = _$CoreEvent_TransferFinishedCopyWithImpl;
 @useResult
 $Res call({
- int id, String? error
+ int id, String? error, bool cancelled
 });
 
 
@@ -3621,11 +3888,12 @@ class _$CoreEvent_TransferFinishedCopyWithImpl<$Res>
 
 /// Create a copy of CoreEvent
 /// with the given fields replaced by the non-null parameter values.
-@pragma('vm:prefer-inline') $Res call({Object? id = null,Object? error = freezed,}) {
+@pragma('vm:prefer-inline') $Res call({Object? id = null,Object? error = freezed,Object? cancelled = null,}) {
   return _then(CoreEvent_TransferFinished(
 id: null == id ? _self.id : id // ignore: cast_nullable_to_non_nullable
 as int,error: freezed == error ? _self.error : error // ignore: cast_nullable_to_non_nullable
-as String?,
+as String?,cancelled: null == cancelled ? _self.cancelled : cancelled // ignore: cast_nullable_to_non_nullable
+as bool,
   ));
 }
 

@@ -3,7 +3,7 @@
 import Cocoa
 import FlutterMacOS
 
-class MainFlutterWindow: NSWindow, NSWindowDelegate {
+class MainFlutterWindow: NSWindow, NSWindowDelegate, NSDraggingDestination {
   /// 多动作全局快捷键：通过 Listen-Only CGEventTap 按需观察物理键盘与鼠标侧键
   /// （Mouse 4 / Mouse 5），只观察不吞输入，依赖系统「输入监控」（Input Monitoring）
   /// 运行时权限。每个动作以标识 + 原生键码 + 修饰键掩码登记，回调原样带回标识。
@@ -48,6 +48,9 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
 
   private var windowChannel: FlutterMethodChannel?
   private var trayChannel: FlutterMethodChannel?
+  private var fileDropChannel: FlutterMethodChannel?
+  private var activeDropSecurityScopedUrls: [String: URL] = [:]
+  private var isFileDragActive = false
   private var screenShareAudioPlugin: ScreenShareAudioPlugin?
   private var statusItem: NSStatusItem?
   private var statusMenu: NSMenu?
@@ -117,6 +120,7 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
   }
 
   deinit {
+    releaseAllDroppedSecurityScopedUrls()
     unregisterHeadlessTrayCallback()
     teardownScreenShareAudio()
     teardownTray()
@@ -197,6 +201,7 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
     setupGlobalHotkey(flutterViewController)
     setupWindowChannel(flutterViewController)
     setupTrayChannel(flutterViewController)
+    setupFileDropChannel(flutterViewController)
 
     isEngineUnloaded = false
     isEngineUnloading = false
@@ -602,9 +607,14 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
     windowChannel?.setMethodCallHandler(nil)
     trayChannel?.setMethodCallHandler(nil)
     hotkeyChannel?.setMethodCallHandler(nil)
+    fileDropChannel?.setMethodCallHandler(nil)
     windowChannel = nil
     trayChannel = nil
     hotkeyChannel = nil
+    fileDropChannel = nil
+    isFileDragActive = false
+    unregisterDraggedTypes()
+    releaseAllDroppedSecurityScopedUrls()
 
     let savedFrame = self.frame
     autoreleasepool {
@@ -788,6 +798,137 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
         result(FlutterMethodNotImplemented)
       }
     }
+  }
+
+  private func setupFileDropChannel(_ controller: FlutterViewController) {
+    fileDropChannel = FlutterMethodChannel(
+      name: "flspeak/file_drop",
+      binaryMessenger: controller.engine.binaryMessenger)
+    fileDropChannel?.setMethodCallHandler { [weak self] call, result in
+      switch call.method {
+      case "releasePaths":
+        let paths = call.arguments as? [String] ?? []
+        self?.releaseDroppedSecurityScopedUrls(paths)
+        result(true)
+      default:
+        result(FlutterMethodNotImplemented)
+      }
+    }
+    registerForDraggedTypes([.fileURL])
+  }
+
+  private func droppedFileUrls(from pasteboard: NSPasteboard) -> [URL] {
+    let options: [NSPasteboard.ReadingOptionKey: Any] = [
+      .urlReadingFileURLsOnly: true
+    ]
+    guard
+      let objects = pasteboard.readObjects(forClasses: [NSURL.self], options: options) as? [URL]
+    else {
+      return []
+    }
+    return objects.filter { $0.isFileURL }
+  }
+
+  private func flutterDropPoint(for sender: NSDraggingInfo) -> (Double, Double) {
+    guard let view = self.contentView else {
+      return (Double(sender.draggingLocation.x), Double(sender.draggingLocation.y))
+    }
+    let local = view.convert(sender.draggingLocation, from: nil)
+    let flippedY = view.isFlipped ? local.y : (view.bounds.height - local.y)
+    return (Double(local.x), Double(flippedY))
+  }
+
+  private func releaseDroppedSecurityScopedUrls(_ paths: [String]) {
+    for path in paths {
+      if let url = activeDropSecurityScopedUrls.removeValue(forKey: path) {
+        url.stopAccessingSecurityScopedResource()
+      }
+    }
+  }
+
+  private func releaseAllDroppedSecurityScopedUrls() {
+    for (_, url) in activeDropSecurityScopedUrls {
+      url.stopAccessingSecurityScopedResource()
+    }
+    activeDropSecurityScopedUrls.removeAll()
+  }
+
+  func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+    guard !isEngineUnloaded, !droppedFileUrls(from: sender.draggingPasteboard).isEmpty else {
+      isFileDragActive = false
+      return []
+    }
+    isFileDragActive = true
+    let (x, y) = flutterDropPoint(for: sender)
+    fileDropChannel?.invokeMethod(
+      "onDropEvent",
+      arguments: ["type": "enter", "x": x, "y": y])
+    return .copy
+  }
+
+  func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+    guard !isEngineUnloaded, !droppedFileUrls(from: sender.draggingPasteboard).isEmpty else {
+      if isFileDragActive {
+        isFileDragActive = false
+        fileDropChannel?.invokeMethod(
+          "onDropEvent",
+          arguments: ["type": "leave", "x": 0.0, "y": 0.0])
+      }
+      return []
+    }
+    let eventType = isFileDragActive ? "update" : "enter"
+    isFileDragActive = true
+    let (x, y) = flutterDropPoint(for: sender)
+    fileDropChannel?.invokeMethod(
+      "onDropEvent",
+      arguments: ["type": eventType, "x": x, "y": y])
+    return .copy
+  }
+
+  func draggingExited(_ sender: NSDraggingInfo?) {
+    guard isFileDragActive else {
+      return
+    }
+    isFileDragActive = false
+    fileDropChannel?.invokeMethod(
+      "onDropEvent",
+      arguments: ["type": "leave", "x": 0.0, "y": 0.0])
+  }
+
+  func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
+    return !isEngineUnloaded && !droppedFileUrls(from: sender.draggingPasteboard).isEmpty
+  }
+
+  func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+    isFileDragActive = false
+    let urls = droppedFileUrls(from: sender.draggingPasteboard)
+    guard !urls.isEmpty else {
+      return false
+    }
+    var paths: [String] = []
+    paths.reserveCapacity(urls.count)
+    for url in urls {
+      let path = url.path
+      if path.isEmpty {
+        continue
+      }
+      if activeDropSecurityScopedUrls[path] == nil, url.startAccessingSecurityScopedResource() {
+        activeDropSecurityScopedUrls[path] = url
+      }
+      paths.append(path)
+    }
+    guard !paths.isEmpty else {
+      return false
+    }
+    let (x, y) = flutterDropPoint(for: sender)
+    fileDropChannel?.invokeMethod(
+      "onDropEvent",
+      arguments: ["type": "drop", "x": x, "y": y, "paths": paths])
+    return true
+  }
+
+  func concludeDragOperation(_ sender: NSDraggingInfo?) {
+    isFileDragActive = false
   }
 
   private func setupGlobalHotkey(_ controller: FlutterViewController) {

@@ -11,6 +11,7 @@
 #include <memory>
 #include <string>
 
+#include "file_drop_target.h"
 #include "headless_bridge.h"
 #include "keyboard_hook.h"
 #include "tray_manager.h"
@@ -57,6 +58,11 @@ class FlutterWindow : public Win32Window {
   // Screen-share audio loopback capability query channel.
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
       screen_audio_channel_;
+  // Native OLE file drag-and-drop channel and target.
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
+      file_drop_channel_;
+  flspeak::FileDropTarget* file_drop_target_ = nullptr;
+  HWND file_drop_hwnd_ = nullptr;
   bool close_to_tray_ = true;
   bool tray_hidden_ = false;
   bool restore_maximized_on_show_ = false;
@@ -71,6 +77,9 @@ class FlutterWindow : public Win32Window {
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
   CreateMethodChannel(const char* name);
   void ClearMethodChannels();
+  void RegisterFileDropTarget(HWND view);
+  void RevokeFileDropTarget();
+  void EmitFileDropEvent(const flspeak::FileDropPayload& payload);
   void EmitHotkeyEvent(const std::string& id, bool down);
   bool CanUnloadEngineNow();
   bool CanUnloadEngine();

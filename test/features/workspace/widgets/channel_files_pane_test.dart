@@ -2,22 +2,63 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flspeak_ffi/flspeak_ffi.dart';
-import 'package:material_ui/material_ui.dart'
-    hide LinearProgressIndicator, TextField;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart'
+    hide FilledButton, LinearProgressIndicator, TextField;
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 
 import 'package:flspeak/core/models.dart';
+import 'package:flspeak/core/notices.dart';
+import 'package:flspeak/core/platform/file_drop.dart';
 import 'package:flspeak/core/platform/file_export.dart';
 import 'package:flspeak/core/providers.dart';
+import 'package:flspeak/features/workspace/widgets/channel_files_pane.dart';
 import 'package:flspeak/l10n/app_localizations.dart';
 import 'package:flspeak/localization.dart';
-import 'package:flspeak/features/workspace/widgets/channel_files_pane.dart';
 import 'package:flspeak/widgets/prism.dart';
 
+const _fullAccess = ChannelFileAccessView(
+  supportsCreateDirectory: true,
+  canBrowse: true,
+  canUpload: true,
+  canDownload: true,
+  canCreateDirectory: true,
+  canRename: true,
+  canDelete: true,
+);
+
 class _Core extends Fake implements CoreSession {
+  ChannelFileAccessView fileAccess = _fullAccess;
   final paths = <String>[];
+  final createdDirs = <String>[];
+  final uploads = <({String localPath, String remotePath, bool overwrite})>[];
+  final renames = <({String oldPath, String newPath, bool isDirectory})>[];
+  final deletes = <({String path, bool isDirectory})>[];
+  final cancelledTransfers = <int>[];
+  final eventsController = StreamController<CoreEvent>.broadcast();
+  DirectorySummaryView inspectSummary = const DirectorySummaryView(
+    fileCount: 3,
+    totalBytes: 4096,
+    isS3: true,
+  );
+  bool requirePassword = true;
+  int nextTransferId = 10;
+
+  @override
+  Stream<CoreEvent> events() => eventsController.stream;
+
+  @override
+  Future<List<ServerProfileView>> listServers() async => const [];
+
+  @override
+  Future<List<ServerIconView>> listServerIcons() async => const [];
+
+  @override
+  Future<ChannelFileAccessView> channelFileAccess({
+    required int channelId,
+  }) async => fileAccess;
+
   @override
   Future<List<ChannelFileView>> listFiles({
     required int channelId,
@@ -26,7 +67,7 @@ class _Core extends Fake implements CoreSession {
   }) async {
     expect(channelId, 5);
     paths.add(path);
-    if (password != 'secret') {
+    if (requirePassword && password != 'secret') {
       throw const CoreError.channelPasswordRequired(
         message: 'password required',
       );
@@ -66,15 +107,87 @@ class _Core extends Fake implements CoreSession {
           ]
         : [];
   }
+
+  @override
+  Future<int> uploadFile({
+    required String localPath,
+    required String remotePath,
+    required int channelId,
+    String? password,
+    required bool overwrite,
+  }) async {
+    uploads.add((
+      localPath: localPath,
+      remotePath: remotePath,
+      overwrite: overwrite,
+    ));
+    final id = nextTransferId++;
+    eventsController.add(
+      CoreEvent.transferStarted(
+        id: id,
+        direction: CoreTransferDirection.upload,
+        remotePath: remotePath,
+        total: 100,
+      ),
+    );
+    return id;
+  }
+
+  @override
+  Future<void> cancelTransfer({required int id}) async {
+    cancelledTransfers.add(id);
+    eventsController.add(CoreEvent.transferFinished(id: id, cancelled: true));
+  }
+
+  @override
+  Future<void> createDirectory({
+    required int channelId,
+    required String path,
+    String? password,
+  }) async {
+    createdDirs.add(path);
+  }
+
+  @override
+  Future<DirectorySummaryView> inspectDirectory({
+    required int channelId,
+    required String path,
+    String? password,
+  }) async => inspectSummary;
+
+  @override
+  Future<BatchFileOperationView> renameFile({
+    required int channelId,
+    required String oldPath,
+    required String newPath,
+    required bool isDirectory,
+    String? password,
+  }) async {
+    renames.add((oldPath: oldPath, newPath: newPath, isDirectory: isDirectory));
+    return const BatchFileOperationView(succeeded: 1);
+  }
+
+  @override
+  Future<BatchFileOperationView> deleteFile({
+    required int channelId,
+    required String path,
+    required bool isDirectory,
+    String? password,
+  }) async {
+    deletes.add((path: path, isDirectory: isDirectory));
+    return const BatchFileOperationView(succeeded: 3);
+  }
 }
 
 class _Controller extends SessionController {
   final started = Completer<void>();
   final release = Completer<void>();
+
   @override
   SessionView build() => const SessionView(
     state: CoreSessionState.connected(clientId: 1, channelId: 5),
   );
+
   @override
   Future<bool> downloadChannelFile(
     int channelId,
@@ -93,6 +206,18 @@ class _Controller extends SessionController {
   }
 }
 
+class _LiveSessionController extends SessionController {
+  @override
+  SessionView build() {
+    final base = super.build();
+    return base.copyWith(
+      state: const CoreSessionState.connected(clientId: 1, channelId: 5),
+      activeServerId: 'srv-1',
+      connectionEpoch: 1,
+    );
+  }
+}
+
 class _Paths extends PathProviderPlatform {
   _Paths(this.path);
   final String path;
@@ -102,6 +227,12 @@ class _Paths extends PathProviderPlatform {
 
 class _PendingFiles extends Fake implements CoreSession {
   final replies = <Completer<List<ChannelFileView>>>[];
+
+  @override
+  Future<ChannelFileAccessView> channelFileAccess({
+    required int channelId,
+  }) async => _fullAccess;
+
   @override
   Future<List<ChannelFileView>> listFiles({
     required int channelId,
@@ -111,6 +242,25 @@ class _PendingFiles extends Fake implements CoreSession {
     final reply = Completer<List<ChannelFileView>>();
     replies.add(reply);
     return reply.future;
+  }
+}
+
+class _FakeDropChannel extends DesktopFileDropChannel {
+  final controller = StreamController<DesktopFileDropEvent>.broadcast();
+  final released = <List<String>>[];
+
+  @override
+  Stream<DesktopFileDropEvent> get events => controller.stream;
+
+  @override
+  Future<void> releasePaths(List<String> paths) async {
+    released.add(List<String>.of(paths));
+  }
+
+  @override
+  void dispose() {
+    controller.close();
+    super.dispose();
   }
 }
 
@@ -190,6 +340,7 @@ void main() {
       PathProviderPlatform.instance = _Paths(root.path);
       addTearDown(() => PathProviderPlatform.instance = previous);
       final core = _Core();
+      addTearDown(core.eventsController.close);
       var exported = false;
       final controller = _Controller();
       final container = ProviderContainer(
@@ -284,6 +435,249 @@ void main() {
       expect(core.paths, ['/', '/', '/folder', '/', '/']);
       final files = await tester.runAsync(() => root.list().toList());
       expect(files, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'upload prompts overwrite, streams isolated progress without rebuilding file rows, and supports cancel',
+    (tester) async {
+      final core = _Core()..requirePassword = false;
+      addTearDown(core.eventsController.close);
+      var rowBuilds = 0;
+
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(core),
+          sessionViewProvider.overrideWith(_LiveSessionController.new),
+          channelFilePickerProvider.overrideWithValue(
+            () async => ['/tmp/fixture.txt'],
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            locale: const Locale('en'),
+            localizationsDelegates: appLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: ChannelFilesPane(
+                channelId: 5,
+                onFileRowBuild: () => rowBuilds++,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Tapping upload for existing filename prompts overwrite confirmation.
+      await tester.tap(find.byIcon(Icons.upload_file_rounded));
+      await tester.pumpAndSettle();
+      expect(find.text('Replace existing file?'), findsOneWidget);
+
+      await tester.tap(find.text('Replace'));
+      await tester.pump();
+      await tester.pump();
+      expect(core.uploads, hasLength(1));
+      expect(core.uploads.single.overwrite, isTrue);
+      expect(find.byIcon(Icons.close_rounded), findsOneWidget);
+
+      // Stream 15 progress ticks -> must NOT rebuild any file list row.
+      final buildsBeforeProgress = rowBuilds;
+      for (var i = 1; i <= 15; i++) {
+        core.eventsController.add(
+          CoreEvent.transferProgress(id: 10, transferred: i * 5, total: 100),
+        );
+        await tester.pump();
+      }
+      expect(rowBuilds, buildsBeforeProgress);
+      expect(find.text('75 B / 100 B'), findsOneWidget);
+
+      // Cancel active upload.
+      await tester.tap(find.byIcon(Icons.close_rounded));
+      await tester.pumpAndSettle();
+      expect(core.cancelledTransfers, [10]);
+      expect(find.byIcon(Icons.close_rounded), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'desktop drag-and-drop filters folders, uploads regular files, and releases paths',
+    (tester) async {
+      final root = (await tester.runAsync(
+        () => Directory.systemTemp.createTemp('fls-dnd-pane-'),
+      ))!;
+      addTearDown(() => tester.runAsync(() => root.delete(recursive: true)));
+      final file = File('${root.path}/drop.bin')..writeAsBytesSync([1, 2, 3]);
+      final folder = Directory('${root.path}/sub')..createSync();
+
+      final core = _Core()..requirePassword = false;
+      addTearDown(core.eventsController.close);
+      final dropChannel = _FakeDropChannel();
+      addTearDown(dropChannel.dispose);
+
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(core),
+          sessionViewProvider.overrideWith(_LiveSessionController.new),
+          desktopFileDropChannelProvider.overrideWithValue(dropChannel),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const MaterialApp(
+            locale: Locale('en'),
+            localizationsDelegates: appLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(body: ChannelFilesPane(channelId: 5)),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final listCenter = tester.getCenter(find.byType(PrismListView));
+      dropChannel.controller.add(
+        DesktopFileDropEvent(
+          kind: DesktopFileDropKind.enter,
+          position: listCenter,
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('Drop files here to upload'), findsOneWidget);
+
+      dropChannel.controller.add(
+        DesktopFileDropEvent(
+          kind: DesktopFileDropKind.drop,
+          position: listCenter,
+          paths: [file.path, folder.path],
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+
+      expect(core.uploads, hasLength(1));
+      expect(core.uploads.single.remotePath, '/drop.bin');
+      core.eventsController.add(const CoreEvent.transferFinished(id: 10));
+      await tester.pumpAndSettle();
+
+      expect(dropChannel.released, [
+        [file.path, folder.path],
+      ]);
+      expect(
+        container
+            .read(noticeCenterProvider)
+            .any((n) => n.message.contains('Folders cannot be uploaded')),
+        isTrue,
+      );
+    },
+  );
+
+  testWidgets(
+    'permission-gated folder creation, S3 empty-folder notice, rename, and directory delete pre-count',
+    (tester) async {
+      final core = _Core()..requirePassword = false;
+      addTearDown(core.eventsController.close);
+
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(core),
+          sessionViewProvider.overrideWith(_LiveSessionController.new),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const MaterialApp(
+            locale: Locale('en'),
+            localizationsDelegates: appLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(body: ChannelFilesPane(channelId: 5)),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Create directory in TS3 mode.
+      await tester.tap(find.byIcon(Icons.create_new_folder_outlined));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), 'docs');
+      await tester.tap(find.text('Create'));
+      await tester.pumpAndSettle();
+      expect(core.createdDirs, ['/docs']);
+
+      // Open overflow menu on folder -> Delete shows pre-counted summary (3 files, 4.0 KiB).
+      final folderRow = find.ancestor(
+        of: find.text('folder'),
+        matching: find.byType(ListRow),
+      );
+      await tester.tap(
+        find.descendant(
+          of: folderRow,
+          matching: find.byIcon(Icons.more_horiz_rounded),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Delete'));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Contains 3 files (4.0 KiB). This cannot be undone.'),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('Delete'));
+      await tester.pumpAndSettle();
+      expect(core.deletes, [(path: '/folder', isDirectory: true)]);
+
+      // Rename file via overflow menu.
+      final fileRow = find.ancestor(
+        of: find.text('fixture.txt'),
+        matching: find.byType(ListRow),
+      );
+      await tester.tap(
+        find.descendant(
+          of: fileRow,
+          matching: find.byIcon(Icons.more_horiz_rounded),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Rename'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), 'renamed.txt');
+      await tester.tap(find.widgetWithText(FilledButton, 'Rename'));
+      await tester.pumpAndSettle();
+      expect(core.renames, [
+        (oldPath: '/fixture.txt', newPath: '/renamed.txt', isDirectory: false),
+      ]);
+
+      // Switch to S3 capabilities (supportsCreateDirectory = false) -> tapping New Folder explains S3 limit.
+      core.fileAccess = const ChannelFileAccessView(
+        supportsCreateDirectory: false,
+        canBrowse: true,
+        canUpload: true,
+        canDownload: true,
+        canCreateDirectory: false,
+        canRename: true,
+        canDelete: true,
+      );
+      container.invalidate(channelFileAccessProvider(5));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byIcon(Icons.create_new_folder_outlined));
+      await tester.pumpAndSettle();
+      expect(
+        container
+            .read(noticeCenterProvider)
+            .any((n) => n.message.contains('Object storage does not support')),
+        isTrue,
+      );
     },
   );
 }

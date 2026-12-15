@@ -422,6 +422,8 @@ pub enum CoreEvent {
     TransferFinished {
         id: u64,
         error: Option<String>,
+        #[frb(default = "false")]
+        cancelled: bool,
     },
     Streams {
         streams: Vec<StreamView>,
@@ -521,6 +523,20 @@ pub enum CoreError {
     },
     /// 聊天图片不是受支持的 PNG / JPEG / GIF / WebP 格式。
     ImageUnsupportedFormat,
+    /// 目标文件或目录已存在。
+    FileAlreadyExists,
+    /// 远端文件或目录不存在。
+    FileNotFound,
+    /// 当前无权执行该频道文件操作。
+    FilePermissionDenied,
+    /// 文件传输超出服务器或客户端配额。
+    FileQuotaExceeded,
+    /// 远端文件路径或名称非法。
+    FileInvalidPath,
+    /// 当前服务器不支持该操作（如 S3 模式创建空目录）。
+    OperationUnsupported,
+    /// 文件传输已被用户主动取消。
+    TransferCancelled,
     /// 桥自身的问题。
     Internal {
         message: String,
@@ -568,6 +584,49 @@ pub struct ChannelFileView {
     pub path: String,
     pub directory: bool,
     pub size: u64,
+}
+
+#[frb]
+#[derive(Debug, Clone)]
+pub struct ChannelFileAccessView {
+    #[frb(default = "false")]
+    pub supports_create_directory: bool,
+    #[frb(default = "false")]
+    pub can_browse: bool,
+    #[frb(default = "false")]
+    pub can_upload: bool,
+    #[frb(default = "false")]
+    pub can_download: bool,
+    #[frb(default = "false")]
+    pub can_create_directory: bool,
+    #[frb(default = "false")]
+    pub can_rename: bool,
+    #[frb(default = "false")]
+    pub can_delete: bool,
+}
+
+#[frb]
+#[derive(Debug, Clone)]
+pub struct DirectorySummaryView {
+    #[frb(default = "0")]
+    pub file_count: u64,
+    #[frb(default = "0")]
+    pub total_bytes: u64,
+    #[frb(default = "false")]
+    pub is_s3: bool,
+}
+
+#[frb]
+#[derive(Debug, Clone)]
+pub struct BatchFileOperationView {
+    #[frb(default = "0")]
+    pub succeeded: u32,
+    #[frb(default = "0")]
+    pub failed: u32,
+    #[frb(default = "false")]
+    pub cancelled: bool,
+    #[frb(default = "const []")]
+    pub failed_paths: Vec<String>,
 }
 
 #[frb]
@@ -1162,6 +1221,94 @@ impl CoreSession {
             .handle
             .download_file(remote_path, local_path, channel_id, password)
             .await?)
+    }
+
+    pub async fn cancel_transfer(&self, id: u64) -> Result<(), CoreError> {
+        Ok(self.handle.cancel_transfer(id).await?)
+    }
+
+    pub async fn channel_file_access(
+        &self,
+        channel_id: u64,
+    ) -> Result<ChannelFileAccessView, CoreError> {
+        let access = self.handle.channel_file_access(channel_id).await?;
+        Ok(ChannelFileAccessView {
+            supports_create_directory: access.supports_create_directory,
+            can_browse: access.can_browse,
+            can_upload: access.can_upload,
+            can_download: access.can_download,
+            can_create_directory: access.can_create_directory,
+            can_rename: access.can_rename,
+            can_delete: access.can_delete,
+        })
+    }
+
+    pub async fn create_directory(
+        &self,
+        channel_id: u64,
+        path: String,
+        password: Option<String>,
+    ) -> Result<(), CoreError> {
+        Ok(self
+            .handle
+            .create_directory(channel_id, path, password)
+            .await?)
+    }
+
+    pub async fn inspect_directory(
+        &self,
+        channel_id: u64,
+        path: String,
+        password: Option<String>,
+    ) -> Result<DirectorySummaryView, CoreError> {
+        let summary = self
+            .handle
+            .inspect_directory(channel_id, path, password)
+            .await?;
+        Ok(DirectorySummaryView {
+            file_count: summary.file_count,
+            total_bytes: summary.total_bytes,
+            is_s3: summary.is_s3,
+        })
+    }
+
+    pub async fn rename_file(
+        &self,
+        channel_id: u64,
+        old_path: String,
+        new_path: String,
+        is_directory: bool,
+        password: Option<String>,
+    ) -> Result<BatchFileOperationView, CoreError> {
+        let result = self
+            .handle
+            .rename_file(channel_id, old_path, new_path, is_directory, password)
+            .await?;
+        Ok(BatchFileOperationView {
+            succeeded: result.succeeded,
+            failed: result.failed,
+            cancelled: result.cancelled,
+            failed_paths: result.failed_paths,
+        })
+    }
+
+    pub async fn delete_file(
+        &self,
+        channel_id: u64,
+        path: String,
+        is_directory: bool,
+        password: Option<String>,
+    ) -> Result<BatchFileOperationView, CoreError> {
+        let result = self
+            .handle
+            .delete_file(channel_id, path, is_directory, password)
+            .await?;
+        Ok(BatchFileOperationView {
+            succeeded: result.succeeded,
+            failed: result.failed,
+            cancelled: result.cancelled,
+            failed_paths: result.failed_paths,
+        })
     }
 
     pub async fn join_stream(&self, stream_id: String, source_clid: i32) -> Result<(), CoreError> {
@@ -1799,9 +1946,15 @@ impl From<SessionEvent> for CoreEvent {
                 transferred,
                 total,
             },
-            SessionEvent::TransferFinished { id, error } => {
-                CoreEvent::TransferFinished { id, error }
-            }
+            SessionEvent::TransferFinished {
+                id,
+                error,
+                cancelled,
+            } => CoreEvent::TransferFinished {
+                id,
+                error,
+                cancelled,
+            },
             SessionEvent::Streams { streams, watching } => CoreEvent::Streams {
                 streams: streams.into_iter().map(StreamView::from).collect(),
                 watching,
@@ -1901,6 +2054,15 @@ impl From<SessionError> for CoreError {
             SessionError::AvatarPermissionDenied => CoreError::AvatarPermissionDenied,
             SessionError::AvatarUnsupportedFormat => CoreError::AvatarUnsupportedFormat,
             SessionError::AvatarUnavailable => CoreError::AvatarUnavailable,
+            SessionError::ImageTooLarge { max_bytes } => CoreError::ImageTooLarge { max_bytes },
+            SessionError::ImageUnsupportedFormat => CoreError::ImageUnsupportedFormat,
+            SessionError::FileAlreadyExists => CoreError::FileAlreadyExists,
+            SessionError::FileNotFound => CoreError::FileNotFound,
+            SessionError::FilePermissionDenied => CoreError::FilePermissionDenied,
+            SessionError::FileQuotaExceeded => CoreError::FileQuotaExceeded,
+            SessionError::FileInvalidPath => CoreError::FileInvalidPath,
+            SessionError::OperationUnsupported => CoreError::OperationUnsupported,
+            SessionError::TransferCancelled => CoreError::TransferCancelled,
             SessionError::Closed | SessionError::Spawn(_) | SessionError::Storage(_) => {
                 CoreError::Internal {
                     message: err.to_string(),

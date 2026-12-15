@@ -3082,6 +3082,216 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'{name} is typing…'**
   String chatTyping(String name);
+
+  /// No description provided for @fileAlreadyExists.
+  ///
+  /// In en, this message translates to:
+  /// **'A file or folder with this name already exists.'**
+  String get fileAlreadyExists;
+
+  /// No description provided for @fileNotFound.
+  ///
+  /// In en, this message translates to:
+  /// **'The file or folder no longer exists.'**
+  String get fileNotFound;
+
+  /// No description provided for @filePermissionDenied.
+  ///
+  /// In en, this message translates to:
+  /// **'You do not have permission for this file action.'**
+  String get filePermissionDenied;
+
+  /// No description provided for @fileQuotaExceeded.
+  ///
+  /// In en, this message translates to:
+  /// **'File transfer limit exceeded.'**
+  String get fileQuotaExceeded;
+
+  /// No description provided for @fileInvalidPath.
+  ///
+  /// In en, this message translates to:
+  /// **'Invalid file or folder name.'**
+  String get fileInvalidPath;
+
+  /// No description provided for @fileOperationUnsupported.
+  ///
+  /// In en, this message translates to:
+  /// **'This server does not support this operation.'**
+  String get fileOperationUnsupported;
+
+  /// No description provided for @fileTransferCancelled.
+  ///
+  /// In en, this message translates to:
+  /// **'Transfer cancelled'**
+  String get fileTransferCancelled;
+
+  /// No description provided for @fileUpload.
+  ///
+  /// In en, this message translates to:
+  /// **'Upload files'**
+  String get fileUpload;
+
+  /// No description provided for @fileUploadSuccess.
+  ///
+  /// In en, this message translates to:
+  /// **'File uploaded'**
+  String get fileUploadSuccess;
+
+  /// No description provided for @fileUploadFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not upload the file. Try again.'**
+  String get fileUploadFailed;
+
+  /// No description provided for @fileDropHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Drop files here to upload'**
+  String get fileDropHint;
+
+  /// No description provided for @fileDropDirectoriesUnsupported.
+  ///
+  /// In en, this message translates to:
+  /// **'Folders cannot be uploaded; skipped {count}.'**
+  String fileDropDirectoriesUnsupported(int count);
+
+  /// No description provided for @fileDropInvalidSkipped.
+  ///
+  /// In en, this message translates to:
+  /// **'Skipped {count} unreadable items.'**
+  String fileDropInvalidSkipped(int count);
+
+  /// No description provided for @fileOverwriteTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Replace existing file?'**
+  String get fileOverwriteTitle;
+
+  /// No description provided for @fileOverwriteBody.
+  ///
+  /// In en, this message translates to:
+  /// **'“{name}” already exists in this folder.'**
+  String fileOverwriteBody(String name);
+
+  /// No description provided for @fileOverwriteConfirm.
+  ///
+  /// In en, this message translates to:
+  /// **'Replace'**
+  String get fileOverwriteConfirm;
+
+  /// No description provided for @fileTransferCancel.
+  ///
+  /// In en, this message translates to:
+  /// **'Cancel transfer'**
+  String get fileTransferCancel;
+
+  /// No description provided for @fileNewFolder.
+  ///
+  /// In en, this message translates to:
+  /// **'New folder'**
+  String get fileNewFolder;
+
+  /// No description provided for @fileNewFolderTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'New folder'**
+  String get fileNewFolderTitle;
+
+  /// No description provided for @fileNewFolderHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Folder name'**
+  String get fileNewFolderHint;
+
+  /// No description provided for @fileNewFolderConfirm.
+  ///
+  /// In en, this message translates to:
+  /// **'Create'**
+  String get fileNewFolderConfirm;
+
+  /// No description provided for @fileNewFolderUnsupportedS3.
+  ///
+  /// In en, this message translates to:
+  /// **'Object storage does not support empty folders. Upload a file directly instead.'**
+  String get fileNewFolderUnsupportedS3;
+
+  /// No description provided for @fileRename.
+  ///
+  /// In en, this message translates to:
+  /// **'Rename'**
+  String get fileRename;
+
+  /// No description provided for @fileRenameTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Rename'**
+  String get fileRenameTitle;
+
+  /// No description provided for @fileRenameHint.
+  ///
+  /// In en, this message translates to:
+  /// **'New name'**
+  String get fileRenameHint;
+
+  /// No description provided for @fileRenameConfirm.
+  ///
+  /// In en, this message translates to:
+  /// **'Rename'**
+  String get fileRenameConfirm;
+
+  /// No description provided for @fileDelete.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete'**
+  String get fileDelete;
+
+  /// No description provided for @fileDeleteTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete “{name}”?'**
+  String fileDeleteTitle(String name);
+
+  /// No description provided for @fileDeleteBody.
+  ///
+  /// In en, this message translates to:
+  /// **'This cannot be undone.'**
+  String get fileDeleteBody;
+
+  /// No description provided for @fileDeleteDirBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Contains {count} files ({size}). This cannot be undone.'**
+  String fileDeleteDirBody(int count, String size);
+
+  /// No description provided for @fileDeleteDirEmptyBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete this folder? This cannot be undone.'**
+  String get fileDeleteDirEmptyBody;
+
+  /// No description provided for @fileDeleteConfirm.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete'**
+  String get fileDeleteConfirm;
+
+  /// No description provided for @fileBatchPartialFailure.
+  ///
+  /// In en, this message translates to:
+  /// **'Completed {succeeded}, failed {failed}.'**
+  String fileBatchPartialFailure(int succeeded, int failed);
+
+  /// No description provided for @fileBatchCancelled.
+  ///
+  /// In en, this message translates to:
+  /// **'Cancelled after {succeeded} items.'**
+  String fileBatchCancelled(int succeeded);
+
+  /// No description provided for @fileMoreActions.
+  ///
+  /// In en, this message translates to:
+  /// **'More actions'**
+  String get fileMoreActions;
 }
 
 class _AppLocalizationsDelegate

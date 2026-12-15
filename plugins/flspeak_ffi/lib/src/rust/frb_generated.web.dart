@@ -65,6 +65,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   AudioDevicesView dco_decode_audio_devices_view(dynamic raw);
 
   @protected
+  BatchFileOperationView dco_decode_batch_file_operation_view(dynamic raw);
+
+  @protected
   bool dco_decode_bool(dynamic raw);
 
   @protected
@@ -124,6 +127,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  ChannelFileAccessView dco_decode_channel_file_access_view(dynamic raw);
+
+  @protected
   ChannelFileView dco_decode_channel_file_view(dynamic raw);
 
   @protected
@@ -167,6 +173,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   CoreVoiceState dco_decode_core_voice_state(dynamic raw);
+
+  @protected
+  DirectorySummaryView dco_decode_directory_summary_view(dynamic raw);
 
   @protected
   double dco_decode_f_64(dynamic raw);
@@ -383,6 +392,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   AudioDevicesView sse_decode_audio_devices_view(SseDeserializer deserializer);
 
   @protected
+  BatchFileOperationView sse_decode_batch_file_operation_view(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   bool sse_decode_bool(SseDeserializer deserializer);
 
   @protected
@@ -452,6 +466,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  ChannelFileAccessView sse_decode_channel_file_access_view(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   ChannelFileView sse_decode_channel_file_view(SseDeserializer deserializer);
 
   @protected
@@ -503,6 +522,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   CoreVoiceState sse_decode_core_voice_state(SseDeserializer deserializer);
+
+  @protected
+  DirectorySummaryView sse_decode_directory_summary_view(
+    SseDeserializer deserializer,
+  );
 
   @protected
   double sse_decode_f_64(SseDeserializer deserializer);
@@ -764,6 +788,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_batch_file_operation_view(
+    BatchFileOperationView self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_bool(bool self, SseSerializer serializer);
 
   @protected
@@ -848,6 +878,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_channel_file_access_view(
+    ChannelFileAccessView self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_channel_file_view(
     ChannelFileView self,
     SseSerializer serializer,
@@ -910,6 +946,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_core_voice_state(
     CoreVoiceState self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_directory_summary_view(
+    DirectorySummaryView self,
     SseSerializer serializer,
   );
 

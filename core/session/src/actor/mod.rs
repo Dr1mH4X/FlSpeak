@@ -300,6 +300,11 @@ pub(crate) enum SessionSignal {
         info: tsclient_rs::S3FileUploadInfo,
         password: Option<String>,
         etag: Option<String>,
+        abort: AbortSignal,
+    },
+    /// 单次 TCP 传输任务结束后，回交 Actor 清理服务端传输 ID 映射。
+    TransferFinishedCleanup {
+        id: u64,
     },
     /// 开放协议延迟定时器触发（去抖尾随广播或失败单次重试）。
     OpenProtocolTimer {
@@ -537,6 +542,13 @@ impl Actor {
         self.fallback_sync_interval = interval;
     }
 
+    pub(crate) fn set_transfer_aborts(
+        &mut self,
+        aborts: Arc<std::sync::Mutex<HashMap<u64, AbortSignal>>>,
+    ) {
+        self.media.set_transfer_aborts(aborts);
+    }
+
     pub(crate) async fn run(&mut self, mut commands: mpsc::UnboundedReceiver<SessionCommand>) {
         let mut snapshots = tokio::time::interval(crate::SNAPSHOT_INTERVAL);
         snapshots.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -597,7 +609,8 @@ impl Actor {
                         Some(command) => {
                             let is_image_request = matches!(
                                 command,
-                                SessionCommand::FetchAvatar { .. } | SessionCommand::FetchIcon { .. }
+                                SessionCommand::FetchAvatar { .. }
+                                    | SessionCommand::FetchIcon { .. }
                             );
                             if !is_image_request {
                                 self.media.interrupt_active_image();
@@ -777,8 +790,13 @@ impl Actor {
                 password,
                 reply,
             } => {
+                let supplied_password = password.clone();
                 let result = self.move_to_channel(client_id, channel_id, password).await;
                 if result.is_ok() {
+                    if self.self_client_id == Some(client_id) {
+                        self.media
+                            .record_channel_password(channel_id, supplied_password.as_deref());
+                    }
                     if self.self_client_id == Some(client_id) && self.self_channel_id != channel_id
                     {
                         self.directory.reset_on_channel_change();
@@ -790,6 +808,10 @@ impl Actor {
                     if self.self_client_id == Some(client_id) && channel_id != 0 {
                         self.open_protocol_self_moved(channel_id);
                     }
+                } else if self.self_client_id == Some(client_id)
+                    && matches!(result, Err(SessionError::ChannelPasswordRequired))
+                {
+                    self.media.clear_channel_password(channel_id);
                 }
                 let _ = reply.send(result);
             }
@@ -920,7 +942,27 @@ impl Actor {
                 let result = match self.connected() {
                     Ok(client) => {
                         self.ensure_channel_subscribed(channel_id).await;
-                        crate::channel_tools::files(&client, channel_id, &path, &password).await
+                        let effective_password = self.media.resolved_channel_password(
+                            channel_id,
+                            (!password.is_empty()).then_some(password),
+                        );
+                        let listed = crate::channel_tools::files(
+                            &client,
+                            channel_id,
+                            &path,
+                            effective_password.as_deref().unwrap_or(""),
+                        )
+                        .await;
+                        match &listed {
+                            Ok(_) => self
+                                .media
+                                .record_channel_password(channel_id, effective_password.as_deref()),
+                            Err(SessionError::ChannelPasswordRequired) => {
+                                self.media.clear_channel_password(channel_id);
+                            }
+                            Err(_) => {}
+                        }
+                        listed
                     }
                     Err(error) => Err(error),
                 };
@@ -1060,6 +1102,64 @@ impl Actor {
             } => {
                 let _ = reply.send(
                     self.download_file(remote_path, local_path, channel_id, password)
+                        .await,
+                );
+            }
+            SessionCommand::CancelTransfer { id, reply } => {
+                let _ = reply.send(self.cancel_transfer(id).await);
+            }
+            SessionCommand::ChannelFileAccess { channel_id, reply } => {
+                let result = match self.connected() {
+                    Ok(client) => {
+                        crate::channel_tools::channel_file_access(
+                            &client,
+                            self.directory.channel_tools_mut(),
+                            channel_id,
+                        )
+                        .await
+                    }
+                    Err(error) => Err(error),
+                };
+                let _ = reply.send(result);
+            }
+            SessionCommand::CreateDirectory {
+                channel_id,
+                path,
+                password,
+                reply,
+            } => {
+                let _ = reply.send(self.create_directory(channel_id, path, password).await);
+            }
+            SessionCommand::InspectDirectory {
+                channel_id,
+                path,
+                password,
+                reply,
+            } => {
+                let _ = reply.send(self.inspect_directory(channel_id, path, password).await);
+            }
+            SessionCommand::RenameFile {
+                channel_id,
+                old_path,
+                new_path,
+                is_directory,
+                password,
+                reply,
+            } => {
+                let _ = reply.send(
+                    self.rename_file(channel_id, old_path, new_path, is_directory, password)
+                        .await,
+                );
+            }
+            SessionCommand::DeleteFile {
+                channel_id,
+                path,
+                is_directory,
+                password,
+                reply,
+            } => {
+                let _ = reply.send(
+                    self.delete_file(channel_id, path, is_directory, password)
                         .await,
                 );
             }
@@ -1785,9 +1885,13 @@ impl Actor {
                 info,
                 password,
                 etag,
+                abort,
             } => {
-                self.handle_complete_s3_upload(epoch, id, info, password, etag)
+                self.handle_complete_s3_upload(epoch, id, info, password, etag, abort)
                     .await;
+            }
+            SessionSignal::TransferFinishedCleanup { id } => {
+                self.media.clear_tcp_transfer_id(id);
             }
             SessionSignal::OpenProtocolTimer { epoch, token } => {
                 if epoch != self.connection_epoch {

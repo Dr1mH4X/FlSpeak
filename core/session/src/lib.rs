@@ -23,7 +23,10 @@ pub use streams::{PublisherSignal, StreamEndReason, StreamView};
 mod channel_tools;
 pub mod text_format;
 pub use audio::{log_debug, log_error, log_info, log_warn};
-pub use channel_tools::{AccessView, ChannelFileView, GroupKind, KickTarget, MemberGroupView};
+pub use channel_tools::{
+    AccessView, BatchFileOperationView, ChannelFileAccessView, ChannelFileView,
+    DirectorySummaryView, GroupKind, KickTarget, MemberGroupView,
+};
 pub use events::SessionSubscription;
 
 use std::path::{Path, PathBuf};
@@ -426,6 +429,7 @@ pub enum SessionEvent {
     TransferFinished {
         id: u64,
         error: Option<String>,
+        cancelled: bool,
     },
     /// 当前频道的屏幕共享目录或观看状态变了；`watching` 是正在观看的流 id。
     Streams {
@@ -654,6 +658,41 @@ pub enum SessionCommand {
         password: Option<String>,
         reply: oneshot::Sender<Result<u64, SessionError>>,
     },
+    CancelTransfer {
+        id: u64,
+        reply: oneshot::Sender<Result<(), SessionError>>,
+    },
+    ChannelFileAccess {
+        channel_id: u64,
+        reply: oneshot::Sender<Result<ChannelFileAccessView, SessionError>>,
+    },
+    CreateDirectory {
+        channel_id: u64,
+        path: String,
+        password: Option<String>,
+        reply: oneshot::Sender<Result<(), SessionError>>,
+    },
+    InspectDirectory {
+        channel_id: u64,
+        path: String,
+        password: Option<String>,
+        reply: oneshot::Sender<Result<DirectorySummaryView, SessionError>>,
+    },
+    RenameFile {
+        channel_id: u64,
+        old_path: String,
+        new_path: String,
+        is_directory: bool,
+        password: Option<String>,
+        reply: oneshot::Sender<Result<BatchFileOperationView, SessionError>>,
+    },
+    DeleteFile {
+        channel_id: u64,
+        path: String,
+        is_directory: bool,
+        password: Option<String>,
+        reply: oneshot::Sender<Result<BatchFileOperationView, SessionError>>,
+    },
     FetchIcon {
         icon_id: u32,
         reply: oneshot::Sender<Result<Vec<u8>, SessionError>>,
@@ -821,6 +860,33 @@ pub enum SessionError {
     #[error("not in a channel")]
     NotInChannel,
 
+    #[error("file already exists")]
+    FileAlreadyExists,
+
+    #[error("file not found")]
+    FileNotFound,
+
+    #[error("insufficient file permission")]
+    FilePermissionDenied,
+
+    #[error("file transfer quota exceeded")]
+    FileQuotaExceeded,
+
+    #[error("invalid remote file path")]
+    FileInvalidPath,
+
+    #[error("operation is not supported by this server")]
+    OperationUnsupported,
+
+    #[error("file transfer cancelled")]
+    TransferCancelled,
+
+    #[error("image exceeds size limit ({max_bytes} bytes)")]
+    ImageTooLarge { max_bytes: u64 },
+
+    #[error("unsupported image format")]
+    ImageUnsupportedFormat,
+
     #[error("avatar is too large (limit: {max_bytes:?})")]
     AvatarTooLarge { max_bytes: Option<u64> },
 
@@ -857,12 +923,15 @@ impl Default for SessionOptions {
 }
 
 /// 会话句柄。
+#[derive(Clone)]
 pub struct SessionHandle {
     commands: mpsc::UnboundedSender<SessionCommand>,
     events: broadcast::Sender<SessionEvent>,
     levels: watch::Receiver<audio::level::LevelReading>,
     levels_active: Arc<AtomicBool>,
     store_path: PathBuf,
+    transfer_aborts:
+        Arc<std::sync::Mutex<std::collections::HashMap<u64, tsclient_rs::AbortSignal>>>,
 }
 
 impl SessionHandle {
@@ -895,12 +964,15 @@ impl SessionHandle {
             },
         )?;
 
+        let transfer_aborts = Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+        let actor_transfer_aborts = Arc::clone(&transfer_aborts);
         let handle = Self {
             commands: commands.clone(),
             events: events.clone(),
             levels,
             levels_active,
             store_path: store_path.clone(),
+            transfer_aborts,
         };
 
         std::thread::Builder::new()
@@ -954,6 +1026,7 @@ impl SessionHandle {
                             enabled: options.audio,
                         },
                     );
+                    actor.set_transfer_aborts(actor_transfer_aborts);
                     actor.set_fallback_sync_interval(options.fallback_sync_interval);
                     actor.run(command_rx).await;
                 });
@@ -1420,6 +1493,96 @@ impl SessionHandle {
             remote_path,
             local_path,
             channel_id,
+            password,
+            reply,
+        })?;
+        rx.await.map_err(|_| SessionError::Closed)?
+    }
+
+    pub async fn cancel_transfer(&self, id: u64) -> Result<(), SessionError> {
+        if let Ok(guard) = self.transfer_aborts.lock()
+            && let Some(signal) = guard.get(&id)
+        {
+            signal.abort();
+        }
+        let (reply, rx) = oneshot::channel();
+        self.send(SessionCommand::CancelTransfer { id, reply })?;
+        rx.await.map_err(|_| SessionError::Closed)?
+    }
+
+    pub async fn channel_file_access(
+        &self,
+        channel_id: u64,
+    ) -> Result<ChannelFileAccessView, SessionError> {
+        let (reply, rx) = oneshot::channel();
+        self.send(SessionCommand::ChannelFileAccess { channel_id, reply })?;
+        rx.await.map_err(|_| SessionError::Closed)?
+    }
+
+    pub async fn create_directory(
+        &self,
+        channel_id: u64,
+        path: String,
+        password: Option<String>,
+    ) -> Result<(), SessionError> {
+        let (reply, rx) = oneshot::channel();
+        self.send(SessionCommand::CreateDirectory {
+            channel_id,
+            path,
+            password,
+            reply,
+        })?;
+        rx.await.map_err(|_| SessionError::Closed)?
+    }
+
+    pub async fn inspect_directory(
+        &self,
+        channel_id: u64,
+        path: String,
+        password: Option<String>,
+    ) -> Result<DirectorySummaryView, SessionError> {
+        let (reply, rx) = oneshot::channel();
+        self.send(SessionCommand::InspectDirectory {
+            channel_id,
+            path,
+            password,
+            reply,
+        })?;
+        rx.await.map_err(|_| SessionError::Closed)?
+    }
+
+    pub async fn rename_file(
+        &self,
+        channel_id: u64,
+        old_path: String,
+        new_path: String,
+        is_directory: bool,
+        password: Option<String>,
+    ) -> Result<BatchFileOperationView, SessionError> {
+        let (reply, rx) = oneshot::channel();
+        self.send(SessionCommand::RenameFile {
+            channel_id,
+            old_path,
+            new_path,
+            is_directory,
+            password,
+            reply,
+        })?;
+        rx.await.map_err(|_| SessionError::Closed)?
+    }
+
+    pub async fn delete_file(
+        &self,
+        channel_id: u64,
+        path: String,
+        is_directory: bool,
+        password: Option<String>,
+    ) -> Result<BatchFileOperationView, SessionError> {
+        let (reply, rx) = oneshot::channel();
+        self.send(SessionCommand::DeleteFile {
+            channel_id,
+            path,
+            is_directory,
             password,
             reply,
         })?;
