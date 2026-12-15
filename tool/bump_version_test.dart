@@ -84,41 +84,77 @@ edition = "2024"
 [workspace.dependencies]
 serde = "1"
 ''');
+
+      // 创建中英文 README（含 tag 与文件名版本漂移场景）
+      File(p.join(tempDir.path, 'README.md')).writeAsStringSync('''
+| **Windows (x86_64 Setup)** | [Download](https://github.com/Dr1mH4X/FlSpeak/releases/download/v0.1.20/flspeak-0.1.19-windows-amd64-setup.exe) |
+| **macOS (Apple Silicon)** | [Download](https://github.com/Dr1mH4X/FlSpeak/releases/download/v0.1.20/flspeak-0.1.19-macos-arm64.dmg) |
+| **Android (ARM64-v8a)** | [Download](https://github.com/Dr1mH4X/FlSpeak/releases/download/v0.1.20/flspeak-0.1.19-android-arm64-v8a.apk) |
+''');
+      File(p.join(tempDir.path, 'README.zh.md')).writeAsStringSync('''
+| **Windows (x86_64 安装版)** | [下载链接](https://github.com/Dr1mH4X/FlSpeak/releases/download/v0.1.19/flspeak-0.1.19-windows-amd64-setup.exe) |
+| **macOS (Apple Silicon)** | [下载链接](https://github.com/Dr1mH4X/FlSpeak/releases/download/v0.1.19/flspeak-0.1.19-macos-arm64.dmg) |
+| **Android (ARM64-v8a)** | [下载链接](https://github.com/Dr1mH4X/FlSpeak/releases/download/v0.1.19/flspeak-0.1.19-android-arm64-v8a.apk) |
+''');
     });
 
     tearDown(() {
       tempDir.deleteSync(recursive: true);
     });
 
-    test(
-      'synchronizes version across pubspec.yaml, ffi pubspec, and Cargo.toml',
-      () {
-        final updatedFiles = bumpAllVersions('0.2.0+3', rootDir: tempDir.path);
+    test('synchronizes version across pubspec.yaml, ffi pubspec, Cargo.toml, and README download links', () {
+      final updatedFiles = bumpAllVersions('0.2.0+3', rootDir: tempDir.path);
 
-        expect(updatedFiles, contains('pubspec.yaml'));
+      expect(updatedFiles, contains('pubspec.yaml'));
+      expect(
+        updatedFiles,
+        contains(p.join('plugins', 'flspeak_ffi', 'pubspec.yaml')),
+      );
+      expect(updatedFiles, contains('Cargo.toml'));
+      expect(updatedFiles, contains('README.md'));
+      expect(updatedFiles, contains('README.zh.md'));
+
+      // 验证根目录 pubspec.yaml
+      final rootPubspec = File(p.join(tempDir.path, 'pubspec.yaml'))
+          .readAsStringSync();
+      expect(rootPubspec, contains('version: 0.2.0+3'));
+
+      // 验证 plugins/flspeak_ffi/pubspec.yaml
+      final ffiPubspec = File(
+        p.join(tempDir.path, 'plugins', 'flspeak_ffi', 'pubspec.yaml'),
+      ).readAsStringSync();
+      expect(ffiPubspec, contains('version: 0.2.0'));
+
+      // 验证 Cargo.toml
+      final cargoToml = File(p.join(tempDir.path, 'Cargo.toml'))
+          .readAsStringSync();
+      expect(cargoToml, contains('version = "0.2.0"'));
+
+      // 验证中英文 README 直链中的 tag 与文件名同时更新
+      for (final name in const ['README.md', 'README.zh.md']) {
+        final readme = File(p.join(tempDir.path, name)).readAsStringSync();
         expect(
-          updatedFiles,
-          contains(p.join('plugins', 'flspeak_ffi', 'pubspec.yaml')),
+          readme,
+          contains(
+            'https://github.com/Dr1mH4X/FlSpeak/releases/download/v0.2.0/flspeak-0.2.0-windows-amd64-setup.exe',
+          ),
         );
-        expect(updatedFiles, contains('Cargo.toml'));
-
-        // 验证根目录 pubspec.yaml
-        final rootPubspec = File(p.join(tempDir.path, 'pubspec.yaml'))
-            .readAsStringSync();
-        expect(rootPubspec, contains('version: 0.2.0+3'));
-
-        // 验证 plugins/flspeak_ffi/pubspec.yaml
-        final ffiPubspec = File(
-          p.join(tempDir.path, 'plugins', 'flspeak_ffi', 'pubspec.yaml'),
-        ).readAsStringSync();
-        expect(ffiPubspec, contains('version: 0.2.0'));
-
-        // 验证 Cargo.toml
-        final cargoToml = File(p.join(tempDir.path, 'Cargo.toml'))
-            .readAsStringSync();
-        expect(cargoToml, contains('version = "0.2.0"'));
-      },
-    );
+        expect(
+          readme,
+          contains(
+            'https://github.com/Dr1mH4X/FlSpeak/releases/download/v0.2.0/flspeak-0.2.0-macos-arm64.dmg',
+          ),
+        );
+        expect(
+          readme,
+          contains(
+            'https://github.com/Dr1mH4X/FlSpeak/releases/download/v0.2.0/flspeak-0.2.0-android-arm64-v8a.apk',
+          ),
+        );
+        expect(readme, isNot(contains('0.1.19')));
+        expect(readme, isNot(contains('0.1.20')));
+      }
+    });
 
     test('returns empty list when files are already at target version', () {
       bumpAllVersions('0.2.0+3', rootDir: tempDir.path);

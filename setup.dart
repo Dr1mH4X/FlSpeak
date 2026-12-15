@@ -3,6 +3,7 @@
 
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:path/path.dart' as p;
 
@@ -193,6 +194,83 @@ String renderInnoSetupScript(
   return result;
 }
 
+final _semverPartsRegex = RegExp(
+  r'^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$',
+);
+
+/// 根据语义化版本号推导严格单调递增的 Android `versionCode` 基值。
+///
+/// Flutter 在 `--split-per-abi` 下会向基值叠加 `abiCode * 1000`（1000/2000/4000）；
+/// 将主次修订号编码在万位及以上、预发布阶段编码在个十位（1–99），既确保跨版本与预发布
+/// 严格单调递增，又避免不同 ABI 产物之间发生 `versionCode` 碰撞。
+int deriveAndroidBuildNumber(String semver) {
+  final match = _semverPartsRegex.firstMatch(semver.trim());
+  if (match == null) {
+    throw FormatException('invalid semver for Android build number: "$semver"');
+  }
+  final major = int.parse(match.group(1)!);
+  final minor = int.parse(match.group(2)!);
+  final patch = int.parse(match.group(3)!);
+  if (minor > 99 || patch > 99) {
+    throw FormatException(
+      'minor and patch versions must be <= 99 for Android build number: "$semver"',
+    );
+  }
+  final versionSlot = major * 10000 + minor * 100 + patch;
+  // 留出 +4000（x86_64 split-per-abi 偏移）与 99（阶段上限）的安全裕量。
+  if (versionSlot > 214747) {
+    throw FormatException(
+      'version exceeds Android versionCode capacity: "$semver"',
+    );
+  }
+  final stage = _prereleaseStage(match.group(4));
+  return versionSlot * 10000 + stage;
+}
+
+int _prereleaseStage(String? prerelease) {
+  if (prerelease == null || prerelease.isEmpty) {
+    return 99;
+  }
+  final parts = prerelease.split('.');
+  final first = parts.first.toLowerCase();
+  final labelMatch = RegExp(r'^([a-z]+)(\d*)$').firstMatch(first);
+  final label = labelMatch?.group(1) ?? first;
+  int number = 0;
+  if (parts.length > 1) {
+    number = int.tryParse(parts[1]) ?? 0;
+  } else if (labelMatch != null && labelMatch.group(2)!.isNotEmpty) {
+    number = int.tryParse(labelMatch.group(2)!) ?? 0;
+  }
+  final clampedNumber = math.max(0, number);
+  return switch (label) {
+    'dev' => 2 + math.min(clampedNumber, 17),
+    'alpha' => 20 + math.min(clampedNumber, 19),
+    'beta' => 40 + math.min(clampedNumber, 19),
+    'rc' => 60 + math.min(clampedNumber, 38),
+    _ => 1,
+  };
+}
+
+/// 解析目标平台使用的 `--build-number`。
+///
+/// 显式传入带 `+N` 的 `--version` 时直接尊重调用方指定的构建号；否则 Android 端按语义化
+/// 版本号推导跨版本单调递增的 `versionCode`，桌面端保持 `pubspec`/默认小构建号以兼容
+/// Windows `VS_VERSION_INFO` 16 位字段限制。
+String resolveReleaseBuildNumber({
+  required String platform,
+  required String version,
+  required bool explicitVersionArg,
+}) {
+  final (semver, parsedBuildNumber) = parseVersion(version);
+  if (explicitVersionArg && version.contains('+')) {
+    return parsedBuildNumber;
+  }
+  if (platform == 'android') {
+    return deriveAndroidBuildNumber(semver).toString();
+  }
+  return parsedBuildNumber;
+}
+
 /// 组装 `flutter build <platform> --release` 命令参数。
 ///
 /// 统一开启图标树摇与 AOT 调试符号剥离（符号输出到 `build/symbols/<platform>-<arch>`，
@@ -235,8 +313,12 @@ Future<void> main(List<String> args) async {
 
   bumpAllVersions(version);
 
-  final buildNumber = version.contains('+') ? version.split('+').last : '1';
-  final buildName = version.split('+').first;
+  final (buildName, _) = parseVersion(version);
+  final buildNumber = resolveReleaseBuildNumber(
+    platform: platform,
+    version: version,
+    explicitVersionArg: parsed.version != null,
+  );
 
   await _run(
     'flutter',
