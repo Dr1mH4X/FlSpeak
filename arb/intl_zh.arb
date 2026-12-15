@@ -132,7 +132,7 @@
   "voiceMute": "静音",
   "voiceUnmute": "取消静音",
   "voiceDeafen": "关闭声音",
-  "voiceUndeafen": "取消闭麦",
+  "voiceUndeafen": "打开扬声器",
   "memberMicMuted": "麦克风已静音",
   "memberSpeakerMuted": "扬声器已静音",
   "memberNoMicHardware": "无麦克风",
@@ -507,14 +507,6 @@
   "errorBlockedAddress": "该地址已被阻止。",
   "errorConnectionFailed": "无法连接到服务器。",
   "errorInternal": "发生内部错误。",
-  "fileSizeBytes": "{count} 字节",
-  "@fileSizeBytes": {
-    "placeholders": {
-      "count": {
-        "type": "int"
-      }
-    }
-  },
   "fileConnectionChanged": "连接已变化，请重新下载",
   "fileCleanupFailed": "临时下载文件未能清理",
   "kickChannel": "踢出频道",
@@ -701,7 +693,7 @@
   },
   "sessionNotificationStatusInVoice": "语音中",
   "sessionNotificationStatusMuted": "已静音",
-  "sessionNotificationStatusDeafened": "已闭麦",
+  "sessionNotificationStatusDeafened": "已关闭扬声器",
   "sessionNotificationStatusSharingScreen": "正在共享屏幕",
   "sessionNotificationStatusReconnecting": "正在重连…",
   "sessionNotificationStatusCombined": "{primary} · {secondary}",

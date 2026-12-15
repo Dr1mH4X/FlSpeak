@@ -262,7 +262,7 @@ class _ChannelFilesPaneState extends ConsumerState<ChannelFilesPane> {
                       title: Text(file.name),
                       subtitle: file.directory
                           ? null
-                          : Text(l10n.fileSizeBytes(file.size)),
+                          : Text(formatByteSize(file.size)),
                       trailing: file.directory
                           ? null
                           : IconButton(

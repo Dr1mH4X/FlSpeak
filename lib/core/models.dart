@@ -458,8 +458,11 @@ class SessionView {
   );
 }
 
-/// 将以字节为单位的上限格式化为界面可读的短文本。
+/// 将字节数格式化为界面可读的短文本。
 String formatByteSize(int bytes) {
+  if (bytes >= 1024 * 1024 * 1024) {
+    return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(1)} GiB';
+  }
   if (bytes >= 1024 * 1024) {
     return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MiB';
   }

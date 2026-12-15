@@ -1937,12 +1937,6 @@ abstract class AppLocalizations {
   /// **'An internal error occurred.'**
   String get errorInternal;
 
-  /// No description provided for @fileSizeBytes.
-  ///
-  /// In en, this message translates to:
-  /// **'{count} bytes'**
-  String fileSizeBytes(int count);
-
   /// No description provided for @fileConnectionChanged.
   ///
   /// In en, this message translates to:

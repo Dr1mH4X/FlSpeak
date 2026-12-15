@@ -507,14 +507,6 @@
   "errorBlockedAddress": "This address is blocked.",
   "errorConnectionFailed": "Could not connect to the server.",
   "errorInternal": "An internal error occurred.",
-  "fileSizeBytes": "{count} bytes",
-  "@fileSizeBytes": {
-    "placeholders": {
-      "count": {
-        "type": "int"
-      }
-    }
-  },
   "fileConnectionChanged": "Connection changed. Start the download again.",
   "fileCleanupFailed": "Temporary download files could not be removed",
   "kickChannel": "Kick from channel",

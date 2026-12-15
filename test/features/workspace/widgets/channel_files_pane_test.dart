@@ -45,6 +45,24 @@ class _Core extends Fake implements CoreSession {
               directory: false,
               size: 5,
             ),
+            ChannelFileView(
+              name: 'notes.md',
+              path: '/notes.md',
+              directory: false,
+              size: 1536,
+            ),
+            ChannelFileView(
+              name: 'recording.ogg',
+              path: '/recording.ogg',
+              directory: false,
+              size: 2621440,
+            ),
+            ChannelFileView(
+              name: 'archive.tar.gz',
+              path: '/archive.tar.gz',
+              directory: false,
+              size: 1610612736,
+            ),
           ]
         : [];
   }
@@ -204,14 +222,25 @@ void main() {
       await tester.tap(find.text('打开'));
       await tester.pumpAndSettle();
       expect(find.text('fixture.txt'), findsOneWidget);
-      expect(find.text('5 字节'), findsOneWidget);
+      expect(find.text('5 B'), findsOneWidget);
+      expect(find.text('1.5 KiB'), findsOneWidget);
+      expect(find.text('2.5 MiB'), findsOneWidget);
+      expect(find.text('1.5 GiB'), findsOneWidget);
       await tester.tap(find.text('folder'));
       await tester.pumpAndSettle();
       expect(find.text('此频道暂无文件'), findsOneWidget);
       await tester.tap(find.byIcon(Icons.arrow_upward_rounded));
       await tester.pumpAndSettle();
       expect(find.text('fixture.txt'), findsOneWidget);
-      await tester.tap(find.byIcon(Icons.download_rounded));
+      await tester.tap(
+        find.descendant(
+          of: find.ancestor(
+            of: find.text('fixture.txt'),
+            matching: find.byType(ListRow),
+          ),
+          matching: find.byIcon(Icons.download_rounded),
+        ),
+      );
       for (
         var attempt = 0;
         attempt < 50 && !controller.started.isCompleted;

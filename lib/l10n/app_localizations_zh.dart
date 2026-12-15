@@ -259,7 +259,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get voiceDeafen => '关闭声音';
 
   @override
-  String get voiceUndeafen => '取消闭麦';
+  String get voiceUndeafen => '打开扬声器';
 
   @override
   String get memberMicMuted => '麦克风已静音';
@@ -996,11 +996,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get errorInternal => '发生内部错误。';
 
   @override
-  String fileSizeBytes(int count) {
-    return '$count 字节';
-  }
-
-  @override
   String get fileConnectionChanged => '连接已变化，请重新下载';
 
   @override
@@ -1438,7 +1433,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get sessionNotificationStatusMuted => '已静音';
 
   @override
-  String get sessionNotificationStatusDeafened => '已闭麦';
+  String get sessionNotificationStatusDeafened => '已关闭扬声器';
 
   @override
   String get sessionNotificationStatusSharingScreen => '正在共享屏幕';

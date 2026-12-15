@@ -1029,11 +1029,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get errorInternal => 'An internal error occurred.';
 
   @override
-  String fileSizeBytes(int count) {
-    return '$count bytes';
-  }
-
-  @override
   String get fileConnectionChanged =>
       'Connection changed. Start the download again.';
 

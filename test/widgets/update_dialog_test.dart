@@ -125,4 +125,49 @@ void main() {
       expect(manualResult, isTrue);
     },
   );
+
+  testWidgets(
+    'buildReleaseNotesSpan highlights upgrade notes heading with error color',
+    (tester) async {
+      late TextSpan span;
+      late ColorScheme scheme;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.light),
+          localizationsDelegates: appLocalizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          locale: const Locale('zh'),
+          home: Builder(
+            builder: (context) {
+              scheme = context.scheme;
+              span = buildReleaseNotesSpan(
+                context,
+                version: '0.2.0',
+                releaseNotes: '''
+# 0.2.0 (2026-12-15): Example release
+
+## 新增
+
+- 新能力
+
+## 升级注意
+
+- 需重新安装应用
+''',
+                fallbackMessage: 'fallback',
+              );
+              return const SizedBox.shrink();
+            },
+          ),
+        ),
+      );
+
+      final children = span.children!.whereType<TextSpan>().toList();
+      final addedHeading = children.firstWhere((s) => s.text == '\n新增\n');
+      final upgradeHeading = children.firstWhere((s) => s.text == '\n升级注意\n');
+      expect(addedHeading.style?.color, scheme.primary);
+      expect(upgradeHeading.style?.color, scheme.error);
+    },
+  );
 }

@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:flspeak/core/models.dart';
 import 'package:flspeak/core/notices.dart';
+import 'package:flspeak/core/preferences.dart';
 import 'package:flspeak/core/providers.dart';
 import 'package:flspeak/l10n/app_localizations.dart';
 import 'package:flspeak/localization.dart';
@@ -57,6 +58,7 @@ void main() {
   Widget buildTestWidget({
     required String nickname,
     required ValueChanged<String> onRename,
+    int serverCount = 0,
     Uint8List? avatarBytes,
     ProviderContainer? container,
   }) {
@@ -71,6 +73,7 @@ void main() {
             onPressed: () => showIdentityDialog(
               context,
               nickname: nickname,
+              serverCount: serverCount,
               onRename: onRename,
               avatarBytes: avatarBytes,
             ),
@@ -85,18 +88,53 @@ void main() {
   }
 
   testWidgets(
-    'the identity dialog shows the current identity and rename entry',
+    'the identity dialog shows the current identity, real server count, and rename entry',
     (tester) async {
       await tester.pumpWidget(
-        buildTestWidget(nickname: 'FlSpeakUser', onRename: (_) {}),
+        buildTestWidget(
+          nickname: 'FlSpeakUser',
+          serverCount: 3,
+          onRename: (_) {},
+        ),
       );
       await tester.tap(find.text('Open'));
       await tester.pumpAndSettle();
 
       expect(find.text('身份'), findsOneWidget);
       expect(find.text('FlSpeakUser'), findsOneWidget);
+      expect(find.text('用于 3 台服务器'), findsOneWidget);
       expect(find.byIcon(Icons.edit_rounded), findsOneWidget);
       expect(find.text('完成'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'empty initial nickname and committing blank nickname fall back to fallbackNickname for display',
+    (tester) async {
+      String? updated;
+      await tester.pumpWidget(
+        buildTestWidget(
+          nickname: '   ',
+          serverCount: 0,
+          onRename: (val) => updated = val,
+        ),
+      );
+      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle();
+
+      expect(find.text(SessionPreferences.fallbackNickname), findsOneWidget);
+      expect(find.text('用于 0 台服务器'), findsOneWidget);
+
+      await tester.tap(find.byIcon(Icons.edit_rounded));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), '   ');
+      await tester.pumpAndSettle();
+      await tester.tap(find.bySemanticsLabel('保存'));
+      await tester.pumpAndSettle();
+
+      expect(updated, equals('   '));
+      expect(find.byType(TextField), findsNothing);
+      expect(find.text(SessionPreferences.fallbackNickname), findsOneWidget);
     },
   );
 
@@ -329,6 +367,7 @@ void main() {
                 onPressed: () => showIdentityDialog(
                   context,
                   nickname: 'FlSpeakUser',
+                  serverCount: 1,
                   onRename: (_) {},
                   avatarUid: 'self-uid',
                 ),

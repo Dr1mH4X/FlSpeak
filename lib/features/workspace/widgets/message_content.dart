@@ -8,6 +8,7 @@ import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:markdown/markdown.dart' as md;
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../../core/models.dart';
 import '../../../l10n/app_localizations.dart';
 import '../../../theme/app_theme.dart';
 import '../../../widgets/remote_image.dart';
@@ -680,7 +681,7 @@ class _AttachmentCard extends StatelessWidget {
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  '${attachment.fileName} · ${l10n.chatTs6Attachment} · ${_formatBytes(attachment.fileSize)}',
+                  '${attachment.fileName} · ${l10n.chatTs6Attachment} · ${formatByteSize(attachment.fileSize)}',
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style: text.bodySmall?.copyWith(
@@ -709,14 +710,4 @@ class _AttachmentCard extends StatelessWidget {
       ),
     );
   }
-}
-
-String _formatBytes(int bytes) {
-  if (bytes < 1024) {
-    return '$bytes B';
-  }
-  if (bytes < 1024 * 1024) {
-    return '${(bytes / 1024).toStringAsFixed(1)} KiB';
-  }
-  return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MiB';
 }

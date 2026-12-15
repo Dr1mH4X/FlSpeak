@@ -124,6 +124,7 @@ class _ConnectPageState extends ConsumerState<ConnectPage> {
     await showIdentityDialog(
       context,
       nickname: ref.read(activeIdentityProvider).nickname,
+      serverCount: view.servers.length,
       onRename: ref.read(preferencesProvider.notifier).setNickname,
       avatarUid: view.connected && self != null && self.uid.isNotEmpty
           ? self.uid

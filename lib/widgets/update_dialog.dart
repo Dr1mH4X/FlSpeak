@@ -44,7 +44,7 @@ final _h1HeadingPattern = RegExp(r'^#\s+');
 final _h2HeadingPattern = RegExp(r'^##\s+(.+)$');
 final _bulletPattern = RegExp(r'^[ \t]*[-*][ \t]+(.+)$');
 final _ignoredSections = {'贡献者', 'contributors'};
-final _breakingSections = {'破坏性变更', 'breaking', 'breaking changes'};
+final _breakingSections = {'升级注意', '破坏性变更', 'breaking', 'breaking changes'};
 
 /// 解析 `docs/release/<tag>.md` 风格或通用 Markdown Release 正文。
 ParsedReleaseNotes parseReleaseNotes(String? rawBody) {
