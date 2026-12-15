@@ -723,5 +723,6 @@
   "trayUnmuteSpeaker": "Unmute Speaker",
   "traySetAway": "Set Away",
   "trayUnsetAway": "Unset Away",
-  "trayQuit": "Quit"
+  "trayQuit": "Quit",
+  "memberStatusPrioritySpeaker": "Priority speaker"
 }

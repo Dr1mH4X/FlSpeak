@@ -716,5 +716,6 @@
   "trayUnmuteSpeaker": "开启扬声器",
   "traySetAway": "标记离开",
   "trayUnsetAway": "取消离开",
-  "trayQuit": "退出"
+  "trayQuit": "退出",
+  "memberStatusPrioritySpeaker": "优先发言人"
 }

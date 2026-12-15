@@ -2866,6 +2866,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Quit'**
   String get trayQuit;
+
+  /// No description provided for @memberStatusPrioritySpeaker.
+  ///
+  /// In en, this message translates to:
+  /// **'Priority speaker'**
+  String get memberStatusPrioritySpeaker;
 }
 
 class _AppLocalizationsDelegate

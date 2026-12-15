@@ -1475,4 +1475,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get trayQuit => '退出';
+
+  @override
+  String get memberStatusPrioritySpeaker => '优先发言人';
 }

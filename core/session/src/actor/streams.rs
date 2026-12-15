@@ -2605,7 +2605,7 @@ mod tests {
             );
 
             // 验证经 refresh_snapshot -> apply_self_channel 率先切换频道时的投影。
-            actor.apply_self_channel(9, Some(4));
+            actor.apply_self_channel(9, Some(4), Some(6));
             let next = drain_stream_events(&mut events);
             assert_eq!(
                 next.last(),

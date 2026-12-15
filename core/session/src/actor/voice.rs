@@ -1127,9 +1127,15 @@ impl Actor {
         let _ = reply.send(view);
     }
 
-    pub(super) fn apply_self_channel(&mut self, channel_id: u64, codec: Option<i32>) {
+    pub(super) fn apply_self_channel(
+        &mut self,
+        channel_id: u64,
+        codec: Option<i32>,
+        codec_quality: Option<i32>,
+    ) {
         if self.self_channel_id == channel_id {
-            self.apply_channel_codec(codec);
+            self.apply_channel_codec(codec, codec_quality);
+            self.sync_priority_speakers();
             self.sync_streams_view();
             return;
         }
@@ -1147,42 +1153,122 @@ impl Actor {
                 let _ = self.voice.stop_capture();
                 self.capture_active = false;
             }
+            self.current_codec_quality = None;
+            self.clear_priority_speakers();
             self.sync_voice_gate();
             self.on_stream_self_channel_changed(prev_channel, channel_id);
             return;
         }
-        self.apply_channel_codec(codec);
+        self.apply_channel_codec(codec, codec_quality);
+        self.sync_priority_speakers();
         self.on_stream_self_channel_changed(prev_channel, channel_id);
     }
 
-    pub(super) fn apply_channel_codec(&mut self, codec: Option<i32>) {
-        if !self.audio_enabled {
-            return;
-        }
+    pub(super) fn apply_channel_codec(&mut self, codec: Option<i32>, codec_quality: Option<i32>) {
         let Some(codec) = codec else {
-            crate::log_warn!("channel codec is unavailable");
-            self.stop_capture_with_message(crate::notices::VOICE_CODEC_UNAVAILABLE);
+            self.current_codec = 0;
+            self.current_codec_quality = None;
+            self.sync_voice_gate();
+            if self.audio_enabled {
+                crate::log_warn!("channel codec is unavailable");
+                self.stop_capture_with_message(crate::notices::VOICE_CODEC_UNAVAILABLE);
+            }
             return;
         };
         if !is_supported_codec(codec) {
-            crate::log_warn!(codec = codec; "unsupported channel codec");
-            self.stop_capture_with_message(crate::notices::VOICE_CODEC_UNSUPPORTED);
+            self.current_codec = codec;
+            self.current_codec_quality = None;
+            self.sync_voice_gate();
+            if self.audio_enabled {
+                crate::log_warn!(codec = codec; "unsupported channel codec");
+                self.stop_capture_with_message(crate::notices::VOICE_CODEC_UNSUPPORTED);
+            }
             return;
         }
-        if let Err(err) = self.voice.set_channel_codec(codec) {
+        let codec_changed = self.current_codec != codec;
+        let quality_changed = self.current_codec_quality != codec_quality;
+        if self.audio_enabled
+            && (codec_changed || quality_changed || !self.capture_active)
+            && let Err(err) = self.voice.set_channel_codec_config(codec, codec_quality)
+        {
             crate::log_warn!(error = err.to_string(); "failed to set channel codec");
             self.voice_state.message = Some(crate::notices::VOICE_CODEC_FAILED.into());
             self.emit_voice_state();
             return;
         }
-        if self.current_codec != codec {
+        self.current_codec_quality = codec_quality;
+        if codec_changed {
             self.current_codec = codec;
             self.audio_since = Instant::now();
             self.sync_voice_gate();
+            if codec != VOICE_CODEC {
+                self.reset_adaptive_fec();
+            } else {
+                self.update_adaptive_fec();
+            }
+        }
+        if !self.audio_enabled {
+            return;
         }
         self.voice_state.message = None;
         self.ensure_capture_started();
         self.emit_voice_state();
+    }
+
+    /// 同步当前频道内远端优先发言人清单到播放混音层，仅集合变化时下发。
+    pub(super) fn sync_priority_speakers(&mut self) {
+        let mut next: Vec<i32> = if self.client.is_some() && self.self_channel_id != 0 {
+            let (_, clients) = self.directory.snapshot_slices();
+            clients
+                .iter()
+                .filter(|client| {
+                    client.channel_id == self.self_channel_id
+                        && Some(client.id) != self.self_client_id
+                        && client.is_priority_speaker == Some(true)
+                })
+                .map(|client| client.id)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        next.sort_unstable();
+        next.dedup();
+        if next != self.last_priority_speakers {
+            self.last_priority_speakers = next.clone();
+            let _ = self.voice.set_priority_speakers(next);
+        }
+    }
+
+    pub(super) fn clear_priority_speakers(&mut self) {
+        if !self.last_priority_speakers.is_empty() {
+            self.last_priority_speakers.clear();
+            let _ = self.voice.set_priority_speakers(Vec::new());
+        }
+    }
+
+    pub(super) fn reset_adaptive_fec(&mut self) {
+        if let Some(perc) = self.adaptive_fec.reset() {
+            let _ = self.voice.set_packet_loss_perc(perc);
+        }
+    }
+
+    pub(super) fn update_adaptive_fec(&mut self) {
+        if self.current_codec != VOICE_CODEC {
+            self.reset_adaptive_fec();
+            return;
+        }
+        let Some(monitor) = &self.network_monitor else {
+            return;
+        };
+        let (server_outbound, local_keepalive, local_total) = monitor.fec_loss_inputs();
+        if let Some(next_perc) = self.adaptive_fec.observe(
+            server_outbound,
+            local_keepalive,
+            local_total,
+            self.connection_info_denied,
+        ) {
+            let _ = self.voice.set_packet_loss_perc(next_perc);
+        }
     }
 
     /// 会话语音本身是否需要采集：已连接、在频道中且频道编码可用。
@@ -2484,7 +2570,7 @@ mod tests {
             Instant::now(),
         ));
 
-        actor.apply_channel_codec(Some(MUSIC_CODEC));
+        actor.apply_channel_codec(Some(MUSIC_CODEC), Some(10));
         // 模拟伴随的状态/快照再次触发同步门控。
         actor.sync_voice_gate();
         actor.emit_voice_state();

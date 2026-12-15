@@ -870,6 +870,11 @@ impl Actor {
         self.transfer_target = None;
         self.network_monitor = None;
         self.last_network_sample_error = None;
+        self.last_connection_info_query = None;
+        self.connection_info_denied = false;
+        self.current_codec_quality = None;
+        self.reset_adaptive_fec();
+        self.clear_priority_speakers();
         self.open_protocol.reset(Instant::now());
         self.open_protocol_flood_halted = false;
         self.voice_report.reset();

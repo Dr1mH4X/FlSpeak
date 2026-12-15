@@ -764,22 +764,25 @@ impl Actor {
             });
         }
 
-        let mut self_codec = client.channel(self.self_channel_id).and_then(|c| c.codec);
-        if self_codec.is_none()
+        let (mut self_codec, mut self_codec_quality) = client
+            .channel(self.self_channel_id)
+            .map(|c| (c.codec, c.codec_quality))
+            .unwrap_or((None, None));
+        if (self_codec.is_none() || self_codec_quality.is_none())
             && let Some(ref list) = raw_channels
+            && let Some(ch) = list.iter().find(|c| c.id == self.self_channel_id)
         {
-            self_codec = list
-                .iter()
-                .find(|c| c.id == self.self_channel_id)
-                .and_then(|c| c.codec);
+            self_codec = self_codec.or(ch.codec);
+            self_codec_quality = self_codec_quality.or(ch.codec_quality);
         }
         let incoming_channels = raw_channels.map(order_channel_views);
         let (channels, clients) = self.prepare_merged_snapshot(incoming_channels, incoming_clients);
 
         if self_codec.is_none() && self.self_channel_id != 0 {
-            match fetch_channel_codec(&client, self.self_channel_id).await {
+            match fetch_channel_info(&client, self.self_channel_id).await {
                 Ok(found) => {
-                    self_codec = found;
+                    self_codec = found.codec;
+                    self_codec_quality = self_codec_quality.or(found.codec_quality);
                 }
                 Err(err) => self.emit(SessionEvent::Log {
                     level: "warn".into(),
@@ -793,12 +796,12 @@ impl Actor {
         {
             // cid=0 的行说明这路数据没带频道，不能拿它重置自己的真实频道。
             if me.channel_id != 0 && me.channel_id != self.self_channel_id {
-                self.apply_self_channel(me.channel_id, self_codec);
+                self.apply_self_channel(me.channel_id, self_codec, self_codec_quality);
                 if self.open_protocol.self_channel_id() == 0 {
                     self.open_protocol_self_moved(me.channel_id);
                 }
             } else {
-                self.apply_channel_codec(self_codec);
+                self.apply_channel_codec(self_codec, self_codec_quality);
             }
         }
 
@@ -1012,11 +1015,12 @@ impl Actor {
         let epoch = self.connection_epoch;
         self.directory.reset_on_channel_change();
         self.power.reset_on_channel_change();
-        let mut codec = self
+        let (mut codec, mut codec_quality) = self
             .client
             .as_ref()
             .and_then(|client| client.channel(channel_id))
-            .and_then(|channel| channel.codec);
+            .map(|channel| (channel.codec, channel.codec_quality))
+            .unwrap_or((None, None));
         let mut fetched_channel = None;
         if codec.is_none()
             && channel_id != 0
@@ -1028,6 +1032,7 @@ impl Actor {
                         return false;
                     }
                     codec = found.codec;
+                    codec_quality = codec_quality.or(found.codec_quality);
                     fetched_channel = found.channel;
                 }
                 Err(err) => self.emit(SessionEvent::Log {
@@ -1036,7 +1041,7 @@ impl Actor {
                 }),
             }
         }
-        self.apply_self_channel(channel_id, codec);
+        self.apply_self_channel(channel_id, codec, codec_quality);
         if !self.directory.subscribed_all_channels() && channel_id != 0 {
             self.ensure_channel_subscribed(channel_id).await;
             if self.connection_epoch != epoch {
@@ -1076,10 +1081,11 @@ impl Actor {
             channels
                 .iter()
                 .find(|channel| channel.id == cid)
-                .and_then(|channel| channel.codec)
+                .map(|channel| (channel.codec, channel.codec_quality))
+                .unwrap_or((None, None))
         };
-        let pending_self_codec = if self.self_channel_id == 0 {
-            snapshot_self_channel.and_then(&codec_for)
+        let (pending_self_codec, pending_self_quality) = if self.self_channel_id == 0 {
+            snapshot_self_channel.map(codec_for).unwrap_or((None, None))
         } else {
             codec_for(self.self_channel_id)
         };
@@ -1090,12 +1096,12 @@ impl Actor {
         if self.self_channel_id == 0
             && let Some(channel_id) = snapshot_self_channel
         {
-            self.apply_self_channel(channel_id, pending_self_codec);
+            self.apply_self_channel(channel_id, pending_self_codec, pending_self_quality);
         } else if self.self_channel_id != 0
             && let Some(codec) = pending_self_codec
-            && codec != self.current_codec
+            && (codec != self.current_codec || pending_self_quality != self.current_codec_quality)
         {
-            self.apply_channel_codec(Some(codec));
+            self.apply_channel_codec(Some(codec), pending_self_quality);
         }
         self.commit_snapshot(channels, clients, false);
     }
@@ -1150,6 +1156,7 @@ impl Actor {
         if let Some((channels, clients)) = commit.emitted {
             self.emit_ui_snapshot(channels, clients, force);
         }
+        self.sync_priority_speakers();
         self.sync_streams_view();
     }
 
@@ -1187,6 +1194,7 @@ fn is_subscribe_limit_exceeded(err: &tsclient_rs::Error) -> bool {
 #[derive(Clone)]
 pub(super) struct ChannelInfoLookup {
     pub(super) codec: Option<i32>,
+    pub(super) codec_quality: Option<i32>,
     pub(super) channel: Option<ChannelView>,
 }
 
@@ -1199,17 +1207,13 @@ pub(super) async fn fetch_channel_info(
         .await
         .map_err(protocol_error)?;
     let codec = info.codec;
+    let codec_quality = info.codec_quality;
     let channel = (!info.name.is_empty()).then(|| channel_view(info));
-    Ok(ChannelInfoLookup { codec, channel })
-}
-
-async fn fetch_channel_codec(
-    client: &Client,
-    channel_id: u64,
-) -> Result<Option<i32>, SessionError> {
-    fetch_channel_info(client, channel_id)
-        .await
-        .map(|info| info.codec)
+    Ok(ChannelInfoLookup {
+        codec,
+        codec_quality,
+        channel,
+    })
 }
 
 #[cfg(test)]

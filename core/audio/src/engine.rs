@@ -105,6 +105,11 @@ enum CaptureCommand {
     SetPttMode(bool),
     SetPttActive(bool),
     SetCodec(i32),
+    SetCodecConfig {
+        codec: i32,
+        bitrate_bps: Option<i32>,
+    },
+    SetPacketLossPerc(u8),
     SetNoiseSuppression(bool),
     GetNoiseSuppression(Sender<bool>),
     SetMicGainDb(i32),
@@ -126,6 +131,7 @@ enum PlaybackCommand {
     SetDevice { device: Option<String> },
     GetDevice(Sender<Option<String>>),
     SetDeafened(bool),
+    SetPrioritySpeakers(Vec<i32>),
     Rescope(u64),
     SyncMeter,
     Shutdown,
@@ -345,6 +351,29 @@ impl VoiceEngine {
             .map_err(send_error)
     }
 
+    pub fn set_channel_codec_config(
+        &self,
+        codec: i32,
+        codec_quality: Option<i32>,
+    ) -> Result<(), AudioError> {
+        let bitrate_bps = crate::format::channel_target_bitrate_bps(codec, codec_quality);
+        self.capture
+            .try_send(CaptureCommand::SetCodecConfig { codec, bitrate_bps })
+            .map_err(send_error)
+    }
+
+    pub fn set_packet_loss_perc(&self, perc: u8) -> Result<(), AudioError> {
+        self.capture
+            .try_send(CaptureCommand::SetPacketLossPerc(perc.min(100)))
+            .map_err(send_error)
+    }
+
+    pub fn set_priority_speakers(&self, client_ids: Vec<i32>) -> Result<(), AudioError> {
+        self.playback
+            .try_send(PlaybackCommand::SetPrioritySpeakers(client_ids))
+            .map_err(send_error)
+    }
+
     pub fn set_noise_suppression(&self, enabled: bool) -> Result<(), AudioError> {
         self.capture
             .try_send(CaptureCommand::SetNoiseSuppression(enabled))
@@ -427,6 +456,8 @@ fn send_error<T>(err: TrySendError<T>) -> AudioError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct CaptureControls {
     codec: i32,
+    bitrate_bps: Option<i32>,
+    packet_loss_perc: u8,
     muted: bool,
     deafened: bool,
     ptt_mode: bool,
@@ -437,6 +468,8 @@ impl Default for CaptureControls {
     fn default() -> Self {
         Self {
             codec: VOICE_CODEC,
+            bitrate_bps: None,
+            packet_loss_perc: crate::codec::DEFAULT_VOICE_PACKET_LOSS_PERC,
             muted: false,
             deafened: false,
             ptt_mode: false,
@@ -760,9 +793,13 @@ impl CaptureLoopState {
         }
         self.pipeline.finish_talkspurt();
         self.flush_pending_packets(now);
-        if let Err(err) = self.pipeline.set_codec(VOICE_CODEC) {
+        if let Err(err) = self
+            .pipeline
+            .set_channel_config(VOICE_CODEC, Some(crate::format::VOICE_BITRATE_BPS))
+        {
             self.report_codec_error(err);
         }
+        self.pipeline.set_packet_loss_perc(0);
         self.pipeline.set_deafened(false);
         self.pipeline.set_muted(false);
         self.pipeline.set_ptt_mode(false);
@@ -780,9 +817,14 @@ impl CaptureLoopState {
         self.close_loopback(now);
         self.loopback = None;
         let controls = self.controls;
-        if let Err(err) = self.pipeline.set_codec(controls.codec) {
+        if let Err(err) = self
+            .pipeline
+            .set_channel_config(controls.codec, controls.bitrate_bps)
+        {
             self.report_codec_error(err);
         }
+        self.pipeline
+            .set_packet_loss_perc(controls.packet_loss_perc);
         self.pipeline.set_ptt_mode(controls.ptt_mode);
         self.pipeline.set_ptt_active(controls.ptt_active);
         self.pipeline.set_deafened(controls.deafened);
@@ -898,11 +940,28 @@ impl CaptureLoopState {
             }
             CaptureCommand::SetCodec(codec) => {
                 self.controls.codec = codec;
+                self.controls.bitrate_bps = None;
                 if self.loopback.is_none() {
-                    match self.pipeline.set_codec(codec) {
+                    match self.pipeline.set_channel_config(codec, None) {
                         Ok(()) => self.flush_pending_packets(now),
                         Err(err) => self.report_codec_error(err),
                     }
+                }
+            }
+            CaptureCommand::SetCodecConfig { codec, bitrate_bps } => {
+                self.controls.codec = codec;
+                self.controls.bitrate_bps = bitrate_bps;
+                if self.loopback.is_none() {
+                    match self.pipeline.set_channel_config(codec, bitrate_bps) {
+                        Ok(()) => self.flush_pending_packets(now),
+                        Err(err) => self.report_codec_error(err),
+                    }
+                }
+            }
+            CaptureCommand::SetPacketLossPerc(perc) => {
+                self.controls.packet_loss_perc = perc;
+                if self.loopback.is_none() {
+                    self.pipeline.set_packet_loss_perc(perc);
                 }
             }
             CaptureCommand::SetNoiseSuppression(enabled) => {
@@ -1215,6 +1274,7 @@ struct PlaybackLoopState {
     received_clock: MeterClock,
     last_received_level: f32,
     playback_epoch: u64,
+    priority_speakers: Vec<i32>,
     last_talkers: Vec<i32>,
     next_poll: Instant,
     open_playback: OpenPlaybackFn,
@@ -1250,6 +1310,7 @@ impl PlaybackLoopState {
             received_clock: MeterClock::default(),
             last_received_level: 0.0,
             playback_epoch: 0,
+            priority_speakers: Vec::new(),
             last_talkers: Vec::new(),
             next_poll: now,
             open_playback,
@@ -1308,6 +1369,8 @@ impl PlaybackLoopState {
                 drop(self.stream.take());
                 self.converter = None;
                 self.pipeline = PlaybackPipeline::new();
+                self.pipeline
+                    .set_priority_speakers(self.priority_speakers.iter().copied());
                 (self.sink)(AudioEvent::PlaybackState { ready: false });
             }
             PlaybackCommand::SetDevice { device } => {
@@ -1350,6 +1413,11 @@ impl PlaybackLoopState {
                         self.suspend_playback(now);
                     }
                 }
+            }
+            PlaybackCommand::SetPrioritySpeakers(client_ids) => {
+                self.priority_speakers = client_ids;
+                self.pipeline
+                    .set_priority_speakers(self.priority_speakers.iter().copied());
             }
             PlaybackCommand::Rescope(epoch) => {
                 if self.want_active {

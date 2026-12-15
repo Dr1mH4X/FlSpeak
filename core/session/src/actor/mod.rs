@@ -338,6 +338,11 @@ pub(crate) struct Actor {
     voice_tx_gate: Rc<RefCell<VoiceTxGate>>,
     directory: DirectoryState,
     current_codec: i32,
+    current_codec_quality: Option<i32>,
+    last_priority_speakers: Vec<i32>,
+    adaptive_fec: crate::network::AdaptiveFecController,
+    last_connection_info_query: Option<Instant>,
+    connection_info_denied: bool,
     next_transfer_id: u64,
     connection_epoch: u64,
     epoch: Arc<AtomicU64>,
@@ -453,6 +458,11 @@ impl Actor {
             voice_tx_gate: Rc::new(RefCell::new(VoiceTxGate::default())),
             directory: DirectoryState::default(),
             current_codec: VOICE_CODEC,
+            current_codec_quality: None,
+            last_priority_speakers: Vec::new(),
+            adaptive_fec: crate::network::AdaptiveFecController::new(),
+            last_connection_info_query: None,
+            connection_info_denied: false,
             next_transfer_id: 1,
             connection_epoch: 0,
             epoch: Arc::new(AtomicU64::new(0)),
@@ -480,6 +490,10 @@ impl Actor {
         snapshots.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         // interval 的第一次 tick 立即就绪；消费掉，避免刚启动就发空快照。
         snapshots.tick().await;
+
+        let mut fec_telemetry = tokio::time::interval(telemetry::FEC_TELEMETRY_INTERVAL);
+        fec_telemetry.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        fec_telemetry.tick().await;
 
         self.sync_voice_gate();
         self.schedule_startup_audio_devices();
@@ -553,6 +567,9 @@ impl Actor {
                 }
                 _ = snapshots.tick() => {
                     self.handle_snapshot_tick().await;
+                }
+                _ = fec_telemetry.tick() => {
+                    self.handle_fec_telemetry_tick().await;
                 }
             }
         }
@@ -1138,6 +1155,7 @@ impl Actor {
                 self.directory.upsert_client(client.clone());
                 self.emit_ui_directory_event(SessionEvent::ClientJoined(client));
                 self.record_client_channel(client_id, client_channel_id);
+                self.sync_priority_speakers();
                 self.sync_streams_view();
             }
             SessionSignal::ClientMoved {
@@ -1159,12 +1177,14 @@ impl Actor {
                 if !snapshot_emitted {
                     self.emit_ui_directory_event(SessionEvent::ClientMoved(moved_client));
                 }
+                self.sync_priority_speakers();
             }
             SessionSignal::ClientLeft { epoch, id } => {
                 if epoch == self.connection_epoch {
                     self.directory.remove_client(id);
                     self.open_protocol_peer_left(id);
                     self.on_stream_peer_left(id);
+                    self.sync_priority_speakers();
                     self.emit_ui_directory_event(SessionEvent::ClientLeft { id });
                 }
             }
@@ -1296,6 +1316,7 @@ impl Actor {
                 monitor.apply_connection_info(params);
                 let telemetry = monitor.snapshot(now_millis());
                 self.emit_ui_network(telemetry);
+                self.update_adaptive_fec();
             }
             SessionSignal::ViewUpdated { epoch, revision } => {
                 if epoch == self.connection_epoch
@@ -1436,6 +1457,7 @@ impl Actor {
                 }
                 self.enrich_client(&mut row);
                 self.directory.update_existing_client(row.clone());
+                self.sync_priority_speakers();
                 self.emit_ui_directory_event(SessionEvent::ClientUpdated(row));
             }
             SessionSignal::Disconnected {

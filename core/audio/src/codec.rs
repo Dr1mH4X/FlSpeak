@@ -8,17 +8,18 @@ use rusty_opus::{
 use crate::format::{
     FRAME_SAMPLES, FRAME_SAMPLES_PER_CHANNEL, MAX_OPUS_SAMPLES, MAX_OPUS_SAMPLES_PER_CHANNEL,
     MAX_PACKET_BYTES, MUSIC_BITRATE_BPS, MUSIC_CODEC, OPUS_STEREO, VOICE_BITRATE_BPS, VOICE_CODEC,
-    codec_channels,
+    clamp_codec_bitrate_bps, codec_channels,
 };
 use crate::{AudioError, CodecError};
 
-/// 语音编码默认预期丢包率（%），驱动 SILK LBRR 带内 FEC。
-pub const DEFAULT_VOICE_PACKET_LOSS_PERC: u8 = 15;
+/// 语音编码默认预期丢包率（%）：无丢包时不附加冗余，由遥测自适应驱动 0..=25%。
+pub const DEFAULT_VOICE_PACKET_LOSS_PERC: u8 = 0;
 
 pub struct OpusEncoder {
     inner: RawEncoder,
     channels: u16,
     codec: i32,
+    bitrate_bps: i32,
     packet_loss_perc: u8,
     reset_count: u64,
 }
@@ -26,16 +27,22 @@ pub struct OpusEncoder {
 impl OpusEncoder {
     pub fn new(codec: i32) -> Result<Self, AudioError> {
         let channels = codec_channels(codec).ok_or(AudioError::UnsupportedCodec(codec))?;
+        let bitrate_bps = if codec == VOICE_CODEC {
+            VOICE_BITRATE_BPS
+        } else {
+            MUSIC_BITRATE_BPS
+        };
         let packet_loss_perc = if codec == VOICE_CODEC {
             DEFAULT_VOICE_PACKET_LOSS_PERC
         } else {
             0
         };
-        let inner = build_raw_encoder(codec, channels, packet_loss_perc)?;
+        let inner = build_raw_encoder(codec, channels, bitrate_bps, packet_loss_perc)?;
         Ok(Self {
             inner,
             channels,
             codec,
+            bitrate_bps,
             packet_loss_perc,
             reset_count: 0,
         })
@@ -49,6 +56,10 @@ impl OpusEncoder {
         self.channels
     }
 
+    pub fn bitrate_bps(&self) -> i32 {
+        self.bitrate_bps
+    }
+
     pub fn packet_loss_perc(&self) -> u8 {
         self.packet_loss_perc
     }
@@ -57,16 +68,32 @@ impl OpusEncoder {
         self.reset_count
     }
 
-    /// 运行时更新编码器预期丢包率（0..=100），用于结合网络遥测在 10..=25 间微调 FEC 强度。
+    /// 运行时热更新目标码率（无需重建编码器，自动夹紧至对应频道编码的安全区间）。
+    pub fn set_bitrate_bps(&mut self, bitrate_bps: i32) {
+        let clamped = clamp_codec_bitrate_bps(self.codec, bitrate_bps);
+        self.bitrate_bps = clamped;
+        self.inner.bitrate_bps = clamped;
+    }
+
+    /// 运行时更新编码器预期丢包率（0..=100）；仅对 `VOICE_CODEC` 生效，`MUSIC_CODEC` 恒为 0。
     pub fn set_packet_loss_perc(&mut self, perc: u8) {
-        let clamped = perc.min(100);
+        let clamped = if self.codec == VOICE_CODEC {
+            perc.min(100)
+        } else {
+            0
+        };
         self.packet_loss_perc = clamped;
         self.inner.packet_loss_perc = i32::from(clamped);
     }
 
-    /// 语音段开始时重置编码器状态，避免上一段的尾音污染新段，同时保留当前丢包率配置。
+    /// 语音段开始时重置编码器状态，避免上一段的尾音污染新段，同时保留当前码率与丢包率配置。
     pub fn reset(&mut self) -> Result<(), AudioError> {
-        self.inner = build_raw_encoder(self.codec, self.channels, self.packet_loss_perc)?;
+        self.inner = build_raw_encoder(
+            self.codec,
+            self.channels,
+            self.bitrate_bps,
+            self.packet_loss_perc,
+        )?;
         self.reset_count += 1;
         Ok(())
     }
@@ -106,6 +133,7 @@ impl OpusEncoder {
 fn build_raw_encoder(
     codec: i32,
     channels: u16,
+    bitrate_bps: i32,
     packet_loss_perc: u8,
 ) -> Result<RawEncoder, AudioError> {
     if !matches!(channels, 1 | 2) {
@@ -125,12 +153,12 @@ fn build_raw_encoder(
     inner.use_cbr = false;
     inner.use_dtx = false;
     if codec == VOICE_CODEC {
-        inner.bitrate_bps = VOICE_BITRATE_BPS;
+        inner.bitrate_bps = clamp_codec_bitrate_bps(codec, bitrate_bps);
         inner.use_inband_fec = true;
         inner.packet_loss_perc = i32::from(packet_loss_perc.min(100));
         inner.signal_type = Some(SignalType::Voice);
     } else {
-        inner.bitrate_bps = MUSIC_BITRATE_BPS;
+        inner.bitrate_bps = clamp_codec_bitrate_bps(codec, bitrate_bps);
         inner.use_inband_fec = false;
         inner.packet_loss_perc = 0;
         inner.signal_type = None;
@@ -277,11 +305,40 @@ mod tests {
         assert_eq!(encoder.inner.bitrate_bps, VOICE_BITRATE_BPS);
 
         encoder.set_packet_loss_perc(22);
+        encoder.set_bitrate_bps(32_000);
         assert_eq!(encoder.packet_loss_perc(), 22);
         assert_eq!(encoder.inner.packet_loss_perc, 22);
+        assert_eq!(encoder.bitrate_bps(), 32_000);
+        assert_eq!(encoder.inner.bitrate_bps, 32_000);
+        assert_eq!(encoder.inner.signal_type, Some(SignalType::Voice));
         encoder.reset().unwrap();
         assert_eq!(encoder.packet_loss_perc(), 22);
         assert_eq!(encoder.inner.packet_loss_perc, 22);
+        assert_eq!(encoder.bitrate_bps(), 32_000);
+        assert_eq!(encoder.inner.bitrate_bps, 32_000);
+        assert_eq!(encoder.inner.signal_type, Some(SignalType::Voice));
+    }
+
+    #[test]
+    fn voice_64kbps_stays_in_silk_hybrid_toc_mode_for_inband_fec() {
+        // RFC 6716 Table 2: TOC config (first byte >> 3) in 0..=15 is SILK-only or Hybrid;
+        // 16..=31 is CELT-only (where SILK LBRR in-band FEC is unavailable).
+        for loss_perc in [0u8, 15u8] {
+            let mut encoder = OpusEncoder::new(VOICE_CODEC).unwrap();
+            encoder.set_bitrate_bps(VOICE_BITRATE_BPS);
+            encoder.set_packet_loss_perc(loss_perc);
+            let mut packet = [0u8; MAX_PACKET_BYTES];
+            for frame_index in 0..40 {
+                let pcm = synthetic_speech_frame(frame_index, 1);
+                let written = encoder.encode(&pcm, &mut packet).unwrap();
+                assert!(written > 1);
+                let toc_config = packet[0] >> 3;
+                assert!(
+                    toc_config <= 15,
+                    "voice encoder at 64 kbps (loss={loss_perc}%) slipped into CELT-only TOC config {toc_config} on frame {frame_index}"
+                );
+            }
+        }
     }
 
     #[test]

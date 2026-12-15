@@ -25,6 +25,144 @@ struct ConnectionStats {
     connected_seconds: Option<u64>,
     loss_in_percent: Option<f64>,
     loss_out_percent: Option<f64>,
+    loss_out_speech_percent: Option<f64>,
+}
+
+/// 基于网络遥测丢包率的自适应 Opus 带内 FEC 控制器（0..=25%）。
+///
+/// 已知协议局限：TeamSpeak 3 的 `notifyconnectioninfo` 仅报告会话累计上行丢包比率
+///（`connection_client2server_packetloss_speech` / `_total`），不含丢包计数差分字段；
+/// 长连接突发丢包时累计比率爬升较慢，因此结合较低升档阈值（0.5%）与 60 秒滑窗本地心跳丢包估算，
+/// 并在 0% 无丢包时严格归零（不留冗余保底）。
+#[derive(Debug, Clone)]
+pub(crate) struct AdaptiveFecController {
+    smoothed_loss_percent: f64,
+    current_perc: u8,
+    initialized: bool,
+}
+
+impl Default for AdaptiveFecController {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AdaptiveFecController {
+    pub(crate) const MAX_FEC_PERC: u8 = 25;
+
+    pub(crate) fn new() -> Self {
+        Self {
+            smoothed_loss_percent: 0.0,
+            current_perc: 0,
+            initialized: false,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn current_perc(&self) -> u8 {
+        self.current_perc
+    }
+
+    pub(crate) fn reset(&mut self) -> Option<u8> {
+        self.smoothed_loss_percent = 0.0;
+        self.initialized = false;
+        if self.current_perc != 0 {
+            self.current_perc = 0;
+            Some(0)
+        } else {
+            None
+        }
+    }
+
+    /// 喂入最新丢包观测，仅在目标档位变化时返回 `Some(next_perc)`。
+    ///
+    /// - `server_outbound`: 服务端回报的 `client2server` 语音/总丢包百分比（权威来源，累计值）。
+    /// - `local_keepalive`: 本地传输层 60 秒窗口 Ping/Pong 往返心跳丢包百分比（可快速感知突发上行丢包）。
+    /// - `local_total`: 本地传输层 60 秒窗口总丢包百分比（仅在服务端拒绝 `getconnectioninfo` 时兜底）。
+    pub(crate) fn observe(
+        &mut self,
+        server_outbound: Option<f64>,
+        local_keepalive: Option<f64>,
+        local_total: Option<f64>,
+        server_denied: bool,
+    ) -> Option<u8> {
+        let sample = match server_outbound {
+            Some(outbound) => {
+                // 服务端累计均值存在滞后；若 60s 心跳窗口突发明显丢包（>= 2%），取折中放大信号以加速升档。
+                let burst = local_keepalive.filter(|&k| k >= 2.0).unwrap_or(0.0);
+                outbound.max(burst)
+            }
+            None if server_denied => local_keepalive
+                .into_iter()
+                .chain(local_total)
+                .fold(None, |acc: Option<f64>, v| {
+                    Some(acc.map_or(v, |prev| prev.max(v)))
+                })?,
+            None => local_keepalive.or(local_total)?,
+        };
+        if !sample.is_finite() {
+            return None;
+        }
+        let clamped = sample.clamp(0.0, 100.0);
+        if !self.initialized {
+            self.smoothed_loss_percent = clamped;
+            self.initialized = true;
+        } else {
+            // 升档快响应（alpha=0.6），降档平滑回落（alpha=0.25）防抖动。
+            let alpha = if clamped >= self.smoothed_loss_percent {
+                0.6
+            } else {
+                0.25
+            };
+            self.smoothed_loss_percent =
+                self.smoothed_loss_percent + alpha * (clamped - self.smoothed_loss_percent);
+            if clamped == 0.0 && self.smoothed_loss_percent < 0.05 {
+                self.smoothed_loss_percent = 0.0;
+            }
+        }
+
+        let next = Self::quantize_with_hysteresis(self.smoothed_loss_percent, self.current_perc);
+        if next != self.current_perc {
+            self.current_perc = next;
+            Some(next)
+        } else {
+            None
+        }
+    }
+
+    fn quantize_with_hysteresis(loss_percent: f64, current: u8) -> u8 {
+        const TIERS: [(f64, u8); 5] = [
+            (0.5, 5),
+            (2.0, 10),
+            (5.0, 15),
+            (10.0, 20),
+            (16.0, AdaptiveFecController::MAX_FEC_PERC),
+        ];
+
+        // 先按升档阈值计算无滞回目标档位。
+        let mut upward = 0u8;
+        for &(threshold, perc) in &TIERS {
+            if loss_percent >= threshold {
+                upward = perc;
+            }
+        }
+        if upward >= current {
+            return upward;
+        }
+
+        // 降档采用 0.6x 迟滞带，避免丢包在阈值附近抖动导致编码器频繁切换；跌破 0.25% 彻底归零。
+        let mut retained = 0u8;
+        for &(threshold, perc) in &TIERS {
+            if perc > current {
+                break;
+            }
+            let drop_threshold = if perc == 5 { 0.25 } else { threshold * 0.6 };
+            if loss_percent >= drop_threshold {
+                retained = perc;
+            }
+        }
+        retained
+    }
 }
 
 pub(crate) struct NetworkMonitor {
@@ -35,6 +173,7 @@ pub(crate) struct NetworkMonitor {
     keepalive_ping_ms: Option<f64>,
     keepalive_jitter_ms: Option<f64>,
     local_loss_in_percent: Option<f64>,
+    local_keepalive_loss_percent: Option<f64>,
     connection: ConnectionStats,
 }
 
@@ -48,6 +187,7 @@ impl NetworkMonitor {
             keepalive_ping_ms: None,
             keepalive_jitter_ms: None,
             local_loss_in_percent: None,
+            local_keepalive_loss_percent: None,
             connection: ConnectionStats::default(),
         }
     }
@@ -66,6 +206,10 @@ impl NetworkMonitor {
                 params,
                 "connection_client2server_packetloss_total",
             ),
+            loss_out_speech_percent: parse_fraction_percent(
+                params,
+                "connection_client2server_packetloss_speech",
+            ),
         };
         // 不同服务器版本返回的字段并不齐全；缺字段时保留上一轮已知值。
         self.connection = ConnectionStats {
@@ -74,6 +218,9 @@ impl NetworkMonitor {
             connected_seconds: next.connected_seconds.or(self.connection.connected_seconds),
             loss_in_percent: next.loss_in_percent.or(self.connection.loss_in_percent),
             loss_out_percent: next.loss_out_percent.or(self.connection.loss_out_percent),
+            loss_out_speech_percent: next
+                .loss_out_speech_percent
+                .or(self.connection.loss_out_speech_percent),
         };
     }
 
@@ -89,13 +236,30 @@ impl NetworkMonitor {
         }
     }
 
-    /// 用传输层本地统计的服务端到客户端丢包率刷新入向丢包兜底值。
+    /// 用传输层本地统计的服务端到客户端丢包率与心跳超时率刷新本端观测。
     pub(crate) fn apply_packet_loss(&mut self, packet_loss: Option<tsclient_rs::PacketLoss>) {
-        if let Some(loss) = packet_loss
-            && loss.total.is_finite()
-        {
-            self.local_loss_in_percent = Some((loss.total * 100.0).clamp(0.0, 100.0));
+        if let Some(loss) = packet_loss {
+            if loss.total.is_finite() {
+                self.local_loss_in_percent = Some((loss.total * 100.0).clamp(0.0, 100.0));
+            }
+            if loss.keepalive.is_finite() {
+                self.local_keepalive_loss_percent =
+                    Some((loss.keepalive * 100.0).clamp(0.0, 100.0));
+            }
         }
+    }
+
+    /// 返回自适应 FEC 所需的丢包率三元组 `(server_outbound, local_keepalive, local_total)`。
+    pub(crate) fn fec_loss_inputs(&self) -> (Option<f64>, Option<f64>, Option<f64>) {
+        let server_outbound = self
+            .connection
+            .loss_out_speech_percent
+            .or(self.connection.loss_out_percent);
+        (
+            server_outbound,
+            self.local_keepalive_loss_percent,
+            self.local_loss_in_percent,
+        )
     }
 
     pub(crate) fn connection_ping(&self) -> Option<f64> {
@@ -333,5 +497,45 @@ mod tests {
         )]));
         let authoritative = monitor.snapshot(2);
         assert!((authoritative.loss_in_percent.unwrap() - 3.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn adaptive_fec_zeros_on_clean_link_scales_with_hysteresis_and_falls_back_when_denied() {
+        let mut fec = AdaptiveFecController::new();
+        assert_eq!(fec.current_perc(), 0);
+
+        // 无丢包时严格归零，不留保底。
+        assert_eq!(fec.observe(Some(0.0), Some(0.0), Some(0.0), false), None);
+        assert_eq!(fec.current_perc(), 0);
+
+        // 出现持续 0.8% 上行丢包（考虑累计均值滞后的低阈值）→ 经平滑迅速升至 5%。
+        let _ = fec.observe(Some(0.8), Some(0.0), Some(0.0), false);
+        assert_eq!(fec.observe(Some(0.8), Some(0.0), Some(0.0), false), Some(5));
+
+        // 骤升至 12% → 快速攀升。
+        let stepped = fec.observe(Some(12.0), Some(0.0), Some(0.0), false);
+        assert!(stepped.is_some_and(|p| p >= 15));
+        // 持续高丢包封顶 25%。
+        for _ in 0..6 {
+            let _ = fec.observe(Some(35.0), Some(0.0), Some(0.0), false);
+        }
+        assert_eq!(fec.current_perc(), AdaptiveFecController::MAX_FEC_PERC);
+
+        // 丢包回落至 0% 时经平滑与滞回最终归零。
+        let mut reached_zero = false;
+        for _ in 0..30 {
+            if fec.observe(Some(0.0), Some(0.0), Some(0.0), false) == Some(0) {
+                reached_zero = true;
+                break;
+            }
+        }
+        assert!(reached_zero);
+        assert_eq!(fec.current_perc(), 0);
+
+        // 服务端拒绝 getconnectioninfo 时，自动回退到本地 60s 丢包率并平滑阶梯升档。
+        assert_eq!(fec.observe(None, Some(6.0), Some(1.0), true), Some(10));
+        assert_eq!(fec.observe(None, Some(6.0), Some(1.0), true), Some(15));
+        assert_eq!(fec.reset(), Some(0));
+        assert_eq!(fec.reset(), None);
     }
 }

@@ -137,6 +137,7 @@ fn apply_fade_out(samples: &mut [f32], channels: u16) {
 pub struct CapturePipeline {
     codec: i32,
     encoder: OpusEncoder,
+    voice_packet_loss_perc: u8,
     hpf: HighPassFilter80Hz,
     denoiser: DenoiserSlot,
     soft_gate: SoftNoiseGate,
@@ -184,6 +185,7 @@ impl CapturePipeline {
         Ok(Self {
             codec,
             encoder: OpusEncoder::new(codec)?,
+            voice_packet_loss_perc: crate::codec::DEFAULT_VOICE_PACKET_LOSS_PERC,
             hpf: HighPassFilter80Hz::new(),
             denoiser,
             soft_gate: SoftNoiseGate::new(),
@@ -221,6 +223,36 @@ impl CapturePipeline {
 
     pub fn codec(&self) -> i32 {
         self.codec
+    }
+
+    pub fn bitrate_bps(&self) -> i32 {
+        self.encoder.bitrate_bps()
+    }
+
+    pub fn packet_loss_perc(&self) -> u8 {
+        self.encoder.packet_loss_perc()
+    }
+
+    pub fn set_packet_loss_perc(&mut self, perc: u8) {
+        let clamped = perc.min(100);
+        self.voice_packet_loss_perc = clamped;
+        self.encoder.set_packet_loss_perc(clamped);
+    }
+
+    pub fn set_bitrate_bps(&mut self, bitrate_bps: i32) {
+        self.encoder.set_bitrate_bps(bitrate_bps);
+    }
+
+    pub fn set_channel_config(
+        &mut self,
+        codec: i32,
+        bitrate_bps: Option<i32>,
+    ) -> Result<(), AudioError> {
+        self.set_codec(codec)?;
+        if let Some(bps) = bitrate_bps {
+            self.encoder.set_bitrate_bps(bps);
+        }
+        Ok(())
     }
 
     pub fn channels(&self) -> u16 {
@@ -367,7 +399,10 @@ impl CapturePipeline {
             return Ok(());
         }
         let target = codec_format(codec).ok_or(AudioError::UnsupportedCodec(codec))?;
-        let next_encoder = OpusEncoder::new(codec)?;
+        let mut next_encoder = OpusEncoder::new(codec)?;
+        if codec == VOICE_CODEC {
+            next_encoder.set_packet_loss_perc(self.voice_packet_loss_perc);
+        }
         if self.speaking {
             if self.muted || self.deafened {
                 self.discard_queued_audio_for_mute();

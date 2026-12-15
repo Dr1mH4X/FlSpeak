@@ -406,7 +406,7 @@ impl Actor {
                         return false;
                     }
                     if let Some(codec) = found.codec {
-                        self.apply_channel_codec(Some(codec));
+                        self.apply_channel_codec(Some(codec), found.codec_quality);
                     }
                     found.channel
                 }
@@ -772,6 +772,7 @@ mod tests {
                     99,
                     ChannelInfoLookup {
                         codec: Some(4),
+                        codec_quality: None,
                         channel: Some(sample_channel(99, "Raid Room")),
                     },
                 );

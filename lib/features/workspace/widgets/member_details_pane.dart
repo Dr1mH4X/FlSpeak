@@ -142,7 +142,8 @@ class MemberDetailsPane extends ConsumerWidget {
                                   ],
                                 ],
                               ),
-                              if (member.hasInputHardware == false ||
+                              if (member.isPrioritySpeaker == true ||
+                                  member.hasInputHardware == false ||
                                   member.inputMuted == true ||
                                   member.hasOutputHardware == false ||
                                   member.outputMuted == true ||
@@ -153,6 +154,15 @@ class MemberDetailsPane extends ConsumerWidget {
                                   spacing: 8,
                                   runSpacing: 6,
                                   children: [
+                                    if (member.isPrioritySpeaker == true)
+                                      _StatusPill(
+                                        icon: Icons.campaign_rounded,
+                                        color: scheme.primary,
+                                        backgroundColor:
+                                            scheme.primaryContainer,
+                                        textColor: scheme.onPrimaryContainer,
+                                        label: l10n.memberStatusPrioritySpeaker,
+                                      ),
                                     if (member.away == true)
                                       _StatusPill(
                                         icon: Icons.history_toggle_off_rounded,
