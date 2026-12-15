@@ -166,15 +166,8 @@ class _ImageHostFormState extends ConsumerState<_ImageHostForm> {
                       _error = null;
                     }),
             ),
-            const SizedBox(height: 16),
-            if (_mode == ImageUploadMode.tsServer)
-              Text(
-                l10n.imageUploadModeTsServerNote,
-                style: context.texts.bodyMedium?.copyWith(
-                  color: context.scheme.onSurfaceVariant,
-                ),
-              )
-            else ...[
+            if (_mode == ImageUploadMode.customHttpPut) ...[
+              const SizedBox(height: 16),
               Text(l10n.imageHostUploadBase, style: labelStyle),
               const SizedBox(height: 6),
               TextField(
@@ -227,9 +220,11 @@ class _ImageHostFormState extends ConsumerState<_ImageHostForm> {
                   child: Text(l10n.commonCancel),
                 ),
                 const SizedBox(width: 8),
-                FilledButton(
-                  onPressed: _busy ? null : _save,
-                  child: Text(l10n.imageHostSave),
+                ElasticButton(
+                  child: FilledButton(
+                    onPressed: _busy ? null : _save,
+                    child: Text(l10n.imageHostSave),
+                  ),
                 ),
               ],
             ),

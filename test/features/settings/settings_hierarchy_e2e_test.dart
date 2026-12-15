@@ -1106,7 +1106,7 @@ void main() {
           findsOneWidget,
           reason: 'Unsupported key F13 must keep recorder modal open',
         );
-        expect(find.text('该按键不支持，请换一个。'), findsOneWidget);
+        expect(find.text('不支持该按键。'), findsOneWidget);
         expectRecorderErrorFeedback(
           tester,
           baselineTexts: baselineTexts,
@@ -1124,7 +1124,7 @@ void main() {
           reason:
               'Unsupported key Insert on macOS must keep recorder modal open',
         );
-        expect(find.text('该按键不支持，请换一个。'), findsOneWidget);
+        expect(find.text('不支持该按键。'), findsOneWidget);
 
         await sendPlatformKeyEvent(tester, LogicalKeyboardKey.escape);
         await tester.pumpAndSettle();
@@ -1430,7 +1430,7 @@ void main() {
 
       await sendKeyChord(tester, key: LogicalKeyboardKey.f13);
       expect(find.text('录制快捷键'), findsOneWidget);
-      expect(find.text('该按键不支持，请换一个。'), findsOneWidget);
+      expect(find.text('不支持该按键。'), findsOneWidget);
 
       await sendKeyChord(tester, key: LogicalKeyboardKey.insert);
       expect(find.text('录制快捷键'), findsNothing);

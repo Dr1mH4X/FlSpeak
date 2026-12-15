@@ -150,9 +150,11 @@ class _PrivilegeKeyFormState extends ConsumerState<_PrivilegeKeyForm> {
               child: Text(l10n.commonCancel),
             ),
             const SizedBox(width: 8),
-            FilledButton(
-              onPressed: _busy ? null : _submit,
-              child: Text(l10n.privilegeKeyRedeem),
+            ElasticButton(
+              child: FilledButton(
+                onPressed: _busy ? null : _submit,
+                child: Text(l10n.privilegeKeyRedeem),
+              ),
             ),
           ],
         ),

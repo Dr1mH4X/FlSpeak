@@ -861,15 +861,7 @@ class _EmptyServers extends StatelessWidget {
               style: context.texts.titleLarge,
               textAlign: TextAlign.center,
             ),
-            const SizedBox(height: 10),
-            Text(
-              l10n.serverEmptyBody,
-              textAlign: TextAlign.center,
-              style: context.texts.bodyMedium?.copyWith(
-                color: scheme.onSurfaceVariant,
-              ),
-            ),
-            const SizedBox(height: 28),
+            const SizedBox(height: 24),
             TonalButton(
               size: TonalButtonSize.bar,
               glyph: AppGlyphs.addCircle,

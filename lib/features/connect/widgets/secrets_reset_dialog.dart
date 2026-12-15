@@ -60,13 +60,15 @@ class _ResetSecretStoreBody extends StatelessWidget {
               child: Text(l10n.commonCancel),
             ),
             const SizedBox(width: 8),
-            FilledButton(
-              style: ButtonStyle.from(
-                backgroundColor: scheme.error,
-                foregroundColor: scheme.onError,
+            ElasticButton(
+              child: FilledButton(
+                style: ButtonStyle.from(
+                  backgroundColor: scheme.error,
+                  foregroundColor: scheme.onError,
+                ),
+                onPressed: () => Navigator.of(context).pop(true),
+                child: Text(l10n.secretsResetConfirm),
               ),
-              onPressed: () => Navigator.of(context).pop(true),
-              child: Text(l10n.secretsResetConfirm),
             ),
           ],
         ),

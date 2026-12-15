@@ -872,9 +872,7 @@ class _ChatPaneState extends State<ChatPane> {
       ChatScope.direct => _recipientName ?? l10n.chatScopeDirect,
     };
     final welcomeBody = widget.scope == ChatScope.channel
-        ? (widget.description.isEmpty
-              ? l10n.chatWelcomeBody
-              : widget.description)
+        ? widget.description
         : '';
 
     return Focus(

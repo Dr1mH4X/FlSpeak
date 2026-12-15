@@ -218,7 +218,7 @@ Future<bool?> showUpdateAvailableDialog(
   );
 }
 
-/// 弹出「当前应用已经是最新版了」单按钮提示对话框。
+/// 弹出「已是最新版本」单按钮提示对话框。
 Future<void> showUpToDateDialog(BuildContext context) {
   final l10n = AppLocalizations.of(context);
   return showFloatingDialog<void>(

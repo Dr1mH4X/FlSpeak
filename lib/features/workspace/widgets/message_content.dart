@@ -12,6 +12,7 @@ import '../../../core/image_host.dart';
 import '../../../core/models.dart';
 import '../../../l10n/app_localizations.dart';
 import '../../../theme/app_theme.dart';
+import '../../../widgets/prism.dart' show AppShape;
 import '../../../widgets/remote_image.dart';
 
 /// TS6 官方客户端发图时使用的消息结构。
@@ -680,10 +681,7 @@ class _ImageFrame extends StatelessWidget {
       padding: const EdgeInsets.all(8),
       decoration: ShapeDecoration(
         color: scheme.surfaceContainerHigh,
-        shape: RoundedSuperellipseBorder(
-          borderRadius: Radii.mediumAll,
-          side: BorderSide(color: scheme.outline),
-        ),
+        shape: AppShape.md,
       ),
       child: child,
     );
@@ -706,10 +704,7 @@ class _AttachmentCard extends StatelessWidget {
       padding: const EdgeInsets.all(12),
       decoration: ShapeDecoration(
         color: scheme.surfaceContainerHigh,
-        shape: RoundedSuperellipseBorder(
-          borderRadius: Radii.mediumAll,
-          side: BorderSide(color: scheme.outline),
-        ),
+        shape: AppShape.md,
       ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,

@@ -1417,7 +1417,7 @@ void main() {
         platform: 'macos',
       );
       await tester.pump();
-      expect(find.text('仅支持单键或组合键，请按一个非修饰键。'), findsNothing);
+      expect(find.text('请包含一个非修饰键。'), findsNothing);
 
       // Releasing Ctrl without pressing any primary key displays modifier-only error.
       await tester.sendKeyUpEvent(
@@ -1425,7 +1425,7 @@ void main() {
         platform: 'macos',
       );
       await tester.pump();
-      expect(find.text('仅支持单键或组合键，请按一个非修饰键。'), findsOneWidget);
+      expect(find.text('请包含一个非修饰键。'), findsOneWidget);
 
       // Recording Ctrl + M saves cleanly without errors.
       await tester.sendKeyDownEvent(
@@ -1555,15 +1555,15 @@ void main() {
         ),
       );
       await tester.pump();
-      expect(find.text('按住说话仅支持单键，请勿组合修饰键。'), findsOneWidget);
+      expect(find.text('按住说话仅支持单键。'), findsOneWidget);
 
       await tester.sendKeyUpEvent(
         LogicalKeyboardKey.controlLeft,
         platform: 'windows',
       );
       await tester.pump();
-      expect(find.text('按住说话仅支持单键，请勿组合修饰键。'), findsOneWidget);
-      expect(find.text('仅支持单键或组合键，请按一个非修饰键。'), findsNothing);
+      expect(find.text('按住说话仅支持单键。'), findsOneWidget);
+      expect(find.text('请包含一个非修饰键。'), findsNothing);
 
       // Bare Mouse 4 saves push-to-talk and closes modal.
       await tester.sendEventToBinding(
@@ -1604,7 +1604,7 @@ void main() {
         platform: 'windows',
       );
       await tester.pump();
-      expect(find.text('仅支持单键或组合键，请按一个非修饰键。'), findsNothing);
+      expect(find.text('请包含一个非修饰键。'), findsNothing);
 
       await tester.sendEventToBinding(
         PointerDownEvent(

@@ -55,8 +55,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get commonCopied => 'Copied';
 
   @override
-  String get loggingUnavailable =>
-      'File logging is unavailable; the app keeps running with console logs.';
+  String get loggingUnavailable => 'File logging is unavailable.';
 
   @override
   String get commonRetry => 'Retry';
@@ -329,10 +328,6 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String get chatWelcomeBody =>
-      'This is the start of the channel. Share text, images and videos.';
-
-  @override
   String chatComposerHintTo(String target) {
     return 'Message $target';
   }
@@ -374,14 +369,13 @@ class AppLocalizationsEn extends AppLocalizations {
   String get chatTs6Attachment => 'TS6 official attachment';
 
   @override
-  String get chatTs6AttachmentPolicy =>
-      'myTeamSpeak media is not used; showing file metadata only.';
+  String get chatTs6AttachmentPolicy => 'This attachment cannot be downloaded.';
 
   @override
   String get chatDirectTag => 'Direct';
 
   @override
-  String get mediaEmpty => 'No images or videos in this channel yet';
+  String get mediaEmpty => 'No images in this channel';
 
   @override
   String get mediaViewerTitle => 'Media viewer';
@@ -456,20 +450,17 @@ class AppLocalizationsEn extends AppLocalizations {
   String get settingsHotkeyToggleVoiceMode => 'Toggle voice mode';
 
   @override
-  String get settingsHotkeyRecordConflict =>
-      'That shortcut is already used by another action. Choose another.';
+  String get settingsHotkeyRecordConflict => 'Shortcut already in use.';
 
   @override
-  String get settingsHotkeyRecordModifierOnly =>
-      'Press a non-modifier key, alone or with modifiers.';
+  String get settingsHotkeyRecordModifierOnly => 'Include a non-modifier key.';
 
   @override
   String get settingsHotkeyRecordModifierNotAllowed =>
-      'Push to talk accepts a single key without modifiers.';
+      'Push to talk supports a single key only.';
 
   @override
-  String get settingsHotkeyRecordUnsupported =>
-      'That key is not supported. Choose another.';
+  String get settingsHotkeyRecordUnsupported => 'Key not supported.';
 
   @override
   String get settingsMicHotkey => 'Microphone hotkey';
@@ -585,10 +576,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get connectPromptHopIn => 'Ready to hop in?';
-
-  @override
-  String get serverEmptyBody =>
-      'Add a server address to join your people in a channel.';
 
   @override
   String get serverSearchLabel => 'Search servers';
@@ -748,7 +735,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get chatDestinationChanged =>
-      'The destination changed. Your draft was kept; confirm the recipient and retry.';
+      'Destination changed. Confirm and try again.';
 
   @override
   String get chatImageTooLarge => 'Images must be no larger than 20 MiB';
@@ -791,8 +778,7 @@ class AppLocalizationsEn extends AppLocalizations {
       'Configure an image host in Image uploads first';
 
   @override
-  String get imageHostStorageFailed =>
-      'Could not access secure storage for image uploads';
+  String get imageHostStorageFailed => 'Could not access image upload settings';
 
   @override
   String get imageHostUploadBase => 'HTTP PUT upload base URL';
@@ -999,7 +985,8 @@ class AppLocalizationsEn extends AppLocalizations {
   String get noticeSettingsLoadFailed => 'Could not load settings.';
 
   @override
-  String get noticeActorStartFailed => 'The session engine failed to start.';
+  String get noticeActorStartFailed =>
+      'Could not start the connection service.';
 
   @override
   String get noticeScreenShareAudioEchoWarning =>
@@ -1068,8 +1055,7 @@ class AppLocalizationsEn extends AppLocalizations {
       'The member is offline or has changed channel. Select them again.';
 
   @override
-  String get kickConnectionChanged =>
-      'The connection changed. Close this dialog and try again.';
+  String get kickConnectionChanged => 'Connection changed. Try again.';
 
   @override
   String get channelDetails => 'Channel Details';
@@ -1114,7 +1100,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get updateDiscoverNewVersion => 'New version available';
 
   @override
-  String get updateUpToDate => 'You are already on the latest version';
+  String get updateUpToDate => 'Already up to date';
 
   @override
   String get updateGoDownload => 'Download';
@@ -1626,7 +1612,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get secretsResetWarning =>
-      'Saved server passwords and keys will be cleared so you can save new ones.';
+      'Saved server passwords and keys will be cleared.';
 
   @override
   String get secretsResetConfirm => 'Reset';
@@ -1679,7 +1665,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get fileUploadFailed => 'Could not upload the file. Try again.';
 
   @override
-  String get fileDropHint => 'Drop files here to upload';
+  String get fileDropHint => 'Drop files to upload';
 
   @override
   String fileDropDirectoriesUnsupported(int count) {
@@ -1718,8 +1704,8 @@ class AppLocalizationsEn extends AppLocalizations {
   String get fileNewFolderConfirm => 'Create';
 
   @override
-  String get fileNewFolderUnsupportedS3 =>
-      'Object storage does not support empty folders. Upload a file directly instead.';
+  String get fileNewFolderUnsupported =>
+      'This server does not support creating folders.';
 
   @override
   String get fileRename => 'Rename';
@@ -1750,10 +1736,6 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String get fileDeleteDirEmptyBody =>
-      'Delete this folder? This cannot be undone.';
-
-  @override
   String get fileDeleteConfirm => 'Delete';
 
   @override
@@ -1776,12 +1758,8 @@ class AppLocalizationsEn extends AppLocalizations {
   String get imageUploadModeHttpPut => 'Custom image host';
 
   @override
-  String get imageUploadModeTsServerNote =>
-      'Uploads channel images to the connected server automatically.';
-
-  @override
   String get chatImageTsChannelOnly =>
-      'Server file images are only available in your current channel. Switch to a custom image host for direct or server chat.';
+      'Only the current channel supports server file images. Switch to a custom image host.';
 
   @override
   String get chatImageChannelLocked =>

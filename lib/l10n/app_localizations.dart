@@ -188,7 +188,7 @@ abstract class AppLocalizations {
   /// No description provided for @loggingUnavailable.
   ///
   /// In en, this message translates to:
-  /// **'File logging is unavailable; the app keeps running with console logs.'**
+  /// **'File logging is unavailable.'**
   String get loggingUnavailable;
 
   /// No description provided for @commonRetry.
@@ -665,12 +665,6 @@ abstract class AppLocalizations {
   /// **'Welcome to {channel}'**
   String chatWelcomeTitle(String channel);
 
-  /// No description provided for @chatWelcomeBody.
-  ///
-  /// In en, this message translates to:
-  /// **'This is the start of the channel. Share text, images and videos.'**
-  String get chatWelcomeBody;
-
   /// No description provided for @chatComposerHintTo.
   ///
   /// In en, this message translates to:
@@ -752,7 +746,7 @@ abstract class AppLocalizations {
   /// No description provided for @chatTs6AttachmentPolicy.
   ///
   /// In en, this message translates to:
-  /// **'myTeamSpeak media is not used; showing file metadata only.'**
+  /// **'This attachment cannot be downloaded.'**
   String get chatTs6AttachmentPolicy;
 
   /// No description provided for @chatDirectTag.
@@ -764,7 +758,7 @@ abstract class AppLocalizations {
   /// No description provided for @mediaEmpty.
   ///
   /// In en, this message translates to:
-  /// **'No images or videos in this channel yet'**
+  /// **'No images in this channel'**
   String get mediaEmpty;
 
   /// No description provided for @mediaViewerTitle.
@@ -914,25 +908,25 @@ abstract class AppLocalizations {
   /// No description provided for @settingsHotkeyRecordConflict.
   ///
   /// In en, this message translates to:
-  /// **'That shortcut is already used by another action. Choose another.'**
+  /// **'Shortcut already in use.'**
   String get settingsHotkeyRecordConflict;
 
   /// No description provided for @settingsHotkeyRecordModifierOnly.
   ///
   /// In en, this message translates to:
-  /// **'Press a non-modifier key, alone or with modifiers.'**
+  /// **'Include a non-modifier key.'**
   String get settingsHotkeyRecordModifierOnly;
 
   /// No description provided for @settingsHotkeyRecordModifierNotAllowed.
   ///
   /// In en, this message translates to:
-  /// **'Push to talk accepts a single key without modifiers.'**
+  /// **'Push to talk supports a single key only.'**
   String get settingsHotkeyRecordModifierNotAllowed;
 
   /// No description provided for @settingsHotkeyRecordUnsupported.
   ///
   /// In en, this message translates to:
-  /// **'That key is not supported. Choose another.'**
+  /// **'Key not supported.'**
   String get settingsHotkeyRecordUnsupported;
 
   /// No description provided for @settingsMicHotkey.
@@ -1144,12 +1138,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Ready to hop in?'**
   String get connectPromptHopIn;
-
-  /// No description provided for @serverEmptyBody.
-  ///
-  /// In en, this message translates to:
-  /// **'Add a server address to join your people in a channel.'**
-  String get serverEmptyBody;
 
   /// No description provided for @serverSearchLabel.
   ///
@@ -1442,7 +1430,7 @@ abstract class AppLocalizations {
   /// No description provided for @chatDestinationChanged.
   ///
   /// In en, this message translates to:
-  /// **'The destination changed. Your draft was kept; confirm the recipient and retry.'**
+  /// **'Destination changed. Confirm and try again.'**
   String get chatDestinationChanged;
 
   /// No description provided for @chatImageTooLarge.
@@ -1514,7 +1502,7 @@ abstract class AppLocalizations {
   /// No description provided for @imageHostStorageFailed.
   ///
   /// In en, this message translates to:
-  /// **'Could not access secure storage for image uploads'**
+  /// **'Could not access image upload settings'**
   String get imageHostStorageFailed;
 
   /// No description provided for @imageHostUploadBase.
@@ -1886,7 +1874,7 @@ abstract class AppLocalizations {
   /// No description provided for @noticeActorStartFailed.
   ///
   /// In en, this message translates to:
-  /// **'The session engine failed to start.'**
+  /// **'Could not start the connection service.'**
   String get noticeActorStartFailed;
 
   /// No description provided for @noticeScreenShareAudioEchoWarning.
@@ -2000,7 +1988,7 @@ abstract class AppLocalizations {
   /// No description provided for @kickConnectionChanged.
   ///
   /// In en, this message translates to:
-  /// **'The connection changed. Close this dialog and try again.'**
+  /// **'Connection changed. Try again.'**
   String get kickConnectionChanged;
 
   /// No description provided for @channelDetails.
@@ -2084,7 +2072,7 @@ abstract class AppLocalizations {
   /// No description provided for @updateUpToDate.
   ///
   /// In en, this message translates to:
-  /// **'You are already on the latest version'**
+  /// **'Already up to date'**
   String get updateUpToDate;
 
   /// No description provided for @updateGoDownload.
@@ -3050,7 +3038,7 @@ abstract class AppLocalizations {
   /// No description provided for @secretsResetWarning.
   ///
   /// In en, this message translates to:
-  /// **'Saved server passwords and keys will be cleared so you can save new ones.'**
+  /// **'Saved server passwords and keys will be cleared.'**
   String get secretsResetWarning;
 
   /// No description provided for @secretsResetConfirm.
@@ -3146,7 +3134,7 @@ abstract class AppLocalizations {
   /// No description provided for @fileDropHint.
   ///
   /// In en, this message translates to:
-  /// **'Drop files here to upload'**
+  /// **'Drop files to upload'**
   String get fileDropHint;
 
   /// No description provided for @fileDropDirectoriesUnsupported.
@@ -3209,11 +3197,11 @@ abstract class AppLocalizations {
   /// **'Create'**
   String get fileNewFolderConfirm;
 
-  /// No description provided for @fileNewFolderUnsupportedS3.
+  /// No description provided for @fileNewFolderUnsupported.
   ///
   /// In en, this message translates to:
-  /// **'Object storage does not support empty folders. Upload a file directly instead.'**
-  String get fileNewFolderUnsupportedS3;
+  /// **'This server does not support creating folders.'**
+  String get fileNewFolderUnsupported;
 
   /// No description provided for @fileRename.
   ///
@@ -3263,12 +3251,6 @@ abstract class AppLocalizations {
   /// **'Contains {count} files ({size}). This cannot be undone.'**
   String fileDeleteDirBody(int count, String size);
 
-  /// No description provided for @fileDeleteDirEmptyBody.
-  ///
-  /// In en, this message translates to:
-  /// **'Delete this folder? This cannot be undone.'**
-  String get fileDeleteDirEmptyBody;
-
   /// No description provided for @fileDeleteConfirm.
   ///
   /// In en, this message translates to:
@@ -3305,16 +3287,10 @@ abstract class AppLocalizations {
   /// **'Custom image host'**
   String get imageUploadModeHttpPut;
 
-  /// No description provided for @imageUploadModeTsServerNote.
-  ///
-  /// In en, this message translates to:
-  /// **'Uploads channel images to the connected server automatically.'**
-  String get imageUploadModeTsServerNote;
-
   /// No description provided for @chatImageTsChannelOnly.
   ///
   /// In en, this message translates to:
-  /// **'Server file images are only available in your current channel. Switch to a custom image host for direct or server chat.'**
+  /// **'Only the current channel supports server file images. Switch to a custom image host.'**
   String get chatImageTsChannelOnly;
 
   /// No description provided for @chatImageChannelLocked.

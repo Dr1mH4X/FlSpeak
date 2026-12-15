@@ -82,11 +82,11 @@ void main() {
     expect(find.text('又一个跨平台、开源的 TeamSpeak 客户端'), findsOneWidget);
     expect(find.text('项目与源码'), findsOneWidget);
     expect(find.text('项目官网: '), findsOneWidget);
-    expect(find.text('点击前往'), findsOneWidget);
+    expect(find.text('访问'), findsOneWidget);
     expect(find.text('GitHub'), findsOneWidget);
     expect(find.text('GitHub Issue'), findsOneWidget);
     expect(
-      tester.getTopLeft(find.text('点击前往')).dy,
+      tester.getTopLeft(find.text('访问')).dy,
       lessThan(tester.getTopLeft(find.text('GitHub')).dy),
     );
     expect(find.text('许可证'), findsOneWidget);
@@ -140,7 +140,7 @@ void main() {
       await tester.pumpAndSettle();
 
       // 点击项目官网链接
-      await tester.tap(find.text('点击前往'));
+      await tester.tap(find.text('访问'));
       await tester.pumpAndSettle();
       expect(opened, contains('https://flspeak.dreamhax.cc'));
 
@@ -355,16 +355,16 @@ void main() {
       await tester.tap(find.text('检查更新'));
       await tester.pumpAndSettle();
       expect(forceFlags, [true, true]);
-      expect(find.text('当前应用已经是最新版了'), findsOneWidget);
+      expect(find.text('已是最新版本'), findsOneWidget);
       await tester.tap(find.text('关闭'));
       await tester.pumpAndSettle();
-      expect(find.text('当前应用已经是最新版了'), findsNothing);
+      expect(find.text('已是最新版本'), findsNothing);
 
       // 3. 网络失败：通过 NoticeCenter 报错误横幅，不弹出「已是最新版」
       mode = 'error';
       await tester.tap(find.text('检查更新'));
       await tester.pumpAndSettle();
-      expect(find.text('当前应用已经是最新版了'), findsNothing);
+      expect(find.text('已是最新版本'), findsNothing);
       final notices = container.read(noticeCenterProvider);
       expect(notices, isNotEmpty);
       expect(notices.first.message, '检查更新失败，请稍后重试');

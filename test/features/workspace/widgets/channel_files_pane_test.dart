@@ -551,7 +551,7 @@ void main() {
       );
       await tester.pump();
       await tester.pump();
-      expect(find.text('Drop files here to upload'), findsOneWidget);
+      expect(find.text('Drop files to upload'), findsOneWidget);
 
       dropChannel.controller.add(
         DesktopFileDropEvent(
@@ -675,7 +675,11 @@ void main() {
       expect(
         container
             .read(noticeCenterProvider)
-            .any((n) => n.message.contains('Object storage does not support')),
+            .any(
+              (n) => n.message.contains(
+                'This server does not support creating folders.',
+              ),
+            ),
         isTrue,
       );
     },

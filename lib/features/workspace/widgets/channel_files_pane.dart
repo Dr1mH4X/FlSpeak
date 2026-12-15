@@ -185,9 +185,11 @@ class _ChannelFilesPaneState extends ConsumerState<ChannelFilesPane> {
             child: Text(l10n.commonCancel),
           ),
           const SizedBox(width: 8),
-          FilledButton(
-            onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: Text(l10n.fileOverwriteConfirm),
+          ElasticButton(
+            child: FilledButton(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: Text(l10n.fileOverwriteConfirm),
+            ),
           ),
         ],
       ),
@@ -377,7 +379,7 @@ class _ChannelFilesPaneState extends ConsumerState<ChannelFilesPane> {
                 summary.fileCount,
                 formatByteSize(summary.totalBytes),
               )
-            : l10n.fileDeleteDirEmptyBody;
+            : l10n.fileDeleteBody;
       } on CoreError_ChannelPasswordRequired {
         if (mounted) setState(() => _passwordRequired = true);
         return;
@@ -399,13 +401,15 @@ class _ChannelFilesPaneState extends ConsumerState<ChannelFilesPane> {
             child: Text(l10n.commonCancel),
           ),
           const SizedBox(width: 8),
-          FilledButton(
-            style: ButtonStyle.from(
-              backgroundColor: context.scheme.error,
-              foregroundColor: context.scheme.onError,
+          ElasticButton(
+            child: FilledButton(
+              style: ButtonStyle.from(
+                backgroundColor: context.scheme.error,
+                foregroundColor: context.scheme.onError,
+              ),
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: Text(l10n.fileDeleteConfirm),
             ),
-            onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: Text(l10n.fileDeleteConfirm),
           ),
         ],
       ),
@@ -659,7 +663,7 @@ class _ChannelFilesPaneState extends ConsumerState<ChannelFilesPane> {
                         ? () => ref
                               .read(noticeCenterProvider.notifier)
                               .show(
-                                l10n.fileNewFolderUnsupportedS3,
+                                l10n.fileNewFolderUnsupported,
                                 tone: NoticeTone.info,
                               )
                         : _promptCreateDirectory,
@@ -669,7 +673,7 @@ class _ChannelFilesPaneState extends ConsumerState<ChannelFilesPane> {
                           ? context.scheme.onSurfaceVariant
                           : null,
                       semanticLabel: showS3FolderHint
-                          ? '${l10n.fileNewFolder}: ${l10n.fileNewFolderUnsupportedS3}'
+                          ? '${l10n.fileNewFolder}: ${l10n.fileNewFolderUnsupported}'
                           : l10n.fileNewFolder,
                     ),
                   ),
@@ -979,7 +983,12 @@ class _EntryNameFormState extends State<_EntryNameForm> {
               child: Text(widget.cancelLabel),
             ),
             const SizedBox(width: 8),
-            FilledButton(onPressed: _submit, child: Text(widget.confirmLabel)),
+            ElasticButton(
+              child: FilledButton(
+                onPressed: _submit,
+                child: Text(widget.confirmLabel),
+              ),
+            ),
           ],
         ),
       ],

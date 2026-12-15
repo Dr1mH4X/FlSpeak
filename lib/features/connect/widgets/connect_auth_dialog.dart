@@ -241,9 +241,11 @@ class _ConnectPasswordFormState extends State<_ConnectPasswordForm> {
               onPressed: () => Navigator.of(context).pop(),
               child: Text(l10n.commonCancel),
             ),
-            FilledButton(
-              onPressed: _submit,
-              child: Text(l10n.serverConnectAction),
+            ElasticButton(
+              child: FilledButton(
+                onPressed: _submit,
+                child: Text(l10n.serverConnectAction),
+              ),
             ),
           ],
         ),

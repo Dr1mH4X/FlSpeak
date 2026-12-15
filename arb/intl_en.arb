@@ -15,7 +15,7 @@
   "commonDone": "Done",
   "commonCopy": "Copy",
   "commonCopied": "Copied",
-  "loggingUnavailable": "File logging is unavailable; the app keeps running with console logs.",
+  "loggingUnavailable": "File logging is unavailable.",
   "commonRetry": "Retry",
   "connectAddressLabel": "Server address",
   "connectAddressHint": "ts.example.com or ts.example.com:9987",
@@ -165,7 +165,6 @@
       }
     }
   },
-  "chatWelcomeBody": "This is the start of the channel. Share text, images and videos.",
   "chatComposerHintTo": "Message {target}",
   "@chatComposerHintTo": {
     "placeholders": {
@@ -186,9 +185,9 @@
   "chatImageLoading": "Loading image…",
   "chatImageLoadFailed": "Image failed to load",
   "chatTs6Attachment": "TS6 official attachment",
-  "chatTs6AttachmentPolicy": "myTeamSpeak media is not used; showing file metadata only.",
+  "chatTs6AttachmentPolicy": "This attachment cannot be downloaded.",
   "chatDirectTag": "Direct",
-  "mediaEmpty": "No images or videos in this channel yet",
+  "mediaEmpty": "No images in this channel",
   "mediaViewerTitle": "Media viewer",
   "mediaPrevious": "Previous",
   "mediaNext": "Next",
@@ -213,10 +212,10 @@
   "settingsHotkeyPushToTalk": "Push to talk",
   "settingsHotkeyToggleAway": "Toggle away status",
   "settingsHotkeyToggleVoiceMode": "Toggle voice mode",
-  "settingsHotkeyRecordConflict": "That shortcut is already used by another action. Choose another.",
-  "settingsHotkeyRecordModifierOnly": "Press a non-modifier key, alone or with modifiers.",
-  "settingsHotkeyRecordModifierNotAllowed": "Push to talk accepts a single key without modifiers.",
-  "settingsHotkeyRecordUnsupported": "That key is not supported. Choose another.",
+  "settingsHotkeyRecordConflict": "Shortcut already in use.",
+  "settingsHotkeyRecordModifierOnly": "Include a non-modifier key.",
+  "settingsHotkeyRecordModifierNotAllowed": "Push to talk supports a single key only.",
+  "settingsHotkeyRecordUnsupported": "Key not supported.",
   "settingsMicHotkey": "Microphone hotkey",
   "settingsPttHotkeyNone": "Not set",
   "settingsPttHotkeyRecordTitle": "Record hotkey",
@@ -280,7 +279,6 @@
   "connectPromptWhere": "Where to chat today?",
   "connectPromptDoing": "What are we doing today?",
   "connectPromptHopIn": "Ready to hop in?",
-  "serverEmptyBody": "Add a server address to join your people in a channel.",
   "serverSearchLabel": "Search servers",
   "serverSearchEmpty": "No matching servers",
   "membersTitle": "Channel members",
@@ -361,7 +359,7 @@
       }
     }
   },
-  "chatDestinationChanged": "The destination changed. Your draft was kept; confirm the recipient and retry.",
+  "chatDestinationChanged": "Destination changed. Confirm and try again.",
   "chatImageTooLarge": "Images must be no larger than 20 MiB",
   "chatImageTooLargeWithLimit": "Images must be no larger than {limit}.",
   "@chatImageTooLargeWithLimit": {
@@ -387,7 +385,7 @@
   },
   "imageHostTitle": "Image uploads",
   "imageHostRequired": "Configure an image host in Image uploads first",
-  "imageHostStorageFailed": "Could not access secure storage for image uploads",
+  "imageHostStorageFailed": "Could not access image upload settings",
   "imageHostUploadBase": "HTTP PUT upload base URL",
   "imageHostPublicBase": "Public image base URL",
   "imageHostToken": "Bearer token (optional)",
@@ -498,7 +496,7 @@
   "noticeHistoryWriteFailed": "Could not save message history.",
   "noticeHistoryCompactFailed": "Could not compact message history.",
   "noticeSettingsLoadFailed": "Could not load settings.",
-  "noticeActorStartFailed": "The session engine failed to start.",
+  "noticeActorStartFailed": "Could not start the connection service.",
   "noticeScreenShareAudioEchoWarning": "System audio may include channel voice and cause echo.",
   "noticeScreenShareWindowAudioUnavailable": "Could not capture this window's audio; sharing video only.",
   "noticeScreenShareAudioEnded": "Shared audio stopped; continuing with video only.",
@@ -517,7 +515,7 @@
   "kickConfirm": "Confirm kick",
   "kickSent": "Kicked {nickname}",
   "kickTargetUnavailable": "The member is offline or has changed channel. Select them again.",
-  "kickConnectionChanged": "The connection changed. Close this dialog and try again.",
+  "kickConnectionChanged": "Connection changed. Try again.",
   "@kickChannelConfirm": {
     "placeholders": {
       "nickname": {
@@ -559,7 +557,7 @@
   },
   "updateCheck": "Check for updates",
   "updateDiscoverNewVersion": "New version available",
-  "updateUpToDate": "You are already on the latest version",
+  "updateUpToDate": "Already up to date",
   "updateGoDownload": "Download",
   "updateNoLongerRemind": "Don't remind again",
   "updateCheckFailed": "Failed to check for updates. Try again later.",
@@ -754,7 +752,7 @@
   "secretsLockedHint": "Reset local credentials to save new passwords.",
   "secretsResetAction": "Reset credentials",
   "secretsResetTitle": "Reset local credentials",
-  "secretsResetWarning": "Saved server passwords and keys will be cleared so you can save new ones.",
+  "secretsResetWarning": "Saved server passwords and keys will be cleared.",
   "secretsResetConfirm": "Reset",
   "secretsResetSuccess": "Local credentials reset.",
   "serverMenu": "Server actions",
@@ -777,7 +775,7 @@
   "fileUpload": "Upload files",
   "fileUploadSuccess": "File uploaded",
   "fileUploadFailed": "Could not upload the file. Try again.",
-  "fileDropHint": "Drop files here to upload",
+  "fileDropHint": "Drop files to upload",
   "fileDropDirectoriesUnsupported": "Folders cannot be uploaded; skipped {count}.",
   "@fileDropDirectoriesUnsupported": {
     "placeholders": {
@@ -809,7 +807,7 @@
   "fileNewFolderTitle": "New folder",
   "fileNewFolderHint": "Folder name",
   "fileNewFolderConfirm": "Create",
-  "fileNewFolderUnsupportedS3": "Object storage does not support empty folders. Upload a file directly instead.",
+  "fileNewFolderUnsupported": "This server does not support creating folders.",
   "fileRename": "Rename",
   "fileRenameTitle": "Rename",
   "fileRenameHint": "New name",
@@ -835,7 +833,6 @@
       }
     }
   },
-  "fileDeleteDirEmptyBody": "Delete this folder? This cannot be undone.",
   "fileDeleteConfirm": "Delete",
   "fileBatchPartialFailure": "Completed {succeeded}, failed {failed}.",
   "@fileBatchPartialFailure": {
@@ -859,8 +856,7 @@
   "fileMoreActions": "More actions",
   "imageUploadModeTsServer": "Server files",
   "imageUploadModeHttpPut": "Custom image host",
-  "imageUploadModeTsServerNote": "Uploads channel images to the connected server automatically.",
-  "chatImageTsChannelOnly": "Server file images are only available in your current channel. Switch to a custom image host for direct or server chat.",
+  "chatImageTsChannelOnly": "Only the current channel supports server file images. Switch to a custom image host.",
   "chatImageChannelLocked": "Unlock this channel in Files to view images",
   "chatImageChannelUnavailable": "Image is only available in its original channel",
   "streamViewersTitle": "Viewers",
