@@ -1823,4 +1823,13 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get streamQualityCodec => 'Codec';
+
+  @override
+  String get mediaSaveImage => 'Save image';
+
+  @override
+  String get mediaSaveSuccess => 'Image saved';
+
+  @override
+  String get mediaSaveFailed => 'Could not save the image. Try again.';
 }

@@ -3394,6 +3394,24 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Codec'**
   String get streamQualityCodec;
+
+  /// No description provided for @mediaSaveImage.
+  ///
+  /// In en, this message translates to:
+  /// **'Save image'**
+  String get mediaSaveImage;
+
+  /// No description provided for @mediaSaveSuccess.
+  ///
+  /// In en, this message translates to:
+  /// **'Image saved'**
+  String get mediaSaveSuccess;
+
+  /// No description provided for @mediaSaveFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not save the image. Try again.'**
+  String get mediaSaveFailed;
 }
 
 class _AppLocalizationsDelegate

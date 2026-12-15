@@ -1755,4 +1755,13 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get streamQualityCodec => '编码';
+
+  @override
+  String get mediaSaveImage => '保存图片';
+
+  @override
+  String get mediaSaveSuccess => '图片已保存';
+
+  @override
+  String get mediaSaveFailed => '图片保存失败，请重试。';
 }

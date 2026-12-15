@@ -866,5 +866,8 @@
   "streamQualityFps": "帧率",
   "streamQualityBitrate": "码率",
   "streamQualityPacketLoss": "丢包率",
-  "streamQualityCodec": "编码"
+  "streamQualityCodec": "编码",
+  "mediaSaveImage": "保存图片",
+  "mediaSaveSuccess": "图片已保存",
+  "mediaSaveFailed": "图片保存失败，请重试。"
 }

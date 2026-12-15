@@ -873,5 +873,8 @@
   "streamQualityFps": "FPS",
   "streamQualityBitrate": "Bitrate",
   "streamQualityPacketLoss": "Packet loss",
-  "streamQualityCodec": "Codec"
+  "streamQualityCodec": "Codec",
+  "mediaSaveImage": "Save image",
+  "mediaSaveSuccess": "Image saved",
+  "mediaSaveFailed": "Could not save the image. Try again."
 }
