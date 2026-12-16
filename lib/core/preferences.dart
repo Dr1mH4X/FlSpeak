@@ -633,6 +633,11 @@ class SessionPreferences {
         }
         final binding = HotkeyBinding.tryFromJson(entry.value);
         if (binding == null) {
+          logWarn(
+            'ignored invalid hotkey binding in preferences',
+            target: 'preferences',
+            fields: <String, dynamic>{'action_id': action.wireId},
+          );
           continue;
         }
         parsedHotkeys[action] = binding.normalized(
@@ -647,8 +652,45 @@ class SessionPreferences {
       );
     }
     final pttBinding = parsedHotkeys[HotkeyAction.pushToTalk];
+    if (rawPttHotkey != null && legacyPttHotkey == null) {
+      logWarn(
+        'ignored invalid legacy pttHotkey during migration',
+        target: 'preferences',
+        fields: <String, dynamic>{
+          'value_type': rawPttHotkey.runtimeType.toString(),
+        },
+      );
+    }
     final rawPanelWidth = ui['channelPanelWidth'];
     final rawStreamViewerHeight = ui['streamViewerHeight'];
+    if (rawTextScale is num &&
+        (!rawTextScale.isFinite ||
+            rawTextScale < minTextScale ||
+            rawTextScale > maxTextScale)) {
+      logWarn(
+        'textScale out of range; using a clamped or default value',
+        target: 'preferences',
+        fields: <String, dynamic>{
+          'field': 'textScale',
+          'finite': rawTextScale.isFinite,
+          if (rawTextScale.isFinite) 'value': rawTextScale.toDouble(),
+          'min': minTextScale,
+          'max': maxTextScale,
+        },
+      );
+    }
+    for (final (field, raw) in <(String, Object?)>[
+      ('channelPanelWidth', rawPanelWidth),
+      ('streamViewerHeight', rawStreamViewerHeight),
+    ]) {
+      if (raw is num && !raw.isFinite) {
+        logWarn(
+          'non-finite numeric preference ignored',
+          target: 'preferences',
+          fields: <String, dynamic>{'field': field},
+        );
+      }
+    }
     final audio = json['audio'] is Map
         ? (json['audio'] as Map).cast<String, Object?>()
         : null;
@@ -787,6 +829,7 @@ class PreferencesStore {
       } on Object catch (error) {
         logWarn(
           'failed to read settings over FFI; falling back to disk',
+          target: 'preferences',
           error: error,
         );
       }
@@ -801,8 +844,22 @@ class PreferencesStore {
             SessionPreferences.fromJson(decoded.cast<String, Object?>()),
           );
         }
+        logWarn(
+          'preferences file has an unexpected shape; using defaults',
+          target: 'preferences',
+          fields: <String, dynamic>{
+            'root_type': decoded.runtimeType.toString(),
+          },
+        );
       }
-    } catch (_) {}
+    } on Object catch (error) {
+      // 不记录 error 文本：FormatException 会带出文件内容片段。
+      logWarn(
+        'preferences file is unreadable or corrupted; using defaults',
+        target: 'preferences',
+        fields: <String, dynamic>{'error_type': error.runtimeType.toString()},
+      );
+    }
     return PreferencesStore._(
       path,
       const SessionPreferences(nickname: SessionPreferences.fallbackNickname),
@@ -863,6 +920,7 @@ class PreferencesStore {
           }
           logWarn(
             'failed to save settings over FFI; falling back to direct disk write',
+            target: 'preferences',
             error: e,
           );
         }
@@ -878,7 +936,15 @@ class PreferencesStore {
           if (decoded is Map) {
             existing = decoded.cast<String, Object?>();
           }
-        } catch (_) {}
+        } on Object catch (error) {
+          logWarn(
+            'existing preferences file is unreadable; it will be overwritten',
+            target: 'preferences',
+            fields: <String, dynamic>{
+              'error_type': error.runtimeType.toString(),
+            },
+          );
+        }
       }
 
       final trimmed = preferences.nickname.trim();
@@ -1193,7 +1259,11 @@ class PreferencesController extends Notifier<SessionPreferences> {
         state = state.copyWith(nickname: normalized.nickname);
       }
     } on Object catch (error) {
-      logError('failed to save preferences', error: error);
+      logError(
+        'failed to save preferences',
+        target: 'preferences',
+        error: error,
+      );
     }
   }
 }

@@ -2,8 +2,10 @@ import 'dart:typed_data';
 
 import 'package:file_selector/file_selector.dart';
 import 'package:flspeak_ffi/flspeak_ffi.dart';
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../logging/logger.dart';
 import '../power_mode.dart';
 import '../providers.dart';
 
@@ -267,11 +269,42 @@ class AvatarInput {
 
   /// 先读文件长度，超过上限的文件不会进入内存。
   Future<Uint8List?> pick() async {
-    final file = await openFile(acceptedTypeGroups: const [_avatarTypeGroup]);
+    final XFile? file;
+    try {
+      file = await openFile(acceptedTypeGroups: const [_avatarTypeGroup]);
+    } on Object catch (e, st) {
+      _logAvatarInputFailure('openFile', e, st);
+      rethrow;
+    }
     if (file == null) return null;
-    ensureAvatarSize(await file.length());
-    final bytes = await file.readAsBytes();
-    ensureAvatarSize(bytes.length);
-    return bytes;
+    try {
+      ensureAvatarSize(await file.length());
+      final bytes = await file.readAsBytes();
+      ensureAvatarSize(bytes.length);
+      return bytes;
+    } on AvatarInputException {
+      rethrow;
+    } on Object catch (e, st) {
+      _logAvatarInputFailure('readPickedAvatar', e, st);
+      rethrow;
+    }
+  }
+
+  static void _logAvatarInputFailure(
+    String operation,
+    Object error,
+    StackTrace stackTrace,
+  ) {
+    logWarn(
+      'avatar input failed',
+      target: 'app',
+      fields: <String, dynamic>{
+        'operation': operation,
+        'error_type': error.runtimeType.toString(),
+        if (error is PlatformException) 'code': error.code,
+      },
+      error: error is PlatformException ? error : null,
+      stackTrace: stackTrace,
+    );
   }
 }

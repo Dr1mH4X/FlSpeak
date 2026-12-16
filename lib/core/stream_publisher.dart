@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flspeak_ffi/flspeak_ffi.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
@@ -177,6 +178,53 @@ class _ViewerPeerSession {
   Timer? negotiationTimer;
 }
 
+/// Records a benign, intentionally ignored publisher failure at debug level.
+void _logIgnoredPublisherError(String operation, Object error) {
+  logDebug(
+    'Ignored screen share error',
+    target: 'stream',
+    fields: <String, dynamic>{'operation': operation},
+    error: error,
+  );
+}
+
+/// Logs a capture source acquisition failure: user denial is informational,
+/// everything else (native `PlatformException` included) is a warning.
+void _logCaptureAcquireFailure(String operation, Object error) {
+  final fields = <String, dynamic>{'operation': operation};
+  var denied = false;
+  if (error is PlatformException) {
+    fields['code'] = error.code;
+    fields['message'] = error.message;
+    denied = _looksLikeUserDenial('${error.code} ${error.message}');
+  } else {
+    denied = _looksLikeUserDenial('$error');
+  }
+  if (denied) {
+    logInfo(
+      'Screen capture denied by user',
+      target: 'stream',
+      fields: fields,
+      error: error,
+    );
+    return;
+  }
+  logWarn(
+    'Screen capture source acquisition failed',
+    target: 'stream',
+    fields: fields,
+    error: error,
+  );
+}
+
+bool _looksLikeUserDenial(String text) {
+  final lower = text.toLowerCase();
+  return lower.contains('denied') ||
+      lower.contains('notallowed') ||
+      lower.contains('not allowed') ||
+      lower.contains('cancel');
+}
+
 /// Manages local desktop media capture and 1-to-N viewer `RTCPeerConnection`s
 /// for TS6 screen sharing.
 class StreamPublisherController extends Notifier<StreamPublisherState> {
@@ -240,8 +288,9 @@ class StreamPublisherController extends Notifier<StreamPublisherState> {
       if (renderer.srcObject != null) {
         try {
           renderer.srcObject = null;
-        } catch (_) {
+        } catch (e) {
           // Ignore if native renderer was already detached or disposed.
+          _logIgnoredPublisherError('detach_preview_renderer', e);
         }
       }
       return;
@@ -250,8 +299,9 @@ class StreamPublisherController extends Notifier<StreamPublisherState> {
     if (stream != null && renderer.srcObject?.id != stream.id) {
       try {
         renderer.srcObject = stream;
-      } catch (_) {
+      } catch (e) {
         // Ignore if native renderer cannot attach during teardown.
+        _logIgnoredPublisherError('attach_preview_renderer', e);
       }
     }
   }
@@ -262,10 +312,15 @@ class StreamPublisherController extends Notifier<StreamPublisherState> {
     ThumbnailSize? thumbnailSize,
   }) async {
     final bindings = ref.read(webRtcBindingsProvider);
-    return bindings.getDesktopSources(
-      types: types,
-      thumbnailSize: thumbnailSize ?? ThumbnailSize(320, 180),
-    );
+    try {
+      return await bindings.getDesktopSources(
+        types: types,
+        thumbnailSize: thumbnailSize ?? ThumbnailSize(320, 180),
+      );
+    } catch (e) {
+      _logCaptureAcquireFailure('getDesktopSources', e);
+      rethrow;
+    }
   }
 
   /// Queries native screen-share audio loopback capabilities for this host.
@@ -336,11 +391,24 @@ class StreamPublisherController extends Notifier<StreamPublisherState> {
       isSharing: false,
     );
 
+    var failureLogged = false;
     try {
       if (isAndroidCapture) {
-        final granted = await bindings.requestCapturePermission();
+        bool granted;
+        try {
+          granted = await bindings.requestCapturePermission();
+        } catch (e) {
+          failureLogged = true;
+          _logCaptureAcquireFailure('requestCapturePermission', e);
+          rethrow;
+        }
         if (!_isCurrentGeneration(currentGeneration)) return false;
         if (!granted) {
+          logInfo(
+            'Screen capture permission denied by user',
+            target: 'stream',
+            fields: <String, dynamic>{'operation': 'requestCapturePermission'},
+          );
           await _disposeAllResources();
           return false;
         }
@@ -390,7 +458,14 @@ class StreamPublisherController extends Notifier<StreamPublisherState> {
                   : false,
             };
 
-      final stream = await bindings.getDisplayMedia(mediaConstraints);
+      final MediaStream stream;
+      try {
+        stream = await bindings.getDisplayMedia(mediaConstraints);
+      } catch (e) {
+        failureLogged = true;
+        _logCaptureAcquireFailure('getDisplayMedia', e);
+        rethrow;
+      }
       if (!_isCurrentGeneration(currentGeneration)) {
         await _disposeMediaStream(stream);
         if (isAndroidCapture) {
@@ -414,8 +489,9 @@ class StreamPublisherController extends Notifier<StreamPublisherState> {
         await videoTrack.applyConstraints(<String, dynamic>{
           'frameRate': selectedFrameRate.fps,
         });
-      } catch (_) {
+      } catch (e) {
         // Not all desktop platforms implement applyConstraints after capture.
+        _logIgnoredPublisherError('apply_capture_constraints', e);
       }
       if (!_isCurrentGeneration(currentGeneration)) return false;
 
@@ -518,7 +594,15 @@ class StreamPublisherController extends Notifier<StreamPublisherState> {
             );
       }
       return true;
-    } catch (_) {
+    } catch (e, st) {
+      if (!failureLogged) {
+        logError(
+          'Screen share start failed',
+          target: 'stream',
+          error: e,
+          stackTrace: st,
+        );
+      }
       if (_isCurrentGeneration(currentGeneration)) {
         await _disposeAllResources();
       }
@@ -530,6 +614,11 @@ class StreamPublisherController extends Notifier<StreamPublisherState> {
     if (!_isCurrentGeneration(generation) || !ref.mounted) return;
     if (!state.isActive || state.isAudioEnded) return;
     state = state.copyWith(isAudioEnded: true);
+    logWarn(
+      'Screen share audio track ended unexpectedly',
+      target: 'stream',
+      fields: <String, dynamic>{'stream_id': state.streamId},
+    );
     ref
         .read(noticeCenterProvider.notifier)
         .showCode(NoticeCode.screenShareAudioEnded, tone: NoticeTone.info);
@@ -541,8 +630,9 @@ class StreamPublisherController extends Notifier<StreamPublisherState> {
   }) async {
     try {
       await bindings.stopHostScreenAudioCapture(trackId: trackId);
-    } catch (_) {
+    } catch (e) {
       // Ignore host cleanup errors during teardown.
+      _logIgnoredPublisherError('stop_host_audio_capture', e);
     }
   }
 
@@ -591,8 +681,9 @@ class StreamPublisherController extends Notifier<StreamPublisherState> {
       if (notifyServer && wasActive) {
         try {
           await ref.read(coreSessionProvider).stopScreenShare();
-        } catch (_) {
+        } catch (e) {
           // Ignore FFI errors if already disconnected or stopped.
+          _logIgnoredPublisherError('stop_screen_share_ffi', e);
         }
       }
     } finally {
@@ -1190,9 +1281,10 @@ class StreamPublisherController extends Notifier<StreamPublisherState> {
               ref.read(preferencesProvider).screenShareDegradation,
         );
       }
-    } catch (_) {
+    } catch (e) {
       // Updating sender parameters is best-effort and must never trigger
       // viewer session teardown.
+      _logIgnoredPublisherError('update_sender_parameters', e);
     }
   }
 
@@ -1270,8 +1362,9 @@ class StreamPublisherController extends Notifier<StreamPublisherState> {
         }
       }
       await videoSender.setParameters(params);
-    } catch (_) {
+    } catch (e) {
       // Ignore platforms where sender.parameters is not mutable prior to negotiation.
+      _logIgnoredPublisherError('set_sender_parameters', e);
     }
   }
 
@@ -1408,8 +1501,9 @@ class StreamPublisherController extends Notifier<StreamPublisherState> {
       await ref
           .read(coreSessionProvider)
           .kickStreamViewer(viewerClid: viewerClid);
-    } catch (_) {
+    } catch (e) {
       // The viewer may already have left or the stream may be stopping.
+      _logIgnoredPublisherError('kick_stream_viewer', e);
     }
   }
 
@@ -1497,10 +1591,14 @@ class StreamPublisherController extends Notifier<StreamPublisherState> {
     // Linux, macOS, and Android.
     try {
       await peer.dispose();
-    } catch (_) {}
+    } catch (e) {
+      _logIgnoredPublisherError('dispose_peer', e);
+    }
     try {
       await peer.close();
-    } catch (_) {}
+    } catch (e) {
+      _logIgnoredPublisherError('close_peer', e);
+    }
   }
 
   Future<void> _disposeMediaStream(MediaStream stream) async {
@@ -1509,12 +1607,18 @@ class StreamPublisherController extends Notifier<StreamPublisherState> {
         track.onEnded = null;
         try {
           await track.stop();
-        } catch (_) {}
+        } catch (e) {
+          _logIgnoredPublisherError('stop_track', e);
+        }
       }
-    } catch (_) {}
+    } catch (e) {
+      _logIgnoredPublisherError('stop_stream_tracks', e);
+    }
     try {
       await stream.dispose();
-    } catch (_) {}
+    } catch (e) {
+      _logIgnoredPublisherError('dispose_stream', e);
+    }
   }
 
   Future<void> _downgradeAndroidMediaProjection() async {
@@ -1583,10 +1687,14 @@ class StreamPublisherController extends Notifier<StreamPublisherState> {
       previewRenderer.onResize = null;
       try {
         previewRenderer.srcObject = null;
-      } catch (_) {}
+      } catch (e) {
+        _logIgnoredPublisherError('detach_preview_renderer', e);
+      }
       try {
         await previewRenderer.dispose();
-      } catch (_) {}
+      } catch (e) {
+        _logIgnoredPublisherError('dispose_preview_renderer', e);
+      }
     }
 
     if (hostAudioTrackId != null && activeBindings != null) {

@@ -8,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../features/workspace/workspace_state.dart';
 import '../router.dart';
+import 'logging/logger.dart';
 import 'models.dart';
 import 'providers.dart';
 
@@ -279,16 +280,29 @@ class SessionBootstrap {
     final SessionHydrationView hydration;
     try {
       hydration = await session.hydrate();
-    } catch (_) {
+    } catch (e, st) {
+      logError(
+        'failed to hydrate the reattached session',
+        target: 'app',
+        error: e,
+        stackTrace: st,
+      );
       await subscription.cancel();
       rethrow;
     }
-    return SessionBootstrap._(
-      reattached,
-      buildHydratedBootstrapData(hydration),
-      buffered,
-      subscription,
+    final data = buildHydratedBootstrapData(hydration);
+    logInfo(
+      reattached
+          ? 'reattached to the headless session'
+          : 'captured session bootstrap',
+      target: 'app',
+      fields: <String, dynamic>{
+        'reattached': reattached,
+        'initial_route': data.initialRoute,
+        'replayed_event_count': buffered.length,
+      },
     );
+    return SessionBootstrap._(reattached, data, buffered, subscription);
   }
 
   final bool reattached;

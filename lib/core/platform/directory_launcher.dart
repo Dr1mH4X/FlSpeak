@@ -1,7 +1,10 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../logging/logger.dart';
 
 typedef ProcessRunner = Future<ProcessResult> Function(
   String executable,
@@ -69,18 +72,49 @@ Future<bool> openSystemDirectory(
     }
 
     final runner = processRunner ?? Process.run;
+    final String executable;
     if (Platform.isMacOS) {
-      final res = await runner('open', [dirPath]).timeout(timeout);
-      return res.exitCode == 0;
+      executable = 'open';
     } else if (Platform.isWindows) {
-      final res = await runner('explorer.exe', [dirPath]).timeout(timeout);
-      return res.exitCode == 0;
+      executable = 'explorer.exe';
     } else if (Platform.isLinux) {
-      final res = await runner('xdg-open', [dirPath]).timeout(timeout);
-      return res.exitCode == 0;
+      executable = 'xdg-open';
+    } else {
+      return false;
     }
-  } catch (_) {
+    final res = await runner(executable, [dirPath]).timeout(timeout);
+    if (res.exitCode != 0) {
+      logWarn(
+        'opening the system directory exited with a non-zero code',
+        target: 'app',
+        fields: <String, dynamic>{
+          'operation': 'openSystemDirectory',
+          'launcher': executable,
+          'exit_code': res.exitCode,
+        },
+      );
+    }
+    return res.exitCode == 0;
+  } on TimeoutException catch (e) {
+    logWarn(
+      'opening the system directory timed out',
+      target: 'app',
+      fields: <String, dynamic>{
+        'operation': 'openSystemDirectory',
+        'timeout_ms': timeout.inMilliseconds,
+      },
+      error: e,
+    );
+  } catch (e) {
     // 忽略异常，降级返回 false
+    logWarn(
+      'opening the system directory failed',
+      target: 'app',
+      fields: <String, dynamic>{
+        'operation': 'openSystemDirectory',
+        'error_type': e.runtimeType.toString(),
+      },
+    );
   }
   return false;
 }

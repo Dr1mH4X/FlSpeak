@@ -7,6 +7,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../logging/logger.dart';
+
 enum DesktopFileDropKind { enter, update, leave, drop }
 
 @immutable
@@ -47,8 +49,17 @@ DroppedFilesValidation validateDroppedFilePaths(Iterable<String> rawPaths) {
       } else {
         rejectedInvalid++;
       }
-    } on FileSystemException {
+    } on FileSystemException catch (e) {
       rejectedInvalid++;
+      logWarn(
+        'dropped file could not be inspected',
+        target: 'app',
+        fields: <String, dynamic>{
+          'operation': 'validateDroppedFilePaths',
+          'error_type': e.runtimeType.toString(),
+          'os_error_code': e.osError?.errorCode,
+        },
+      );
     }
   }
   return (
@@ -121,8 +132,19 @@ class DesktopFileDropChannel {
       await _channel.invokeMethod<bool>('releasePaths', paths);
     } on MissingPluginException {
       // Ignore in test or non-desktop environments.
-    } on PlatformException {
+    } on PlatformException catch (e) {
       // Best-effort security-scoped resource cleanup.
+      logWarn(
+        'releasing dropped file access failed',
+        target: 'app',
+        fields: <String, dynamic>{
+          'operation': 'releasePaths',
+          'code': e.code,
+          'message': e.message,
+          'path_count': paths.length,
+        },
+        error: e,
+      );
     }
   }
 

@@ -5,9 +5,12 @@ import 'dart:typed_data';
 import 'package:file_selector/file_selector.dart';
 import 'package:flspeak_ffi/flspeak_ffi.dart';
 import 'package:flutter/foundation.dart' show immutable;
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:pasteboard/pasteboard.dart';
+
+import 'logging/logger.dart';
 
 const _storageKey = 'flspeak.image-host';
 
@@ -330,33 +333,71 @@ final imageInputProvider = Provider<ImageInput>((ref) => const ImageInput());
 class ImageInput {
   const ImageInput();
   Future<PickedChatImage?> pick() async {
-    final file = await openFile(
-      acceptedTypeGroups: [
-        const XTypeGroup(
-          extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp'],
-          mimeTypes: ['image/png', 'image/jpeg', 'image/gif', 'image/webp'],
-          uniformTypeIdentifiers: [
-            'public.png',
-            'public.jpeg',
-            'com.compuserve.gif',
-            'org.webmproject.webp',
-          ],
-        ),
-      ],
-    );
+    final XFile? file;
+    try {
+      file = await openFile(
+        acceptedTypeGroups: [
+          const XTypeGroup(
+            extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp'],
+            mimeTypes: ['image/png', 'image/jpeg', 'image/gif', 'image/webp'],
+            uniformTypeIdentifiers: [
+              'public.png',
+              'public.jpeg',
+              'com.compuserve.gif',
+              'org.webmproject.webp',
+            ],
+          ),
+        ],
+      );
+    } on Object catch (e, st) {
+      _logImageInputFailure('openFile', e, st);
+      rethrow;
+    }
     if (file == null) return null;
     final limit = maxChatImageBytes();
-    if (await file.length() > limit) {
-      throw const ImageInputException(ImageInputFailure.tooLarge);
+    try {
+      if (await file.length() > limit) {
+        throw const ImageInputException(ImageInputFailure.tooLarge);
+      }
+      final bytes = await file.readAsBytes();
+      if (bytes.length > limit) {
+        throw const ImageInputException(ImageInputFailure.tooLarge);
+      }
+      return PickedChatImage(bytes: bytes, name: file.name);
+    } on ImageInputException {
+      rethrow;
+    } on Object catch (e, st) {
+      _logImageInputFailure('readPickedImage', e, st);
+      rethrow;
     }
-    final bytes = await file.readAsBytes();
-    if (bytes.length > limit) {
-      throw const ImageInputException(ImageInputFailure.tooLarge);
-    }
-    return PickedChatImage(bytes: bytes, name: file.name);
   }
 
-  Future<Uint8List?> readClipboardImageBytes() => Pasteboard.image;
+  Future<Uint8List?> readClipboardImageBytes() async {
+    try {
+      return await Pasteboard.image;
+    } on Object catch (e, st) {
+      _logImageInputFailure('readClipboardImage', e, st);
+      rethrow;
+    }
+  }
+
+  static void _logImageInputFailure(
+    String operation,
+    Object error,
+    StackTrace stackTrace,
+  ) {
+    logWarn(
+      'image input failed',
+      target: 'app',
+      fields: <String, dynamic>{
+        'operation': operation,
+        'error_type': error.runtimeType.toString(),
+        if (error is PlatformException) 'code': error.code,
+      },
+      error: error is PlatformException ? error : null,
+      stackTrace: stackTrace,
+    );
+  }
 }
 
 /// 可见视图共用受控抓取结果；最后一个视图离开后释放图片字节。

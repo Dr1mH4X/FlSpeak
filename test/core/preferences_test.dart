@@ -7,7 +7,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:flspeak/core/hotkeys.dart';
+import 'package:flspeak/core/logging/json_lines_file_observer.dart';
+import 'package:flspeak/core/logging/logger.dart';
 import 'package:flspeak/core/preferences.dart';
+import 'package:talker/talker.dart';
 import 'package:flspeak/core/server_icon.dart';
 
 class _RenameFailure extends Fake implements File {
@@ -57,6 +60,30 @@ Future<void> _deleteTempDir(Directory directory) async {
 }
 
 void main() {
+  test(
+    'a corrupted preferences file falls back to defaults with a warning',
+    () async {
+      final directory = await Directory.systemTemp.createTemp(
+        'flspeak-corrupt-',
+      );
+      addTearDown(() => directory.delete(recursive: true));
+      final path = '${directory.path}/preferences.json';
+      await File(path).writeAsString('{"nickname": "secret-nick"');
+      final before = talker.history.length;
+
+      final store = await PreferencesStore.load(path);
+
+      expect(store.current.nickname, SessionPreferences.fallbackNickname);
+      final entries = talker.history
+          .skip(before)
+          .whereType<StructuredTalkerLog>();
+      final warn = entries.singleWhere((e) => e.logLevel == LogLevel.warning);
+      expect(warn.title, 'preferences');
+      expect(warn.message, isNot(contains('secret-nick')));
+      expect('${warn.fields}', isNot(contains('secret-nick')));
+    },
+  );
+
   test('a failed rename preserves the existing preferences file', () async {
     final directory = await Directory.systemTemp.createTemp('flspeak-rename-');
     addTearDown(() => directory.delete(recursive: true));

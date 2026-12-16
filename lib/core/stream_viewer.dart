@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
+import 'logging/logger.dart';
 import 'platform/desktop_window.dart';
 import 'platform/screen_audio_channel.dart';
 import 'power_mode.dart';
@@ -748,10 +749,26 @@ Future<void> _runWebRtcInitialize() async {
         },
       },
     );
-  } catch (_) {
+  } catch (e, st) {
+    logError(
+      'WebRTC initialization failed',
+      target: 'stream',
+      error: e,
+      stackTrace: st,
+    );
     _webRtcInitializeFuture = null;
     rethrow;
   }
+}
+
+/// Records a benign, intentionally ignored viewer failure at debug level.
+void _logIgnoredViewerError(String operation, Object error) {
+  logDebug(
+    'Ignored stream viewer error',
+    target: 'stream',
+    fields: <String, dynamic>{'operation': operation},
+    error: error,
+  );
 }
 
 /// Abstraction over `flutter_webrtc` factory functions for testability.
@@ -836,7 +853,12 @@ class FlutterWebRtcBindings implements WebRtcBindings {
     await ensureWebRtcInitialized();
     try {
       return await getRtpReceiverCapabilities('video');
-    } catch (_) {
+    } catch (e) {
+      logWarn(
+        'Failed to read video receiver capabilities',
+        target: 'stream',
+        error: e,
+      );
       return null;
     }
   }
@@ -846,7 +868,12 @@ class FlutterWebRtcBindings implements WebRtcBindings {
     await ensureWebRtcInitialized();
     try {
       return await getRtpSenderCapabilities('video');
-    } catch (_) {
+    } catch (e) {
+      logWarn(
+        'Failed to read video sender capabilities',
+        target: 'stream',
+        error: e,
+      );
       return null;
     }
   }
@@ -855,8 +882,9 @@ class FlutterWebRtcBindings implements WebRtcBindings {
   Future<void> setTrackVolume(double volume, MediaStreamTrack track) async {
     try {
       await Helper.setVolume(volume, track);
-    } catch (_) {
+    } catch (e) {
       // Ignore platform errors if audio track was already stopped.
+      _logIgnoredViewerError('set_track_volume', e);
     }
   }
 
@@ -1273,8 +1301,9 @@ class StreamViewerController extends Notifier<StreamViewerState> {
       if (renderer.srcObject != null) {
         try {
           renderer.srcObject = null;
-        } catch (_) {
+        } catch (e) {
           // Ignore if native renderer was already detached or disposed.
+          _logIgnoredViewerError('detach_renderer', e);
         }
       }
       return;
@@ -1283,8 +1312,9 @@ class StreamViewerController extends Notifier<StreamViewerState> {
     if (stream != null && renderer.srcObject?.id != stream.id) {
       try {
         renderer.srcObject = stream;
-      } catch (_) {
+      } catch (e) {
         // Ignore if native renderer cannot reattach during teardown.
+        _logIgnoredViewerError('reattach_renderer', e);
       }
     }
   }
@@ -1294,6 +1324,14 @@ class StreamViewerController extends Notifier<StreamViewerState> {
     required String streamId,
     required int sourceClientId,
   }) async {
+    logInfo(
+      'Preparing to watch stream',
+      target: 'stream',
+      fields: <String, dynamic>{
+        'stream_id': streamId,
+        'source_client_id': sourceClientId,
+      },
+    );
     final currentGeneration = ++_generation;
     await _disposeResources(bumpGeneration: false);
     if (!_isCurrentGeneration(currentGeneration) || !ref.mounted) return;
@@ -1353,6 +1391,15 @@ class StreamViewerController extends Notifier<StreamViewerState> {
   }) async {
     if (sdp.trim().isEmpty) return;
 
+    logInfo(
+      'Received stream offer',
+      target: 'stream',
+      fields: <String, dynamic>{
+        'stream_id': streamId,
+        'source_client_id': sourceClientId,
+        'sdp_length': sdp.length,
+      },
+    );
     final currentGeneration = ++_generation;
     await _disposeResources(bumpGeneration: false);
     if (!_isCurrentGeneration(currentGeneration) || !ref.mounted) return;
@@ -1457,23 +1504,30 @@ class StreamViewerController extends Notifier<StreamViewerState> {
 
       peer.onConnectionState = (connectionState) {
         if (!_isCurrentGeneration(currentGeneration)) return;
+        logDebug(
+          'Viewer peer connection state: ${connectionState.name}',
+          target: 'stream',
+        );
         if (connectionState ==
             RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
           _clearNegotiationTimer();
         } else if (connectionState ==
             RTCPeerConnectionState.RTCPeerConnectionStateFailed) {
-          unawaited(_failNegotiation(currentGeneration));
+          unawaited(
+            _failNegotiation(currentGeneration, reason: 'connection_failed'),
+          );
         }
       };
 
       peer.onIceConnectionState = (iceState) {
         if (!_isCurrentGeneration(currentGeneration)) return;
+        logDebug('Viewer ICE state: ${iceState.name}', target: 'stream');
         if (iceState == RTCIceConnectionState.RTCIceConnectionStateConnected ||
             iceState == RTCIceConnectionState.RTCIceConnectionStateCompleted) {
           _clearNegotiationTimer();
         } else if (iceState ==
             RTCIceConnectionState.RTCIceConnectionStateFailed) {
-          unawaited(_failNegotiation(currentGeneration));
+          unawaited(_failNegotiation(currentGeneration, reason: 'ice_failed'));
         }
       };
 
@@ -1523,7 +1577,16 @@ class StreamViewerController extends Notifier<StreamViewerState> {
         await peer.setLocalDescription(
           RTCSessionDescription(appliedAnswerSdp, rawAnswer.type ?? 'answer'),
         );
-      } catch (_) {
+      } catch (e) {
+        logWarn(
+          'setLocalDescription with the rewritten answer failed, falling back to raw answer',
+          target: 'stream',
+          fields: <String, dynamic>{
+            'rewritten_sdp_length': appliedAnswerSdp.length,
+            'raw_sdp_length': rawAnswerSdp.length,
+          },
+          error: e,
+        );
         await peer.setLocalDescription(rawAnswer);
         appliedAnswerSdp = rawAnswerSdp;
       }
@@ -1536,14 +1599,33 @@ class StreamViewerController extends Notifier<StreamViewerState> {
       );
       if (!_isCurrentGeneration(currentGeneration)) return;
       _answerSent = true;
+      logInfo(
+        'Stream answer sent',
+        target: 'stream',
+        fields: <String, dynamic>{
+          'stream_id': streamId,
+          'source_client_id': sourceClientId,
+          'sdp_length': appliedAnswerSdp.length,
+        },
+      );
       await _flushPendingLocalCandidates(
         generation: currentGeneration,
         streamId: streamId,
         targetClid: sourceClientId,
       );
-    } catch (_) {
+    } catch (e, st) {
+      logError(
+        'Error negotiating stream offer',
+        target: 'stream',
+        fields: <String, dynamic>{
+          'stream_id': streamId,
+          'source_client_id': sourceClientId,
+        },
+        error: e,
+        stackTrace: st,
+      );
       if (_isCurrentGeneration(currentGeneration)) {
-        await _failNegotiation(currentGeneration);
+        await _failNegotiation(currentGeneration, reason: 'exception');
       }
     }
   }
@@ -1573,8 +1655,13 @@ class StreamViewerController extends Notifier<StreamViewerState> {
 
     try {
       await peer.addCandidate(candidate);
-    } catch (_) {
+    } catch (e) {
       // Stale or duplicate ICE candidates are harmless.
+      logDebug(
+        'Failed to add remote ICE candidate',
+        target: 'stream',
+        error: e,
+      );
     }
   }
 
@@ -1587,6 +1674,12 @@ class StreamViewerController extends Notifier<StreamViewerState> {
     if (state.streamId != null && state.streamId != streamId) {
       return;
     }
+
+    logInfo(
+      'Stream ended',
+      target: 'stream',
+      fields: <String, dynamic>{'stream_id': streamId, 'reason': reason.name},
+    );
 
     final notice = switch (reason) {
       StreamEndReason.sourceStopped => StreamEndNotice.stopped,
@@ -1661,10 +1754,14 @@ class StreamViewerController extends Notifier<StreamViewerState> {
           }
           try {
             track.enabled = targetVolume > 0.0;
-          } catch (_) {}
+          } catch (e) {
+            _logIgnoredViewerError('toggle_remote_audio_track', e);
+          }
           try {
             await bindings.setTrackVolume(targetVolume, track);
-          } catch (_) {}
+          } catch (e) {
+            _logIgnoredViewerError('set_remote_audio_volume', e);
+          }
         }
       }
     } finally {
@@ -1790,8 +1887,9 @@ class StreamViewerController extends Notifier<StreamViewerState> {
       );
       _lastVideoStatsSample = parsed.sample;
       ref.read(streamQualityStatsProvider.notifier).update(parsed.stats);
-    } catch (_) {
+    } catch (e) {
       // Ignore transient getStats errors during renegotiation or teardown.
+      _logIgnoredViewerError('get_stats', e);
     } finally {
       _qualityStatsSampling = false;
     }
@@ -1805,6 +1903,16 @@ class StreamViewerController extends Notifier<StreamViewerState> {
 
   /// Destroys the active `RTCPeerConnection` and `RTCVideoRenderer` immediately.
   Future<void> closeSession({StreamEndNotice? endNotice}) async {
+    if (state.streamId != null || _peer != null) {
+      logInfo(
+        'Closing viewer session',
+        target: 'stream',
+        fields: <String, dynamic>{
+          'stream_id': state.streamId,
+          'end_notice': endNotice?.name,
+        },
+      );
+    }
     final closeGeneration = ++_generation;
     final preserveVolume = state.volume;
     final wasFullScreen = state.isFullScreen;
@@ -1847,8 +1955,9 @@ class StreamViewerController extends Notifier<StreamViewerState> {
             mid: candidate.sdpMid,
             mLine: candidate.sdpMLineIndex,
           );
-    } catch (_) {
+    } catch (e) {
       // Ignore late ICE candidate signaling errors if the stream already ended.
+      _logIgnoredViewerError('send_local_ice_candidate', e);
     }
   }
 
@@ -1881,6 +1990,8 @@ class StreamViewerController extends Notifier<StreamViewerState> {
       capabilities: capabilities,
       transceiver: transceiver,
       preferredMimeType: preferredMimeType,
+      onError: (e) =>
+          logWarn('setCodecPreferences failed', target: 'stream', error: e),
     );
   }
 
@@ -1895,8 +2006,9 @@ class StreamViewerController extends Notifier<StreamViewerState> {
       if (!_isCurrentGeneration(generation)) return;
       try {
         await peer.addCandidate(candidate);
-      } catch (_) {
+      } catch (e) {
         // Ignore obsolete ICE candidates.
+        _logIgnoredViewerError('add_pending_remote_candidate', e);
       }
     }
   }
@@ -1907,6 +2019,9 @@ class StreamViewerController extends Notifier<StreamViewerState> {
   ) async {
     if (!_isCurrentGeneration(generation)) return;
     if (!_remoteAudioTracks.any((existing) => existing.id == track.id)) {
+      if (_remoteAudioTracks.isEmpty) {
+        logInfo('Remote audio track attached', target: 'stream');
+      }
       _remoteAudioTracks.add(track);
     }
     await _syncRemoteAudioVolume();
@@ -1958,13 +2073,17 @@ class StreamViewerController extends Notifier<StreamViewerState> {
       if (!_isCurrentGeneration(generation) || !ref.mounted) {
         try {
           await created.dispose();
-        } catch (_) {}
+        } catch (e) {
+          _logIgnoredViewerError('dispose_fallback_stream', e);
+        }
         return;
       }
       if (_fallbackStream != null) {
         try {
           await created.dispose();
-        } catch (_) {}
+        } catch (e) {
+          _logIgnoredViewerError('dispose_fallback_stream', e);
+        }
         fallback = _fallbackStream!;
       } else {
         _fallbackStream = created;
@@ -1990,6 +2109,13 @@ class StreamViewerController extends Notifier<StreamViewerState> {
     if (renderer == null) return;
     _clearNegotiationTimer();
     if (!hasVideo) return;
+    if (!state.hasVideo) {
+      logInfo(
+        'Remote video attached',
+        target: 'stream',
+        fields: <String, dynamic>{'stream_id': state.streamId},
+      );
+    }
     _remoteVideoStream = stream;
     if ((!_backgroundVideoSuspended || kIsWeb) &&
         _rendererInitialized &&
@@ -2008,7 +2134,7 @@ class StreamViewerController extends Notifier<StreamViewerState> {
     _clearNegotiationTimer();
     _negotiationTimer = Timer(defaultStreamNegotiationTimeout, () {
       if (!_isCurrentGeneration(generation)) return;
-      unawaited(_failNegotiation(generation));
+      unawaited(_failNegotiation(generation, reason: 'timeout'));
     });
   }
 
@@ -2017,17 +2143,36 @@ class StreamViewerController extends Notifier<StreamViewerState> {
     _negotiationTimer = null;
   }
 
-  Future<void> _failNegotiation(int generation) async {
+  Future<void> _failNegotiation(
+    int generation, {
+    String reason = 'unknown',
+  }) async {
     if (!_isCurrentGeneration(generation)) return;
     final activeStreamId = state.streamId;
+    logWarn(
+      'Stream negotiation failed',
+      target: 'stream',
+      fields: <String, dynamic>{
+        'stream_id': activeStreamId,
+        'reason': reason,
+        if (reason == 'timeout')
+          'timeout_seconds': defaultStreamNegotiationTimeout.inSeconds,
+      },
+    );
     await closeSession(endNotice: StreamEndNotice.negotiationFailed);
     if (activeStreamId != null) {
       try {
         await ref
             .read(coreSessionProvider)
             .leaveStream(streamId: activeStreamId);
-      } catch (_) {
+      } catch (e) {
         // Ignore FFI error if already disconnected.
+        logWarn(
+          'Failed to leave stream after negotiation failure',
+          target: 'stream',
+          fields: <String, dynamic>{'stream_id': activeStreamId},
+          error: e,
+        );
       }
     }
   }
@@ -2037,13 +2182,15 @@ class StreamViewerController extends Notifier<StreamViewerState> {
       if (renderer.textureId != null && renderer.srcObject != null) {
         renderer.srcObject = null;
       }
-    } catch (_) {
+    } catch (e) {
       // Ignore if renderer was not initialized.
+      _logIgnoredViewerError('detach_renderer_source', e);
     }
     try {
       await renderer.dispose();
-    } catch (_) {
+    } catch (e) {
       // Ignore platform disposal errors.
+      _logIgnoredViewerError('dispose_renderer', e);
     }
   }
 
@@ -2059,13 +2206,15 @@ class StreamViewerController extends Notifier<StreamViewerState> {
     // Linux, macOS, and Android.
     try {
       await peer.dispose();
-    } catch (_) {
+    } catch (e) {
       // Ignore peer disposal errors.
+      _logIgnoredViewerError('dispose_peer', e);
     }
     try {
       await peer.close();
-    } catch (_) {
+    } catch (e) {
       // Closing an already disposed peer is harmless.
+      _logIgnoredViewerError('close_peer', e);
     }
   }
 
@@ -2117,15 +2266,21 @@ class StreamViewerController extends Notifier<StreamViewerState> {
       for (final track in remoteAudioTracks) {
         try {
           track.enabled = false;
-        } catch (_) {}
+        } catch (e) {
+          _logIgnoredViewerError('disable_remote_audio_track', e);
+        }
         if (bindings != null) {
           try {
             await bindings.setTrackVolume(0.0, track);
-          } catch (_) {}
+          } catch (e) {
+            _logIgnoredViewerError('mute_remote_audio_track', e);
+          }
         }
         try {
           await track.stop();
-        } catch (_) {}
+        } catch (e) {
+          _logIgnoredViewerError('stop_remote_audio_track', e);
+        }
       }
     }
 
@@ -2147,8 +2302,9 @@ class StreamViewerController extends Notifier<StreamViewerState> {
           await track.stop();
         }
         await fallbackStream.dispose();
-      } catch (_) {
+      } catch (e) {
         // Ignore fallback stream disposal errors.
+        _logIgnoredViewerError('dispose_fallback_stream', e);
       }
     }
 

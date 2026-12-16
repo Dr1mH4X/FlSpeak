@@ -5,6 +5,8 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import '../logging/logger.dart';
+
 /// macOS 红绿灯按钮在窗口左上角占用的区域，实测横向 9 到 69。
 const macOSTrafficLightsArea = Size(78, 32);
 
@@ -154,13 +156,27 @@ class WindowChrome {
     unawaited(_syncState());
   }
 
+  static void _logRejected(String operation, PlatformException error) {
+    logWarn(
+      'native window operation rejected',
+      target: 'app',
+      fields: <String, dynamic>{
+        'operation': operation,
+        'code': error.code,
+        'message': error.message,
+      },
+      error: error,
+    );
+  }
+
   static Future<bool> _queryBool(
     String method, {
     required bool fallback,
   }) async {
     try {
       return await _channel.invokeMethod<bool>(method) ?? fallback;
-    } on PlatformException {
+    } on PlatformException catch (e) {
+      _logRejected(method, e);
       return fallback;
     } on MissingPluginException {
       return fallback;
@@ -198,7 +214,8 @@ class WindowChrome {
   static Future<void> toggleZoom() async {
     try {
       await _channel.invokeMethod<void>('toggleZoom');
-    } on PlatformException {
+    } on PlatformException catch (e) {
+      _logRejected('toggleZoom', e);
       // 原生侧拒绝时保持当前窗口尺寸。
     } on MissingPluginException {
       // 没有原生实现。
@@ -209,7 +226,8 @@ class WindowChrome {
   static Future<void> minimize() async {
     try {
       await _channel.invokeMethod<void>('minimize');
-    } on PlatformException {
+    } on PlatformException catch (e) {
+      _logRejected('minimize', e);
       // 原生侧拒绝。
     } on MissingPluginException {
       // 没有原生实现。
@@ -221,7 +239,8 @@ class WindowChrome {
     try {
       await _channel.invokeMethod<void>('maximize');
       isMaximized.value = true;
-    } on PlatformException {
+    } on PlatformException catch (e) {
+      _logRejected('maximize', e);
       // 原生侧拒绝。
     } on MissingPluginException {
       // 没有原生实现。
@@ -233,7 +252,8 @@ class WindowChrome {
     try {
       await _channel.invokeMethod<void>('unmaximize');
       isMaximized.value = false;
-    } on PlatformException {
+    } on PlatformException catch (e) {
+      _logRejected('unmaximize', e);
       // 原生侧拒绝。
     } on MissingPluginException {
       // 没有原生实现。
@@ -255,7 +275,8 @@ class WindowChrome {
   static Future<void> close() async {
     try {
       await _channel.invokeMethod<void>('close');
-    } on PlatformException {
+    } on PlatformException catch (e) {
+      _logRejected('close', e);
       // 原生侧拒绝。
     } on MissingPluginException {
       // 没有原生实现。
@@ -266,7 +287,8 @@ class WindowChrome {
   static Future<void> focus() async {
     try {
       await _channel.invokeMethod<void>('focus');
-    } on PlatformException {
+    } on PlatformException catch (e) {
+      _logRejected('focus', e);
       // 原生侧拒绝。
     } on MissingPluginException {
       // 没有原生实现。
@@ -278,7 +300,8 @@ class WindowChrome {
     try {
       await _channel.invokeMethod<void>('setFullScreen', value);
       fullScreen.value = value;
-    } on PlatformException {
+    } on PlatformException catch (e) {
+      _logRejected('setFullScreen', e);
       // 原生侧拒绝。
     } on MissingPluginException {
       // 没有原生实现。
@@ -289,7 +312,8 @@ class WindowChrome {
   static Future<bool> isAlwaysOnTop() async {
     try {
       return await _channel.invokeMethod<bool>('isAlwaysOnTop') ?? false;
-    } on PlatformException {
+    } on PlatformException catch (e) {
+      _logRejected('isAlwaysOnTop', e);
       return false;
     } on MissingPluginException {
       return false;
@@ -301,7 +325,8 @@ class WindowChrome {
     try {
       await _channel.invokeMethod<void>('setAlwaysOnTop', value);
       isPinned.value = value;
-    } on PlatformException {
+    } on PlatformException catch (e) {
+      _logRejected('setAlwaysOnTop', e);
       // 原生侧拒绝。
     } on MissingPluginException {
       // 没有原生实现。
@@ -318,7 +343,8 @@ class WindowChrome {
   Future<void> setBackground(int argb) async {
     try {
       await _channel.invokeMethod<void>('setBackgroundColor', argb);
-    } on PlatformException {
+    } on PlatformException catch (e) {
+      _logRejected('setBackgroundColor', e);
       // 原生侧拒绝（参数异常）时保持系统底色即可。
     } on MissingPluginException {
       // 没有原生实现。
