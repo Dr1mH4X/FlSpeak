@@ -24,6 +24,13 @@ const MAGIC_KEYCHAIN: &[u8; 4] = b"FLS1";
 #[cfg(any(target_os = "android", test))]
 const MAGIC_ANDROID: &[u8; 4] = b"FLSA";
 const MASTER_KEY_LEN: usize = 32;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "windows",
+    target_os = "android",
+    test
+))]
 const NONCE_LEN: usize = 12;
 #[cfg(any(target_os = "android", test))]
 const MAX_WRAPPED_KEY_LEN: usize = 4096;
@@ -574,6 +581,13 @@ fn next_backup_path(path: &Path) -> PathBuf {
     path.with_file_name(stamped_name)
 }
 
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "windows",
+    target_os = "android",
+    test
+))]
 fn generate_master_key() -> Result<Zeroizing<[u8; MASTER_KEY_LEN]>, SecretStoreError> {
     let rng = SystemRandom::new();
     let mut key = Zeroizing::new([0u8; MASTER_KEY_LEN]);
@@ -583,6 +597,13 @@ fn generate_master_key() -> Result<Zeroizing<[u8; MASTER_KEY_LEN]>, SecretStoreE
     Ok(key)
 }
 
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "windows",
+    target_os = "android",
+    test
+))]
 fn generate_nonce() -> Result<[u8; NONCE_LEN], SecretStoreError> {
     let rng = SystemRandom::new();
     let mut nonce = [0u8; NONCE_LEN];
@@ -591,6 +612,13 @@ fn generate_nonce() -> Result<[u8; NONCE_LEN], SecretStoreError> {
     Ok(nonce)
 }
 
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "windows",
+    target_os = "android",
+    test
+))]
 fn aes_gcm_encrypt(
     key_bytes: &[u8; MASTER_KEY_LEN],
     nonce_bytes: [u8; NONCE_LEN],
@@ -608,6 +636,13 @@ fn aes_gcm_encrypt(
     Ok(in_out)
 }
 
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "windows",
+    target_os = "android",
+    test
+))]
 fn aes_gcm_decrypt(
     key_bytes: &[u8; MASTER_KEY_LEN],
     nonce_bytes: [u8; NONCE_LEN],
@@ -636,6 +671,13 @@ fn encode_payload(
         version: PLAIN_SCHEMA_VERSION,
         servers: secrets.clone(),
     };
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "windows",
+        target_os = "android",
+        test
+    ))]
     let json = Zeroizing::new(
         serde_json::to_vec(&payload)
             .map_err(|err| SecretStoreError::InvalidFormat(format!("serialize secrets: {err}")))?,
