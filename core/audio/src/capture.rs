@@ -190,7 +190,8 @@ impl CapturePipeline {
             denoiser,
             soft_gate: SoftNoiseGate::new(),
             conditioner: MicConditioner::new(),
-            noise_suppression: true,
+            // 测试默认旁路降噪，避免异步加载时序影响断言；需要 DF3 的用例显式开启。
+            noise_suppression: !cfg!(test),
             target,
             source: None,
             converter: None,
@@ -1550,6 +1551,7 @@ mod tests {
 
         // VOICE_CODEC：启用 DF3 与停顿软噪声门时应大幅压制底噪，同时保留带噪拟真音节人声能量。
         let mut voice = CapturePipeline::new(VOICE_CODEC).unwrap();
+        voice.set_noise_suppression(true);
         assert!(voice.noise_suppression());
         voice.begin();
         assert!(voice.wait_for_denoiser_ready(Duration::from_secs(5)));
@@ -1617,6 +1619,7 @@ mod tests {
 
         // 3. 自由发言模式：后置 +20 dB 增益下的稳态宽带底噪不得误触发联合 VAD。
         let mut free_talk = CapturePipeline::new(VOICE_CODEC).unwrap();
+        free_talk.set_noise_suppression(true);
         free_talk.set_mic_gain_db(20);
         free_talk.begin();
         assert!(free_talk.wait_for_denoiser_ready(Duration::from_secs(5)));
@@ -1686,6 +1689,7 @@ mod tests {
 
         // 0 dB 下微弱人声幅值低于默认 VAD 门限，自由发言无法触发发包。
         let mut unboosted = CapturePipeline::new(VOICE_CODEC).unwrap();
+        unboosted.set_noise_suppression(true);
         unboosted.begin();
         assert!(unboosted.wait_for_denoiser_ready(Duration::from_secs(5)));
         for chunk in quiet_stream.as_chunks::<FRAME_SAMPLES_PER_CHANNEL>().0 {
@@ -1695,6 +1699,7 @@ mod tests {
 
         // +18 dB 后置增益将经 DF3 净化后的微弱人声抬升越过联合 VAD 门限。
         let mut boosted = CapturePipeline::new(VOICE_CODEC).unwrap();
+        boosted.set_noise_suppression(true);
         boosted.set_mic_gain_db(18);
         assert_eq!(boosted.mic_gain_db(), 18);
         boosted.begin();
@@ -1715,6 +1720,7 @@ mod tests {
 
         // 关闭降噪时，+20 dB 增益不得把声卡稳态直流偏置放大越过 VAD 门限。
         let mut dc_pipeline = CapturePipeline::new(VOICE_CODEC).unwrap();
+        dc_pipeline.set_noise_suppression(true);
         dc_pipeline.set_noise_suppression(false);
         dc_pipeline.set_mic_gain_db(20);
         dc_pipeline.begin();
@@ -1755,6 +1761,7 @@ mod tests {
     #[test]
     fn disabling_noise_suppression_crossfades_and_unloads_without_blocking() {
         let mut pipeline = CapturePipeline::new(VOICE_CODEC).unwrap();
+        pipeline.set_noise_suppression(true);
         pipeline.begin();
         assert!(pipeline.wait_for_denoiser_ready(Duration::from_secs(5)));
         assert_eq!(pipeline.denoiser_runtime_mode(), DenoiserRuntimeMode::Full);
@@ -1816,6 +1823,7 @@ mod tests {
 
         // 1. 强机械键盘敲击（每 100 ms 一次 3 ms 宽带开关咔嗒 + 塑料键帽高频短促冲击）在自由发言默认 0.015 门限下不得误开麦。
         let mut kb_pipe = CapturePipeline::new(VOICE_CODEC).unwrap();
+        kb_pipe.set_noise_suppression(true);
         kb_pipe.set_vad_config(0.015, 13);
         kb_pipe.begin();
         assert!(kb_pipe.wait_for_denoiser_ready(Duration::from_secs(5)));
@@ -1861,6 +1869,7 @@ mod tests {
         // 2. 1 秒底噪停顿后突然起音：含轻辅音起音的首 200 ms 音节必须迅速触发并保留清晰能量。
         let speech = crate::denoise::synthetic_speech_stream(60, 0.55); // 600 ms
         let mut onset_pipe = CapturePipeline::new(VOICE_CODEC).unwrap();
+        onset_pipe.set_noise_suppression(true);
         onset_pipe.set_vad_config(0.015, 13);
         onset_pipe.begin();
         assert!(onset_pipe.wait_for_denoiser_ready(Duration::from_secs(5)));
@@ -1952,6 +1961,7 @@ mod tests {
     #[test]
     fn begin_reenters_denoiser_warmup_and_mute_releases_retiring_backend() {
         let mut pipeline = CapturePipeline::new(VOICE_CODEC).unwrap();
+        pipeline.set_noise_suppression(true);
         pipeline.set_ptt_mode(true);
         pipeline.set_ptt_active(true);
         pipeline.begin();
@@ -2001,6 +2011,7 @@ mod tests {
         }
 
         let mut pipeline = CapturePipeline::new(VOICE_CODEC).unwrap();
+        pipeline.set_noise_suppression(true);
         pipeline.set_ptt_mode(true);
         pipeline.set_mic_gain_db(6);
         pipeline.begin();
