@@ -33,9 +33,38 @@ pub enum ImageError {
 
 /// 抓取一张第三方 URL 图片，返回原始字节。
 pub async fn fetch_image(raw_url: &str) -> Result<Vec<u8>, ImageError> {
-    tokio::time::timeout(TIMEOUT, fetch_image_inner(raw_url))
+    let result = tokio::time::timeout(TIMEOUT, fetch_image_inner(raw_url))
         .await
-        .map_err(|_| ImageError::Request("image load timed out".into()))?
+        .map_err(|_| ImageError::Request("image load timed out".into()))
+        .and_then(|inner| inner);
+    if let Err(error) = &result {
+        log_fetch_failure(raw_url, error);
+    }
+    result
+}
+
+/// 只记录域名与稳定原因码：完整 URL（含查询串）与 reqwest 错误文本都可能带出敏感信息。
+fn log_fetch_failure(raw_url: &str, error: &ImageError) {
+    let (domain, reason) = match error {
+        ImageError::BlockedHost(host) => (host.clone(), "blocked_host"),
+        ImageError::BlockedAddress(address) => (address.clone(), "blocked_address"),
+        other => {
+            let domain = Url::parse(raw_url.trim())
+                .ok()
+                .and_then(|url| url.host_str().map(str::to_owned))
+                .unwrap_or_default();
+            let reason = match other {
+                ImageError::InvalidUrl(_) => "invalid_url",
+                ImageError::Request(_) => "request_failed",
+                ImageError::UnsupportedContent(_) => "unsupported_content",
+                ImageError::TooLarge => "too_large",
+                ImageError::TooManyRedirects => "too_many_redirects",
+                ImageError::BlockedHost(_) | ImageError::BlockedAddress(_) => "blocked",
+            };
+            (domain, reason)
+        }
+    };
+    tracing::warn!(target: "session", domain = %domain, reason, "external image fetch failed");
 }
 
 async fn fetch_image_inner(raw_url: &str) -> Result<Vec<u8>, ImageError> {

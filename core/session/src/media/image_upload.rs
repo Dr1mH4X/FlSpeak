@@ -1,5 +1,5 @@
 use std::net::IpAddr;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use reqwest::{Client, Request, Url, redirect::Policy};
@@ -71,23 +71,72 @@ pub async fn upload_image(
     token: Option<&str>,
     bytes: Vec<u8>,
 ) -> Result<String, ImageError> {
+    let host = Url::parse(upload_base.trim())
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_owned))
+        .unwrap_or_default();
+    let size = bytes.len();
+    let started = Instant::now();
     let client = Client::builder()
         .no_proxy()
         .redirect(Policy::none())
         .timeout(Duration::from_secs(60))
         .build()
-        .map_err(|err| ImageError::Request(err.to_string()))?;
-    let (request, public_url) = upload_request(&client, upload_base, public_base, token, bytes)?;
-    let response = client
-        .execute(request)
-        .await
-        .map_err(|err| ImageError::Request(err.to_string()))?;
-    if !response.status().is_success() {
+        .map_err(|err| {
+            tracing::warn!(target: "session", host = %host, "image upload client could not be built");
+            ImageError::Request(err.to_string())
+        })?;
+    let (request, public_url) = upload_request(&client, upload_base, public_base, token, bytes)
+        .inspect_err(|err| match err {
+            ImageError::BlockedHost(_) => tracing::warn!(
+                target: "session",
+                host = %host,
+                "image upload blocked: host is not allowed"
+            ),
+            other => tracing::warn!(
+                target: "session",
+                host = %host,
+                bytes = size,
+                reason = %other,
+                "image upload rejected before sending"
+            ),
+        })?;
+    tracing::info!(target: "session", host = %host, bytes = size, "image upload started");
+    let response = client.execute(request).await.map_err(|err| {
+        // 不记录 reqwest 错误文本，避免带出完整 URL。
+        tracing::warn!(
+            target: "session",
+            host = %host,
+            bytes = size,
+            timeout = err.is_timeout(),
+            connect = err.is_connect(),
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "image upload request failed"
+        );
+        ImageError::Request(err.to_string())
+    })?;
+    let status = response.status();
+    if !status.is_success() {
+        tracing::warn!(
+            target: "session",
+            host = %host,
+            status = status.as_u16(),
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "image upload refused by the host"
+        );
         return Err(ImageError::Request(format!(
             "upload returned HTTP {}",
-            response.status().as_u16()
+            status.as_u16()
         )));
     }
+    tracing::info!(
+        target: "session",
+        host = %host,
+        bytes = size,
+        status = status.as_u16(),
+        elapsed_ms = started.elapsed().as_millis() as u64,
+        "image upload finished"
+    );
     Ok(public_url.to_string())
 }
 

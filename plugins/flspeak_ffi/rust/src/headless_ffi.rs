@@ -132,10 +132,16 @@ pub extern "C" fn flspeak_headless_dispatch_tray_action(action_id_utf8: *const c
 /// 阻塞等待持久化会话与日志管道在超时预算内收尾，供无头退出阶段调用。
 #[unsafe(no_mangle)]
 pub extern "C" fn flspeak_headless_shutdown() -> bool {
-    catch_unwind(AssertUnwindSafe(
+    tracing::info!(target: "headless", "headless shutdown entry called");
+    match catch_unwind(AssertUnwindSafe(
         persistent::shutdown_persistent_session_blocking,
-    ))
-    .unwrap_or(false)
+    )) {
+        Ok(completed) => completed,
+        Err(_) => {
+            tracing::warn!(target: "headless", "headless shutdown panicked");
+            false
+        }
+    }
 }
 
 #[cfg(test)]

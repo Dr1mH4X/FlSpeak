@@ -232,6 +232,12 @@ impl ReconnectState {
         if enabled {
             self.reconnect_attempt = 0;
         }
+        tracing::info!(
+            target: "session",
+            enabled,
+            generation = self.generation,
+            "auto reconnect toggled"
+        );
     }
 
     pub(super) fn can_schedule_reconnect(&self, allow_reconnect: bool) -> bool {
@@ -286,6 +292,12 @@ impl ReconnectState {
     }
 
     pub(super) fn cancel_identity_upgrade(&mut self) {
+        tracing::info!(
+            target: "session",
+            upgrading = self.identity_upgrading,
+            to = ?self.identity_upgrade_target,
+            "identity upgrade cancel requested"
+        );
         self.identity_upgrade_target = None;
         self.upgrade_retry_target = None;
         if let Some(signal) = self.identity_upgrade.as_ref() {
@@ -303,6 +315,13 @@ impl ReconnectState {
         self.identity_upgrade_target = None;
         self.identity_upgrade = None;
         if generation != self.generation {
+            tracing::debug!(
+                target: "session",
+                generation,
+                current = self.generation,
+                succeeded,
+                "identity upgrade result discarded (stale generation)"
+            );
             return IdentityUpgradeFinish::StaleGeneration;
         }
         if succeeded {
@@ -333,6 +352,16 @@ fn map_secret_store_error(err: crate::settings::SecretStoreError) -> SessionErro
         crate::settings::SecretStoreError::Locked(reason) => SessionError::SecretsLocked(reason),
         other => SessionError::Storage(other.to_string()),
     }
+}
+
+fn warn_server_profile_op(op: &'static str, server_id: Option<&str>, err: &dyn std::fmt::Display) {
+    tracing::warn!(
+        target: "session",
+        operation = op,
+        server_id = ?server_id,
+        error = %err,
+        "server profile operation failed"
+    );
 }
 
 pub(super) fn build_effective_connect_profile(
@@ -376,24 +405,47 @@ impl Actor {
             || options.default_channel_password.is_mutating()
             || options.privilege_key.is_mutating();
         let mut registry = self.registry.clone();
-        let profile = registry.register_with_options(&label, &address, options)?;
+        let profile = registry
+            .register_with_options(&label, &address, options)
+            .inspect_err(|err| warn_server_profile_op("register", None, err))?;
         SettingsManager::save_servers(registry.profiles().to_vec(), secret_mutated)
-            .map_err(map_secret_store_error)?;
+            .map_err(map_secret_store_error)
+            .inspect_err(|err| warn_server_profile_op("register", Some(&profile.id), err))?;
         self.registry = registry;
         self.emit(SessionEvent::Servers(self.registry.profiles().to_vec()));
+        tracing::info!(
+            target: "session",
+            server_id = %profile.id,
+            host = %profile.host,
+            port = profile.port,
+            secret_mutated,
+            profiles = self.registry.profiles().len(),
+            "server profile registered"
+        );
         Ok(profile)
     }
 
     pub(super) async fn remove(&mut self, id: String) -> Result<(), SessionError> {
         let mut registry = self.registry.clone();
         if !registry.remove(&id) {
-            return Err(ServerError::NotRegistered(id).into());
+            let err = ServerError::NotRegistered(id.clone());
+            warn_server_profile_op("remove", Some(&id), &err);
+            return Err(err.into());
         }
         SettingsManager::save_servers(registry.profiles().to_vec(), false)
-            .map_err(map_secret_store_error)?;
+            .map_err(map_secret_store_error)
+            .inspect_err(|err| warn_server_profile_op("remove", Some(&id), err))?;
         self.registry = registry;
         self.emit(SessionEvent::Servers(self.registry.profiles().to_vec()));
-        if self.media.remove_server(&self.store_path, &id) {
+        let icon_removed = self.media.remove_server(&self.store_path, &id);
+        tracing::info!(
+            target: "session",
+            server_id = %id,
+            icon_removed,
+            profiles = self.registry.profiles().len(),
+            "server profile removed"
+        );
+        if icon_removed {
             self.emit(SessionEvent::ServerIconUpdated {
                 server_id: id,
                 bytes: None,
@@ -413,22 +465,40 @@ impl Actor {
             || options.default_channel_password.is_mutating()
             || options.privilege_key.is_mutating();
         let mut registry = self.registry.clone();
-        let profile = registry.update_with_options(&id, &label, &address, options)?;
+        let profile = registry
+            .update_with_options(&id, &label, &address, options)
+            .inspect_err(|err| warn_server_profile_op("update", Some(&id), err))?;
         if profile.id != id
             && self.active_server_id.as_deref() == Some(&id)
             && !matches!(self.state, SessionState::Disconnected)
         {
-            return Err(SessionError::Protocol(
-                "disconnect before changing the server address".into(),
-            ));
+            let err =
+                SessionError::Protocol("disconnect before changing the server address".into());
+            warn_server_profile_op("update", Some(&id), &err);
+            return Err(err);
         }
         SettingsManager::save_servers(registry.profiles().to_vec(), secret_mutated)
-            .map_err(map_secret_store_error)?;
+            .map_err(map_secret_store_error)
+            .inspect_err(|err| warn_server_profile_op("update", Some(&id), err))?;
         self.registry = registry;
         self.emit(SessionEvent::Servers(self.registry.profiles().to_vec()));
-        if profile.id != id
-            && let Some(bytes) = self.media.move_server(&self.store_path, &id, &profile.id)
-        {
+        let moved_icon = if profile.id != id {
+            self.media.move_server(&self.store_path, &id, &profile.id)
+        } else {
+            None
+        };
+        tracing::info!(
+            target: "session",
+            server_id = %id,
+            new_server_id = %profile.id,
+            address_changed = profile.id != id,
+            host = %profile.host,
+            port = profile.port,
+            secret_mutated,
+            icon_moved = moved_icon.is_some(),
+            "server profile updated"
+        );
+        if let Some(bytes) = moved_icon {
             self.emit(SessionEvent::ServerIconUpdated {
                 server_id: id,
                 bytes: None,
@@ -442,7 +512,14 @@ impl Actor {
     }
 
     pub(super) fn reset_secret_store(&mut self) -> Result<(), SessionError> {
-        let stripped = SettingsManager::reset_secret_store().map_err(map_secret_store_error)?;
+        let stripped = SettingsManager::reset_secret_store()
+            .map_err(map_secret_store_error)
+            .inspect_err(|err| warn_server_profile_op("reset_secret_store", None, err))?;
+        tracing::info!(
+            target: "session",
+            profiles = stripped.len(),
+            "secret store reset; stored credentials cleared"
+        );
         self.registry = server::ServerRegistry::from_profiles(stripped);
         self.emit(SessionEvent::Servers(self.registry.profiles().to_vec()));
         self.emit(SessionEvent::SecretsStoreState { locked: false });
@@ -452,12 +529,33 @@ impl Actor {
     pub(super) async fn use_privilege_key(&mut self, token: String) -> Result<(), SessionError> {
         let trimmed = token.trim();
         if trimmed.is_empty() {
+            tracing::warn!(
+                target: "session",
+                code = 3840,
+                "privilege key rejected: empty token"
+            );
             return Err(SessionError::PrivilegeKeyInvalid);
         }
         let client = self.connected()?;
-        tsclient_rs::use_privilege_key(&client, trimmed)
-            .await
-            .map_err(crate::channel_tools::privilege_key_error)?;
+        if let Err(err) = tsclient_rs::use_privilege_key(&client, trimmed).await {
+            let code = match &err {
+                tsclient_rs::Error::ServerError { id, .. } => id.clone(),
+                _ => "network".to_string(),
+            };
+            tracing::warn!(
+                target: "session",
+                server_id = ?self.active_server_id,
+                code = %code,
+                error = %err,
+                "privilege key rejected"
+            );
+            return Err(crate::channel_tools::privilege_key_error(err));
+        }
+        tracing::info!(
+            target: "session",
+            server_id = ?self.active_server_id,
+            "privilege key redeemed"
+        );
         self.on_privilege_key_redeemed().await;
         Ok(())
     }
@@ -593,6 +691,13 @@ impl Actor {
             Ok(identity) => identity,
             Err(err) => {
                 self.reconnect.on_connect_prepare_failed();
+                tracing::warn!(
+                    target: "session",
+                    server_id = %id,
+                    reconnecting,
+                    error = %err,
+                    "connect aborted: failed to load identity"
+                );
                 return Err(SessionError::Protocol(err));
             }
         };
@@ -699,6 +804,15 @@ impl Actor {
             self.set_state(SessionState::Connecting);
         }
 
+        tracing::info!(
+            target: "session",
+            server_id = %profile.id,
+            host = %effective_profile.host,
+            port = effective_profile.port,
+            reconnecting,
+            epoch = self.connection_epoch,
+            "connecting to server"
+        );
         let outcome = tokio::time::timeout(CONNECT_TIMEOUT, client.connect()).await;
 
         match outcome {
@@ -706,6 +820,7 @@ impl Actor {
                 let client_id = client.client_id();
                 let channel_id = client.channel_id();
                 let client_uid = client.uid();
+                let capabilities = client.server_capabilities();
                 self.client = Some(Arc::new(client));
                 self.network_monitor = Some(crate::network::NetworkMonitor::new());
                 self.transfer_target = Some(ServerTarget {
@@ -731,6 +846,18 @@ impl Actor {
                     client_id,
                     channel_id,
                 });
+                tracing::info!(
+                    target: "session",
+                    server_id = %profile.id,
+                    client_id,
+                    channel_id,
+                    epoch = self.connection_epoch,
+                    reconnecting,
+                    server_family = ?capabilities.family,
+                    s3 = capabilities.supports_s3(),
+                    stream_p2p = capabilities.supports_stream_p2p(),
+                    "handshake completed"
+                );
                 if let Some(client) = self.client.clone() {
                     match tokio::time::timeout(WELCOME_VIEW_TIMEOUT, client.wait_view_ready(None))
                         .await
@@ -808,8 +935,24 @@ impl Actor {
             }
             Ok(Err(err)) => {
                 self.invalidate_handlers();
-                let _ = client.disconnect().await;
+                if let Err(disconnect_err) = client.disconnect().await {
+                    tracing::warn!(
+                        target: "session",
+                        server_id = %id,
+                        error = %disconnect_err,
+                        "failed to close client after connect failure"
+                    );
+                }
                 let should_retry = self.reconnect.on_connect_failed(&err);
+                if err.is_server_error_code(tsclient_rs::ErrorCode::PrivilegeKeyInvalid) {
+                    tracing::warn!(
+                        target: "session",
+                        server_id = %id,
+                        code = 3840,
+                        reconnecting,
+                        "connect aborted: privilege key rejected"
+                    );
+                }
                 self.emit(SessionEvent::Log {
                     level: "warn".into(),
                     message: format!(
@@ -846,6 +989,12 @@ impl Actor {
                     } else if reconnecting
                         && err.is_server_error_code(tsclient_rs::ErrorCode::ServerInvalidPassword)
                     {
+                        tracing::warn!(
+                            target: "session",
+                            server_id = %id,
+                            code = 1028,
+                            "reconnect abandoned: server password rejected"
+                        );
                         self.reconnect.reset_on_disconnect();
                         self.emit(SessionEvent::ConnectPasswordRequired {
                             server_id: id.to_string(),
@@ -854,6 +1003,12 @@ impl Actor {
                     } else if reconnecting
                         && err.is_server_error_code(tsclient_rs::ErrorCode::ChannelInvalidPassword)
                     {
+                        tracing::warn!(
+                            target: "session",
+                            server_id = %id,
+                            code = 781,
+                            "reconnect abandoned: default channel password rejected"
+                        );
                         self.reconnect.reset_on_disconnect();
                         self.emit(SessionEvent::ConnectPasswordRequired {
                             server_id: id.to_string(),
@@ -878,7 +1033,14 @@ impl Actor {
             }
             Err(_) => {
                 self.invalidate_handlers();
-                let _ = client.disconnect().await;
+                if let Err(disconnect_err) = client.disconnect().await {
+                    tracing::warn!(
+                        target: "session",
+                        server_id = %id,
+                        error = %disconnect_err,
+                        "failed to close client after connect timeout"
+                    );
+                }
                 let should_upgrade_identity = self.reconnect.on_connect_timeout(id);
                 self.emit(SessionEvent::Log {
                     level: "warn".into(),
@@ -914,6 +1076,12 @@ impl Actor {
     }
 
     pub(super) async fn disconnect(&mut self) -> Result<(), SessionError> {
+        tracing::info!(
+            target: "session",
+            server_id = ?self.active_server_id,
+            connected = self.client.is_some(),
+            "disconnect requested"
+        );
         self.reconnect.reset_on_disconnect();
         self.invalidate_handlers();
         self.network_monitor = None;
@@ -935,9 +1103,26 @@ impl Actor {
         self.stop_voice();
         self.set_state(SessionState::Disconnected);
         match outcome {
-            Ok(Ok(())) => Ok(()),
-            Ok(Err(err)) => Err(SessionError::Protocol(err.to_string())),
-            Err(_) => Err(SessionError::Timeout),
+            Ok(Ok(())) => {
+                tracing::info!(target: "session", "disconnected from server");
+                Ok(())
+            }
+            Ok(Err(err)) => {
+                tracing::warn!(
+                    target: "session",
+                    error = %err,
+                    "client disconnect returned an error"
+                );
+                Err(SessionError::Protocol(err.to_string()))
+            }
+            Err(_) => {
+                tracing::warn!(
+                    target: "session",
+                    timeout_s = DISCONNECT_TIMEOUT.as_secs(),
+                    "client disconnect timed out"
+                );
+                Err(SessionError::Timeout)
+            }
         }
     }
     pub(super) async fn on_removed_from_server(
@@ -1021,17 +1206,30 @@ impl Actor {
         };
         let from = identity.security_level();
         if from >= IDENTITY_MAX_LEVEL {
+            tracing::info!(
+                target: "session",
+                level = from,
+                "identity already at maximum security level; skipping upgrade"
+            );
             self.schedule_reconnect();
             return;
         }
         let to = (from + IDENTITY_STEP).min(IDENTITY_MAX_LEVEL);
         let (signal, generation) = self.reconnect.begin_identity_upgrade(to, retry_target);
+        tracing::info!(
+            target: "session",
+            from,
+            to,
+            generation,
+            "identity upgrade started"
+        );
         self.emit(SessionEvent::IdentityUpgrade { from, to });
 
         let commands = self.commands.clone();
         let spawn = std::thread::Builder::new()
             .name("identity-upgrade".into())
             .spawn(move || {
+                let started = Instant::now();
                 let result = (|| -> Result<i32, String> {
                     let runtime = tokio::runtime::Builder::new_current_thread()
                         .enable_all()
@@ -1048,7 +1246,15 @@ impl Actor {
                     })
                 })();
                 let (level, error) = match result {
-                    Ok(level) => (Some(level), None),
+                    Ok(level) => {
+                        tracing::info!(
+                            target: "session",
+                            level,
+                            elapsed_ms = started.elapsed().as_millis() as u64,
+                            "identity upgrade finished"
+                        );
+                        (Some(level), None)
+                    }
                     Err(err) => (None, Some(err)),
                 };
                 let _ = commands.send(SessionCommand::IdentityUpgradeFinished {
@@ -1071,6 +1277,12 @@ impl Actor {
         match self.reconnect.plan_reconnect() {
             ReconnectPlan::Skip => {}
             ReconnectPlan::Exhausted => {
+                tracing::warn!(
+                    target: "session",
+                    server_id = ?self.active_server_id,
+                    limit = STARTUP_RECONNECT_LIMIT,
+                    "startup reconnect limit reached; giving up"
+                );
                 self.active_server_id = None;
                 self.clear_recent_messages();
                 self.set_state(SessionState::Disconnected);
@@ -1086,6 +1298,13 @@ impl Actor {
                 if self.active_server_id.is_none() {
                     self.active_server_id = self.reconnect.last_target_id().map(str::to_string);
                 }
+                tracing::info!(
+                    target: "session",
+                    server_id = ?self.active_server_id,
+                    attempt,
+                    delay_ms = delay.as_millis() as u64,
+                    "reconnect scheduled"
+                );
                 self.set_state(SessionState::Reconnecting {
                     attempt,
                     delay_ms: delay.as_millis() as u64,
@@ -1106,7 +1325,20 @@ impl Actor {
         self.active_server_id = None;
         self.clear_recent_messages();
         if let Some(client) = self.client.take() {
-            let _ = tokio::time::timeout(DISCONNECT_TIMEOUT, client.disconnect()).await;
+            tracing::info!(target: "session", "tearing down active connection");
+            match tokio::time::timeout(DISCONNECT_TIMEOUT, client.disconnect()).await {
+                Ok(Ok(())) => {}
+                Ok(Err(err)) => tracing::warn!(
+                    target: "session",
+                    error = %err,
+                    "client disconnect failed during teardown"
+                ),
+                Err(_) => tracing::warn!(
+                    target: "session",
+                    timeout_s = DISCONNECT_TIMEOUT.as_secs(),
+                    "client disconnect timed out during teardown"
+                ),
+            }
         }
         self.stop_voice();
         self.current_codec = VOICE_CODEC;
@@ -1347,7 +1579,7 @@ fn register_handlers(
             return;
         }
         if let ProtocolEvent::Connected(ev) = event {
-            tracing::debug!(
+            tracing::info!(
                 target: "session",
                 reconnected = ev.reconnected,
                 "protocol connected"
@@ -1373,7 +1605,7 @@ fn register_handlers(
                 .error
                 .as_ref()
                 .is_none_or(tsclient_rs::default_should_retry);
-            tracing::debug!(
+            tracing::info!(
                 target: "session",
                 will_reconnect = ev.will_reconnect,
                 should_retry,

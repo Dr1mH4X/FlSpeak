@@ -433,6 +433,12 @@ impl StreamCoordinatorState {
                 {
                     let _ = cancel_joining_watch(abort, done, settled_view, events.clone());
                 }
+                tracing::info!(
+                    target: "session",
+                    stream_id = %watch.stream_id,
+                    reason = ?reason,
+                    "left screen share"
+                );
                 emit(
                     events,
                     SessionEvent::StreamEnded {
@@ -444,7 +450,13 @@ impl StreamCoordinatorState {
             if let Some(starting) = session.starting_publish.take() {
                 starting.abort.abort();
             }
-            if session.publish.take().is_some() {
+            if let Some(publish) = session.publish.take() {
+                tracing::info!(
+                    target: "session",
+                    stream_id = %publish.stream.id(),
+                    cause = "disconnected",
+                    "screen share stopped"
+                );
                 emit(events, SessionEvent::ScreenShareStopped);
             }
             session.streams.dispose();
@@ -480,6 +492,12 @@ impl StreamCoordinatorState {
                 if let Some(publish) = session.publish.take() {
                     let stream = publish.stream.clone();
                     drop(publish);
+                    tracing::info!(
+                        target: "session",
+                        stream_id = %stream.id(),
+                        cause = "channel_switch",
+                        "screen share stopped"
+                    );
                     emit(events, SessionEvent::ScreenShareStopped);
                     spawn_best_effort_stop(stream, events.clone());
                 }
@@ -514,6 +532,12 @@ impl StreamCoordinatorState {
         if let Some(session) = self.session.as_mut() {
             session.record_watch_cleanup(&stream_id, cleanup);
         }
+        tracing::info!(
+            target: "session",
+            stream_id = %stream_id,
+            reason = ?reason,
+            "left screen share"
+        );
         emit(events, SessionEvent::StreamEnded { stream_id, reason });
     }
 }
@@ -598,6 +622,23 @@ fn spawn_best_effort_leave_notifying(
         }
     });
     closed_rx
+}
+
+/// 命令失败回送前先落盘 WARN，携带操作名与关联流 id。
+fn reply_stream_err(
+    op: &'static str,
+    stream_id: &str,
+    reply: oneshot::Sender<Result<(), SessionError>>,
+    err: SessionError,
+) {
+    tracing::warn!(
+        target: "session",
+        op,
+        stream_id = %stream_id,
+        error = %err,
+        "screen share command failed"
+    );
+    let _ = reply.send(Err(err));
 }
 
 fn spawn_best_effort_stop(stream: PublishedStreamHandle, events: broadcast::Sender<SessionEvent>) {
@@ -802,6 +843,25 @@ impl Actor {
         stream_id: String,
         source_clid: i32,
     ) -> Result<(), SessionError> {
+        let result = self.join_stream_inner(stream_id.clone(), source_clid);
+        if let Err(err) = &result {
+            tracing::warn!(
+                target: "session",
+                op = "join_stream",
+                stream_id = %stream_id,
+                source_clid,
+                error = %err,
+                "failed to start watching screen share"
+            );
+        }
+        result
+    }
+
+    fn join_stream_inner(
+        &mut self,
+        stream_id: String,
+        source_clid: i32,
+    ) -> Result<(), SessionError> {
         self.connected()?;
         let source_channel = self.client_channel(source_clid);
         let session = self
@@ -934,6 +994,12 @@ impl Actor {
             });
         });
 
+        tracing::info!(
+            target: "session",
+            stream_id = %stream_id,
+            source_clid,
+            "started watching screen share"
+        );
         session.watch = Some(ActiveWatch {
             id: watch_id,
             stream_id,
@@ -956,17 +1022,30 @@ impl Actor {
     ) {
         let stream_epoch = self.streams.stream_epoch();
         let Some(session) = self.streams.session.as_mut() else {
-            let _ = reply.send(Err(SessionError::Stream(
-                "not watching this screen share".into(),
-            )));
+            reply_stream_err(
+                "leave_stream",
+                &stream_id,
+                reply,
+                SessionError::Stream("not watching this screen share".into()),
+            );
             return;
         };
         let Some(watch) = session.watch.take_if(|watch| watch.stream_id == stream_id) else {
-            let _ = reply.send(Err(SessionError::Stream(
-                "not watching this screen share".into(),
-            )));
+            reply_stream_err(
+                "leave_stream",
+                &stream_id,
+                reply,
+                SessionError::Stream("not watching this screen share".into()),
+            );
             return;
         };
+        tracing::info!(
+            target: "session",
+            stream_id = %watch.stream_id,
+            source_clid = watch.source_clid,
+            cause = "user",
+            "left screen share"
+        );
         let signals = self.signals.clone();
         let epoch = self.connection_epoch;
         match watch.phase {
@@ -1118,6 +1197,15 @@ impl Actor {
         let stream_epoch = self.streams.stream_epoch();
         tokio::task::spawn_local(async move {
             let outcome = view.answer(&sdp).await;
+            if outcome.is_ok() {
+                tracing::info!(
+                    target: "session",
+                    stream_id = %stream_id,
+                    target_clid,
+                    sdp_len = sdp.len(),
+                    "screen share answer sent"
+                );
+            }
             if let Err(ref err) = outcome {
                 emit(
                     &events,
@@ -1220,30 +1308,40 @@ impl Actor {
         reply: oneshot::Sender<Result<(), SessionError>>,
     ) {
         if let Err(err) = self.connected() {
-            let _ = reply.send(Err(err));
+            reply_stream_err("start_screen_share", "", reply, err);
             return;
         }
         if self.self_channel_id == 0 {
-            let _ = reply.send(Err(SessionError::NotInChannel));
+            reply_stream_err("start_screen_share", "", reply, SessionError::NotInChannel);
             return;
         }
         let mut options = match publish_options(&name, audio, bitrate, viewer_limit) {
             Ok(options) => options,
             Err(err) => {
-                let _ = reply.send(Err(err));
+                reply_stream_err("start_screen_share", "", reply, err);
                 return;
             }
         };
         let Some(session) = self.streams.session.as_ref() else {
-            let _ = reply.send(Err(SessionError::NotConnected));
+            reply_stream_err("start_screen_share", "", reply, SessionError::NotConnected);
             return;
         };
         if session.publish.is_some() || session.starting_publish.is_some() {
-            let _ = reply.send(Err(SessionError::Stream(
-                "already publishing or starting a screen share".into(),
-            )));
+            reply_stream_err(
+                "start_screen_share",
+                "",
+                reply,
+                SessionError::Stream("already publishing or starting a screen share".into()),
+            );
             return;
         }
+        tracing::info!(
+            target: "session",
+            audio,
+            bitrate,
+            viewer_limit,
+            "starting screen share"
+        );
         let publish_token = self.streams.next_stream_token();
         let abort = AbortSignal::new();
         options.abort = Some(abort.clone());
@@ -1281,18 +1379,19 @@ impl Actor {
             if let Ok(published) = outcome {
                 spawn_best_effort_stop(PublishedStreamHandle::Live(published), self.events.clone());
             }
-            let _ = reply.send(Err(if epoch != self.connection_epoch {
+            let err = if epoch != self.connection_epoch {
                 SessionError::NotConnected
             } else {
                 SessionError::Stream("screen share start was cancelled".into())
-            }));
+            };
+            reply_stream_err("start_screen_share", "", reply, err);
             return;
         }
         let Some(session) = self.streams.session.as_mut() else {
             if let Ok(published) = outcome {
                 spawn_best_effort_stop(PublishedStreamHandle::Live(published), self.events.clone());
             }
-            let _ = reply.send(Err(SessionError::NotConnected));
+            reply_stream_err("start_screen_share", "", reply, SessionError::NotConnected);
             return;
         };
         let starting_limit = session
@@ -1304,9 +1403,12 @@ impl Actor {
             if let Ok(published) = outcome {
                 spawn_best_effort_stop(PublishedStreamHandle::Live(published), self.events.clone());
             }
-            let _ = reply.send(Err(SessionError::Stream(
-                "screen share start was cancelled".into(),
-            )));
+            reply_stream_err(
+                "start_screen_share",
+                "",
+                reply,
+                SessionError::Stream("screen share start was cancelled".into()),
+            );
             return;
         };
         session.starting_publish = None;
@@ -1338,11 +1440,17 @@ impl Actor {
                     viewers: HashMap::new(),
                     _task: PumpGuard(pub_task),
                 });
+                tracing::info!(
+                    target: "session",
+                    stream_id = %stream_id,
+                    viewer_limit,
+                    "screen share published"
+                );
                 self.emit(SessionEvent::ScreenSharePublished { stream_id });
                 let _ = reply.send(Ok(()));
             }
             Err(err) => {
-                let _ = reply.send(Err(stream_error(err)));
+                reply_stream_err("start_screen_share", "", reply, stream_error(err));
             }
         }
     }
@@ -1361,6 +1469,12 @@ impl Actor {
         };
         let stream = publish.stream.clone();
         drop(publish);
+        tracing::info!(
+            target: "session",
+            stream_id = %stream.id(),
+            cause = "user",
+            "screen share stopped"
+        );
         self.emit(SessionEvent::ScreenShareStopped);
         if self.client.is_none() {
             let _ = reply.send(Ok(()));
@@ -1831,7 +1945,7 @@ impl Actor {
         reply: oneshot::Sender<Result<(), SessionError>>,
     ) {
         if let Err(err) = self.connected() {
-            let _ = reply.send(Err(err));
+            reply_stream_err("kick_stream_viewer", "", reply, err);
             return;
         }
         let stream_epoch = self.streams.stream_epoch();
@@ -1841,9 +1955,12 @@ impl Actor {
             .as_mut()
             .and_then(|session| session.publish.as_mut())
         else {
-            let _ = reply.send(Err(SessionError::Stream(
-                "no active screen share publisher".into(),
-            )));
+            reply_stream_err(
+                "kick_stream_viewer",
+                "",
+                reply,
+                SessionError::Stream("no active screen share publisher".into()),
+            );
             return;
         };
         let stream_id = publish.stream.id().to_string();
@@ -1851,12 +1968,27 @@ impl Actor {
         let epoch = self.connection_epoch;
         if let Some(accepted) = publish.viewers.remove(&viewer_clid) {
             drop(accepted._task);
+            tracing::info!(
+                target: "session",
+                stream_id = %stream_id,
+                viewer_clid,
+                "kicked screen share viewer"
+            );
             self.emit(SessionEvent::StreamViewerLeft {
-                stream_id,
+                stream_id: stream_id.clone(),
                 viewer_clid,
             });
             tokio::task::spawn_local(async move {
                 let outcome = accepted.peer.kick(1).await;
+                if let Err(ref err) = outcome {
+                    tracing::warn!(
+                        target: "session",
+                        stream_id = %stream_id,
+                        viewer_clid,
+                        error = %err,
+                        "failed to kick screen share viewer"
+                    );
+                }
                 let _ = signals.send(SessionSignal::StreamCommandFinished {
                     epoch,
                     stream_epoch,
@@ -1869,8 +2001,14 @@ impl Actor {
         }
         if let Some(pending) = publish.requests.remove(&viewer_clid) {
             drop(pending._task);
+            tracing::info!(
+                target: "session",
+                stream_id = %stream_id,
+                viewer_clid,
+                "denied pending screen share viewer"
+            );
             self.emit(SessionEvent::StreamViewerLeft {
-                stream_id,
+                stream_id: stream_id.clone(),
                 viewer_clid,
             });
             if pending.responding {
@@ -1879,6 +2017,15 @@ impl Actor {
             }
             tokio::task::spawn_local(async move {
                 let outcome = pending.request.deny("").await;
+                if let Err(ref err) = outcome {
+                    tracing::warn!(
+                        target: "session",
+                        stream_id = %stream_id,
+                        viewer_clid,
+                        error = %err,
+                        "failed to deny screen share viewer"
+                    );
+                }
                 let _ = signals.send(SessionSignal::StreamCommandFinished {
                     epoch,
                     stream_epoch,
@@ -1889,9 +2036,12 @@ impl Actor {
             });
             return;
         }
-        let _ = reply.send(Err(SessionError::Stream(
-            "target client is not a viewer of the current stream".into(),
-        )));
+        reply_stream_err(
+            "kick_stream_viewer",
+            &stream_id,
+            reply,
+            SessionError::Stream("target client is not a viewer of the current stream".into()),
+        );
     }
 
     pub(super) fn handle_stream_command_finished(
@@ -1903,17 +2053,23 @@ impl Actor {
         reply: oneshot::Sender<Result<(), SessionError>>,
     ) {
         if epoch != self.connection_epoch {
-            let _ = reply.send(Err(SessionError::NotConnected));
+            reply_stream_err("stream_command", "", reply, SessionError::NotConnected);
             return;
         }
         if require_matching_epoch && !self.streams.matches_epoch(stream_epoch) {
-            let _ = reply.send(Err(match outcome {
+            let err = match outcome {
                 Err(err) => stream_error(err),
                 Ok(()) => SessionError::Stream("screen share session has ended".into()),
-            }));
+            };
+            reply_stream_err("stream_command", "", reply, err);
             return;
         }
-        let _ = reply.send(outcome.map_err(stream_error));
+        match outcome.map_err(stream_error) {
+            Ok(()) => {
+                let _ = reply.send(Ok(()));
+            }
+            Err(err) => reply_stream_err("stream_command", "", reply, err),
+        }
     }
 
     pub(super) fn handle_streams_bus_event(&mut self, event: StreamsEvent) {
@@ -1947,6 +2103,12 @@ impl Actor {
                         .is_some_and(|publish| publish.stream.id() == stop_id)
                 {
                     session.publish = None;
+                    tracing::info!(
+                        target: "session",
+                        stream_id = %stop_id,
+                        cause = "server_terminated",
+                        "screen share stopped"
+                    );
                     self.emit(SessionEvent::ScreenShareStopped);
                 }
                 self.sync_streams_view();
@@ -2049,6 +2211,13 @@ impl Actor {
                 let view_stream_id = view.stream_id().to_string();
                 let source_client_id = view.client_id();
                 let sdp = view.offer().to_string();
+                tracing::info!(
+                    target: "session",
+                    stream_id = %stream_id,
+                    source_clid = source_client_id,
+                    sdp_len = sdp.len(),
+                    "screen share offer received"
+                );
                 let peer_task = tokio::task::spawn_local(async move {
                     while let Some(event) = sub.recv().await {
                         if signals
@@ -2086,6 +2255,13 @@ impl Actor {
                 }
                 self.sync_streams_view();
                 if !matches!(err, StreamError::Aborted) {
+                    tracing::warn!(
+                        target: "session",
+                        op = "join_stream",
+                        stream_id = %stream_id,
+                        error = %err,
+                        "failed to watch screen share"
+                    );
                     self.emit(SessionEvent::Log {
                         level: "warn".into(),
                         message: format!("failed to watch screen share {stream_id}: {err}"),
@@ -2118,6 +2294,13 @@ impl Actor {
 
         match event {
             PeerEvent::Offer(sdp) => {
+                tracing::info!(
+                    target: "session",
+                    stream_id = %stream_id,
+                    source_clid,
+                    sdp_len = sdp.len(),
+                    "screen share offer received"
+                );
                 self.emit(SessionEvent::StreamOffer {
                     stream_id,
                     source_client_id: source_clid,
@@ -2138,10 +2321,16 @@ impl Actor {
                     session.watch = None;
                 }
                 self.sync_streams_view();
-                self.emit(SessionEvent::StreamEnded {
-                    stream_id,
-                    reason: peer_close_reason(closed.cause),
-                });
+                let reason = peer_close_reason(closed.cause);
+                tracing::info!(
+                    target: "session",
+                    stream_id = %stream_id,
+                    source_clid,
+                    cause = ?closed.cause,
+                    reason = ?reason,
+                    "screen share closed by remote"
+                );
+                self.emit(SessionEvent::StreamEnded { stream_id, reason });
             }
             PeerEvent::Answer(_) | PeerEvent::Signal(_) => {}
         }
@@ -2169,6 +2358,12 @@ impl Actor {
                 if let Some(session) = self.streams.session.as_mut() {
                     session.publish = None;
                 }
+                tracing::info!(
+                    target: "session",
+                    stream_id = %stream_id,
+                    cause = "server_terminated",
+                    "screen share stopped"
+                );
                 self.emit(SessionEvent::ScreenShareStopped);
             }
         }

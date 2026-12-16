@@ -40,6 +40,33 @@ pub(crate) async fn receive(
     current: Arc<AtomicU64>,
     abort: AbortSignal,
 ) -> Result<(), SessionError> {
+    let started = Instant::now();
+    let outcome = receive_inner(
+        host,
+        info,
+        destination.clone(),
+        id,
+        events,
+        epoch,
+        current,
+        abort,
+    )
+    .await;
+    log_download_outcome("tcp", id, &destination, started, &outcome).await;
+    outcome
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn receive_inner(
+    host: String,
+    info: FileDownloadInfo,
+    destination: PathBuf,
+    id: u64,
+    events: broadcast::Sender<SessionEvent>,
+    epoch: u64,
+    current: Arc<AtomicU64>,
+    abort: AbortSignal,
+) -> Result<(), SessionError> {
     if destination
         .try_exists()
         .map_err(|error| SessionError::Transfer(error.to_string()))?
@@ -101,13 +128,38 @@ pub(crate) async fn receive(
     let cleanup = match tokio::fs::remove_file(&staging).await {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(SessionError::Transfer(error.to_string())),
+        Err(error) => {
+            tracing::warn!(
+                target: "session",
+                transfer_id = id,
+                error = %error,
+                "failed to remove the staged download file"
+            );
+            Err(SessionError::Transfer(error.to_string()))
+        }
     };
     outcome.and(cleanup)
 }
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn receive_s3(
+    info: S3FileDownloadInfo,
+    destination: PathBuf,
+    id: u64,
+    events: broadcast::Sender<SessionEvent>,
+    epoch: u64,
+    current: Arc<AtomicU64>,
+    abort: AbortSignal,
+) -> Result<(), SessionError> {
+    let started = Instant::now();
+    let outcome =
+        receive_s3_inner(info, destination.clone(), id, events, epoch, current, abort).await;
+    log_download_outcome("s3", id, &destination, started, &outcome).await;
+    outcome
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn receive_s3_inner(
     info: S3FileDownloadInfo,
     destination: PathBuf,
     id: u64,
@@ -197,9 +249,72 @@ pub(crate) async fn receive_s3(
     let cleanup = match tokio::fs::remove_file(&staging).await {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(SessionError::Transfer(error.to_string())),
+        Err(error) => {
+            tracing::warn!(
+                target: "session",
+                transfer_id = id,
+                error = %error,
+                "failed to remove the staged download file"
+            );
+            Err(SessionError::Transfer(error.to_string()))
+        }
     };
     outcome.and(cleanup)
+}
+
+/// 记录下载结局：成功 INFO，断线与失败 WARN，用户取消仅 DEBUG（取消入口已记 INFO）。
+async fn log_download_outcome(
+    transport: &'static str,
+    id: u64,
+    destination: &Path,
+    started: Instant,
+    outcome: &Result<(), SessionError>,
+) {
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+    match outcome {
+        Ok(()) => {
+            let bytes = tokio::fs::metadata(destination)
+                .await
+                .map(|meta| meta.len())
+                .unwrap_or(0);
+            tracing::info!(
+                target: "session",
+                transfer_id = id,
+                transport,
+                bytes,
+                elapsed_ms,
+                "file download completed"
+            );
+        }
+        Err(SessionError::TransferCancelled) => {
+            tracing::debug!(
+                target: "session",
+                transfer_id = id,
+                transport,
+                elapsed_ms,
+                "file download cancelled"
+            );
+        }
+        Err(SessionError::NotConnected) => {
+            tracing::warn!(
+                target: "session",
+                transfer_id = id,
+                transport,
+                elapsed_ms,
+                "file download interrupted by disconnect"
+            );
+        }
+        Err(error) => {
+            tracing::warn!(
+                target: "session",
+                transfer_id = id,
+                transport,
+                elapsed_ms,
+                error = %error,
+                "file download failed"
+            );
+        }
+    }
 }
 
 async fn finish_staging(
@@ -212,7 +327,12 @@ async fn finish_staging(
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
             Err(SessionError::Transfer(error.to_string()))
         }
-        Err(_) => {
+        Err(error) => {
+            tracing::debug!(
+                target: "session",
+                error = %error,
+                "hard link unavailable, renaming the staged file instead"
+            );
             if destination
                 .try_exists()
                 .map_err(|error| SessionError::Transfer(error.to_string()))?

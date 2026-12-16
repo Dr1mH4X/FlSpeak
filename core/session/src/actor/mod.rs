@@ -793,13 +793,7 @@ impl Actor {
                 message,
                 reply,
             } => {
-                let result = match self.connected() {
-                    Ok(client) => tsclient_rs::poke(&client, client_id, &message)
-                        .await
-                        .map_err(protocol_error),
-                    Err(err) => Err(err),
-                };
-                let _ = reply.send(result);
+                let _ = reply.send(self.poke_client(client_id, &message).await);
             }
             SessionCommand::Move {
                 client_id,
@@ -833,7 +827,7 @@ impl Actor {
                 let _ = reply.send(result);
             }
             SessionCommand::ListChannels { reply } => {
-                let _ = reply.send(self.list_channels().await);
+                reply_logged("list_channels", reply, self.list_channels().await);
             }
             SessionCommand::ChannelDescription { channel_id, reply } => {
                 if self.client.is_some() {
@@ -849,14 +843,14 @@ impl Actor {
                     }
                     Err(err) => Err(err),
                 };
-                let _ = reply.send(result);
+                reply_logged("subscribe_channel", reply, result);
             }
             SessionCommand::ListClients { reply } => {
-                let _ = reply.send(self.list_clients().await);
+                reply_logged("list_clients", reply, self.list_clients().await);
             }
             SessionCommand::RequestSnapshot { reply } => {
                 self.directory.reset_permissions();
-                let _ = reply.send(self.refresh_snapshot(true).await);
+                reply_logged("request_snapshot", reply, self.refresh_snapshot(true).await);
             }
             SessionCommand::SampleNetwork { reply } => {
                 let _ = reply.send(self.sample_network().await);
@@ -871,7 +865,10 @@ impl Actor {
                                 access
                             })
                     }
-                    Err(error) => Err(error),
+                    Err(error) => {
+                        log_command_rejected("access", &error);
+                        Err(error)
+                    }
                 };
                 let _ = reply.send(result);
             }
@@ -885,6 +882,18 @@ impl Actor {
                 reply,
             } => {
                 let result = if connection_epoch != self.connection_epoch {
+                    // 只记目标与理由长度，绝不记录踢出理由原文。
+                    tracing::warn!(
+                        target: "session",
+                        op = "kick",
+                        code = "stale_epoch",
+                        target_clid = client_id,
+                        channel_id,
+                        reason_len = reason.len(),
+                        command_epoch = connection_epoch,
+                        current_epoch = self.connection_epoch,
+                        "session command rejected: connection changed"
+                    );
                     Err(SessionError::Protocol("connection changed".into()))
                 } else {
                     match self.connected() {
@@ -900,7 +909,10 @@ impl Actor {
                             )
                             .await
                         }
-                        Err(error) => Err(error),
+                        Err(error) => {
+                            log_command_rejected("kick", &error);
+                            Err(error)
+                        }
                     }
                 };
                 let _ = reply.send(result);
@@ -920,7 +932,10 @@ impl Actor {
                         )
                         .await
                     }
-                    Err(error) => Err(error),
+                    Err(error) => {
+                        log_command_rejected("member_groups", &error);
+                        Err(error)
+                    }
                 };
                 let _ = reply.send(result);
             }
@@ -946,7 +961,10 @@ impl Actor {
                         )
                         .await
                     }
-                    Err(error) => Err(error),
+                    Err(error) => {
+                        log_command_rejected("set_member_group", &error);
+                        Err(error)
+                    }
                 };
                 let _ = reply.send(result);
             }
@@ -981,14 +999,17 @@ impl Actor {
                         }
                         listed
                     }
-                    Err(error) => Err(error),
+                    Err(error) => {
+                        log_command_rejected("list_files", &error);
+                        Err(error)
+                    }
                 };
                 let _ = reply.send(result);
             }
             SessionCommand::SetMuted { muted, reply } => {
                 let res = self.apply_muted(muted);
                 let ok = res.is_ok();
-                let _ = reply.send(res);
+                reply_logged("set_muted", reply, res);
                 if ok {
                     self.request_state_update().await;
                 }
@@ -996,7 +1017,7 @@ impl Actor {
             SessionCommand::SetDeafened { deafened, reply } => {
                 let res = self.apply_deafened(deafened);
                 let ok = res.is_ok();
-                let _ = reply.send(res);
+                reply_logged("set_deafened", reply, res);
                 if ok {
                     self.request_state_update().await;
                 }
@@ -1017,15 +1038,13 @@ impl Actor {
                         self.request_state_update().await;
                     }
                 }
-                Err(err) => {
-                    let _ = reply.send(Err(err));
-                }
+                Err(err) => reply_logged("set_mic_test", reply, Err(err)),
             },
             SessionCommand::SetPttMode { enabled, reply } => {
-                let _ = reply.send(self.set_ptt_mode(enabled));
+                reply_logged("set_ptt_mode", reply, self.set_ptt_mode(enabled));
             }
             SessionCommand::SetPttActive { active, reply } => {
-                let _ = reply.send(self.set_ptt_active(active));
+                reply_logged("set_ptt_active", reply, self.set_ptt_active(active));
             }
             SessionCommand::CancelIdentityUpgrade { reply } => {
                 self.reconnect.cancel_identity_upgrade();
@@ -1067,20 +1086,24 @@ impl Actor {
                 output,
                 reply,
             } => {
-                let _ = reply.send(self.set_audio_devices(input, output));
+                reply_logged(
+                    "set_audio_devices",
+                    reply,
+                    self.set_audio_devices(input, output),
+                );
             }
             SessionCommand::SetMicGain {
                 gain_db,
                 persist,
                 reply,
             } => {
-                let _ = reply.send(self.set_mic_gain(gain_db, persist));
+                reply_logged("set_mic_gain", reply, self.set_mic_gain(gain_db, persist));
             }
             SessionCommand::SetMicPermitted { granted, reply } => {
                 let changed = self.mic_permitted != granted;
                 let res = self.set_mic_permitted(granted);
                 let ok = res.is_ok();
-                let _ = reply.send(res);
+                reply_logged("set_mic_permitted", reply, res);
                 if ok && changed && self.client.is_some() {
                     self.request_state_update().await;
                 }
@@ -1135,7 +1158,10 @@ impl Actor {
                         )
                         .await
                     }
-                    Err(error) => Err(error),
+                    Err(error) => {
+                        log_command_rejected("channel_file_access", &error);
+                        Err(error)
+                    }
                 };
                 let _ = reply.send(result);
             }
@@ -2142,6 +2168,60 @@ pub(super) fn protocol_error(err: tsclient_rs::Error) -> SessionError {
     crate::channel_tools::protocol_error(err)
 }
 
+/// 协议库错误的稳定日志错误码：服务器错误取其数字 id，其余按类别归并。
+pub(super) fn tsclient_error_code(err: &tsclient_rs::Error) -> String {
+    match err {
+        tsclient_rs::Error::ServerError { id, .. } => id.clone(),
+        tsclient_rs::Error::CommandTimeout { .. } => "timeout".into(),
+        tsclient_rs::Error::NotConnected => "not_connected".into(),
+        _ => "protocol".into(),
+    }
+}
+
+/// `SessionError` 的稳定日志错误码：已归一化的变体映射回服务器错误号，
+/// `Protocol` 文本中带有 `(id=NNNN)` 时提取服务器错误号。
+pub(super) fn command_error_code(err: &SessionError) -> String {
+    match err {
+        SessionError::ChannelPasswordRequired => "781".into(),
+        SessionError::ServerPasswordRequired => "1028".into(),
+        SessionError::PrivilegeKeyInvalid => "3840".into(),
+        SessionError::PrivilegeKeyPermissionDenied => "2568".into(),
+        SessionError::Timeout => "timeout".into(),
+        SessionError::NotConnected => "not_connected".into(),
+        SessionError::Closed => "closed".into(),
+        SessionError::Protocol(text) => text
+            .rsplit_once("(id=")
+            .and_then(|(_, rest)| rest.strip_suffix(')'))
+            .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+            .map_or_else(|| "protocol".into(), str::to_string),
+        _ => "error".into(),
+    }
+}
+
+/// 命令处理器向 FFI 回送失败前统一落一条 WARN；成功结果原样转发。
+fn reply_logged<T>(
+    op: &'static str,
+    reply: oneshot::Sender<Result<T, SessionError>>,
+    result: Result<T, SessionError>,
+) {
+    if let Err(err) = &result {
+        log_command_rejected(op, err);
+    }
+    let _ = reply.send(result);
+}
+
+/// 命令在分派层被拒绝（未连接、连接代次过期等）时落一条 WARN；
+/// 协议调用本身的失败由各处理器或 `channel_tools` 记录，避免重复。
+fn log_command_rejected(op: &'static str, err: &SessionError) {
+    tracing::warn!(
+        target: "session",
+        op,
+        code = command_error_code(err),
+        error = %err,
+        "session command failed"
+    );
+}
+
 pub(super) fn now_millis() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -2150,6 +2230,10 @@ pub(super) fn now_millis() -> u64 {
 }
 
 pub(super) fn emit(events: &broadcast::Sender<SessionEvent>, event: SessionEvent) {
+    if let SessionEvent::Poked { message, .. } = &event {
+        // 戳一戳正文与发送者昵称不入日志，只记录正文长度。
+        tracing::info!(target: "session", message_len = message.len(), "received poke");
+    }
     if let SessionEvent::Log { level, message } = &event {
         match level.as_str() {
             "error" => tracing::error!(target: "session", "{message}"),

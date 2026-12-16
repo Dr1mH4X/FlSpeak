@@ -169,9 +169,12 @@ impl SettingsManager {
         let backup = secrets_guard.reset()?;
         if let Some(backup_path) = backup {
             tracing::info!(
+                target: "session",
                 backup = %backup_path.display(),
                 "archived locked secret store and initialized fresh master key"
             );
+        } else {
+            tracing::info!(target: "session", "initialized fresh secret store");
         }
         for profile in &mut inner_guard.network.servers {
             *profile = profile.stripped_secrets();
@@ -372,14 +375,21 @@ impl SettingsManager {
             match secret_store.migrate_legacy_secrets(legacy_secrets) {
                 Ok(()) => {
                     // 仅在受保护凭据文件写盘并读回校验成功后，才剥离并重写 preferences.json。
+                    let migrated = settings.network.servers.len();
                     for profile in &mut settings.network.servers {
                         *profile = profile.stripped_secrets();
                     }
                     Self::save_atomic(path, &settings)?;
+                    tracing::info!(
+                        target: "session",
+                        servers = migrated,
+                        "migrated legacy plaintext server secrets into the protected store"
+                    );
                 }
                 Err(err) => {
                     // 迁移失败绝不擦除旧 preferences.json，避免凭据永久丢失。
                     tracing::warn!(
+                        target: "session",
                         error = %err,
                         "failed to migrate legacy plaintext server secrets; keeping original preferences.json intact"
                     );
@@ -407,10 +417,24 @@ impl SettingsManager {
             return Ok((AppSettings::default(), false));
         }
 
-        let raw = std::fs::read_to_string(path)
-            .map_err(|e| format!("failed to read the settings file: {e}"))?;
-        let parsed: serde_json::Value = serde_json::from_str(&raw)
-            .map_err(|e| format!("invalid JSON in the settings file: {e}"))?;
+        let raw = std::fs::read_to_string(path).map_err(|e| {
+            tracing::warn!(
+                target: "session",
+                error = %e,
+                path = %path.display(),
+                "failed to read the settings file"
+            );
+            format!("failed to read the settings file: {e}")
+        })?;
+        let parsed: serde_json::Value = serde_json::from_str(&raw).map_err(|e| {
+            tracing::warn!(
+                target: "session",
+                error = %e,
+                path = %path.display(),
+                "settings file contains invalid JSON"
+            );
+            format!("invalid JSON in the settings file: {e}")
+        })?;
 
         // 检测是否为旧版平铺格式（根节点存在 nickname/servers/theme/pttHotkey/hotkeys 等且无 ui 对象）
         let is_legacy = parsed.is_object()
@@ -421,6 +445,13 @@ impl SettingsManager {
                     || parsed.get("pttHotkey").is_some()
                     || parsed.get("hotkeys").is_some()));
 
+        if is_legacy {
+            tracing::info!(
+                target: "session",
+                path = %path.display(),
+                "legacy flat settings file migrated to the nested schema"
+            );
+        }
         let mut settings: AppSettings = if is_legacy {
             let mut migrated = AppSettings::default();
             if let Some(serde_json::Value::Array(servers)) = parsed.get("servers") {
@@ -478,7 +509,15 @@ impl SettingsManager {
             migrated.schema_version = 4;
             migrated
         } else {
-            serde_json::from_value(parsed).unwrap_or_default()
+            serde_json::from_value(parsed).unwrap_or_else(|err| {
+                tracing::warn!(
+                    target: "session",
+                    error = %err,
+                    path = %path.display(),
+                    "settings file does not match the expected schema; falling back to defaults"
+                );
+                AppSettings::default()
+            })
         };
 
         // 规范化 UI 与音频设置（例如空昵称自动回退为默认昵称，对齐热键与遗留 pttHotkey，清洗设备增益表）
@@ -513,9 +552,23 @@ impl SettingsManager {
         for profile in &mut sanitized.network.servers {
             *profile = profile.stripped_secrets();
         }
-        let serialized = serde_json::to_vec_pretty(&sanitized)
-            .map_err(|e| format!("failed to serialize settings: {e}"))?;
-        write_atomic_0600(path, &serialized).map_err(|e| e.to_string())
+        let serialized = serde_json::to_vec_pretty(&sanitized).map_err(|e| {
+            tracing::warn!(
+                target: "session",
+                error = %e,
+                "failed to serialize settings"
+            );
+            format!("failed to serialize settings: {e}")
+        })?;
+        write_atomic_0600(path, &serialized).map_err(|e| {
+            tracing::warn!(
+                target: "session",
+                error = %e,
+                path = %path.display(),
+                "failed to save settings file"
+            );
+            e.to_string()
+        })
     }
 }
 

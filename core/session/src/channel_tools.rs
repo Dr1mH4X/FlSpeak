@@ -3,6 +3,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use tracing::{debug, info, warn};
 use tsclient_rs::Client;
 
 use crate::SessionError;
@@ -173,6 +174,24 @@ async fn query(client: &Client, command: &str) -> Result<Vec<Row>, SessionError>
         .map_err(protocol_error)
 }
 
+/// `2568` (insufficient client permissions) 经 `protocol_error` 映射后仅存在于错误文本中。
+fn is_insufficient_permission(error: &SessionError) -> bool {
+    match error {
+        SessionError::Protocol(message) => message.contains("(id=2568)"),
+        SessionError::FilePermissionDenied => true,
+        _ => false,
+    }
+}
+
+/// 失败被降级为默认值前记录：权限不足属预期降级（DEBUG），其余协议异常记 WARN。
+fn log_degraded(operation: &'static str, error: &SessionError) {
+    if is_insufficient_permission(error) {
+        debug!(target: "session", operation, error = %error, "operation degraded: insufficient permission");
+    } else {
+        warn!(target: "session", operation, error = %error, "operation degraded after failure");
+    }
+}
+
 impl ChannelTools {
     pub(crate) fn reset_definitions(&mut self) {
         self.definitions = None;
@@ -223,6 +242,7 @@ impl ChannelTools {
                             tsclient_rs::ErrorCode::PermissionsClientInsufficient,
                         ) =>
                     {
+                        debug!(target: "session", group_kind = "server", code = 2568, "group list unavailable: insufficient permission");
                         Vec::new()
                     }
                     Err(error) => return Err(protocol_error(error)),
@@ -239,6 +259,7 @@ impl ChannelTools {
                             tsclient_rs::ErrorCode::PermissionsClientInsufficient,
                         ) =>
                     {
+                        debug!(target: "session", group_kind = "channel", code = 2568, "group list unavailable: insufficient permission");
                         Vec::new()
                     }
                     Err(error) => return Err(protocol_error(error)),
@@ -348,6 +369,17 @@ pub(crate) async fn access(
     client: &Client,
     tools: &mut ChannelTools,
 ) -> Result<AccessView, SessionError> {
+    let result = access_inner(client, tools).await;
+    if let Err(error) = &result {
+        warn!(target: "session", operation = "access", error = %error, "operation failed");
+    }
+    result
+}
+
+async fn access_inner(
+    client: &Client,
+    tools: &mut ChannelTools,
+) -> Result<AccessView, SessionError> {
     let powers = access_powers(client, tools).await?;
     let can_kick_channel = kick_power_permitted(powers.kick_channel);
     let can_kick_server = kick_power_permitted(powers.kick_server);
@@ -358,7 +390,10 @@ pub(crate) async fn access(
             Ok(definitions) => {
                 can_manage_any_group(powers.member_add, powers.member_remove, definitions)
             }
-            Err(_) => false,
+            Err(error) => {
+                log_degraded("access.definitions", &error);
+                false
+            }
         }
     } else {
         false
@@ -378,7 +413,13 @@ pub(crate) async fn access(
 /// 读取本端 `i_client_max_avatar_filesize`；权限列表或该权限不可用时返回 `None`。
 pub(crate) async fn avatar_size_limit(client: &Client, tools: &mut ChannelTools) -> Option<i32> {
     let id = {
-        let ids = tools.ensure_permission_ids(client).await.ok()?;
+        let ids = match tools.ensure_permission_ids(client).await {
+            Ok(ids) => ids,
+            Err(error) => {
+                log_degraded("avatar_size_limit", &error);
+                return None;
+            }
+        };
         *ids.get("i_client_max_avatar_filesize")?
     };
     client.permission_value(id)
@@ -400,24 +441,42 @@ pub(crate) async fn channel_file_access(
     channel_id: u64,
 ) -> Result<ChannelFileAccessView, SessionError> {
     let supports_create_directory = !client.server_capabilities().supports_s3();
-    let Ok(ids) = tools.ensure_permission_ids(client).await else {
-        return Ok(ChannelFileAccessView {
-            supports_create_directory,
-            ..ChannelFileAccessView::default()
-        });
+    let ids = match tools.ensure_permission_ids(client).await {
+        Ok(ids) => ids,
+        Err(error) => {
+            log_degraded("channel_file_access", &error);
+            return Ok(ChannelFileAccessView {
+                supports_create_directory,
+                ..ChannelFileAccessView::default()
+            });
+        }
     };
     let ids = ids.clone();
     let own = |name: &str| ids.get(name).and_then(|id| client.permission_value(*id));
 
     let mut channel_needed: HashMap<String, i32> = HashMap::new();
-    if channel_id != 0
-        && let Ok(entries) = tsclient_rs::list_channel_permissions(
+    let channel_entries = if channel_id == 0 {
+        None
+    } else {
+        match tsclient_rs::list_channel_permissions(
             client,
             channel_id,
             tsclient_rs::PermissionListOptions { permsid: true },
         )
         .await
-    {
+        {
+            Ok(entries) => Some(entries),
+            Err(error) => {
+                if error.server_error_code() == Some(2568) {
+                    debug!(target: "session", channel_id, code = 2568, "channel permission list unavailable: insufficient permission");
+                } else {
+                    warn!(target: "session", channel_id, code = ?error.server_error_code(), error = %error, "channel permission list failed; using own permissions");
+                }
+                None
+            }
+        }
+    };
+    if let Some(entries) = channel_entries {
         let id_to_name: HashMap<u32, &str> =
             ids.iter().map(|(name, id)| (*id, name.as_str())).collect();
         for entry in entries {
@@ -540,6 +599,27 @@ pub(crate) async fn kick(
     target: KickTarget,
     reason: &str,
 ) -> Result<(), SessionError> {
+    let result = kick_inner(client, tools, uid, client_id, channel_id, target, reason).await;
+    match &result {
+        Ok(()) => {
+            info!(target: "session", target_clid = client_id, kind = ?target, channel_id, reason_len = reason.trim().len(), "client kicked");
+        }
+        Err(error) => {
+            warn!(target: "session", operation = "kick", target_clid = client_id, kind = ?target, channel_id, reason_len = reason.len(), error = %error, "operation failed");
+        }
+    }
+    result
+}
+
+async fn kick_inner(
+    client: &Client,
+    tools: &mut ChannelTools,
+    uid: &str,
+    client_id: i32,
+    channel_id: u64,
+    target: KickTarget,
+    reason: &str,
+) -> Result<(), SessionError> {
     if reason.contains('\0') {
         return Err(SessionError::Protocol("invalid kick reason".into()));
     }
@@ -621,7 +701,14 @@ pub(crate) async fn member_groups(
     client_id: i32,
     tools: &mut ChannelTools,
 ) -> Result<Vec<MemberGroupView>, SessionError> {
-    groups(client, &member(client, uid, client_id).await?, tools).await
+    let result = match member(client, uid, client_id).await {
+        Ok(info) => groups(client, &info, tools).await,
+        Err(error) => Err(error),
+    };
+    if let Err(error) = &result {
+        warn!(target: "session", operation = "member_groups", target_clid = client_id, error = %error, "operation failed");
+    }
+    result
 }
 
 pub(crate) async fn set_member_group(
@@ -633,6 +720,40 @@ pub(crate) async fn set_member_group(
     enabled: bool,
     tools: &mut ChannelTools,
 ) -> Result<(), SessionError> {
+    let result = set_member_group_inner(
+        client,
+        (uid, client_id),
+        group_id,
+        channel_id,
+        kind,
+        enabled,
+        tools,
+    )
+    .await;
+    match &result {
+        Ok(Some(dbid)) => {
+            info!(target: "session", target_clid = client_id, dbid, group_id, kind = ?kind, channel_id, enabled, "member group updated");
+        }
+        Ok(None) => {
+            debug!(target: "session", target_clid = client_id, group_id, kind = ?kind, channel_id, enabled, "member group already in requested state");
+        }
+        Err(error) => {
+            warn!(target: "session", operation = "set_member_group", target_clid = client_id, group_id, kind = ?kind, channel_id, enabled, error = %error, "operation failed");
+        }
+    }
+    result.map(|_| ())
+}
+
+/// 成功时返回被修改成员的数据库 id；成员已处于目标状态（无变更）时返回 `None`。
+async fn set_member_group_inner(
+    client: &Client,
+    (uid, client_id): (&str, i32),
+    group_id: u64,
+    channel_id: u64,
+    kind: GroupKind,
+    enabled: bool,
+    tools: &mut ChannelTools,
+) -> Result<Option<u64>, SessionError> {
     let info = member(client, uid, client_id).await?;
     if kind == GroupKind::Channel && number(&info, "cid")? != channel_id {
         return Err(SessionError::Protocol("member changed channel".into()));
@@ -648,7 +769,7 @@ pub(crate) async fn set_member_group(
         ));
     }
     if group.member == enabled {
-        return Ok(());
+        return Ok(None);
     }
     if !(if enabled {
         group.can_add
@@ -679,7 +800,7 @@ pub(crate) async fn set_member_group(
     if result.is_err() {
         tools.definitions = None;
     }
-    result
+    result.map(|()| Some(dbid))
 }
 
 pub(crate) fn remote_path(path: &str) -> Result<(), SessionError> {
@@ -874,6 +995,22 @@ pub(crate) async fn create_directory(
     path: &str,
     password: &str,
 ) -> Result<(), SessionError> {
+    let result = create_directory_inner(client, channel_id, path, password).await;
+    match &result {
+        Ok(()) => info!(target: "session", channel_id, path, "directory created"),
+        Err(error) => {
+            warn!(target: "session", operation = "create_directory", channel_id, path, error = %error, "operation failed");
+        }
+    }
+    result
+}
+
+async fn create_directory_inner(
+    client: &Client,
+    channel_id: u64,
+    path: &str,
+    password: &str,
+) -> Result<(), SessionError> {
     remote_file_path(path)?;
     if channel_id == 0 {
         return Err(SessionError::NotInChannel);
@@ -896,6 +1033,19 @@ pub(crate) async fn create_directory(
 }
 
 pub(crate) async fn inspect_directory(
+    client: &Client,
+    channel_id: u64,
+    path: &str,
+    password: &str,
+) -> Result<DirectorySummaryView, SessionError> {
+    let result = inspect_directory_inner(client, channel_id, path, password).await;
+    if let Err(error) = &result {
+        warn!(target: "session", operation = "inspect_directory", channel_id, path, error = %error, "operation failed");
+    }
+    result
+}
+
+async fn inspect_directory_inner(
     client: &Client,
     channel_id: u64,
     path: &str,
@@ -948,8 +1098,54 @@ fn is_flood_error(error: &tsclient_rs::Error) -> bool {
         || error.is_server_error_code(tsclient_rs::ErrorCode::ClientIsFlooding)
 }
 
+fn log_batch_result(
+    operation: &'static str,
+    channel_id: u64,
+    path: &str,
+    is_directory: bool,
+    result: &Result<BatchFileOperationView, SessionError>,
+) {
+    match result {
+        Ok(summary) if summary.failed > 0 || summary.cancelled => {
+            warn!(target: "session", operation, channel_id, path, is_directory, succeeded = summary.succeeded, failed = summary.failed, cancelled = summary.cancelled, "file operation finished with failures or cancellation");
+        }
+        Ok(summary) => {
+            info!(target: "session", operation, channel_id, path, is_directory, succeeded = summary.succeeded, "file operation completed");
+        }
+        Err(error) => {
+            warn!(target: "session", operation, channel_id, path, is_directory, error = %error, "operation failed");
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn rename_entry(
+    client: &Client,
+    channel_id: u64,
+    old_path: &str,
+    new_path: &str,
+    is_directory: bool,
+    password: &str,
+    abort: Option<&tsclient_rs::AbortSignal>,
+    on_progress: impl FnMut(u64, u64),
+) -> Result<BatchFileOperationView, SessionError> {
+    let result = rename_entry_inner(
+        client,
+        channel_id,
+        old_path,
+        new_path,
+        is_directory,
+        password,
+        abort,
+        on_progress,
+    )
+    .await;
+    log_batch_result("rename", channel_id, old_path, is_directory, &result);
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn rename_entry_inner(
     client: &Client,
     channel_id: u64,
     old_path: &str,
@@ -1072,6 +1268,7 @@ pub(crate) async fn rename_entry(
                 on_progress(processed, total);
             }
             Err(err) if is_flood_error(&err) => {
+                warn!(target: "session", operation = "rename", channel_id, code = 524, processed, total, error = %err, "rate limited; stopping batch early");
                 for item in chunk {
                     failed = failed.saturating_add(1);
                     failed_paths.push(item.old_path.clone());
@@ -1084,8 +1281,9 @@ pub(crate) async fn rename_entry(
                 }
                 break;
             }
-            Err(_) => {
+            Err(err) => {
                 // 批量失败时退回逐项执行，以精确收集非原子失败清单。
+                warn!(target: "session", operation = "rename", channel_id, chunk_items = chunk.len(), code = ?err.server_error_code(), error = %err, "batch failed; retrying items one by one");
                 for item in chunk {
                     if abort.is_some_and(tsclient_rs::AbortSignal::is_aborted) {
                         return Ok(BatchFileOperationView {
@@ -1105,7 +1303,8 @@ pub(crate) async fn rename_entry(
                     .await
                     {
                         Ok(()) => succeeded = succeeded.saturating_add(1),
-                        Err(_) => {
+                        Err(err) => {
+                            debug!(target: "session", operation = "rename", channel_id, code = ?err.server_error_code(), error = %err, "item failed");
                             failed = failed.saturating_add(1);
                             failed_paths.push(item.old_path.clone());
                         }
@@ -1127,6 +1326,30 @@ pub(crate) async fn rename_entry(
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn delete_entry(
+    client: &Client,
+    channel_id: u64,
+    path: &str,
+    is_directory: bool,
+    password: &str,
+    abort: Option<&tsclient_rs::AbortSignal>,
+    on_progress: impl FnMut(u64, u64),
+) -> Result<BatchFileOperationView, SessionError> {
+    let result = delete_entry_inner(
+        client,
+        channel_id,
+        path,
+        is_directory,
+        password,
+        abort,
+        on_progress,
+    )
+    .await;
+    log_batch_result("delete", channel_id, path, is_directory, &result);
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn delete_entry_inner(
     client: &Client,
     channel_id: u64,
     path: &str,
@@ -1218,6 +1441,7 @@ pub(crate) async fn delete_entry(
                 on_progress(processed, total);
             }
             Err(err) if is_flood_error(&err) => {
+                warn!(target: "session", operation = "delete", channel_id, code = 524, processed, total, error = %err, "rate limited; stopping batch early");
                 for item in chunk {
                     failed = failed.saturating_add(1);
                     failed_paths.push(item.clone());
@@ -1230,7 +1454,8 @@ pub(crate) async fn delete_entry(
                 }
                 break;
             }
-            Err(_) => {
+            Err(err) => {
+                warn!(target: "session", operation = "delete", channel_id, chunk_items = chunk.len(), code = ?err.server_error_code(), error = %err, "batch failed; retrying items one by one");
                 for item in chunk {
                     if abort.is_some_and(tsclient_rs::AbortSignal::is_aborted) {
                         return Ok(BatchFileOperationView {
@@ -1249,7 +1474,8 @@ pub(crate) async fn delete_entry(
                     .await
                     {
                         Ok(()) => succeeded = succeeded.saturating_add(1),
-                        Err(_) => {
+                        Err(err) => {
+                            debug!(target: "session", operation = "delete", channel_id, code = ?err.server_error_code(), error = %err, "item failed");
                             failed = failed.saturating_add(1);
                             failed_paths.push(item.clone());
                         }
@@ -1323,6 +1549,19 @@ pub(crate) fn project_s3_directory(
 }
 
 pub(crate) async fn files(
+    client: &Client,
+    channel_id: u64,
+    path: &str,
+    password: &str,
+) -> Result<Vec<ChannelFileView>, SessionError> {
+    let result = files_inner(client, channel_id, path, password).await;
+    if let Err(error) = &result {
+        warn!(target: "session", operation = "list_files", channel_id, path, error = %error, "operation failed");
+    }
+    result
+}
+
+async fn files_inner(
     client: &Client,
     channel_id: u64,
     path: &str,

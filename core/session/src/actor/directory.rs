@@ -46,6 +46,7 @@ pub(super) struct DirectoryState {
     subscribed_channels: VecDeque<u64>,
     denied_subscribe_channels: HashSet<u64>,
     last_view_revision: u64,
+    view_live_logged: bool,
     self_server_groups: Vec<u64>,
     channel_tools: crate::channel_tools::ChannelTools,
     #[cfg(test)]
@@ -65,6 +66,7 @@ impl DirectoryState {
         self.subscribed_channels.clear();
         self.subscribed_channels.shrink_to_fit();
         self.last_view_revision = 0;
+        self.view_live_logged = false;
         self.self_server_groups.clear();
         self.self_server_groups.shrink_to_fit();
         self.channel_tools = Default::default();
@@ -175,6 +177,11 @@ impl DirectoryState {
         } else {
             false
         }
+    }
+
+    /// 每次连接只在首个目录视图就绪时返回一次 `true`，用于落里程碑日志。
+    pub(super) fn take_first_live_view(&mut self) -> bool {
+        !std::mem::replace(&mut self.view_live_logged, true)
     }
 
     pub(super) fn should_prune_departed(&self, from_directory_only: bool) -> bool {
@@ -589,6 +596,12 @@ impl Actor {
             Err(err) => {
                 if is_permission_denied(&err) {
                     self.directory.set_client_list_allowed(false);
+                    tracing::warn!(
+                        target: "session",
+                        code = "2568",
+                        view_live,
+                        "server refused clientlist; member directory degrades to the restricted view"
+                    );
                     if !view_live && view_clients.is_empty() {
                         return Err(protocol_error(err));
                     }
@@ -997,10 +1010,13 @@ impl Actor {
                     }
                 }
                 Err(err) => {
-                    self.emit(SessionEvent::Log {
-                        level: "debug".into(),
-                        message: format!("failed to subscribe to channel {channel_id}: {err}"),
-                    });
+                    tracing::warn!(
+                        target: "session",
+                        channel_id,
+                        code = tsclient_error_code(&err),
+                        error = %err,
+                        "failed to subscribe to channel"
+                    );
                     return;
                 }
             }
@@ -1086,6 +1102,11 @@ impl Actor {
             Err(err) => {
                 if is_permission_denied(&err) {
                     self.directory.set_channel_list_allowed(false);
+                    tracing::warn!(
+                        target: "session",
+                        code = "2568",
+                        "server refused channellist; channel directory degrades to the restricted view"
+                    );
                 }
                 let view_channels = client.channels();
                 if view_channels.is_empty() {
@@ -1387,6 +1408,14 @@ impl Actor {
             && (codec != self.current_codec || pending_self_quality != self.current_codec_quality)
         {
             self.apply_channel_codec(Some(codec), pending_self_quality);
+        }
+        if self.directory.take_first_live_view() {
+            tracing::info!(
+                target: "session",
+                channels = channels.len(),
+                clients = clients.len(),
+                "directory view is live"
+            );
         }
         self.commit_snapshot(channels, clients, false);
     }

@@ -270,6 +270,23 @@ impl Actor {
     }
 
     pub(super) fn handle_open_protocol_command(&mut self, event: PluginCommandEvent) {
+        if self.self_client_id != Some(event.invoker_id)
+            && matches!(
+                event.name.as_str(),
+                tsclient_rs::open_protocol::IDENTITY_PLUGIN
+                    | tsclient_rs::open_protocol::COMMANDS_PLUGIN
+            )
+            && tsclient_rs::open_protocol::parse_inbound_message(&event.name, &event.data).is_none()
+        {
+            // 只记插件名、发送者与载荷长度，不记载荷内容。
+            tracing::debug!(
+                target: "session",
+                plugin = %event.name,
+                invoker_id = event.invoker_id,
+                payload_len = event.data.len(),
+                "dropped invalid open protocol payload"
+            );
+        }
         let peer_uid = self.resolve_peer_uid(event.invoker_id, &event.invoker_uid);
         let effects = self.open_protocol.on_plugin_command(
             &event,
@@ -310,19 +327,27 @@ impl Actor {
         error: Option<String>,
     ) {
         if let Some(ref err) = error {
-            self.emit(SessionEvent::Log {
-                level: "debug".into(),
-                message: format!(
-                    "failed to send open protocol command: plugin={plugin}, target_id={target_id:?}, err={err}"
-                ),
-            });
+            tracing::debug!(
+                target: "session",
+                plugin,
+                target_id = ?target_id,
+                error = %err,
+                "failed to send open protocol command"
+            );
         }
         let effects = self.open_protocol.on_send_outcome(receipt, outcome);
         self.apply_open_protocol_effects(effects);
     }
 
     pub(super) fn query_peer_identity(&mut self, target_clid: i32) -> Result<(), SessionError> {
-        self.connected()?;
+        self.connected().inspect_err(|err| {
+            tracing::debug!(
+                target: "session",
+                target_clid,
+                error = %err,
+                "failed to query peer identity"
+            );
+        })?;
         let peer_uid = self.resolve_peer_uid(target_clid, "");
         let effects = self.open_protocol.request_query_peer(
             target_clid,
@@ -350,6 +375,12 @@ impl Actor {
                     .open_protocol
                     .on_send_outcome(cmd.receipt, SendOutcome::Failed { flood: false });
             }
+            tracing::debug!(
+                target: "session",
+                target_clid,
+                error = %err,
+                "failed to fetch bot commands"
+            );
             return Err(err);
         }
         self.apply_open_protocol_effects(effects);

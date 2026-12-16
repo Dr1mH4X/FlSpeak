@@ -153,13 +153,49 @@ pub async fn compact_history(path: &Path, limit_per_server: usize) -> Result<(),
         return Ok(());
     }
 
+    let kept_count = kept.len();
+    let dropped_overflow = total.saturating_sub(malformed).saturating_sub(kept_count);
     let mut output = String::new();
     for entry in kept {
-        let line = serde_json::to_string(&entry).map_err(|err| err.to_string())?;
+        let line = serde_json::to_string(&entry).map_err(|err| {
+            tracing::warn!(
+                target: "session",
+                error = %err,
+                "failed to serialize message history entry during compaction"
+            );
+            err.to_string()
+        })?;
         output.push_str(&line);
         output.push('\n');
     }
-    write_atomic(path, output.as_bytes()).await
+    if let Err(err) = write_atomic(path, output.as_bytes()).await {
+        tracing::warn!(
+            target: "session",
+            kept = kept_count,
+            dropped_overflow,
+            corrupt = malformed,
+            error = %err,
+            "message history compaction failed; file left unchanged"
+        );
+        return Err(err);
+    }
+    if malformed > 0 {
+        tracing::warn!(
+            target: "session",
+            corrupt = malformed,
+            "dropped corrupt message history lines"
+        );
+    }
+    tracing::info!(
+        target: "session",
+        total,
+        kept = kept_count,
+        dropped_overflow,
+        corrupt = malformed,
+        limit_per_server,
+        "message history compacted"
+    );
+    Ok(())
 }
 
 pub async fn load_identity(path: &Path) -> Result<Identity, String> {
@@ -167,7 +203,19 @@ pub async fn load_identity(path: &Path) -> Result<Identity, String> {
         Ok(raw) => identityFromString(raw.trim()).map_err(|error| error.to_string()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             let identity = generateIdentity(IDENTITY_SECURITY_LEVEL);
-            save_identity_atomic(path, &identity).await?;
+            if let Err(err) = save_identity_atomic(path, &identity).await {
+                tracing::warn!(
+                    target: "session",
+                    error = %err,
+                    "failed to persist newly generated identity"
+                );
+                return Err(err);
+            }
+            tracing::info!(
+                target: "session",
+                level = IDENTITY_SECURITY_LEVEL,
+                "generated new identity"
+            );
             Ok(identity)
         }
         Err(error) => Err(error.to_string()),

@@ -299,6 +299,7 @@ impl SecretStore {
                 },
                 Err(err) => {
                     tracing::warn!(
+                        target: "session",
                         error = %err,
                         path = %path.display(),
                         "failed to unlock local secret store; preserving existing file in locked state"
@@ -325,6 +326,7 @@ impl SecretStore {
                     Ok(None) => {}
                     Err(reason) => {
                         tracing::warn!(
+                            target: "session",
                             error = %reason,
                             "failed to access OS keychain on startup; locking secret store"
                         );
@@ -386,12 +388,30 @@ impl SecretStore {
             return Ok(());
         }
 
-        let encoded = encode_payload(&cleaned, &mut self.driver)?;
+        let encoded = encode_payload(&cleaned, &mut self.driver).inspect_err(|err| {
+            tracing::warn!(
+                target: "session",
+                error = %err,
+                "failed to encode secret store payload"
+            );
+        })?;
         write_atomic_0600(&path, &encoded)?;
 
         // 写盘后立即读回校验解密完整性，确保调用方（尤其是旧明文迁移）可安全擦除源明文。
-        let verified = read_and_decode(&path, &mut self.driver)?;
+        let verified = read_and_decode(&path, &mut self.driver).inspect_err(|err| {
+            tracing::warn!(
+                target: "session",
+                error = %err,
+                path = %path.display(),
+                "failed to read back secret store after write"
+            );
+        })?;
         if verified != cleaned {
+            tracing::warn!(
+                target: "session",
+                path = %path.display(),
+                "secret store verification mismatch after write"
+            );
             return Err(SecretStoreError::Crypto(
                 "secret store verification mismatch after write".to_string(),
             ));
@@ -434,6 +454,12 @@ impl SecretStore {
         let backup = if path.exists() {
             let backup_path = next_backup_path(&path);
             std::fs::rename(&path, &backup_path).map_err(|err| {
+                tracing::warn!(
+                    target: "session",
+                    error = %err,
+                    backup = %backup_path.display(),
+                    "failed to archive existing secret store"
+                );
                 SecretStoreError::Io(format!(
                     "failed to archive existing secret store to {}: {err}",
                     backup_path.display()
@@ -451,10 +477,23 @@ impl SecretStore {
                 cached_key,
             } => {
                 let fresh_key = generate_master_key()?;
-                let _ = provider.delete_master_key();
+                if let Err(err) = provider.delete_master_key() {
+                    tracing::warn!(
+                        target: "session",
+                        error = %err,
+                        "failed to delete old master key from OS keychain during reset"
+                    );
+                }
                 provider
                     .store_master_key(&fresh_key)
-                    .map_err(SecretStoreError::Keychain)?;
+                    .map_err(SecretStoreError::Keychain)
+                    .inspect_err(|err| {
+                        tracing::warn!(
+                            target: "session",
+                            error = %err,
+                            "failed to store new master key in OS keychain during reset"
+                        );
+                    })?;
                 *cached_key = Some(fresh_key);
             }
             #[cfg(any(target_os = "android", test))]
@@ -462,11 +501,27 @@ impl SecretStore {
                 provider,
                 cached_key,
             } => {
-                provider.reset_key().map_err(SecretStoreError::Keychain)?;
+                provider
+                    .reset_key()
+                    .map_err(SecretStoreError::Keychain)
+                    .inspect_err(|err| {
+                        tracing::warn!(
+                            target: "session",
+                            error = %err,
+                            "failed to reset Android keystore key during reset"
+                        );
+                    })?;
                 let fresh_key = generate_master_key()?;
                 let wrapped = provider
                     .encrypt(&fresh_key[..])
-                    .map_err(SecretStoreError::Keychain)?;
+                    .map_err(SecretStoreError::Keychain)
+                    .inspect_err(|err| {
+                        tracing::warn!(
+                            target: "session",
+                            error = %err,
+                            "failed to wrap new master key with Android keystore during reset"
+                        );
+                    })?;
                 *cached_key = Some((fresh_key, wrapped));
             }
             #[cfg(any(
@@ -606,7 +661,18 @@ fn encode_payload(
                         let fresh = generate_master_key()?;
                         provider
                             .store_master_key(&fresh)
-                            .map_err(SecretStoreError::Keychain)?;
+                            .map_err(SecretStoreError::Keychain)
+                            .inspect_err(|err| {
+                                tracing::warn!(
+                                    target: "session",
+                                    error = %err,
+                                    "failed to store new master key in OS keychain"
+                                );
+                            })?;
+                        tracing::info!(
+                            target: "session",
+                            "created new master key in OS keychain"
+                        );
                         *cached_key = Some(fresh.clone());
                         fresh
                     }
@@ -631,7 +697,18 @@ fn encode_payload(
                     let fresh = generate_master_key()?;
                     let wrapped = provider
                         .encrypt(&fresh[..])
-                        .map_err(SecretStoreError::Keychain)?;
+                        .map_err(SecretStoreError::Keychain)
+                        .inspect_err(|err| {
+                            tracing::warn!(
+                                target: "session",
+                                error = %err,
+                                "failed to wrap new master key with Android keystore"
+                            );
+                        })?;
+                    tracing::info!(
+                        target: "session",
+                        "created new master key wrapped by Android keystore"
+                    );
                     if wrapped.is_empty() || wrapped.len() > MAX_WRAPPED_KEY_LEN {
                         return Err(SecretStoreError::InvalidFormat(
                             "wrapped Android master key size out of bounds".to_string(),
@@ -774,8 +851,15 @@ fn read_and_decode(
 
 pub(crate) fn write_atomic_0600(path: &Path, bytes: &[u8]) -> Result<(), SecretStoreError> {
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|err| SecretStoreError::Io(format!("create directory: {err}")))?;
+        std::fs::create_dir_all(parent).map_err(|err| {
+            tracing::warn!(
+                target: "session",
+                error = %err,
+                dir = %parent.display(),
+                "failed to create directory for protected file"
+            );
+            SecretStoreError::Io(format!("create directory: {err}"))
+        })?;
     }
     let file_name = path
         .file_name()
@@ -803,7 +887,20 @@ pub(crate) fn write_atomic_0600(path: &Path, bytes: &[u8]) -> Result<(), SecretS
         Err(err) => Err(err),
     };
     if let Err(err) = outcome {
-        let _ = std::fs::remove_file(&temp);
+        tracing::warn!(
+            target: "session",
+            error = %err,
+            path = %path.display(),
+            "atomic 0600 write failed"
+        );
+        if let Err(cleanup) = std::fs::remove_file(&temp) {
+            tracing::warn!(
+                target: "session",
+                error = %cleanup,
+                temp = %temp.display(),
+                "failed to remove temporary file after failed write"
+            );
+        }
         return Err(SecretStoreError::Io(format!(
             "atomic write to {} failed: {err}",
             path.display()

@@ -221,6 +221,12 @@ pub(crate) fn attach_or_init(
     let mut guard = lock_slot();
     if let Some(existing) = guard.as_ref() {
         if existing.store_path != normalized {
+            tracing::warn!(
+                target: "headless",
+                existing_path = %existing.store_path.display(),
+                requested_path = %normalized.display(),
+                "persistent session store path mismatch"
+            );
             return Err(CoreError::Internal {
                 message: format!(
                     "persistent session already initialized for a different store path: {}",
@@ -232,6 +238,11 @@ pub(crate) fn attach_or_init(
             let mut transition = lock_headless_transition();
             cancel_headless_transition_locked(&mut transition);
             HEADLESS_ACTIVE.store(false, Ordering::Release);
+            tracing::info!(
+                target: "headless",
+                reattached = true,
+                "persistent session attached"
+            );
             return Ok(Arc::clone(&existing.handle));
         }
     }
@@ -267,6 +278,12 @@ pub(crate) fn attach_or_init(
         handle: Arc::clone(&handle),
         mirror_cancel: Some(mirror_cancel_tx),
     });
+    tracing::info!(
+        target: "headless",
+        reattached = false,
+        audio_enabled,
+        "persistent session initialized"
+    );
     Ok(handle)
 }
 
@@ -307,8 +324,11 @@ pub(crate) fn set_headless_active(active: bool) {
     let (epoch, cancel_rx, handle) = {
         let mut transition = lock_headless_transition();
         cancel_headless_transition_locked(&mut transition);
-        HEADLESS_ACTIVE.store(active, Ordering::Release);
+        let was_active = HEADLESS_ACTIVE.swap(active, Ordering::AcqRel);
         if !active {
+            if was_active {
+                tracing::info!(target: "headless", "headless mode exited, waking session");
+            }
             return;
         }
         cancel_view_events();
@@ -321,6 +341,7 @@ pub(crate) fn set_headless_active(active: bool) {
         };
         let (cancel_tx, cancel_rx) = oneshot::channel();
         transition.cancel = Some(cancel_tx);
+        tracing::info!(target: "headless", "headless mode entered, scheduling deep sleep");
         (transition.epoch, cancel_rx, handle)
     };
     crate::api::FLUTTER_RUST_BRIDGE_HANDLER
@@ -357,6 +378,7 @@ async fn run_headless_sleep_transition(
             return;
         }
     }
+    tracing::info!(target: "headless", "session entered deep sleep");
     tokio::select! {
         biased;
         _ = &mut cancel_rx => {}
@@ -455,16 +477,26 @@ pub(crate) async fn shutdown_persistent_session_async() {
 fn run_shutdown_with_timeout_on_frb_runtime() -> bool {
     let runtime = crate::api::FLUTTER_RUST_BRIDGE_HANDLER.async_runtime();
     runtime.0.block_on(async {
-        tokio::time::timeout(
+        let completed = tokio::time::timeout(
             HEADLESS_SHUTDOWN_TIMEOUT,
             shutdown_persistent_session_async(),
         )
         .await
-        .is_ok()
+        .is_ok();
+        if !completed {
+            tracing::warn!(
+                target: "headless",
+                completed,
+                timeout_secs = HEADLESS_SHUTDOWN_TIMEOUT.as_secs(),
+                "persistent session shutdown timed out"
+            );
+        }
+        completed
     })
 }
 
 pub(crate) fn shutdown_persistent_session_blocking() -> bool {
+    tracing::info!(target: "headless", "headless shutdown requested");
     let completed = if tokio::runtime::Handle::try_current().is_err() {
         run_shutdown_with_timeout_on_frb_runtime()
     } else {
@@ -512,7 +544,12 @@ async fn run_headless_mirror(
                         spawn_mirror_hydrate(Arc::clone(&handle), false);
                     }
                 }
-                Err(broadcast::error::RecvError::Lagged(_)) => {
+                Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                    tracing::warn!(
+                        target: "headless",
+                        skipped,
+                        "headless mirror lagged, backfilling from hydrate"
+                    );
                     spawn_mirror_hydrate(Arc::clone(&handle), true);
                 }
                 Err(broadcast::error::RecvError::Closed) => break,

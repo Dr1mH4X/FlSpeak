@@ -190,7 +190,10 @@ impl VoiceEngine {
                 let meter_wake = Arc::clone(&meter_wake_queued);
                 move || capture_loop(capture_rx, sink, meter, loopback, playback_wake, meter_wake)
             })
-            .map_err(|err| AudioError::Engine(err.to_string()))?;
+            .map_err(|err| {
+                crate::log_error!(error = err.to_string(); "failed to spawn capture thread");
+                AudioError::Engine(err.to_string())
+            })?;
         let playback_thread = thread::Builder::new()
             .name("voice-playback".into())
             .spawn({
@@ -207,7 +210,10 @@ impl VoiceEngine {
                     )
                 }
             })
-            .map_err(|err| AudioError::Engine(err.to_string()))?;
+            .map_err(|err| {
+                crate::log_error!(error = err.to_string(); "failed to spawn playback thread");
+                AudioError::Engine(err.to_string())
+            })?;
 
         Ok(Self {
             capture,
@@ -1205,6 +1211,10 @@ fn capture_loop(
     let pipeline = match CapturePipeline::new(crate::format::VOICE_CODEC) {
         Ok(pipeline) => pipeline,
         Err(err) => {
+            crate::log_error!(
+                error = err.to_string();
+                "failed to create capture pipeline, capture thread exiting"
+            );
             sink(AudioEvent::Error {
                 stage: AudioStage::Codec,
                 message: err.to_string(),
@@ -1858,7 +1868,13 @@ fn classify_active_stream_error(stage: AudioStage, error: StreamError) -> Active
             ActiveErrorAction::Keep
         }
         StreamErrorKind::NonFatal => ActiveErrorAction::Keep,
-        StreamErrorKind::PermissionDenied => ActiveErrorAction::FailPermanent(error.message),
+        StreamErrorKind::PermissionDenied => {
+            crate::log_warn!(
+                stage = stage_label(stage);
+                "audio stream permission denied, not retrying"
+            );
+            ActiveErrorAction::FailPermanent(error.message)
+        }
         StreamErrorKind::Disconnected | StreamErrorKind::Other => {
             match stage {
                 AudioStage::Capture => {
@@ -1889,6 +1905,10 @@ where
     let result = match first {
         Err(AudioError::DeviceNotFound(_)) if device.is_some() => {
             *device = None;
+            crate::log_info!(
+                stage = stage_label(stage);
+                "selected device missing, falling back to default device"
+            );
             sink(AudioEvent::DeviceFallback { stage });
             open(None)
         }
@@ -1897,21 +1917,54 @@ where
     match result {
         Ok(stream) => {
             recovery.on_open_succeeded();
+            crate::log_info!(
+                stage = stage_label(stage),
+                default_device = device.is_none();
+                "audio stream opened"
+            );
             Some(stream)
         }
         Err(err) => {
             let retryable = !matches!(err, AudioError::PermissionDenied(_));
-            if matches!(
-                recovery.on_open_failed(now, retryable),
-                RecoveryFailure::Exhausted
-            ) {
-                sink(AudioEvent::Error {
-                    stage,
-                    message: err.to_string(),
-                });
+            if !retryable {
+                crate::log_warn!(
+                    stage = stage_label(stage),
+                    error = err.to_string();
+                    "audio device permission denied"
+                );
+            }
+            match recovery.on_open_failed(now, retryable) {
+                RecoveryFailure::Scheduled { attempt, .. } => {
+                    crate::log_warn!(
+                        stage = stage_label(stage),
+                        attempt = attempt,
+                        error = err.to_string();
+                        "failed to open audio stream, retry scheduled with backoff"
+                    );
+                }
+                RecoveryFailure::Exhausted => {
+                    crate::log_warn!(
+                        stage = stage_label(stage),
+                        retryable = retryable,
+                        error = err.to_string();
+                        "failed to open audio stream, giving up"
+                    );
+                    sink(AudioEvent::Error {
+                        stage,
+                        message: err.to_string(),
+                    });
+                }
             }
             None
         }
+    }
+}
+
+fn stage_label(stage: AudioStage) -> &'static str {
+    match stage {
+        AudioStage::Capture => "capture",
+        AudioStage::Playback => "playback",
+        AudioStage::Codec => "codec",
     }
 }
 

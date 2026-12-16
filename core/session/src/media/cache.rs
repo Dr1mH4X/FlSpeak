@@ -113,7 +113,16 @@ pub(super) fn write_atomic(
     })();
 
     if let Err(err) = write_outcome {
-        let _ = std::fs::remove_file(&temp);
+        if let Err(cleanup) = std::fs::remove_file(&temp)
+            && cleanup.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(
+                target: "session",
+                label,
+                error = %cleanup,
+                "failed to remove the temporary cache file after a failed write"
+            );
+        }
         return Err(err);
     }
 
@@ -208,6 +217,8 @@ pub(super) fn evict_over_budget(dir: &Path, max_files: usize, max_bytes: u64) {
     if count <= max_files && total_bytes <= max_bytes {
         return;
     }
+    let initial_count = count;
+    let initial_bytes = total_bytes;
 
     entries.sort_by(|a, b| {
         a.modified
@@ -218,11 +229,25 @@ pub(super) fn evict_over_budget(dir: &Path, max_files: usize, max_bytes: u64) {
         if count <= max_files && total_bytes <= max_bytes {
             break;
         }
-        if std::fs::remove_file(&entry.path).is_ok() {
-            count -= 1;
-            total_bytes = total_bytes.saturating_sub(entry.len);
+        match std::fs::remove_file(&entry.path) {
+            Ok(()) => {
+                count -= 1;
+                total_bytes = total_bytes.saturating_sub(entry.len);
+            }
+            Err(error) => tracing::warn!(
+                target: "session",
+                error = %error,
+                "failed to evict a media cache file"
+            ),
         }
     }
+    tracing::debug!(
+        target: "session",
+        evicted_files = initial_count - count,
+        freed_bytes = initial_bytes.saturating_sub(total_bytes),
+        remaining_files = count,
+        "media cache evicted over budget"
+    );
 }
 
 pub(super) fn remove_files_matching(
@@ -259,28 +284,53 @@ pub(super) fn prune_orphans(store_path: &Path, spec: MediaCacheSpec, active_serv
         return;
     }
     let root = cache_root(store_path, spec);
-    let Ok(read_dir) = std::fs::read_dir(&root) else {
-        return;
+    let read_dir = match std::fs::read_dir(&root) {
+        Ok(read_dir) => read_dir,
+        Err(error) => {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                tracing::warn!(
+                    target: "session",
+                    cache = spec.dir_name,
+                    error = %error,
+                    "failed to scan the media cache for orphans"
+                );
+            }
+            return;
+        }
     };
     let valid: HashSet<String> = active_server_ids.iter().map(|id| sha1_hex(id)).collect();
+    let mut removed = 0usize;
     for item in read_dir.flatten() {
-        let Some(name) = item.file_name().to_str().map(str::to_owned) else {
-            let path = item.path();
-            let _ = if path.is_dir() {
-                std::fs::remove_dir_all(path)
-            } else {
-                std::fs::remove_file(path)
-            };
+        let orphan = item
+            .file_name()
+            .to_str()
+            .is_none_or(|name| !valid.contains(name));
+        if !orphan {
             continue;
-        };
-        if !valid.contains(&name) {
-            let path = item.path();
-            let _ = if path.is_dir() {
-                std::fs::remove_dir_all(path)
-            } else {
-                std::fs::remove_file(path)
-            };
         }
+        let path = item.path();
+        let outcome = if path.is_dir() {
+            std::fs::remove_dir_all(path)
+        } else {
+            std::fs::remove_file(path)
+        };
+        match outcome {
+            Ok(()) => removed += 1,
+            Err(error) => tracing::warn!(
+                target: "session",
+                cache = spec.dir_name,
+                error = %error,
+                "failed to remove an orphaned media cache entry"
+            ),
+        }
+    }
+    if removed > 0 {
+        tracing::debug!(
+            target: "session",
+            cache = spec.dir_name,
+            removed,
+            "pruned orphaned media cache entries"
+        );
     }
 }
 
@@ -289,8 +339,15 @@ pub(super) fn remove_server(store_path: &Path, spec: MediaCacheSpec, server_id: 
         return;
     }
     let dir = server_dir(store_path, spec, server_id);
-    if dir.exists() {
-        let _ = std::fs::remove_dir_all(dir);
+    if dir.exists()
+        && let Err(error) = std::fs::remove_dir_all(dir)
+    {
+        tracing::warn!(
+            target: "session",
+            cache = spec.dir_name,
+            error = %error,
+            "failed to remove a server media cache"
+        );
     }
 }
 

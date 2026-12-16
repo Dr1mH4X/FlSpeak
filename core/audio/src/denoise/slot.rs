@@ -412,6 +412,7 @@ impl DenoiserSlot {
         match result {
             Ok(backend) => {
                 let warmup = backend.warmup_subframes();
+                crate::log_info!(warmup_subframes = warmup; "DF3 denoise model loaded");
                 self.state = SlotState::Active {
                     backend,
                     stage: DenoiseStage::Full,

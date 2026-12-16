@@ -362,6 +362,7 @@ impl Actor {
             return Ok(());
         }
         self.mic_permitted = granted;
+        tracing::info!(target: "session", granted, "microphone permission changed");
         if !granted {
             if self.audio_enabled && self.capture_active {
                 let _ = self.voice.stop_capture();
@@ -482,6 +483,12 @@ impl Actor {
             self.voice.set_loopback_test(enabled)?;
         }
         self.voice_state.testing_mic = enabled;
+        tracing::info!(
+            target: "session",
+            enabled,
+            connected = self.client.is_some(),
+            "microphone test toggled"
+        );
         self.audio_since = Instant::now();
         // 门控先于引擎关闭：开启前正在发言时，淡出尾帧与单个 EOS 仍经收尾段发出。
         self.sync_voice_gate();
@@ -782,6 +789,14 @@ impl Actor {
             self.output_device = prev_output;
             return Err(err);
         }
+        tracing::info!(
+            target: "session",
+            input_changed = self.input_device != prev_input,
+            output_changed = self.output_device != prev_output,
+            input = self.input_device.as_deref().unwrap_or("default"),
+            output = self.output_device.as_deref().unwrap_or("default"),
+            "audio devices switched"
+        );
         if self.input_device != prev_input {
             let needs_refresh = match self.input_device.as_deref() {
                 Some(id) => !self.known_input_keys.contains_key(id),
@@ -1121,6 +1136,9 @@ impl Actor {
         result: AudioDeviceEnumeration,
         reply: oneshot::Sender<Result<AudioDevicesView, SessionError>>,
     ) {
+        if let Err(err) = &result {
+            tracing::warn!(target: "session", error = %err, "failed to enumerate audio devices");
+        }
         let view = result.map(|(keyed_inputs, outputs)| {
             self.finish_list_audio_devices_with_keys(keyed_inputs, outputs)
         });
@@ -1267,7 +1285,21 @@ impl Actor {
             local_total,
             self.connection_info_denied,
         ) {
-            let _ = self.voice.set_packet_loss_perc(next_perc);
+            // 仅在档位变化时才会走到这里，不会逐周期刷屏。
+            tracing::debug!(
+                target: "session",
+                packet_loss_perc = next_perc,
+                server_denied = self.connection_info_denied,
+                "adaptive FEC tier changed"
+            );
+            if let Err(err) = self.voice.set_packet_loss_perc(next_perc) {
+                tracing::debug!(
+                    target: "session",
+                    packet_loss_perc = next_perc,
+                    error = %err,
+                    "failed to apply adaptive FEC tier"
+                );
+            }
         }
     }
 
@@ -1397,6 +1429,11 @@ impl Actor {
             AudioEvent::DeviceFallback { stage } => {
                 match stage {
                     AudioStage::Capture => {
+                        tracing::info!(
+                            target: "session",
+                            stage = "capture",
+                            "audio device unavailable; fell back to the system default"
+                        );
                         self.input_device = None;
                         if let Err(err) = self.persist_audio_devices() {
                             crate::log_warn!(
@@ -1414,6 +1451,11 @@ impl Actor {
                         });
                     }
                     AudioStage::Playback => {
+                        tracing::info!(
+                            target: "session",
+                            stage = "playback",
+                            "audio device unavailable; fell back to the system default"
+                        );
                         self.output_device = None;
                         if let Err(err) = self.persist_audio_devices() {
                             crate::log_warn!(
@@ -1569,6 +1611,12 @@ impl Actor {
             }
         };
         if changed {
+            let (toggle, enabled) = match which {
+                HeadlessVoiceToggle::Mic => ("mic_muted", self.voice_state.muted),
+                HeadlessVoiceToggle::Speaker => ("speaker_deafened", self.voice_state.deafened),
+                HeadlessVoiceToggle::Away => ("away", self.voice_state.away),
+            };
+            tracing::info!(target: "session", toggle, enabled, "headless voice flag toggled");
             self.request_state_update().await;
         }
     }
@@ -1584,10 +1632,17 @@ impl Actor {
                     if matches!(self.state, SessionState::Connected { .. })
                         && self.voice_state.ptt_mode
                     {
-                        let _ = self.set_ptt_active(true);
+                        // 按住说话每次发言都会触发，只记 DEBUG，失败记 WARN。
+                        tracing::debug!(target: "session", pressed, "headless push-to-talk");
+                        if let Err(err) = self.set_ptt_active(true) {
+                            tracing::warn!(target: "session", pressed, error = %err, "headless push-to-talk failed");
+                        }
                     }
                 } else {
-                    let _ = self.set_ptt_active(false);
+                    tracing::debug!(target: "session", pressed, "headless push-to-talk");
+                    if let Err(err) = self.set_ptt_active(false) {
+                        tracing::warn!(target: "session", pressed, error = %err, "headless push-to-talk failed");
+                    }
                 }
             }
             crate::HeadlessHotkeyAction::ToggleMic => {
@@ -1611,7 +1666,19 @@ impl Actor {
             crate::HeadlessHotkeyAction::ToggleVoiceMode => {
                 if pressed && matches!(self.state, SessionState::Connected { .. }) {
                     let target = !self.voice_state.ptt_mode;
-                    let _ = self.set_ptt_mode(target);
+                    match self.set_ptt_mode(target) {
+                        Ok(()) => tracing::info!(
+                            target: "session",
+                            ptt_mode = target,
+                            "headless voice mode toggled"
+                        ),
+                        Err(err) => tracing::warn!(
+                            target: "session",
+                            ptt_mode = target,
+                            error = %err,
+                            "headless voice mode toggle failed"
+                        ),
+                    }
                 }
             }
         }
@@ -1636,7 +1703,15 @@ impl Actor {
                     self.state,
                     SessionState::Connected { .. } | SessionState::Reconnecting { .. }
                 ) {
-                    let _ = self.disconnect().await;
+                    tracing::info!(target: "session", "headless tray requested disconnect");
+                    if let Err(err) = self.disconnect().await {
+                        tracing::warn!(
+                            target: "session",
+                            code = command_error_code(&err),
+                            error = %err,
+                            "headless tray disconnect failed"
+                        );
+                    }
                 }
             }
         }

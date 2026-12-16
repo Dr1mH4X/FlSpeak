@@ -78,6 +78,14 @@ impl Actor {
                 .await
                 && matches!(err, tsclient_rs::Error::ServerError { ref id, .. } if id == "2568")
             {
+                // 熔断后不再轮询，只在首次触发时记一次。
+                if !self.connection_info_denied {
+                    tracing::info!(
+                        target: "session",
+                        code = "2568",
+                        "server denied getconnectioninfo; stopped polling connection info and falling back to local loss estimate"
+                    );
+                }
                 self.connection_info_denied = true;
             }
         }

@@ -175,16 +175,75 @@ impl Actor {
         target_id: u64,
         message: String,
     ) -> Result<(), SessionError> {
-        let client = self.connected()?;
+        let client = self.connected().inspect_err(|err| {
+            tracing::warn!(
+                target: "session",
+                target_mode,
+                target_id,
+                code = command_error_code(err),
+                "failed to send text message: not connected"
+            );
+        })?;
         // 将 Markdown 转换为安全 BBCode，并在 Block 级别按转义后预算完成分片，
         // 杜绝 BBCode 标签跨包断开和 ServerQuery 转义膨胀导致的截断。
         let packets = crate::text_format::markdown_to_bbcode_packets(&message, 1024);
-        for chunk in packets {
+        let total = packets.len();
+        for (chunk_idx, chunk) in packets.into_iter().enumerate() {
             tsclient_rs::send_text_message(&client, target_mode, target_id, &chunk)
                 .await
-                .map_err(protocol_error)?;
+                .map_err(|err| {
+                    // 只记分片位置与错误码，绝不记录消息正文。
+                    tracing::warn!(
+                        target: "session",
+                        target_mode,
+                        target_id,
+                        chunk_idx,
+                        total,
+                        code = tsclient_error_code(&err),
+                        error = %err,
+                        "failed to send text message"
+                    );
+                    protocol_error(err)
+                })?;
         }
         Ok(())
+    }
+
+    pub(super) async fn poke_client(
+        &self,
+        client_id: i32,
+        message: &str,
+    ) -> Result<(), SessionError> {
+        let client = self.connected().inspect_err(|err| {
+            tracing::warn!(
+                target: "session",
+                client_id,
+                code = command_error_code(err),
+                "failed to poke client: not connected"
+            );
+        })?;
+        match tsclient_rs::poke(&client, client_id, message).await {
+            Ok(()) => {
+                // 只记目标与正文长度，绝不记录戳一戳正文。
+                tracing::info!(
+                    target: "session",
+                    client_id,
+                    message_len = message.len(),
+                    "sent poke"
+                );
+                Ok(())
+            }
+            Err(err) => {
+                tracing::warn!(
+                    target: "session",
+                    client_id,
+                    code = tsclient_error_code(&err),
+                    error = %err,
+                    "failed to poke client"
+                );
+                Err(protocol_error(err))
+            }
+        }
     }
 
     pub(super) async fn move_to_channel(
@@ -193,28 +252,94 @@ impl Actor {
         channel_id: u64,
         password: Option<String>,
     ) -> Result<(), SessionError> {
-        let client = self.connected()?;
-        tsclient_rs::client_move(
+        let client = self.connected().inspect_err(|err| {
+            tracing::warn!(
+                target: "session",
+                client_id,
+                to_channel_id = channel_id,
+                code = command_error_code(err),
+                "failed to move client: not connected"
+            );
+        })?;
+        let from_channel_id = if self.self_client_id == Some(client_id) {
+            self.self_channel_id
+        } else {
+            self.directory
+                .known_client_row(client_id)
+                .map(|row| row.channel_id)
+                .unwrap_or_default()
+        };
+        let is_self = self.self_client_id == Some(client_id);
+        match tsclient_rs::client_move(
             &client,
             client_id,
             channel_id,
             password.as_deref().unwrap_or(""),
         )
         .await
-        .map_err(crate::channel_tools::protocol_error)
+        {
+            Ok(()) => {
+                tracing::info!(
+                    target: "session",
+                    client_id,
+                    is_self,
+                    from_channel_id,
+                    to_channel_id = channel_id,
+                    "moved client to channel"
+                );
+                Ok(())
+            }
+            Err(err) => {
+                // 781 频道密码错误、2568 权限不足、频道已满等均带稳定错误码；密码本身不入日志。
+                tracing::warn!(
+                    target: "session",
+                    client_id,
+                    is_self,
+                    from_channel_id,
+                    to_channel_id = channel_id,
+                    code = tsclient_error_code(&err),
+                    error = %err,
+                    "failed to move client to channel"
+                );
+                Err(crate::channel_tools::protocol_error(err))
+            }
+        }
     }
 
     pub(super) async fn channel_description(
         &self,
         channel_id: u64,
     ) -> Result<String, SessionError> {
-        let client = self.connected()?;
+        let client = self.connected().inspect_err(|err| {
+            tracing::warn!(
+                target: "session",
+                channel_id,
+                code = command_error_code(err),
+                "failed to load channel description: not connected"
+            );
+        })?;
         let desc = match tsclient_rs::get_channel_description(&client, channel_id).await {
             Ok(desc) => desc,
-            Err(_) => {
+            Err(primary) => {
+                tracing::debug!(
+                    target: "session",
+                    channel_id,
+                    code = tsclient_error_code(&primary),
+                    error = %primary,
+                    "channel description lookup failed, falling back to channel info"
+                );
                 let info = tsclient_rs::get_channel_info(&client, channel_id)
                     .await
-                    .map_err(crate::channel_tools::protocol_error)?;
+                    .map_err(|err| {
+                        tracing::warn!(
+                            target: "session",
+                            channel_id,
+                            code = tsclient_error_code(&err),
+                            error = %err,
+                            "failed to load channel description"
+                        );
+                        crate::channel_tools::protocol_error(err)
+                    })?;
                 info.description.unwrap_or_default()
             }
         };

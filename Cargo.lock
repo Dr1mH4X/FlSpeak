@@ -928,6 +928,7 @@ dependencies = [
  "session",
  "threadpool",
  "tokio",
+ "tracing",
 ]
 
 [[package]]
