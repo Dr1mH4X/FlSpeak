@@ -1439,6 +1439,7 @@ mod tests {
     #[test]
     fn short_pause_keeps_opus_encoder_and_long_silence_resets() {
         let mut pipeline = CapturePipeline::new(VOICE_CODEC).unwrap();
+        pipeline.set_noise_suppression(false);
         pipeline.begin();
         pipeline.set_vad_config(0.015, 1);
         let quiet = vec![0.0; FRAME_SAMPLES_PER_CHANNEL];
