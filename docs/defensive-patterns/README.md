@@ -14,4 +14,4 @@
 | 音频采集、编解码、播放 | [../audio.md](../audio.md)、[core/AGENTS.md](../../core/AGENTS.md) | 音频帧不过 FFI；cpal 实时回调零分配、零锁、零 IO、零动态格式化。 |
 | 错误处理、警告与时序 | [general.md](general.md) | 跨层用 `thiserror`/`#[from]`，不吞错；消除警告根因而非压制；时序不承载正确性。 |
 | 缺陷诊断与代码审查 | [review.md](review.md) | 先读源码与实测，不臆测、不客套、结论附最小验证证据。 |
-| 前后端日志边界 | [logging.md](logging.md) | 后端独占领域状态日志；前端仅记自身生命周期/偏好/快捷键/WebRTC 故障；UI 仅映射稳定 notice code。 |
+| 新增命令、传输、原生桥接或前后端日志 | [logging.md](logging.md) | 后端命令成功记 INFO、返回 Err 前记 WARN；前端 target 限 `app`/`preferences`/`hotkey`/`stream` 且显式传入；敏感信息红线；UI 仅映射稳定 notice code。 |
