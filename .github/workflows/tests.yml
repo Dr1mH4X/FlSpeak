@@ -42,28 +42,20 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
 
-      - name: Setup Rust cache
-        uses: Swatinem/rust-cache@v2
-        with:
-          key: dart-test
-          workspaces: plugins/flspeak_ffi/rust
-          cache-directories: .dart_tool/hooks_runner
-          save-if: ${{ !startsWith(github.ref, 'refs/tags/') }}
-
-      - name: Install audio build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y pkg-config libasound2-dev
-
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
           channel: stable
           flutter-version: ${{ env.FLUTTER_VERSION }}
-          cache: true
+          cache: false
 
       - name: Install dependencies
         run: flutter pub get
+
+      # Dart 单测均通过 RustLib.initMock 隔离 FFI，跳过原生构建钩子可避免
+      # flutter test 触发完整的 cargo build --release（含 Fat LTO）。
+      - name: Skip Rust native asset build
+        run: yq -i '.hooks.user_defines.flspeak_ffi.build_assets = false' pubspec.yaml
 
       - name: Test
         run: |

@@ -296,6 +296,23 @@ List<String> buildFlutterReleaseArgs({
   ];
 }
 
+/// 将 `setup.dart` 的 macOS 架构名映射为 Xcode / `lipo` 使用的 slice 名。
+String macosSlice(String arch) => arch == 'arm64' ? 'arm64' : 'x86_64';
+
+/// 构造 macOS release 交叉编译所需的环境变量（允许在 Apple Silicon 上编出 `x86_64` 单架构）。
+Map<String, String> macosBuildEnvironment(String arch) => {
+  'FLUTTER_XCODE_ARCHS': macosSlice(arch),
+  'FLUTTER_MACOS_ARM64_ONLY': 'false',
+};
+
+/// 校验 `lipo -archs` 的输出是否严格匹配目标单架构。
+void checkMacosSlice(String binary, String lipoArchs, String slice) {
+  final found = lipoArchs.trim();
+  if (found != slice) {
+    throw FormatException('$binary is built for $found, not $slice');
+  }
+}
+
 Future<void> main(List<String> args) async {
   late final SetupArgs parsed;
   try {
@@ -328,6 +345,7 @@ Future<void> main(List<String> args) async {
       buildName: buildName,
       buildNumber: buildNumber,
     ),
+    environment: platform == 'macos' ? macosBuildEnvironment(arch) : null,
   );
 
   final artifacts = await _collect(platform, buildName, arch, parsed.targets);
@@ -422,6 +440,7 @@ Future<List<String>> _collect(
       if (app == null) {
         return const [];
       }
+      await _verifyMacosSlice(app.path, arch);
       final collected = <String>[];
       for (final target in targets) {
         if (target == 'dmg') {
@@ -762,15 +781,50 @@ Future<String> _archive(String source, String target) async {
   return target;
 }
 
+Future<void> _verifyMacosSlice(String appPath, String arch) async {
+  final slice = macosSlice(arch);
+  final appName = p.basenameWithoutExtension(appPath);
+  final binaries = <String>[p.join(appPath, 'Contents', 'MacOS', appName)];
+  final frameworksDir = Directory(p.join(appPath, 'Contents', 'Frameworks'));
+  if (frameworksDir.existsSync()) {
+    for (final entity in frameworksDir.listSync()) {
+      final base = p.basename(entity.path);
+      if (entity is File && base.contains('flspeak_ffi')) {
+        binaries.add(entity.path);
+      } else if (entity is Directory && base == 'flspeak_ffi.framework') {
+        final fwBinary = File(p.join(entity.path, 'flspeak_ffi'));
+        if (fwBinary.existsSync()) {
+          binaries.add(fwBinary.path);
+        }
+      }
+    }
+  }
+  for (final binary in binaries) {
+    final result = await Process.run('lipo', ['-archs', binary]);
+    if (result.exitCode != 0) {
+      stderr.writeln('lipo cannot read $binary: ${result.stderr}');
+      exit(1);
+    }
+    try {
+      checkMacosSlice(binary, result.stdout as String, slice);
+    } on FormatException catch (error) {
+      stderr.writeln(error.message);
+      exit(1);
+    }
+  }
+}
+
 Future<void> _run(
   String executable,
   List<String> args, {
   bool? runInShell,
+  Map<String, String>? environment,
 }) async {
   stdout.writeln('> $executable ${args.join(' ')}');
   final result = await Process.start(
     executable,
     args,
+    environment: environment,
     mode: ProcessStartMode.inheritStdio,
     runInShell: runInShell ?? Platform.isWindows,
   );

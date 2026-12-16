@@ -217,6 +217,27 @@ void main() {
       expect(xcconfig, contains('PRODUCT_NAME = FlSpeak'));
     });
 
+    test('macos cross-compile environment and slice verification', () {
+      expect(setup.macosSlice('arm64'), 'arm64');
+      expect(setup.macosSlice('amd64'), 'x86_64');
+      expect(setup.macosBuildEnvironment('amd64'), {
+        'FLUTTER_XCODE_ARCHS': 'x86_64',
+        'FLUTTER_MACOS_ARM64_ONLY': 'false',
+      });
+      expect(setup.macosBuildEnvironment('arm64'), {
+        'FLUTTER_XCODE_ARCHS': 'arm64',
+        'FLUTTER_MACOS_ARM64_ONLY': 'false',
+      });
+      expect(
+        () => setup.checkMacosSlice('FlSpeak', 'x86_64\n', 'x86_64'),
+        returnsNormally,
+      );
+      expect(
+        () => setup.checkMacosSlice('FlSpeak', 'arm64 x86_64\n', 'x86_64'),
+        throwsFormatException,
+      );
+    });
+
     test('windows inno setup template renders all placeholders cleanly', () {
       final template = File('windows/packaging/exe/inno_setup.iss')
           .readAsStringSync();

@@ -754,6 +754,7 @@ List<RuleViolation> checkCiVersionConsistency(Directory root) {
     '.github/workflows/checks.yml',
     '.github/workflows/tests.yml',
     '.github/workflows/ci.yml',
+    '.github/workflows/nightly.yml',
     '.github/workflows/release.yml',
   ];
   final flutterVersions = <String, String>{};
