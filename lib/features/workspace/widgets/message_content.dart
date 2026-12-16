@@ -1,15 +1,18 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show kIsWeb, visibleForTesting;
 import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:markdown/markdown.dart' as md;
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../../core/image_host.dart';
+import '../../../core/models.dart';
 import '../../../l10n/app_localizations.dart';
 import '../../../theme/app_theme.dart';
+import '../../../widgets/prism.dart' show AppShape;
 import '../../../widgets/remote_image.dart';
 
 /// TS6 官方客户端发图时使用的消息结构。
@@ -66,8 +69,9 @@ Ts6Attachment? parseTs6Attachment(String raw) {
 /// 从一条消息里提取显式的图片 URL。
 ///
 /// 支持 TS6 Markdown 图片、TS3 风格 `[img]...[/img]`，以及整行裸图片 URL。
+/// `tsfile://` 仅在 [pinnedChannelId] 非空且与引用频道一致时放行，避免跨频道抓取。
 /// 普通链接不会触发抓取，避免把每条消息都变成网络请求。
-String? parseImageUrl(String raw) {
+String? parseImageUrl(String raw, {int? pinnedChannelId}) {
   final text = raw.trim();
   if (text.isEmpty) {
     return null;
@@ -75,7 +79,10 @@ String? parseImageUrl(String raw) {
   final markdown = RegExp(r'^!\[[^\]]*\]\(\s*<?(\S+?)>?(?:\s+"[^"]*")?\s*\)$')
       .firstMatch(text);
   if (markdown != null) {
-    return _httpImageUrl(markdown.group(1)!);
+    return _allowedImageUrl(
+      markdown.group(1)!,
+      pinnedChannelId: pinnedChannelId,
+    );
   }
   final bbcode = RegExp(
     r'^\[img\](.+?)\[/img\]$',
@@ -83,13 +90,31 @@ String? parseImageUrl(String raw) {
     dotAll: true,
   ).firstMatch(text);
   if (bbcode != null) {
-    return _httpImageUrl(bbcode.group(1)!.trim());
+    return _allowedImageUrl(
+      bbcode.group(1)!.trim(),
+      pinnedChannelId: pinnedChannelId,
+    );
   }
   if (!text.contains('\n')) {
     final url = _httpImageUrl(text);
     if (url != null && _looksLikeImagePath(url)) {
       return url;
     }
+  }
+  return null;
+}
+
+String? _allowedImageUrl(String raw, {int? pinnedChannelId}) {
+  final httpUrl = _httpImageUrl(raw);
+  if (httpUrl != null) {
+    return httpUrl;
+  }
+  if (pinnedChannelId == null) {
+    return null;
+  }
+  final tsRef = parseTsFileImageRef(raw);
+  if (tsRef != null && tsRef.channelId == pinnedChannelId) {
+    return raw.trim();
   }
   return null;
 }
@@ -151,6 +176,7 @@ class MessageContent extends StatefulWidget {
   const MessageContent({
     required this.text,
     required this.style,
+    this.channelId,
     this.selectable = true,
     this.onImageTap,
     this.onLinkTap,
@@ -159,6 +185,9 @@ class MessageContent extends StatefulWidget {
 
   final String text;
   final TextStyle style;
+
+  /// 消息所属频道 ID；仅频道聊天传入，用于钉死 `tsfile://` 不可跨频道读取。
+  final int? channelId;
 
   /// 独立使用时默认开启 `SelectableText`；处于外层 `SelectionArea` 内时关闭以支持跨消息连续拖选。
   final bool selectable;
@@ -175,12 +204,15 @@ class MessageContent extends StatefulWidget {
 
 class _MessageContentState extends State<MessageContent> {
   final List<TapGestureRecognizer> _recognizers = [];
+  md.Document? _lastParsedDocument;
+
+  @visibleForTesting
+  int get debugRecognizerCount => _recognizers.length;
 
   @override
   void didUpdateWidget(covariant MessageContent oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.text != oldWidget.text ||
-        widget.onLinkTap != oldWidget.onLinkTap) {
+    if (widget.text != oldWidget.text && widget.text.isEmpty) {
       _disposeRecognizers();
     }
   }
@@ -189,6 +221,14 @@ class _MessageContentState extends State<MessageContent> {
   void dispose() {
     _disposeRecognizers();
     super.dispose();
+  }
+
+  void _handleMarkdownParseStart(md.Document document) {
+    if (identical(_lastParsedDocument, document)) {
+      return;
+    }
+    _lastParsedDocument = document;
+    _disposeRecognizers();
   }
 
   void _disposeRecognizers() {
@@ -231,12 +271,23 @@ class _MessageContentState extends State<MessageContent> {
     final style = widget.style;
     final attachment = parseTs6Attachment(text);
     if (attachment != null) {
+      _lastParsedDocument = null;
+      _disposeRecognizers();
       return _AttachmentCard(attachment: attachment, style: style);
     }
 
-    final standaloneImage = parseImageUrl(text);
+    final standaloneImage = parseImageUrl(
+      text,
+      pinnedChannelId: widget.channelId,
+    );
     if (standaloneImage != null) {
-      return _UrlImage(url: standaloneImage, onTap: widget.onImageTap);
+      _lastParsedDocument = null;
+      _disposeRecognizers();
+      return _UrlImage(
+        url: standaloneImage,
+        channelId: widget.channelId,
+        onTap: widget.onImageTap,
+      );
     }
 
     final theme = Theme.of(context);
@@ -307,6 +358,7 @@ class _MessageContentState extends State<MessageContent> {
       selectable: widget.selectable,
       softLineBreak: true,
       styleSheet: sheet,
+      blockSyntaxes: [_ParseStartHookSyntax(_handleMarkdownParseStart)],
       inlineSyntaxes: [ColorInlineSyntax(), UnderlineInlineSyntax()],
       builders: {
         'color': ColorElementBuilder(
@@ -326,10 +378,41 @@ class _MessageContentState extends State<MessageContent> {
         }
       },
       imageBuilder: (uri, title, alt) {
-        return _UrlImage(url: uri.toString(), onTap: widget.onImageTap);
+        final rawUrl = uri.toString();
+        final isAllowedTs =
+            uri.scheme.toLowerCase() != 'tsfile' ||
+            (widget.channelId != null &&
+                parseTsFileImageRef(rawUrl)?.channelId == widget.channelId);
+        return _UrlImage(
+          url: rawUrl,
+          channelId: widget.channelId,
+          onTap: isAllowedTs ? widget.onImageTap : null,
+        );
       },
     );
   }
+}
+
+/// 在每次 `MarkdownBody._parseMarkdown` 启动时按 `md.Document` 实例触发一次回调，
+/// 用于与解析周期 1:1 同步释放上一次解析创建的自定义内联手势识别器。
+class _ParseStartHookSyntax extends md.BlockSyntax {
+  const _ParseStartHookSyntax(this._onParseStart);
+
+  final void Function(md.Document document) _onParseStart;
+
+  static final RegExp _neverMatches = RegExp(r'(?!)');
+
+  @override
+  RegExp get pattern => _neverMatches;
+
+  @override
+  bool canParse(md.BlockParser parser) {
+    _onParseStart(parser.document);
+    return false;
+  }
+
+  @override
+  md.Node? parse(md.BlockParser parser) => null;
 }
 
 /// 解析 `<color hex="#RRGGBB">...</color>` 自定义内联颜色语法。
@@ -556,9 +639,10 @@ Color? _parseHexColor(String raw) {
 }
 
 class _UrlImage extends StatelessWidget {
-  const _UrlImage({required this.url, required this.onTap});
+  const _UrlImage({required this.url, this.channelId, required this.onTap});
 
   final String url;
+  final int? channelId;
   final ValueChanged<String>? onTap;
 
   @override
@@ -566,7 +650,11 @@ class _UrlImage extends StatelessWidget {
     final maxDecodeWidth = (460 * MediaQuery.devicePixelRatioOf(context))
         .round()
         .clamp(1, 1024);
-    final image = RemoteImage(url: url, cacheWidth: maxDecodeWidth);
+    final image = RemoteImage(
+      url: url,
+      channelId: channelId,
+      cacheWidth: maxDecodeWidth,
+    );
     return _ImageFrame(
       child: onTap == null
           ? image
@@ -593,10 +681,7 @@ class _ImageFrame extends StatelessWidget {
       padding: const EdgeInsets.all(8),
       decoration: ShapeDecoration(
         color: scheme.surfaceContainerHigh,
-        shape: RoundedSuperellipseBorder(
-          borderRadius: Radii.mediumAll,
-          side: BorderSide(color: scheme.outline),
-        ),
+        shape: AppShape.md,
       ),
       child: child,
     );
@@ -619,10 +704,7 @@ class _AttachmentCard extends StatelessWidget {
       padding: const EdgeInsets.all(12),
       decoration: ShapeDecoration(
         color: scheme.surfaceContainerHigh,
-        shape: RoundedSuperellipseBorder(
-          borderRadius: Radii.mediumAll,
-          side: BorderSide(color: scheme.outline),
-        ),
+        shape: AppShape.md,
       ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -642,7 +724,7 @@ class _AttachmentCard extends StatelessWidget {
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  '${attachment.fileName} · ${l10n.chatTs6Attachment} · ${_formatBytes(attachment.fileSize)}',
+                  '${attachment.fileName} · ${l10n.chatTs6Attachment} · ${formatByteSize(attachment.fileSize)}',
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style: text.bodySmall?.copyWith(
@@ -671,14 +753,4 @@ class _AttachmentCard extends StatelessWidget {
       ),
     );
   }
-}
-
-String _formatBytes(int bytes) {
-  if (bytes < 1024) {
-    return '$bytes B';
-  }
-  if (bytes < 1024 * 1024) {
-    return '${(bytes / 1024).toStringAsFixed(1)} KiB';
-  }
-  return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MiB';
 }

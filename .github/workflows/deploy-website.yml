@@ -8,8 +8,6 @@ on:
       - 'website/**'
       - '.github/workflows/deploy-website.yml'
   pull_request:
-    branches:
-      - main
     paths:
       - 'website/**'
       - '.github/workflows/deploy-website.yml'
@@ -59,6 +57,9 @@ jobs:
       - name: Typecheck
         run: pnpm --dir website run typecheck
 
+      - name: Check Markdown wrap
+        run: pnpm --dir website run verify-md-wrap
+
       - name: Install Chromium
         if: github.event_name != 'pull_request'
         run: pnpm --dir website exec playwright install --with-deps chromium
@@ -75,6 +76,9 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: pnpm --dir website run build
+
+      - name: Website tests
+        run: pnpm --dir website run test
 
       - name: Configure Pages
         if: github.event_name != 'pull_request'

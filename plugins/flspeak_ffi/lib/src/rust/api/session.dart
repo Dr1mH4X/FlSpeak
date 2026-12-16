@@ -9,7 +9,7 @@ import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 part 'session.freezed.dart';
 
 // These functions are ignored because they are not marked as `pub`: `cancel_events`, `from_snapshot`, `map_avatar_error`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
 
 /// 抓取第三方图片 URL。myTS 的 `ts.file.myts` 附件不经过这里。
 Future<Uint8List> fetchImage({required String url}) =>
@@ -71,6 +71,15 @@ void updateUiSettingsJson({required String json}) =>
 void updateAudioSettingsJson({required String json}) =>
     RustLib.instance.api.crateApiSessionUpdateAudioSettingsJson(json: json);
 
+/// 异步原子保存前端 UI 与可选音频降噪偏好，避免在 Flutter UI 线程同步 fsync。
+Future<String> savePreferencesJson({
+  required String uiJson,
+  bool? noiseSuppression,
+}) => RustLib.instance.api.crateApiSessionSavePreferencesJson(
+  uiJson: uiJson,
+  noiseSuppression: noiseSuppression,
+);
+
 /// 同步 Android 当前活跃网络的 DNS 服务器 IP 列表（用于 SRV 与 A 记录解析）。
 void setAndroidDnsServers({required List<String> servers}) =>
     RustLib.instance.api.crateApiSessionSetAndroidDnsServers(servers: servers);
@@ -112,11 +121,35 @@ abstract class CoreSession implements RustOpaqueInterface {
 
   Future<void> cancelIdentityUpgrade();
 
+  Future<void> cancelTransfer({required int id});
+
   Future<String> channelDescription({required int channelId});
 
-  Future<void> connect({required String id, required String nickname});
+  Future<ChannelFileAccessView> channelFileAccess({required int channelId});
+
+  /// 向私聊对端发送关闭私聊状态（`clientchatclosed`），忽略未连接或协议拒绝。
+  Future<void> closePrivateChat({required int clientId});
+
+  Future<void> connect({
+    required String id,
+    required String nickname,
+    ConnectAuthOptionsView? options,
+  });
+
+  Future<void> createDirectory({
+    required int channelId,
+    required String path,
+    String? password,
+  });
 
   Future<void> deleteAvatar();
+
+  Future<BatchFileOperationView> deleteFile({
+    required int channelId,
+    required String path,
+    required bool isDirectory,
+    String? password,
+  });
 
   /// 主动解除当前前端视图事件转发，不停止后台持久化会话。
   void detachView();
@@ -142,10 +175,21 @@ abstract class CoreSession implements RustOpaqueInterface {
     required String targetUid,
   });
 
+  Future<Uint8List> fetchChannelImage({
+    required int channelId,
+    required String remotePath,
+  });
+
   Future<Uint8List> fetchIcon({required int iconId});
 
   /// 单次往返拉取完整会话快照并消费暂存的 UI 瞬态上下文。
   Future<SessionHydrationView> hydrate();
+
+  Future<DirectorySummaryView> inspectDirectory({
+    required int channelId,
+    required String path,
+    String? password,
+  });
 
   Future<void> joinStream({required String streamId, required int sourceClid});
 
@@ -205,12 +249,24 @@ abstract class CoreSession implements RustOpaqueInterface {
   Future<ServerProfileView> registerServer({
     required String label,
     required String address,
+    ServerProfileOptionsView? options,
   });
 
   Future<void> removeServer({required String id});
 
-  /// 主动拉一次频道/成员快照。连接期间 actor 也会每 30 秒自动刷新。
+  Future<BatchFileOperationView> renameFile({
+    required int channelId,
+    required String oldPath,
+    required String newPath,
+    required bool isDirectory,
+    String? password,
+  });
+
+  /// 主动拉一次频道/成员快照；平时由实时频道通知与 5 分钟低频校对同步。
   Future<void> requestSnapshot();
+
+  /// 归档受损凭据文件并重建本地加密凭据库（用户显式确认后调用）。
+  Future<void> resetSecretStore();
 
   Future<void> respondStreamJoinRequest({
     required int viewerClid,
@@ -223,6 +279,9 @@ abstract class CoreSession implements RustOpaqueInterface {
 
   /// 引擎进入无头卸载前暂存纯文本 UI 上下文（草稿上限 32 条）。
   void saveUiContext({required UiTransientContextView context});
+
+  /// 向私聊对端发送正在输入状态（`clientchatcomposing`），忽略未连接或协议拒绝。
+  Future<void> sendChatComposing({required int clientId});
 
   Future<void> sendPublisherIceCandidate({
     required int viewerClid,
@@ -268,6 +327,8 @@ abstract class CoreSession implements RustOpaqueInterface {
     required bool enabled,
   });
 
+  Future<void> setMicGain({required int gainDb, required bool persist});
+
   /// 开关测试麦克风；`away_message` 为当前语言的离开文案，测试中切换语言时再次下发。
   Future<void> setMicTest({required bool enabled, String? awayMessage});
 
@@ -301,9 +362,16 @@ abstract class CoreSession implements RustOpaqueInterface {
     required String id,
     required String label,
     required String address,
+    ServerProfileOptionsView? options,
   });
 
   Future<void> uploadAvatar({required List<int> bytes});
+
+  Future<String> uploadChannelImage({
+    required int channelId,
+    required List<int> bytes,
+    String? password,
+  });
 
   Future<int> uploadFile({
     required String localPath,
@@ -312,6 +380,9 @@ abstract class CoreSession implements RustOpaqueInterface {
     String? password,
     required bool overwrite,
   });
+
+  /// 在已连接状态下兑换权限密钥。
+  Future<void> usePrivilegeKey({required String token});
 }
 
 class AccessView {
@@ -416,6 +487,37 @@ class AudioDevicesView {
           currentOutputId == other.currentOutputId;
 }
 
+class BatchFileOperationView {
+  final int succeeded;
+  final int failed;
+  final bool cancelled;
+  final List<String> failedPaths;
+
+  const BatchFileOperationView({
+    this.succeeded = 0,
+    this.failed = 0,
+    this.cancelled = false,
+    this.failedPaths = const [],
+  });
+
+  @override
+  int get hashCode =>
+      succeeded.hashCode ^
+      failed.hashCode ^
+      cancelled.hashCode ^
+      failedPaths.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is BatchFileOperationView &&
+          runtimeType == other.runtimeType &&
+          succeeded == other.succeeded &&
+          failed == other.failed &&
+          cancelled == other.cancelled &&
+          failedPaths == other.failedPaths;
+}
+
 class BotCommandView {
   final String name;
   final String args;
@@ -438,6 +540,49 @@ class BotCommandView {
           name == other.name &&
           args == other.args &&
           desc == other.desc;
+}
+
+class ChannelFileAccessView {
+  final bool supportsCreateDirectory;
+  final bool canBrowse;
+  final bool canUpload;
+  final bool canDownload;
+  final bool canCreateDirectory;
+  final bool canRename;
+  final bool canDelete;
+
+  const ChannelFileAccessView({
+    this.supportsCreateDirectory = false,
+    this.canBrowse = false,
+    this.canUpload = false,
+    this.canDownload = false,
+    this.canCreateDirectory = false,
+    this.canRename = false,
+    this.canDelete = false,
+  });
+
+  @override
+  int get hashCode =>
+      supportsCreateDirectory.hashCode ^
+      canBrowse.hashCode ^
+      canUpload.hashCode ^
+      canDownload.hashCode ^
+      canCreateDirectory.hashCode ^
+      canRename.hashCode ^
+      canDelete.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ChannelFileAccessView &&
+          runtimeType == other.runtimeType &&
+          supportsCreateDirectory == other.supportsCreateDirectory &&
+          canBrowse == other.canBrowse &&
+          canUpload == other.canUpload &&
+          canDownload == other.canDownload &&
+          canCreateDirectory == other.canCreateDirectory &&
+          canRename == other.canRename &&
+          canDelete == other.canDelete;
 }
 
 class ChannelFileView {
@@ -725,6 +870,43 @@ class ClientView {
           botCommandPrefix == other.botCommandPrefix;
 }
 
+class ConnectAuthOptionsView {
+  final String? serverPassword;
+  final String? defaultChannelPassword;
+  final bool skipDefaultChannel;
+  final bool saveServerPassword;
+  final bool saveDefaultChannelPassword;
+
+  const ConnectAuthOptionsView({
+    this.serverPassword,
+    this.defaultChannelPassword,
+    this.skipDefaultChannel = false,
+    this.saveServerPassword = false,
+    this.saveDefaultChannelPassword = false,
+  });
+
+  @override
+  int get hashCode =>
+      serverPassword.hashCode ^
+      defaultChannelPassword.hashCode ^
+      skipDefaultChannel.hashCode ^
+      saveServerPassword.hashCode ^
+      saveDefaultChannelPassword.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ConnectAuthOptionsView &&
+          runtimeType == other.runtimeType &&
+          serverPassword == other.serverPassword &&
+          defaultChannelPassword == other.defaultChannelPassword &&
+          skipDefaultChannel == other.skipDefaultChannel &&
+          saveServerPassword == other.saveServerPassword &&
+          saveDefaultChannelPassword == other.saveDefaultChannelPassword;
+}
+
+enum ConnectPasswordKindView { server, defaultChannel }
+
 @freezed
 sealed class CoreError with _$CoreError implements FrbException {
   const CoreError._();
@@ -740,8 +922,25 @@ sealed class CoreError with _$CoreError implements FrbException {
   /// 建连或协议层失败。
   const factory CoreError.connection({required String message}) =
       CoreError_Connection;
+
+  /// 服务器要求密码或密码错误（TS 错误码 `1028`）。
+  const factory CoreError.serverPasswordRequired({required String message}) =
+      CoreError_ServerPasswordRequired;
   const factory CoreError.channelPasswordRequired({required String message}) =
       CoreError_ChannelPasswordRequired;
+
+  /// 权限密钥无效或已被使用（TS 错误码 `3840`）。
+  const factory CoreError.privilegeKeyInvalid({required String message}) =
+      CoreError_PrivilegeKeyInvalid;
+
+  /// 当前无权限使用权限密钥（TS 错误码 `2568`）。
+  const factory CoreError.privilegeKeyPermissionDenied({
+    required String message,
+  }) = CoreError_PrivilegeKeyPermissionDenied;
+
+  /// 本地加密凭据库锁定（读取/解密失败），必须经用户确认重置后才可再次写入凭据。
+  const factory CoreError.secretsLocked({required String message}) =
+      CoreError_SecretsLocked;
 
   /// 头像超过客户端或服务器上限。
   const factory CoreError.avatarTooLarge({int? maxBytes}) =
@@ -766,6 +965,29 @@ sealed class CoreError with _$CoreError implements FrbException {
   const factory CoreError.imageUnsupportedFormat() =
       CoreError_ImageUnsupportedFormat;
 
+  /// 目标文件或目录已存在。
+  const factory CoreError.fileAlreadyExists() = CoreError_FileAlreadyExists;
+
+  /// 远端文件或目录不存在。
+  const factory CoreError.fileNotFound() = CoreError_FileNotFound;
+
+  /// 当前无权执行该频道文件操作。
+  const factory CoreError.filePermissionDenied() =
+      CoreError_FilePermissionDenied;
+
+  /// 文件传输超出服务器或客户端配额。
+  const factory CoreError.fileQuotaExceeded() = CoreError_FileQuotaExceeded;
+
+  /// 远端文件路径或名称非法。
+  const factory CoreError.fileInvalidPath() = CoreError_FileInvalidPath;
+
+  /// 当前服务器不支持该操作（如 S3 模式创建空目录）。
+  const factory CoreError.operationUnsupported() =
+      CoreError_OperationUnsupported;
+
+  /// 文件传输已被用户主动取消。
+  const factory CoreError.transferCancelled() = CoreError_TransferCancelled;
+
   /// 桥自身的问题。
   const factory CoreError.internal({required String message}) =
       CoreError_Internal;
@@ -782,6 +1004,16 @@ sealed class CoreEvent with _$CoreEvent {
       CoreEvent_State;
   const factory CoreEvent.servers({required List<ServerProfileView> profiles}) =
       CoreEvent_Servers;
+
+  /// 本地凭据库锁定状态（密钥不可用或解密失败时为 `true`，阻断凭据写入直到用户重置）。
+  const factory CoreEvent.secretsStoreState({required bool locked}) =
+      CoreEvent_SecretsStoreState;
+
+  /// 自动重连遇到服务器密码或默认频道密码失效，需中止重连并转交前端弹窗输入。
+  const factory CoreEvent.connectPasswordRequired({
+    required String serverId,
+    required ConnectPasswordKindView kind,
+  }) = CoreEvent_ConnectPasswordRequired;
   const factory CoreEvent.serverIconUpdated({
     required String serverId,
     Uint8List? bytes,
@@ -792,6 +1024,19 @@ sealed class CoreEvent with _$CoreEvent {
     required List<ChannelView> channels,
     required List<ClientView> clients,
   }) = CoreEvent_Snapshot;
+
+  /// 纯频道目录增量同步事件，不触发权限探针缓存失效。
+  const factory CoreEvent.channels({required List<ChannelView> channels}) =
+      CoreEvent_Channels;
+
+  /// 指定频道描述缓存失效（描述被编辑或整棵子树被删除）。
+  const factory CoreEvent.channelDescriptionsInvalidated({
+    required List<int> channelIds,
+  }) = CoreEvent_ChannelDescriptionsInvalidated;
+
+  /// 私聊正在输入中的活跃对端列表（按 `client_id` 排序）。
+  const factory CoreEvent.typing({required List<TypingPeerView> peers}) =
+      CoreEvent_Typing;
   const factory CoreEvent.history({required List<CoreMessage> messages}) =
       CoreEvent_History;
   const factory CoreEvent.textMessage({
@@ -864,8 +1109,11 @@ sealed class CoreEvent with _$CoreEvent {
     required int transferred,
     required int total,
   }) = CoreEvent_TransferProgress;
-  const factory CoreEvent.transferFinished({required int id, String? error}) =
-      CoreEvent_TransferFinished;
+  const factory CoreEvent.transferFinished({
+    required int id,
+    String? error,
+    @Default(false) bool cancelled,
+  }) = CoreEvent_TransferFinished;
   const factory CoreEvent.streams({
     required List<StreamView> streams,
     String? watching,
@@ -1002,6 +1250,9 @@ class CoreVoiceState {
   /// 是否正在测试麦克风。
   final bool testingMic;
 
+  /// 当前生效输入设备的麦克风增益（dB，范围 -20..=20）。
+  final int micGainDb;
+
   const CoreVoiceState({
     required this.muted,
     required this.deafened,
@@ -1012,6 +1263,7 @@ class CoreVoiceState {
     required this.outputReady,
     this.message,
     this.testingMic = false,
+    this.micGainDb = 0,
   });
 
   @override
@@ -1024,7 +1276,8 @@ class CoreVoiceState {
       inputReady.hashCode ^
       outputReady.hashCode ^
       message.hashCode ^
-      testingMic.hashCode;
+      testingMic.hashCode ^
+      micGainDb.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1039,7 +1292,32 @@ class CoreVoiceState {
           inputReady == other.inputReady &&
           outputReady == other.outputReady &&
           message == other.message &&
-          testingMic == other.testingMic;
+          testingMic == other.testingMic &&
+          micGainDb == other.micGainDb;
+}
+
+class DirectorySummaryView {
+  final int fileCount;
+  final int totalBytes;
+  final bool isS3;
+
+  const DirectorySummaryView({
+    this.fileCount = 0,
+    this.totalBytes = 0,
+    this.isS3 = false,
+  });
+
+  @override
+  int get hashCode => fileCount.hashCode ^ totalBytes.hashCode ^ isS3.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is DirectorySummaryView &&
+          runtimeType == other.runtimeType &&
+          fileCount == other.fileCount &&
+          totalBytes == other.totalBytes &&
+          isS3 == other.isS3;
 }
 
 enum GroupKind { server, channel }
@@ -1153,6 +1431,16 @@ sealed class PublisherSignal with _$PublisherSignal {
   }) = PublisherSignal_IceCandidate;
 }
 
+@freezed
+sealed class SecretUpdateView with _$SecretUpdateView {
+  const SecretUpdateView._();
+
+  const factory SecretUpdateView.unchanged() = SecretUpdateView_Unchanged;
+  const factory SecretUpdateView.clear() = SecretUpdateView_Clear;
+  const factory SecretUpdateView.set_({required String value}) =
+      SecretUpdateView_Set;
+}
+
 class SelectedMemberContextView {
   final String? serverId;
   final int clientId;
@@ -1206,22 +1494,71 @@ class ServerIconView {
           bytes == other.bytes;
 }
 
+class ServerProfileOptionsView {
+  final String? defaultChannel;
+  final SecretUpdateView? serverPassword;
+  final SecretUpdateView? defaultChannelPassword;
+  final SecretUpdateView? privilegeKey;
+
+  const ServerProfileOptionsView({
+    this.defaultChannel,
+    this.serverPassword,
+    this.defaultChannelPassword,
+    this.privilegeKey,
+  });
+
+  @override
+  int get hashCode =>
+      defaultChannel.hashCode ^
+      serverPassword.hashCode ^
+      defaultChannelPassword.hashCode ^
+      privilegeKey.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ServerProfileOptionsView &&
+          runtimeType == other.runtimeType &&
+          defaultChannel == other.defaultChannel &&
+          serverPassword == other.serverPassword &&
+          defaultChannelPassword == other.defaultChannelPassword &&
+          privilegeKey == other.privilegeKey;
+}
+
 class ServerProfileView {
   final String id;
   final String label;
   final String host;
   final int port;
+  final bool explicitPort;
+  final String? defaultChannel;
+  final bool hasServerPassword;
+  final bool hasDefaultChannelPassword;
+  final bool hasPrivilegeKey;
 
   const ServerProfileView({
     required this.id,
     required this.label,
     required this.host,
     required this.port,
+    this.explicitPort = false,
+    this.defaultChannel,
+    this.hasServerPassword = false,
+    this.hasDefaultChannelPassword = false,
+    this.hasPrivilegeKey = false,
   });
 
   @override
   int get hashCode =>
-      id.hashCode ^ label.hashCode ^ host.hashCode ^ port.hashCode;
+      id.hashCode ^
+      label.hashCode ^
+      host.hashCode ^
+      port.hashCode ^
+      explicitPort.hashCode ^
+      defaultChannel.hashCode ^
+      hasServerPassword.hashCode ^
+      hasDefaultChannelPassword.hashCode ^
+      hasPrivilegeKey.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1231,7 +1568,12 @@ class ServerProfileView {
           id == other.id &&
           label == other.label &&
           host == other.host &&
-          port == other.port;
+          port == other.port &&
+          explicitPort == other.explicitPort &&
+          defaultChannel == other.defaultChannel &&
+          hasServerPassword == other.hasServerPassword &&
+          hasDefaultChannelPassword == other.hasDefaultChannelPassword &&
+          hasPrivilegeKey == other.hasPrivilegeKey;
 }
 
 class SessionHydrationView {
@@ -1239,6 +1581,7 @@ class SessionHydrationView {
   final int connectionEpoch;
   final String? activeServerId;
   final List<ServerProfileView> servers;
+  final bool secretsLocked;
   final List<ServerIconView> serverIcons;
   final List<ChannelView> channels;
   final List<ClientView> clients;
@@ -1247,6 +1590,7 @@ class SessionHydrationView {
   final CoreVoiceState voice;
   final Int32List speaking;
   final bool selfSpeaking;
+  final List<TypingPeerView> typingPeers;
   final List<StreamView> streams;
   final String? watchingStreamId;
   final NetworkTelemetry? network;
@@ -1260,6 +1604,7 @@ class SessionHydrationView {
     required this.connectionEpoch,
     this.activeServerId,
     required this.servers,
+    this.secretsLocked = false,
     required this.serverIcons,
     required this.channels,
     required this.clients,
@@ -1268,6 +1613,7 @@ class SessionHydrationView {
     required this.voice,
     required this.speaking,
     required this.selfSpeaking,
+    this.typingPeers = const [],
     required this.streams,
     this.watchingStreamId,
     this.network,
@@ -1283,6 +1629,7 @@ class SessionHydrationView {
       connectionEpoch.hashCode ^
       activeServerId.hashCode ^
       servers.hashCode ^
+      secretsLocked.hashCode ^
       serverIcons.hashCode ^
       channels.hashCode ^
       clients.hashCode ^
@@ -1291,6 +1638,7 @@ class SessionHydrationView {
       voice.hashCode ^
       speaking.hashCode ^
       selfSpeaking.hashCode ^
+      typingPeers.hashCode ^
       streams.hashCode ^
       watchingStreamId.hashCode ^
       network.hashCode ^
@@ -1308,6 +1656,7 @@ class SessionHydrationView {
           connectionEpoch == other.connectionEpoch &&
           activeServerId == other.activeServerId &&
           servers == other.servers &&
+          secretsLocked == other.secretsLocked &&
           serverIcons == other.serverIcons &&
           channels == other.channels &&
           clients == other.clients &&
@@ -1316,6 +1665,7 @@ class SessionHydrationView {
           voice == other.voice &&
           speaking == other.speaking &&
           selfSpeaking == other.selfSpeaking &&
+          typingPeers == other.typingPeers &&
           streams == other.streams &&
           watchingStreamId == other.watchingStreamId &&
           network == other.network &&
@@ -1362,6 +1712,24 @@ class StreamView {
           clientId == other.clientId &&
           name == other.name &&
           hasAudio == other.hasAudio;
+}
+
+class TypingPeerView {
+  final int clientId;
+  final String uid;
+
+  const TypingPeerView({required this.clientId, required this.uid});
+
+  @override
+  int get hashCode => clientId.hashCode ^ uid.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is TypingPeerView &&
+          runtimeType == other.runtimeType &&
+          clientId == other.clientId &&
+          uid == other.uid;
 }
 
 class UiTransientContextView {

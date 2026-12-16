@@ -24,6 +24,48 @@ pub const MAX_PACKET_BYTES: usize = 500 - 8 - 5 - 3;
 pub const VOICE_BITRATE_BPS: i32 = 64_000;
 pub const MUSIC_BITRATE_BPS: i32 = 128_000;
 
+/// Opus Voice（codec 4）质量档位 0..=10 对应的目标码率表（bps）。
+/// 上限锁定在 64 kbps，保证 `rusty-opus` 始终停留在 SILK/Hybrid 模式以维持带内 LBRR FEC。
+pub const VOICE_QUALITY_BITRATES_BPS: [i32; 11] = [
+    16_000, 20_000, 24_000, 28_000, 32_000, 40_000, 48_000, 52_000, 56_000, 60_000, 64_000,
+];
+
+/// Opus Music（codec 5）质量档位 0..=10 对应的目标码率表（bps）。
+/// 上限锁定在 128 kbps，为 484 字节载荷上限（193.6 kbps 硬顶）预留充足 VBR 峰值余量。
+pub const MUSIC_QUALITY_BITRATES_BPS: [i32; 11] = [
+    32_000, 40_000, 48_000, 56_000, 64_000, 76_000, 88_000, 96_000, 108_000, 118_000, 128_000,
+];
+
+/// 根据频道 `codec` 与 `codec_quality`（0..=10）计算编码器目标码率；未知质量回退默认上限。
+pub fn channel_target_bitrate_bps(codec: i32, codec_quality: Option<i32>) -> Option<i32> {
+    match codec {
+        VOICE_CODEC => Some(match codec_quality {
+            Some(q) => VOICE_QUALITY_BITRATES_BPS[q.clamp(0, 10) as usize],
+            None => VOICE_BITRATE_BPS,
+        }),
+        MUSIC_CODEC => Some(match codec_quality {
+            Some(q) => MUSIC_QUALITY_BITRATES_BPS[q.clamp(0, 10) as usize],
+            None => MUSIC_BITRATE_BPS,
+        }),
+        _ => None,
+    }
+}
+
+/// 将目标码率夹紧在对应频道编码的安全区间内。
+pub fn clamp_codec_bitrate_bps(codec: i32, bitrate_bps: i32) -> i32 {
+    match codec {
+        VOICE_CODEC => bitrate_bps.clamp(
+            VOICE_QUALITY_BITRATES_BPS[0],
+            VOICE_QUALITY_BITRATES_BPS[10],
+        ),
+        MUSIC_CODEC => bitrate_bps.clamp(
+            MUSIC_QUALITY_BITRATES_BPS[0],
+            MUSIC_QUALITY_BITRATES_BPS[10],
+        ),
+        _ => bitrate_bps,
+    }
+}
+
 /// 48kHz 立体声：解码与混音的中间格式。
 pub const OPUS_STEREO: AudioFormat = AudioFormat {
     sample_rate_hz: 48_000,
@@ -110,5 +152,30 @@ mod tests {
         assert_eq!(codec_channels(0), None);
         assert!(is_supported_codec(4));
         assert!(!is_supported_codec(3));
+    }
+
+    #[test]
+    fn channel_quality_bitrate_curve_is_monotonic_and_bounded() {
+        for (codec, table, default_bps) in [
+            (VOICE_CODEC, &VOICE_QUALITY_BITRATES_BPS, VOICE_BITRATE_BPS),
+            (MUSIC_CODEC, &MUSIC_QUALITY_BITRATES_BPS, MUSIC_BITRATE_BPS),
+        ] {
+            assert_eq!(channel_target_bitrate_bps(codec, None), Some(default_bps));
+            assert_eq!(channel_target_bitrate_bps(codec, Some(-5)), Some(table[0]));
+            assert_eq!(channel_target_bitrate_bps(codec, Some(99)), Some(table[10]));
+            for q in 0..=10 {
+                assert_eq!(
+                    channel_target_bitrate_bps(codec, Some(q)),
+                    Some(table[q as usize])
+                );
+                if q > 0 {
+                    assert!(table[q as usize] > table[(q - 1) as usize]);
+                }
+            }
+        }
+        assert_eq!(channel_target_bitrate_bps(3, Some(6)), None);
+        assert_eq!(clamp_codec_bitrate_bps(VOICE_CODEC, 96_000), 64_000);
+        assert_eq!(clamp_codec_bitrate_bps(VOICE_CODEC, 6_000), 16_000);
+        assert_eq!(clamp_codec_bitrate_bps(MUSIC_CODEC, 200_000), 128_000);
     }
 }

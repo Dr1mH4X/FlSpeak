@@ -314,4 +314,70 @@ void main() {
     core.requests.last.complete(Uint8List.fromList([2]));
     expect(await container.read(memberAvatarProvider('uid').future), [2]);
   });
+
+  test(
+    'session avatar memory cache enforces LRU entry count and byte caps',
+    () async {
+      final core = _Core();
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(core),
+          sessionViewProvider.overrideWith(_Controller.new),
+          memberAvatarCacheBudgetProvider.overrideWithValue(const (
+            maxEntries: 3,
+            maxBytes: 100,
+          )),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      Future<Uint8List?> fetchAndDetach(String uid, int byteCount) async {
+        final sub = container.listen(memberAvatarProvider(uid), (_, _) {});
+        final future = container.read(memberAvatarProvider(uid).future);
+        if (core.requests.isNotEmpty && !core.requests.last.isCompleted) {
+          core.requests.last.complete(Uint8List(byteCount));
+        }
+        final result = await future;
+        sub.close();
+        await container.pump();
+        return result;
+      }
+
+      // Fill cache to maxEntries = 3 (u1, u2, u3; 20 bytes each = 60 bytes).
+      expect((await fetchAndDetach('u1', 20))?.length, 20);
+      expect((await fetchAndDetach('u2', 20))?.length, 20);
+      expect((await fetchAndDetach('u3', 20))?.length, 20);
+      expect(core.requestedUids, ['u1', 'u2', 'u3']);
+
+      // Touch u1 to promote it to MRU (LRU order becomes u2, u3, u1).
+      expect((await fetchAndDetach('u1', 20))?.length, 20);
+      expect(core.requestedUids, ['u1', 'u2', 'u3']);
+
+      // Insert u4: exceeds maxEntries (3), evicting LRU u2.
+      expect((await fetchAndDetach('u4', 20))?.length, 20);
+      expect(core.requestedUids, ['u1', 'u2', 'u3', 'u4']);
+
+      // u1, u3, u4 are still cached; u2 was evicted and must refetch.
+      expect((await fetchAndDetach('u1', 20))?.length, 20);
+      expect((await fetchAndDetach('u3', 20))?.length, 20);
+      expect((await fetchAndDetach('u4', 20))?.length, 20);
+      expect(core.requestedUids, ['u1', 'u2', 'u3', 'u4']);
+
+      expect((await fetchAndDetach('u2', 20))?.length, 20);
+      expect(core.requestedUids, ['u1', 'u2', 'u3', 'u4', 'u2']);
+
+      // Now LRU order is u3 (20), u4 (20), u2 (20). Insert u5 (70 bytes):
+      // total 130 > maxBytes (100), so u3 and u4 (oldest) are evicted until <= 100 (u2 + u5 = 90).
+      expect((await fetchAndDetach('u5', 70))?.length, 70);
+      expect(core.requestedUids, ['u1', 'u2', 'u3', 'u4', 'u2', 'u5']);
+
+      // u2 and u5 remain cached; u3 was evicted by byte budget.
+      expect((await fetchAndDetach('u2', 20))?.length, 20);
+      expect((await fetchAndDetach('u5', 70))?.length, 70);
+      expect(core.requestedUids, ['u1', 'u2', 'u3', 'u4', 'u2', 'u5']);
+
+      expect((await fetchAndDetach('u3', 20))?.length, 20);
+      expect(core.requestedUids, ['u1', 'u2', 'u3', 'u4', 'u2', 'u5', 'u3']);
+    },
+  );
 }

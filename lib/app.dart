@@ -8,7 +8,8 @@ import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart' hide AlertDialog;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:flspeak_ffi/flspeak_ffi.dart' show UpdateStateView;
+import 'package:flspeak_ffi/flspeak_ffi.dart'
+    show ConnectPasswordKindView, ServerProfileView, UpdateStateView;
 
 import 'core/app_shutdown.dart';
 import 'core/headless_tray.dart';
@@ -25,6 +26,7 @@ import 'core/preferences.dart';
 import 'core/providers.dart';
 import 'core/session_bootstrap.dart';
 import 'core/update_check.dart';
+import 'features/connect/widgets/connect_auth_dialog.dart';
 import 'l10n/app_localizations.dart';
 import 'localization.dart';
 import 'router.dart';
@@ -72,6 +74,7 @@ class _TsClientAppState extends ConsumerState<TsClientApp>
   bool _isHeadlessUnload = false;
   String? _lastNotifiedHotkeyFailure;
   String? _notifiedUpdateVersion;
+  bool _handlingConnectPassword = false;
 
   @override
   void initState() {
@@ -141,11 +144,66 @@ class _TsClientAppState extends ConsumerState<TsClientApp>
         },
       );
     }
+    ref.listenManual<
+      ({String serverId, ConnectPasswordKindView kind, int seq})?
+    >(sessionViewProvider.select((view) => view.pendingConnectPassword), (
+      previous,
+      next,
+    ) {
+      if (next == null || previous?.seq == next.seq) {
+        return;
+      }
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        unawaited(_handleReconnectPasswordPrompt(next));
+      });
+    });
     final reattached = ref.read(sessionBootstrapProvider)?.reattached == true;
     if (!reattached &&
         ref.read(startupUpdateCheckEnabledProvider) &&
         ref.read(preferencesProvider).autoCheckUpdate) {
       unawaited(_checkUpdatesOnStartup());
+    }
+  }
+
+  Future<void> _handleReconnectPasswordPrompt(
+    ({String serverId, ConnectPasswordKindView kind, int seq}) request,
+  ) async {
+    if (_handlingConnectPassword || !mounted) {
+      return;
+    }
+    _handlingConnectPassword = true;
+    try {
+      ref.read(sessionViewProvider.notifier).clearPendingConnectPassword();
+      final navContext = ref.read(rootNavigatorKeyProvider).currentContext;
+      if (navContext == null || !navContext.mounted) {
+        return;
+      }
+      final view = ref.read(sessionViewProvider);
+      ServerProfileView? profile;
+      for (final candidate in view.servers) {
+        if (candidate.id == request.serverId) {
+          profile = candidate;
+          break;
+        }
+      }
+      if (profile == null) {
+        return;
+      }
+      final ok = await connectWithAuthPrompts(
+        context: navContext,
+        ref: ref,
+        profile: profile,
+        nickname: ref.read(activeIdentityProvider).nickname,
+        initialPromptKind: request.kind,
+      );
+      if (ok && mounted) {
+        ref
+            .read(preferencesProvider.notifier)
+            .markConnected(profile.id, DateTime.now());
+      }
+    } finally {
+      _handlingConnectPassword = false;
     }
   }
 

@@ -41,6 +41,7 @@ class MainActivity : FlutterActivity() {
     private var sessionActionListener: ((String) -> Unit)? = null
 
     private external fun nativeInitAndroidContext(context: Context)
+    private external fun nativeInitAndroidKeyStore(keyStore: AndroidSecretKeyStore)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -49,6 +50,7 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         nativeInitAndroidContext(applicationContext)
+        nativeInitAndroidKeyStore(AndroidSecretKeyStore())
         // FlSpeak owns voice audio through Rust cpal/AAudio; disable flutter_webrtc's
         // AudioSwitch so WebRTC never steals audio focus, enters MODE_IN_COMMUNICATION,
         // or switches Bluetooth headsets into SCO mode.

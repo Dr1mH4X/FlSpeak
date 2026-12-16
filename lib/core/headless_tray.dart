@@ -315,8 +315,15 @@ class HeadlessTrayUnloadController extends Notifier<HeadlessTrayUnloadState> {
     bool canUnload;
     try {
       canUnload = await trayGateway.canUnloadEngine();
-    } catch (_) {
+    } catch (e, st) {
       canUnload = false;
+      logWarn(
+        'headless engine unload eligibility check failed',
+        target: 'app',
+        fields: <String, dynamic>{'operation': 'canUnloadEngine'},
+        error: e,
+        stackTrace: st,
+      );
     }
     if (!ref.mounted || cycle != _unloadCycle || !_isCurrentEligible()) {
       _inFlight = false;
@@ -337,6 +344,15 @@ class HeadlessTrayUnloadController extends Notifier<HeadlessTrayUnloadState> {
       return;
     }
 
+    // The frontend log observer is closed next, so the milestone is logged first.
+    logInfo(
+      'unloading the headless engine after idle timeout',
+      target: 'app',
+      fields: <String, dynamic>{
+        'attempt': state.unloadAttempts,
+        'idle_seconds': ref.read(headlessUnloadDelayProvider).inSeconds,
+      },
+    );
     await closeFrontendLoggingObserver();
     if (!ref.mounted || cycle != _unloadCycle || !_isCurrentEligible()) {
       await reopenFrontendLoggingObserver();
@@ -345,30 +361,55 @@ class HeadlessTrayUnloadController extends Notifier<HeadlessTrayUnloadState> {
     }
 
     final coreSession = ref.read(coreSessionProvider);
+    final sessionController = ref.read(sessionViewProvider.notifier);
     coreSession.saveUiContext(context: uiContext);
     state = state.copyWith(unloading: true);
 
-    bool accepted;
-    try {
-      accepted = await trayGateway.unloadEngine();
-    } catch (_) {
-      accepted = false;
-    }
-
-    if (accepted) {
+    await sessionController.suspendEventsForEngineUnload();
+    if (!ref.mounted || cycle != _unloadCycle || !_isCurrentEligible()) {
+      await sessionController.resumeEventsAfterEngineUnloadRejected();
       if (ref.mounted) {
-        coreSession.detachView();
+        state = state.copyWith(unloading: false);
       }
+      await reopenFrontendLoggingObserver();
       _inFlight = false;
       return;
     }
 
+    bool accepted;
+    Object? unloadError;
+    StackTrace? unloadStackTrace;
+    try {
+      accepted = await trayGateway.unloadEngine();
+    } catch (e, st) {
+      accepted = false;
+      unloadError = e;
+      unloadStackTrace = st;
+    }
+
+    if (accepted) {
+      _inFlight = false;
+      return;
+    }
+
+    await sessionController.resumeEventsAfterEngineUnloadRejected();
     if (ref.mounted) {
       state = state.copyWith(unloading: false);
     }
     await reopenFrontendLoggingObserver();
     if (ref.mounted) {
-      logWarn('native rejected headless engine unload', target: 'app');
+      if (unloadError != null) {
+        // Logged after the observer is reopened so the failure reaches the file.
+        logError(
+          'headless engine unload failed',
+          target: 'app',
+          fields: <String, dynamic>{'operation': 'unloadEngine'},
+          error: unloadError,
+          stackTrace: unloadStackTrace,
+        );
+      } else {
+        logWarn('native rejected headless engine unload', target: 'app');
+      }
     }
     _inFlight = false;
     if (ref.mounted && cycle == _unloadCycle) {

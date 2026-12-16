@@ -405,7 +405,7 @@ async fn channel_kick_keeps_connection_alive_while_server_kick_and_ban_stop_reco
             ));
             client2.mark_connected();
             actor.client = Some(client2);
-            actor.reconnect.begin_manual_connect();
+            actor.reconnect.begin_manual_connect("127.0.0.1:9987");
             actor.reconnect.on_connected("127.0.0.1:9987", "Self");
             actor.state = SessionState::Connected {
                 client_id: 1,
@@ -459,7 +459,7 @@ async fn channel_kick_keeps_connection_alive_while_server_kick_and_ban_stop_reco
             ));
             client3.mark_connected();
             actor.client = Some(client3);
-            actor.reconnect.begin_manual_connect();
+            actor.reconnect.begin_manual_connect("127.0.0.1:9987");
             actor.reconnect.on_connected("127.0.0.1:9987", "Self");
             actor.state = SessionState::Connected {
                 client_id: 1,
@@ -690,7 +690,7 @@ async fn recent_messages_ring_buffer_assigns_seq_and_preserves_live_history_acro
     ));
     client.mark_connected();
     actor.client = Some(client);
-    actor.reconnect.begin_manual_connect();
+    actor.reconnect.begin_manual_connect("srv.example.com:9987");
     actor.reconnect.on_connected("srv.example.com:9987", "Self");
     actor
         .on_connection_lost(
@@ -785,7 +785,7 @@ async fn connection_loss_without_reconnect_and_server_removal_clear_active_serve
         };
         actor.active_server_id = Some("srv.example.com:9987".into());
         actor.network_monitor = Some(crate::network::NetworkMonitor::new());
-        actor.reconnect.begin_manual_connect();
+        actor.reconnect.begin_manual_connect("srv.example.com:9987");
         actor.reconnect.on_connected("srv.example.com:9987", "Self");
 
         if allow_reconnect {

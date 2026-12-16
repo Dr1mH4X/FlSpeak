@@ -122,7 +122,7 @@ export const App: React.FC = () => {
         t={t}
       />
 
-      <main className="page-container">
+      <main id="main-content" tabIndex={-1} className="page-container">
         {currentView === 'home' ? (
           <>
             <Hero

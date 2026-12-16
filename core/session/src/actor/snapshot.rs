@@ -133,15 +133,80 @@ pub(super) fn merge_channels(
     for mut channel in incoming_channels {
         if let Some(prev) = prev_by_id.get(&channel.id) {
             channel.order = channel.order.or(prev.order);
-            channel.icon_id = channel.icon_id.or(prev.icon_id);
-            channel.max_clients = channel.max_clients.or(prev.max_clients);
-            channel.max_clients_limited = channel.max_clients_limited.or(prev.max_clients_limited);
+            // `icon_id: None` 表示已清空或无图标，严禁用旧值覆盖复活；
+            // `max_clients` 仅在整组人数上限字段全部缺失时回退旧值，避免把刚改为“无上限(-1)”的频道复活。
+            if channel.max_clients.is_none() && channel.max_clients_limited.is_none() {
+                channel.max_clients = prev.max_clients;
+                channel.max_clients_limited = prev.max_clients_limited;
+            }
             channel.password_protected = channel.password_protected.or(prev.password_protected);
         }
         merged_channels.push(channel);
     }
 
     order_channels(merged_channels)
+}
+
+/// 将 `tsclient-rs` 的三态 `ChannelChanges`（未变 / 显式清空 / 设新值）合入 `ChannelView`，
+/// 防止清空图标、人数上限、密码标记或话题摘要时旧值复活。
+pub(super) fn apply_channel_changes_to_view(
+    row: &mut ChannelView,
+    changes: &tsclient_rs::ChannelChanges,
+) {
+    use tsclient_rs::Patch;
+
+    if let Some(parent_id) = changes.parent_id {
+        row.parent_id = parent_id;
+    }
+    if let Some(order) = changes.order {
+        row.order = Some(order);
+    }
+    if let Some(ref name) = changes.name {
+        row.name = name.clone();
+    }
+    match changes.icon_id {
+        Patch::Set(icon_id) => row.icon_id = Some(icon_id),
+        Patch::Clear => row.icon_id = None,
+        Patch::Unchanged => {}
+    }
+    match changes.password_protected {
+        Patch::Set(protected) => row.password_protected = Some(protected),
+        Patch::Clear => row.password_protected = Some(false),
+        Patch::Unchanged => {}
+    }
+    match changes.max_clients {
+        Patch::Set(limit) => row.max_clients = u16::try_from(limit).ok(),
+        Patch::Clear => row.max_clients = None,
+        Patch::Unchanged => {}
+    }
+    match changes.is_max_clients_unlimited {
+        Patch::Set(unlimited) => {
+            row.max_clients_limited = Some(!unlimited);
+            if unlimited {
+                row.max_clients = None;
+            }
+        }
+        Patch::Clear => row.max_clients_limited = None,
+        Patch::Unchanged => {}
+    }
+    match (&changes.description, &changes.topic) {
+        (Patch::Set(desc), _) if !desc.is_empty() => {
+            row.description = crate::text_format::bbcode_to_markdown(desc);
+        }
+        (Patch::Clear, Patch::Set(topic)) | (Patch::Unchanged, Patch::Set(topic)) => {
+            row.description = crate::text_format::bbcode_to_markdown(topic);
+        }
+        (Patch::Clear, Patch::Clear | Patch::Unchanged) | (Patch::Unchanged, Patch::Clear) => {
+            row.description.clear();
+        }
+        (Patch::Set(_), Patch::Set(topic)) => {
+            row.description = crate::text_format::bbcode_to_markdown(topic);
+        }
+        (Patch::Set(_), Patch::Clear | Patch::Unchanged) => {
+            row.description.clear();
+        }
+        (Patch::Unchanged, Patch::Unchanged) => {}
+    }
 }
 
 /// 统一频道成员排序：`talk_power` 降序 → `nickname` 不区分大小写升序 → `id` 升序。
@@ -685,5 +750,65 @@ mod tests {
         assert_eq!(row.away_message, None);
         assert_eq!(row.country, None);
         assert_eq!(row.server_groups, vec![6]);
+    }
+
+    #[test]
+    fn channel_changes_and_merge_channels_never_resurrect_cleared_fields() {
+        let mut row = ChannelView {
+            icon_id: Some(99),
+            id: 10,
+            parent_id: 0,
+            order: Some(1),
+            name: "Alpha".into(),
+            description: "Old topic".into(),
+            max_clients: Some(8),
+            max_clients_limited: Some(true),
+            password_protected: Some(true),
+        };
+        let changes = tsclient_rs::ChannelChanges {
+            name: Some("Beta".into()),
+            icon_id: tsclient_rs::Patch::Clear,
+            max_clients: tsclient_rs::Patch::Set(-1),
+            is_max_clients_unlimited: tsclient_rs::Patch::Set(true),
+            password_protected: tsclient_rs::Patch::Clear,
+            topic: tsclient_rs::Patch::Clear,
+            ..Default::default()
+        };
+        apply_channel_changes_to_view(&mut row, &changes);
+        assert_eq!(row.name, "Beta");
+        assert_eq!(row.icon_id, None);
+        assert_eq!(row.max_clients, None);
+        assert_eq!(row.max_clients_limited, Some(false));
+        assert_eq!(row.password_protected, Some(false));
+        assert_eq!(row.description, "");
+
+        // merge_channels 在新快照已明确清空 icon_id / max_clients 时，也不得复活旧值。
+        let prev = vec![ChannelView {
+            icon_id: Some(77),
+            id: 10,
+            parent_id: 0,
+            order: Some(1),
+            name: "Alpha".into(),
+            description: "Old".into(),
+            max_clients: Some(5),
+            max_clients_limited: Some(true),
+            password_protected: Some(true),
+        }];
+        let incoming = vec![ChannelView {
+            icon_id: None,
+            id: 10,
+            parent_id: 0,
+            order: Some(1),
+            name: "Alpha".into(),
+            description: String::new(),
+            max_clients: None,
+            max_clients_limited: Some(false),
+            password_protected: Some(false),
+        }];
+        let merged = merge_channels(incoming, &prev);
+        assert_eq!(merged[0].icon_id, None);
+        assert_eq!(merged[0].max_clients, None);
+        assert_eq!(merged[0].max_clients_limited, Some(false));
+        assert_eq!(merged[0].password_protected, Some(false));
     }
 }

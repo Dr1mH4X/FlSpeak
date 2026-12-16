@@ -73,6 +73,10 @@ pub enum AudioEvent {
     CaptureState {
         ready: bool,
     },
+    /// 采集流打开了具体物理设备，或宿主在系统默认路由下自动切换了底层输入设备（`stable_key == None`）。
+    CaptureDeviceChanged {
+        stable_key: Option<String>,
+    },
     PlaybackState {
         ready: bool,
     },
@@ -101,8 +105,15 @@ enum CaptureCommand {
     SetPttMode(bool),
     SetPttActive(bool),
     SetCodec(i32),
+    SetCodecConfig {
+        codec: i32,
+        bitrate_bps: Option<i32>,
+    },
+    SetPacketLossPerc(u8),
     SetNoiseSuppression(bool),
     GetNoiseSuppression(Sender<bool>),
+    SetMicGainDb(i32),
+    GetMicGainDb(Sender<i32>),
     SetVad {
         threshold: f32,
         hangover_frames: usize,
@@ -120,6 +131,7 @@ enum PlaybackCommand {
     SetDevice { device: Option<String> },
     GetDevice(Sender<Option<String>>),
     SetDeafened(bool),
+    SetPrioritySpeakers(Vec<i32>),
     Rescope(u64),
     SyncMeter,
     Shutdown,
@@ -178,7 +190,10 @@ impl VoiceEngine {
                 let meter_wake = Arc::clone(&meter_wake_queued);
                 move || capture_loop(capture_rx, sink, meter, loopback, playback_wake, meter_wake)
             })
-            .map_err(|err| AudioError::Engine(err.to_string()))?;
+            .map_err(|err| {
+                crate::log_error!(error = err.to_string(); "failed to spawn capture thread");
+                AudioError::Engine(err.to_string())
+            })?;
         let playback_thread = thread::Builder::new()
             .name("voice-playback".into())
             .spawn({
@@ -195,7 +210,10 @@ impl VoiceEngine {
                     )
                 }
             })
-            .map_err(|err| AudioError::Engine(err.to_string()))?;
+            .map_err(|err| {
+                crate::log_error!(error = err.to_string(); "failed to spawn playback thread");
+                AudioError::Engine(err.to_string())
+            })?;
 
         Ok(Self {
             capture,
@@ -339,6 +357,29 @@ impl VoiceEngine {
             .map_err(send_error)
     }
 
+    pub fn set_channel_codec_config(
+        &self,
+        codec: i32,
+        codec_quality: Option<i32>,
+    ) -> Result<(), AudioError> {
+        let bitrate_bps = crate::format::channel_target_bitrate_bps(codec, codec_quality);
+        self.capture
+            .try_send(CaptureCommand::SetCodecConfig { codec, bitrate_bps })
+            .map_err(send_error)
+    }
+
+    pub fn set_packet_loss_perc(&self, perc: u8) -> Result<(), AudioError> {
+        self.capture
+            .try_send(CaptureCommand::SetPacketLossPerc(perc.min(100)))
+            .map_err(send_error)
+    }
+
+    pub fn set_priority_speakers(&self, client_ids: Vec<i32>) -> Result<(), AudioError> {
+        self.playback
+            .try_send(PlaybackCommand::SetPrioritySpeakers(client_ids))
+            .map_err(send_error)
+    }
+
     pub fn set_noise_suppression(&self, enabled: bool) -> Result<(), AudioError> {
         self.capture
             .try_send(CaptureCommand::SetNoiseSuppression(enabled))
@@ -349,6 +390,21 @@ impl VoiceEngine {
         let (tx, rx) = bounded(1);
         self.capture
             .try_send(CaptureCommand::GetNoiseSuppression(tx))
+            .map_err(send_error)?;
+        rx.recv()
+            .map_err(|_| AudioError::Engine("audio thread has stopped".into()))
+    }
+
+    pub fn set_mic_gain_db(&self, gain_db: i32) -> Result<(), AudioError> {
+        self.capture
+            .try_send(CaptureCommand::SetMicGainDb(gain_db))
+            .map_err(send_error)
+    }
+
+    pub fn mic_gain_db(&self) -> Result<i32, AudioError> {
+        let (tx, rx) = bounded(1);
+        self.capture
+            .try_send(CaptureCommand::GetMicGainDb(tx))
             .map_err(send_error)?;
         rx.recv()
             .map_err(|_| AudioError::Engine("audio thread has stopped".into()))
@@ -406,6 +462,8 @@ fn send_error<T>(err: TrySendError<T>) -> AudioError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct CaptureControls {
     codec: i32,
+    bitrate_bps: Option<i32>,
+    packet_loss_perc: u8,
     muted: bool,
     deafened: bool,
     ptt_mode: bool,
@@ -416,6 +474,8 @@ impl Default for CaptureControls {
     fn default() -> Self {
         Self {
             codec: VOICE_CODEC,
+            bitrate_bps: None,
+            packet_loss_perc: crate::codec::DEFAULT_VOICE_PACKET_LOSS_PERC,
             muted: false,
             deafened: false,
             ptt_mode: false,
@@ -739,9 +799,13 @@ impl CaptureLoopState {
         }
         self.pipeline.finish_talkspurt();
         self.flush_pending_packets(now);
-        if let Err(err) = self.pipeline.set_codec(VOICE_CODEC) {
+        if let Err(err) = self
+            .pipeline
+            .set_channel_config(VOICE_CODEC, Some(crate::format::VOICE_BITRATE_BPS))
+        {
             self.report_codec_error(err);
         }
+        self.pipeline.set_packet_loss_perc(0);
         self.pipeline.set_deafened(false);
         self.pipeline.set_muted(false);
         self.pipeline.set_ptt_mode(false);
@@ -759,9 +823,14 @@ impl CaptureLoopState {
         self.close_loopback(now);
         self.loopback = None;
         let controls = self.controls;
-        if let Err(err) = self.pipeline.set_codec(controls.codec) {
+        if let Err(err) = self
+            .pipeline
+            .set_channel_config(controls.codec, controls.bitrate_bps)
+        {
             self.report_codec_error(err);
         }
+        self.pipeline
+            .set_packet_loss_perc(controls.packet_loss_perc);
         self.pipeline.set_ptt_mode(controls.ptt_mode);
         self.pipeline.set_ptt_active(controls.ptt_active);
         self.pipeline.set_deafened(controls.deafened);
@@ -877,11 +946,28 @@ impl CaptureLoopState {
             }
             CaptureCommand::SetCodec(codec) => {
                 self.controls.codec = codec;
+                self.controls.bitrate_bps = None;
                 if self.loopback.is_none() {
-                    match self.pipeline.set_codec(codec) {
+                    match self.pipeline.set_channel_config(codec, None) {
                         Ok(()) => self.flush_pending_packets(now),
                         Err(err) => self.report_codec_error(err),
                     }
+                }
+            }
+            CaptureCommand::SetCodecConfig { codec, bitrate_bps } => {
+                self.controls.codec = codec;
+                self.controls.bitrate_bps = bitrate_bps;
+                if self.loopback.is_none() {
+                    match self.pipeline.set_channel_config(codec, bitrate_bps) {
+                        Ok(()) => self.flush_pending_packets(now),
+                        Err(err) => self.report_codec_error(err),
+                    }
+                }
+            }
+            CaptureCommand::SetPacketLossPerc(perc) => {
+                self.controls.packet_loss_perc = perc;
+                if self.loopback.is_none() {
+                    self.pipeline.set_packet_loss_perc(perc);
                 }
             }
             CaptureCommand::SetNoiseSuppression(enabled) => {
@@ -889,6 +975,12 @@ impl CaptureLoopState {
             }
             CaptureCommand::GetNoiseSuppression(reply) => {
                 let _ = reply.send(self.pipeline.noise_suppression());
+            }
+            CaptureCommand::SetMicGainDb(gain_db) => {
+                self.pipeline.set_mic_gain_db(gain_db);
+            }
+            CaptureCommand::GetMicGainDb(reply) => {
+                let _ = reply.send(self.pipeline.mic_gain_db());
             }
             CaptureCommand::SetVad {
                 threshold,
@@ -933,8 +1025,14 @@ impl CaptureLoopState {
             &mut *self.open_capture,
         ) {
             Some(next) => {
+                let stable_key = next.stable_key.clone();
                 self.pipeline.begin();
                 self.stream = Some(next);
+                if let Some(stable_key) = stable_key {
+                    (self.sink)(AudioEvent::CaptureDeviceChanged {
+                        stable_key: Some(stable_key),
+                    });
+                }
                 (self.sink)(AudioEvent::CaptureState { ready: true });
             }
             None => {
@@ -946,9 +1044,14 @@ impl CaptureLoopState {
     }
 
     fn handle_stream_error(&mut self, error: StreamError, now: Instant) {
+        let is_device_changed = error.kind == StreamErrorKind::DeviceChanged;
         let action = classify_active_stream_error(AudioStage::Capture, error);
         match action {
-            ActiveErrorAction::Keep => {}
+            ActiveErrorAction::Keep => {
+                if is_device_changed && self.device.is_none() {
+                    (self.sink)(AudioEvent::CaptureDeviceChanged { stable_key: None });
+                }
+            }
             ActiveErrorAction::FailPermanent(message) => {
                 self.suspended = false;
                 drop(self.stream.take());
@@ -1108,6 +1211,10 @@ fn capture_loop(
     let pipeline = match CapturePipeline::new(crate::format::VOICE_CODEC) {
         Ok(pipeline) => pipeline,
         Err(err) => {
+            crate::log_error!(
+                error = err.to_string();
+                "failed to create capture pipeline, capture thread exiting"
+            );
             sink(AudioEvent::Error {
                 stage: AudioStage::Codec,
                 message: err.to_string(),
@@ -1177,6 +1284,7 @@ struct PlaybackLoopState {
     received_clock: MeterClock,
     last_received_level: f32,
     playback_epoch: u64,
+    priority_speakers: Vec<i32>,
     last_talkers: Vec<i32>,
     next_poll: Instant,
     open_playback: OpenPlaybackFn,
@@ -1212,6 +1320,7 @@ impl PlaybackLoopState {
             received_clock: MeterClock::default(),
             last_received_level: 0.0,
             playback_epoch: 0,
+            priority_speakers: Vec::new(),
             last_talkers: Vec::new(),
             next_poll: now,
             open_playback,
@@ -1270,6 +1379,8 @@ impl PlaybackLoopState {
                 drop(self.stream.take());
                 self.converter = None;
                 self.pipeline = PlaybackPipeline::new();
+                self.pipeline
+                    .set_priority_speakers(self.priority_speakers.iter().copied());
                 (self.sink)(AudioEvent::PlaybackState { ready: false });
             }
             PlaybackCommand::SetDevice { device } => {
@@ -1312,6 +1423,11 @@ impl PlaybackLoopState {
                         self.suspend_playback(now);
                     }
                 }
+            }
+            PlaybackCommand::SetPrioritySpeakers(client_ids) => {
+                self.priority_speakers = client_ids;
+                self.pipeline
+                    .set_priority_speakers(self.priority_speakers.iter().copied());
             }
             PlaybackCommand::Rescope(epoch) => {
                 if self.want_active {
@@ -1489,31 +1605,38 @@ impl PlaybackLoopState {
             while ticks < MAX_PLAYBACK_TICKS_PER_WAKE
                 && stream.buffered_samples() < target_watermark
             {
-                let tick = self.pipeline.tick(now, MIX_SAMPLES_PER_CHANNEL);
-                let has_audio = tick.samples.iter().any(|&sample| sample != 0.0);
+                let tick = self.pipeline.tick_ref(now, MIX_SAMPLES_PER_CHANNEL);
+                let has_audio = tick.has_audio;
+                let remote_rms = tick.remote_rms;
+                let talkers_empty = tick.talkers.is_empty();
+                let talkers_changed = tick.talkers != self.last_talkers.as_slice();
+                if talkers_changed {
+                    self.last_talkers.clear();
+                    self.last_talkers.extend_from_slice(tick.talkers);
+                }
+                self.converted.clear();
+                converter.process(tick.samples, &mut self.converted);
+                for sample in &mut self.converted {
+                    *sample = sample.clamp(-1.0, 1.0);
+                }
+                stream.push(&self.converted);
+
                 if has_audio {
                     self.last_audible_at = Some(now);
                     self.silence_since = None;
                 } else if self.pipeline.is_idle() && self.silence_since.is_none() {
                     self.silence_since = Some(now);
                 }
-                self.last_received_level = if meter_active && !tick.talkers.is_empty() {
-                    self.received_meter.update(tick.remote_rms)
+                self.last_received_level = if meter_active && !talkers_empty {
+                    self.received_meter.update(remote_rms)
                 } else {
                     self.received_meter.silence()
                 };
-                if tick.talkers != self.last_talkers {
-                    self.last_talkers = tick.talkers.clone();
+                if talkers_changed {
                     (self.sink)(AudioEvent::Talkers {
                         client_ids: self.last_talkers.clone(),
                     });
                 }
-                self.converted.clear();
-                converter.process(&tick.samples, &mut self.converted);
-                for sample in &mut self.converted {
-                    *sample = sample.clamp(-1.0, 1.0);
-                }
-                stream.push(&self.converted);
                 ticks += 1;
             }
             if !self.pipeline.is_idle() {
@@ -1745,7 +1868,13 @@ fn classify_active_stream_error(stage: AudioStage, error: StreamError) -> Active
             ActiveErrorAction::Keep
         }
         StreamErrorKind::NonFatal => ActiveErrorAction::Keep,
-        StreamErrorKind::PermissionDenied => ActiveErrorAction::FailPermanent(error.message),
+        StreamErrorKind::PermissionDenied => {
+            crate::log_warn!(
+                stage = stage_label(stage);
+                "audio stream permission denied, not retrying"
+            );
+            ActiveErrorAction::FailPermanent(error.message)
+        }
         StreamErrorKind::Disconnected | StreamErrorKind::Other => {
             match stage {
                 AudioStage::Capture => {
@@ -1776,6 +1905,10 @@ where
     let result = match first {
         Err(AudioError::DeviceNotFound(_)) if device.is_some() => {
             *device = None;
+            crate::log_info!(
+                stage = stage_label(stage);
+                "selected device missing, falling back to default device"
+            );
             sink(AudioEvent::DeviceFallback { stage });
             open(None)
         }
@@ -1784,21 +1917,54 @@ where
     match result {
         Ok(stream) => {
             recovery.on_open_succeeded();
+            crate::log_info!(
+                stage = stage_label(stage),
+                default_device = device.is_none();
+                "audio stream opened"
+            );
             Some(stream)
         }
         Err(err) => {
             let retryable = !matches!(err, AudioError::PermissionDenied(_));
-            if matches!(
-                recovery.on_open_failed(now, retryable),
-                RecoveryFailure::Exhausted
-            ) {
-                sink(AudioEvent::Error {
-                    stage,
-                    message: err.to_string(),
-                });
+            if !retryable {
+                crate::log_warn!(
+                    stage = stage_label(stage),
+                    error = err.to_string();
+                    "audio device permission denied"
+                );
+            }
+            match recovery.on_open_failed(now, retryable) {
+                RecoveryFailure::Scheduled { attempt, .. } => {
+                    crate::log_warn!(
+                        stage = stage_label(stage),
+                        attempt = attempt,
+                        error = err.to_string();
+                        "failed to open audio stream, retry scheduled with backoff"
+                    );
+                }
+                RecoveryFailure::Exhausted => {
+                    crate::log_warn!(
+                        stage = stage_label(stage),
+                        retryable = retryable,
+                        error = err.to_string();
+                        "failed to open audio stream, giving up"
+                    );
+                    sink(AudioEvent::Error {
+                        stage,
+                        message: err.to_string(),
+                    });
+                }
             }
             None
         }
+    }
+}
+
+fn stage_label(stage: AudioStage) -> &'static str {
+    match stage {
+        AudioStage::Capture => "capture",
+        AudioStage::Playback => "playback",
+        AudioStage::Codec => "codec",
     }
 }
 
@@ -2270,6 +2436,11 @@ mod tests {
         let bypassed_energy: f32 = bypassed.iter().sum();
 
         state.handle_command(CaptureCommand::SetNoiseSuppression(true));
+        assert!(
+            state
+                .pipeline
+                .wait_for_denoiser_ready(Duration::from_secs(5))
+        );
         for _ in 0..50 {
             pump(&mut state, &broadband_noise(&mut seed, 0.06), t0);
         }
@@ -2277,8 +2448,8 @@ mod tests {
             .flat_map(|_| pump(&mut state, &broadband_noise(&mut seed, 0.06), t0))
             .sum();
         assert!(
-            denoised_energy < bypassed_energy * 0.7,
-            "RNNoise should suppress loopback noise, denoised={denoised_energy}, bypassed={bypassed_energy}"
+            denoised_energy < bypassed_energy * 0.25,
+            "DF3 should suppress loopback noise, denoised={denoised_energy}, bypassed={bypassed_energy}"
         );
 
         // 测试中再次关闭降噪，回环输出立即回到未降噪的底噪水平。
@@ -2997,6 +3168,61 @@ mod tests {
     }
 
     #[test]
+    fn playback_loop_selects_commands_before_full_incoming_queue() {
+        let (cmd_tx, cmd_rx) = bounded(CONTROL_CAPACITY);
+        let (inc_tx, inc_rx) = bounded(INCOMING_CAPACITY);
+        let inc_probe = inc_rx.clone();
+        let now = Instant::now();
+
+        // 在进入 playback_loop 前先将 incoming 写满，确定性验证有界隔离与命令优先级。
+        for seq in 0..INCOMING_CAPACITY {
+            assert!(
+                inc_tx
+                    .try_send(VoiceFrame {
+                        client_id: 1,
+                        codec: VOICE_CODEC,
+                        seq: seq as u16,
+                        received_at: now,
+                        is_end_of_stream: false,
+                        data: vec![0xF8, 0xFF, 0xFE],
+                    })
+                    .is_ok()
+            );
+        }
+        assert!(matches!(
+            inc_tx.try_send(VoiceFrame {
+                client_id: 1,
+                codec: VOICE_CODEC,
+                seq: 999,
+                received_at: now,
+                is_end_of_stream: false,
+                data: vec![0xF8, 0xFF, 0xFE],
+            }),
+            Err(TrySendError::Full(_))
+        ));
+
+        let (dev_tx, dev_rx) = bounded(1);
+        assert!(cmd_tx.try_send(PlaybackCommand::GetDevice(dev_tx)).is_ok());
+        assert!(cmd_tx.try_send(PlaybackCommand::Shutdown).is_ok());
+
+        playback_loop(
+            cmd_rx,
+            inc_rx,
+            Arc::new(|_| {}),
+            Arc::new(|_| {}),
+            Arc::new(SharedMeter::default()),
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        assert_eq!(dev_rx.try_recv(), Ok(None));
+        assert_eq!(
+            inc_probe.len(),
+            INCOMING_CAPACITY,
+            "select_biased! must handle queued commands before draining incoming frames"
+        );
+    }
+
+    #[test]
     fn playback_loop_prioritizes_commands_over_incoming_flood_and_wakes_for_mic_meter() {
         let (cmd_tx, cmd_rx) = bounded(CONTROL_CAPACITY);
         let (inc_tx, inc_rx) = bounded(INCOMING_CAPACITY);
@@ -3034,45 +3260,63 @@ mod tests {
         assert_eq!(reading.connection_epoch, 1);
         assert!((reading.mic - 0.42).abs() < 1e-6);
 
-        // 2. 将 incoming 队列写满 256 帧洪峰，控制通道上的查询与停机指令仍不被阻塞或饿死。
-        let now = Instant::now();
-        for seq in 0..INCOMING_CAPACITY {
-            assert!(
-                inc_tx
-                    .try_send(VoiceFrame {
-                        client_id: 1,
-                        codec: VOICE_CODEC,
-                        seq: seq as u16,
-                        received_at: now,
-                        is_end_of_stream: false,
-                        data: vec![0xF8, 0xFF, 0xFE],
-                    })
-                    .is_ok()
+        // 2. 在持续 incoming 洪峰下，控制通道上的查询与停机指令仍不被阻塞或饿死。
+        let flood_stop = Arc::new(AtomicBool::new(false));
+        let (flood_ready_tx, flood_ready_rx) = bounded(1);
+        let flood_handle = thread::Builder::new()
+            .name("test-incoming-flood".into())
+            .spawn({
+                let flood_stop = Arc::clone(&flood_stop);
+                move || {
+                    let now = Instant::now();
+                    let mut seq: u16 = 0;
+                    let mut sent: usize = 0;
+                    let mut notified = false;
+                    while !flood_stop.load(Ordering::Acquire) {
+                        let frame = VoiceFrame {
+                            client_id: 1,
+                            codec: VOICE_CODEC,
+                            seq,
+                            received_at: now,
+                            is_end_of_stream: false,
+                            data: vec![0xF8, 0xFF, 0xFE],
+                        };
+                        seq = seq.wrapping_add(1);
+                        if inc_tx.send(frame).is_err() {
+                            break;
+                        }
+                        sent += 1;
+                        if !notified && sent >= INCOMING_CAPACITY {
+                            let _ = flood_ready_tx.try_send(());
+                            notified = true;
+                        }
+                    }
+                }
+            })
+            .unwrap_or_else(|err| panic!("failed to spawn test incoming flood thread: {err}"));
+
+        assert!(
+            flood_ready_rx.recv_timeout(Duration::from_secs(2)).is_ok(),
+            "incoming flood producer failed to saturate channel"
+        );
+
+        for _ in 0..8 {
+            let (dev_tx, dev_rx) = bounded(1);
+            assert!(cmd_tx.try_send(PlaybackCommand::GetDevice(dev_tx)).is_ok());
+            assert_eq!(
+                dev_rx
+                    .recv_timeout(Duration::from_secs(2))
+                    .unwrap_or_else(|err| {
+                        panic!("control command starved by incoming flood: {err}")
+                    }),
+                None
             );
         }
-        assert!(
-            inc_tx
-                .try_send(VoiceFrame {
-                    client_id: 1,
-                    codec: VOICE_CODEC,
-                    seq: 999,
-                    received_at: now,
-                    is_end_of_stream: false,
-                    data: vec![0xF8, 0xFF, 0xFE],
-                })
-                .is_err()
-        );
-        let (dev_tx, dev_rx) = bounded(1);
-        assert!(cmd_tx.try_send(PlaybackCommand::GetDevice(dev_tx)).is_ok());
-        assert_eq!(
-            dev_rx
-                .recv_timeout(Duration::from_secs(2))
-                .unwrap_or_else(|err| panic!("control command starved by incoming flood: {err}")),
-            None
-        );
 
         assert!(cmd_tx.try_send(PlaybackCommand::Shutdown).is_ok());
         assert!(handle.join().is_ok());
+        flood_stop.store(true, Ordering::Release);
+        assert!(flood_handle.join().is_ok());
     }
 
     #[test]
@@ -3149,5 +3393,158 @@ mod tests {
                 .iter()
                 .all(|r| r.mic == 0.0 && r.received == 0.0)
         );
+    }
+
+    #[test]
+    fn capture_reports_opened_stable_key_reroute_and_updates_mic_gain() {
+        let (events, sink) = record_events();
+        let (sender, _) = bounded(INCOMING_CAPACITY);
+        let (playback_wake, _) = bounded(CONTROL_CAPACITY);
+        let opener: OpenCaptureFn = Box::new(|_| {
+            let (stream, _) = CaptureStream::new_for_test_with_stable_key(
+                crate::format::OPUS_MONO,
+                "android:bluetooth:headset:AA:BB:AirPods",
+            );
+            Ok(stream)
+        });
+        let Ok(pipeline) = CapturePipeline::new(VOICE_CODEC) else {
+            panic!("pipeline must initialize");
+        };
+        let mut state = CaptureLoopState::new(
+            pipeline,
+            sink,
+            Arc::new(SharedMeter::default()),
+            IncomingVoiceSender { sender },
+            playback_wake,
+            Arc::new(AtomicBool::new(false)),
+            opener,
+        );
+        let now = Instant::now();
+
+        state.handle_command_at(CaptureCommand::SetMicGainDb(11), now);
+        let (reply_tx, reply_rx) = bounded(1);
+        state.handle_command_at(CaptureCommand::GetMicGainDb(reply_tx), now);
+        assert_eq!(reply_rx.try_recv(), Ok(11));
+
+        state.handle_command_at(
+            CaptureCommand::Start {
+                device: None,
+                epoch: 1,
+            },
+            now,
+        );
+        let start_events = take_events(&events);
+        assert!(matches!(
+            start_events.as_slice(),
+            [
+                AudioEvent::CaptureDeviceChanged {
+                    stable_key: Some(key)
+                },
+                AudioEvent::CaptureState { ready: true }
+            ] if key == "android:bluetooth:headset:AA:BB:AirPods"
+        ));
+
+        // 系统默认路由下宿主自动重路由输入流时，通知会话层重新解析默认物理麦克风。
+        state.handle_stream_error(
+            StreamError {
+                kind: StreamErrorKind::DeviceChanged,
+                message: "rerouted".into(),
+            },
+            now,
+        );
+        assert!(matches!(
+            take_events(&events).as_slice(),
+            [AudioEvent::CaptureDeviceChanged { stable_key: None }]
+        ));
+    }
+
+    #[test]
+    fn two_frame_preroll_three_packet_burst_passes_pacer_and_loopback_without_drops() {
+        let (mut state, incoming, events) = loopback_state();
+        let t0 = Instant::now();
+        state.handle_command_at(CaptureCommand::SetNoiseSuppression(false), t0);
+        state.handle_command_at(
+            CaptureCommand::SetVad {
+                threshold: 0.05,
+                hangover_frames: 2,
+            },
+            t0,
+        );
+
+        // 1. 常规外发路径：3 帧低幅值起音（保留最近 2 帧 preroll）+ 1 帧触发 + 2 帧续说 + 3 帧静默。
+        //    每次推进 20 ms 调用真实 `step()`，验证 VoicePacer 平滑按 20 ms 节拍逐包送出全部 2(preroll)+3(speech)+2(hangover)+1(EOS) 共 8 包零丢包。
+        let mut now = t0;
+        let step_dt = Duration::from_millis(20);
+        for i in 0..3 {
+            state
+                .pipeline
+                .push_capture(&speech_frame(i, 0.02), crate::format::OPUS_MONO);
+            state.step(now);
+            now += step_dt;
+        }
+        assert_eq!(outbound_count(&events), 0);
+
+        for i in 3..6 {
+            state
+                .pipeline
+                .push_capture(&speech_frame(i, 0.25), crate::format::OPUS_MONO);
+            state.step(now);
+            now += step_dt;
+        }
+        let quiet = vec![0.0_f32; crate::format::FRAME_SAMPLES_PER_CHANNEL];
+        for _ in 0..6 {
+            state
+                .pipeline
+                .push_capture(&quiet, crate::format::OPUS_MONO);
+            state.step(now);
+            now += step_dt;
+        }
+
+        let outbound: Vec<Vec<u8>> = events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|ev| match ev {
+                AudioEvent::Outbound { data, .. } => Some(data.clone()),
+                _ => None,
+            })
+            .collect();
+        let audio_packets = outbound.iter().filter(|d| !d.is_empty()).count();
+        let eos_packets = outbound.iter().filter(|d| d.is_empty()).count();
+        assert_eq!(
+            audio_packets, 7,
+            "expected 2 preroll + 3 speech + 2 hangover = 7 non-empty packets without drops, got {audio_packets}"
+        );
+        assert_eq!(eos_packets, 1, "expected 1 EOS packet at talkspurt end");
+
+        // 2. 测试麦克风回环路径：同样经 2 帧 preroll + 触发突发，验证回环序号严格连续零缺口。
+        state.enter_loopback(now);
+        state.pipeline.set_noise_suppression(false);
+        state.pipeline.set_vad_config(0.05, 2);
+        for i in 0..2 {
+            state
+                .pipeline
+                .push_capture(&speech_frame(i, 0.02), crate::format::OPUS_MONO);
+            state.step(now);
+            now += step_dt;
+        }
+        state
+            .pipeline
+            .push_capture(&speech_frame(2, 0.25), crate::format::OPUS_MONO);
+        for _ in 0..3 {
+            state.step(now);
+            now += step_dt;
+        }
+        state.step(now + LOOPBACK_DELAY + step_dt);
+        let frames = drain_loopback_frames(&incoming);
+        assert_eq!(
+            frames.len(),
+            3,
+            "loopback must deliver all 2 preroll + 1 trigger packets intact"
+        );
+        for (expected_seq, frame) in frames.iter().enumerate() {
+            assert_eq!(frame.seq, expected_seq as u16);
+            assert!(!frame.is_end_of_stream);
+        }
     }
 }

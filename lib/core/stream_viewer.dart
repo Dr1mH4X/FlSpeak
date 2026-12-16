@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
+import 'logging/logger.dart';
 import 'platform/desktop_window.dart';
 import 'platform/screen_audio_channel.dart';
 import 'power_mode.dart';
@@ -748,10 +749,26 @@ Future<void> _runWebRtcInitialize() async {
         },
       },
     );
-  } catch (_) {
+  } catch (e, st) {
+    logError(
+      'WebRTC initialization failed',
+      target: 'stream',
+      error: e,
+      stackTrace: st,
+    );
     _webRtcInitializeFuture = null;
     rethrow;
   }
+}
+
+/// Records a benign, intentionally ignored viewer failure at debug level.
+void _logIgnoredViewerError(String operation, Object error) {
+  logDebug(
+    'Ignored stream viewer error',
+    target: 'stream',
+    fields: <String, dynamic>{'operation': operation},
+    error: error,
+  );
 }
 
 /// Abstraction over `flutter_webrtc` factory functions for testability.
@@ -836,7 +853,12 @@ class FlutterWebRtcBindings implements WebRtcBindings {
     await ensureWebRtcInitialized();
     try {
       return await getRtpReceiverCapabilities('video');
-    } catch (_) {
+    } catch (e) {
+      logWarn(
+        'Failed to read video receiver capabilities',
+        target: 'stream',
+        error: e,
+      );
       return null;
     }
   }
@@ -846,7 +868,12 @@ class FlutterWebRtcBindings implements WebRtcBindings {
     await ensureWebRtcInitialized();
     try {
       return await getRtpSenderCapabilities('video');
-    } catch (_) {
+    } catch (e) {
+      logWarn(
+        'Failed to read video sender capabilities',
+        target: 'stream',
+        error: e,
+      );
       return null;
     }
   }
@@ -855,8 +882,9 @@ class FlutterWebRtcBindings implements WebRtcBindings {
   Future<void> setTrackVolume(double volume, MediaStreamTrack track) async {
     try {
       await Helper.setVolume(volume, track);
-    } catch (_) {
+    } catch (e) {
       // Ignore platform errors if audio track was already stopped.
+      _logIgnoredViewerError('set_track_volume', e);
     }
   }
 
@@ -923,6 +951,223 @@ final webRtcBindingsProvider = Provider<WebRtcBindings>((ref) {
 /// Reason why a screen share viewing session ended or failed.
 enum StreamEndNotice { stopped, rejected, removed, negotiationFailed }
 
+/// Real-time inbound video quality metrics displayed in the viewer stats HUD.
+@immutable
+class StreamQualityStats {
+  const StreamQualityStats({
+    this.width,
+    this.height,
+    this.fps,
+    this.bitrateKbps,
+    this.packetLossPercent,
+    this.codec,
+  });
+
+  final int? width;
+  final int? height;
+  final double? fps;
+  final double? bitrateKbps;
+  final double? packetLossPercent;
+  final String? codec;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is StreamQualityStats &&
+          width == other.width &&
+          height == other.height &&
+          fps == other.fps &&
+          bitrateKbps == other.bitrateKbps &&
+          packetLossPercent == other.packetLossPercent &&
+          codec == other.codec;
+
+  @override
+  int get hashCode =>
+      Object.hash(width, height, fps, bitrateKbps, packetLossPercent, codec);
+}
+
+/// Previous inbound video counters used to derive instantaneous bitrate and loss.
+@immutable
+class InboundVideoSample {
+  const InboundVideoSample({
+    required this.timestampMs,
+    required this.bytesReceived,
+    required this.packetsReceived,
+    required this.packetsLost,
+  });
+
+  final double timestampMs;
+  final int bytesReceived;
+  final int packetsReceived;
+  final int packetsLost;
+}
+
+int? _statInt(Object? raw) {
+  if (raw is int) return raw;
+  if (raw is num) return raw.round();
+  if (raw is String) return int.tryParse(raw.trim());
+  return null;
+}
+
+double? _statDouble(Object? raw) {
+  if (raw is num) return raw.toDouble();
+  if (raw is String) return double.tryParse(raw.trim());
+  return null;
+}
+
+/// Extracts inbound video resolution, FPS, bitrate, packet loss, and codec
+/// from WebRTC `getStats()` reports.
+({StreamQualityStats stats, InboundVideoSample? sample}) parseInboundVideoStats(
+  List<StatsReport> reports, {
+  InboundVideoSample? previous,
+  int? fallbackWidth,
+  int? fallbackHeight,
+}) {
+  final codecsById = <String, String>{};
+  StatsReport? videoInbound;
+
+  for (final report in reports) {
+    final type = report.type.toLowerCase();
+    if (type == 'codec') {
+      final mime = report.values['mimeType']?.toString().trim() ?? '';
+      if (mime.isNotEmpty) {
+        final slash = mime.indexOf('/');
+        final shortName = slash >= 0 ? mime.substring(slash + 1) : mime;
+        if (shortName.isNotEmpty) {
+          codecsById[report.id] = shortName.toUpperCase();
+        }
+      }
+      continue;
+    }
+    if (type == 'inbound-rtp') {
+      final kind = (report.values['kind'] ?? report.values['mediaType'] ?? '')
+          .toString()
+          .toLowerCase();
+      if (kind == 'video') {
+        videoInbound = report;
+      }
+    }
+  }
+
+  if (videoInbound == null) {
+    return (
+      stats: StreamQualityStats(
+        width: fallbackWidth != null && fallbackWidth > 0
+            ? fallbackWidth
+            : null,
+        height: fallbackHeight != null && fallbackHeight > 0
+            ? fallbackHeight
+            : null,
+      ),
+      sample: previous,
+    );
+  }
+
+  final values = videoInbound.values;
+  final rawWidth = _statInt(values['frameWidth']);
+  final rawHeight = _statInt(values['frameHeight']);
+  final width = rawWidth != null && rawWidth > 0
+      ? rawWidth
+      : (fallbackWidth != null && fallbackWidth > 0 ? fallbackWidth : null);
+  final height = rawHeight != null && rawHeight > 0
+      ? rawHeight
+      : (fallbackHeight != null && fallbackHeight > 0 ? fallbackHeight : null);
+  final fps = _statDouble(values['framesPerSecond']);
+
+  final codecId = values['codecId']?.toString();
+  final codec =
+      (codecId != null ? codecsById[codecId] : null) ??
+      _normalizeCodecLabel(values['decoderImplementation']?.toString());
+
+  final bytesReceived = _statInt(values['bytesReceived']);
+  final packetsReceived = _statInt(values['packetsReceived']);
+  final packetsLost = _statInt(values['packetsLost']);
+  final timestampMs = videoInbound.timestamp;
+
+  double? bitrateKbps;
+  double? packetLossPercent;
+  InboundVideoSample? nextSample = previous;
+
+  if (bytesReceived != null && packetsReceived != null && packetsLost != null) {
+    nextSample = InboundVideoSample(
+      timestampMs: timestampMs,
+      bytesReceived: bytesReceived,
+      packetsReceived: packetsReceived,
+      packetsLost: packetsLost,
+    );
+    if (previous != null && timestampMs > previous.timestampMs) {
+      final deltaSec = (timestampMs - previous.timestampMs) / 1000.0;
+      if (deltaSec > 0) {
+        final deltaBytes = bytesReceived - previous.bytesReceived;
+        if (deltaBytes >= 0) {
+          bitrateKbps = (deltaBytes * 8.0) / deltaSec / 1000.0;
+        }
+      }
+      final deltaRecv = packetsReceived - previous.packetsReceived;
+      final deltaLost = packetsLost - previous.packetsLost;
+      if (deltaRecv >= 0 && deltaLost >= 0 && (deltaRecv + deltaLost) > 0) {
+        packetLossPercent = (deltaLost * 100.0) / (deltaRecv + deltaLost);
+      }
+    }
+    if (packetLossPercent == null &&
+        packetsReceived >= 0 &&
+        packetsLost >= 0 &&
+        (packetsReceived + packetsLost) > 0) {
+      packetLossPercent =
+          (packetsLost * 100.0) / (packetsReceived + packetsLost);
+    }
+  }
+
+  return (
+    stats: StreamQualityStats(
+      width: width,
+      height: height,
+      fps: fps,
+      bitrateKbps: bitrateKbps,
+      packetLossPercent: packetLossPercent,
+      codec: codec,
+    ),
+    sample: nextSample,
+  );
+}
+
+String? _normalizeCodecLabel(String? raw) {
+  if (raw == null) return null;
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty) return null;
+  final upper = trimmed.toUpperCase();
+  if (upper.contains('AV1')) return 'AV1';
+  if (upper.contains('VP9')) return 'VP9';
+  if (upper.contains('VP8')) return 'VP8';
+  if (upper.contains('H265') || upper.contains('HEVC')) return 'H265';
+  if (upper.contains('H264') || upper.contains('AVC')) return 'H264';
+  return null;
+}
+
+/// Isolated 1 Hz quality stats provider so stats updates only rebuild the
+/// lightweight HUD leaf widget and never rebuild the video stage or banners.
+class StreamQualityStatsNotifier extends Notifier<StreamQualityStats?> {
+  @override
+  StreamQualityStats? build() => null;
+
+  void update(StreamQualityStats? value) {
+    if (state != value) {
+      state = value;
+    }
+  }
+
+  void clear() {
+    if (state != null) {
+      state = null;
+    }
+  }
+}
+
+final streamQualityStatsProvider =
+    NotifierProvider<StreamQualityStatsNotifier, StreamQualityStats?>(
+      StreamQualityStatsNotifier.new,
+    );
+
 /// Immutable state for the screen-share viewer.
 @immutable
 class StreamViewerState {
@@ -934,6 +1179,7 @@ class StreamViewerState {
     this.hasVideo = false,
     this.volume = 1.0,
     this.isFullScreen = false,
+    this.showQualityOverlay = false,
     this.endNotice,
   });
 
@@ -944,6 +1190,7 @@ class StreamViewerState {
   final bool hasVideo;
   final double volume;
   final bool isFullScreen;
+  final bool showQualityOverlay;
   final StreamEndNotice? endNotice;
 
   bool get isActive => streamId != null;
@@ -961,6 +1208,7 @@ class StreamViewerState {
     bool? hasVideo,
     double? volume,
     bool? isFullScreen,
+    bool? showQualityOverlay,
     StreamEndNotice? endNotice,
     bool clearEndNotice = false,
   }) {
@@ -974,6 +1222,7 @@ class StreamViewerState {
       hasVideo: hasVideo ?? this.hasVideo,
       volume: volume ?? this.volume,
       isFullScreen: isFullScreen ?? this.isFullScreen,
+      showQualityOverlay: showQualityOverlay ?? this.showQualityOverlay,
       endNotice: clearEndNotice ? null : (endNotice ?? this.endNotice),
     );
   }
@@ -994,6 +1243,10 @@ class StreamViewerController extends Notifier<StreamViewerState> {
   final List<RTCIceCandidate> _pendingRemoteCandidates = [];
   final List<MediaStreamTrack> _remoteAudioTracks = [];
   Timer? _negotiationTimer;
+  Timer? _qualityStatsTimer;
+  InboundVideoSample? _lastVideoStatsSample;
+  bool _qualityStatsSampling = false;
+  bool _qualityOverlayTickerEnabled = true;
   bool _rendererInitialized = false;
   bool _backgroundVideoSuspended = false;
   bool _remoteDescriptionSet = false;
@@ -1002,9 +1255,15 @@ class StreamViewerController extends Notifier<StreamViewerState> {
   bool _changingWindowFullScreen = false;
   double _lastNonZeroVolume = 1.0;
   int _generation = 0;
+  bool _syncingVolume = false;
+  bool _volumeSyncDirty = false;
+  Future<void>? _volumeSyncFuture;
 
   @visibleForTesting
   bool get isBackgroundVideoSuspended => _backgroundVideoSuspended;
+
+  @visibleForTesting
+  bool get isQualityStatsPollingActive => _qualityStatsTimer != null;
 
   @override
   StreamViewerState build() {
@@ -1035,14 +1294,16 @@ class StreamViewerController extends Notifier<StreamViewerState> {
   void setBackgroundVideoSuspended(bool suspended) {
     if (_backgroundVideoSuspended == suspended) return;
     _backgroundVideoSuspended = suspended;
+    _syncQualityStatsPolling();
     final renderer = _renderer;
     if (renderer == null || !_rendererInitialized || kIsWeb) return;
     if (suspended) {
       if (renderer.srcObject != null) {
         try {
           renderer.srcObject = null;
-        } catch (_) {
+        } catch (e) {
           // Ignore if native renderer was already detached or disposed.
+          _logIgnoredViewerError('detach_renderer', e);
         }
       }
       return;
@@ -1051,8 +1312,9 @@ class StreamViewerController extends Notifier<StreamViewerState> {
     if (stream != null && renderer.srcObject?.id != stream.id) {
       try {
         renderer.srcObject = stream;
-      } catch (_) {
+      } catch (e) {
         // Ignore if native renderer cannot reattach during teardown.
+        _logIgnoredViewerError('reattach_renderer', e);
       }
     }
   }
@@ -1062,7 +1324,17 @@ class StreamViewerController extends Notifier<StreamViewerState> {
     required String streamId,
     required int sourceClientId,
   }) async {
-    await _disposeResources();
+    logInfo(
+      'Preparing to watch stream',
+      target: 'stream',
+      fields: <String, dynamic>{
+        'stream_id': streamId,
+        'source_client_id': sourceClientId,
+      },
+    );
+    final currentGeneration = ++_generation;
+    await _disposeResources(bumpGeneration: false);
+    if (!_isCurrentGeneration(currentGeneration) || !ref.mounted) return;
     state = StreamViewerState(
       streamId: streamId,
       sourceClientId: sourceClientId,
@@ -1119,19 +1391,25 @@ class StreamViewerController extends Notifier<StreamViewerState> {
   }) async {
     if (sdp.trim().isEmpty) return;
 
-    await _disposeResources();
+    logInfo(
+      'Received stream offer',
+      target: 'stream',
+      fields: <String, dynamic>{
+        'stream_id': streamId,
+        'source_client_id': sourceClientId,
+        'sdp_length': sdp.length,
+      },
+    );
     final currentGeneration = ++_generation;
+    await _disposeResources(bumpGeneration: false);
+    if (!_isCurrentGeneration(currentGeneration) || !ref.mounted) return;
 
     final bindings = ref.read(webRtcBindingsProvider);
     final coreSession = ref.read(coreSessionProvider);
 
-    final renderer = bindings.createVideoRenderer();
-    _renderer = renderer;
-
     state = StreamViewerState(
       streamId: streamId,
       sourceClientId: sourceClientId,
-      renderer: renderer,
       isConnecting: true,
       hasVideo: false,
       volume: state.volume,
@@ -1140,18 +1418,32 @@ class StreamViewerController extends Notifier<StreamViewerState> {
 
     try {
       await bindings.ensureInitialized();
-      if (!_isCurrentGeneration(currentGeneration)) return;
+      if (!_isCurrentGeneration(currentGeneration) || !ref.mounted) return;
 
-      await renderer.initialize();
-      if (!_isCurrentGeneration(currentGeneration)) return;
+      final renderer = bindings.createVideoRenderer();
+      try {
+        await renderer.initialize();
+      } catch (_) {
+        await _disposeRendererQuietly(renderer);
+        rethrow;
+      }
+      if (!_isCurrentGeneration(currentGeneration) || !ref.mounted) {
+        await _disposeRendererQuietly(renderer);
+        return;
+      }
+      _renderer = renderer;
       _rendererInitialized = true;
+      state = state.copyWith(renderer: renderer);
 
       final peer = await bindings.createPeer({
         'iceServers': defaultStreamIceServers,
         'sdpSemantics': 'unified-plan',
       });
+      if (!_isCurrentGeneration(currentGeneration) || !ref.mounted) {
+        await _disposePeerQuietly(peer);
+        return;
+      }
       _peer = peer;
-      if (!_isCurrentGeneration(currentGeneration)) return;
 
       // TS6 native compatibility: MID 0 = video, MID 1 = audio.
       // Never omit or strip the audio transceiver even for video-only shares.
@@ -1212,23 +1504,30 @@ class StreamViewerController extends Notifier<StreamViewerState> {
 
       peer.onConnectionState = (connectionState) {
         if (!_isCurrentGeneration(currentGeneration)) return;
+        logDebug(
+          'Viewer peer connection state: ${connectionState.name}',
+          target: 'stream',
+        );
         if (connectionState ==
             RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
           _clearNegotiationTimer();
         } else if (connectionState ==
             RTCPeerConnectionState.RTCPeerConnectionStateFailed) {
-          unawaited(_failNegotiation(currentGeneration));
+          unawaited(
+            _failNegotiation(currentGeneration, reason: 'connection_failed'),
+          );
         }
       };
 
       peer.onIceConnectionState = (iceState) {
         if (!_isCurrentGeneration(currentGeneration)) return;
+        logDebug('Viewer ICE state: ${iceState.name}', target: 'stream');
         if (iceState == RTCIceConnectionState.RTCIceConnectionStateConnected ||
             iceState == RTCIceConnectionState.RTCIceConnectionStateCompleted) {
           _clearNegotiationTimer();
         } else if (iceState ==
             RTCIceConnectionState.RTCIceConnectionStateFailed) {
-          unawaited(_failNegotiation(currentGeneration));
+          unawaited(_failNegotiation(currentGeneration, reason: 'ice_failed'));
         }
       };
 
@@ -1278,7 +1577,16 @@ class StreamViewerController extends Notifier<StreamViewerState> {
         await peer.setLocalDescription(
           RTCSessionDescription(appliedAnswerSdp, rawAnswer.type ?? 'answer'),
         );
-      } catch (_) {
+      } catch (e) {
+        logWarn(
+          'setLocalDescription with the rewritten answer failed, falling back to raw answer',
+          target: 'stream',
+          fields: <String, dynamic>{
+            'rewritten_sdp_length': appliedAnswerSdp.length,
+            'raw_sdp_length': rawAnswerSdp.length,
+          },
+          error: e,
+        );
         await peer.setLocalDescription(rawAnswer);
         appliedAnswerSdp = rawAnswerSdp;
       }
@@ -1291,14 +1599,33 @@ class StreamViewerController extends Notifier<StreamViewerState> {
       );
       if (!_isCurrentGeneration(currentGeneration)) return;
       _answerSent = true;
+      logInfo(
+        'Stream answer sent',
+        target: 'stream',
+        fields: <String, dynamic>{
+          'stream_id': streamId,
+          'source_client_id': sourceClientId,
+          'sdp_length': appliedAnswerSdp.length,
+        },
+      );
       await _flushPendingLocalCandidates(
         generation: currentGeneration,
         streamId: streamId,
         targetClid: sourceClientId,
       );
-    } catch (_) {
+    } catch (e, st) {
+      logError(
+        'Error negotiating stream offer',
+        target: 'stream',
+        fields: <String, dynamic>{
+          'stream_id': streamId,
+          'source_client_id': sourceClientId,
+        },
+        error: e,
+        stackTrace: st,
+      );
       if (_isCurrentGeneration(currentGeneration)) {
-        await _failNegotiation(currentGeneration);
+        await _failNegotiation(currentGeneration, reason: 'exception');
       }
     }
   }
@@ -1328,8 +1655,13 @@ class StreamViewerController extends Notifier<StreamViewerState> {
 
     try {
       await peer.addCandidate(candidate);
-    } catch (_) {
+    } catch (e) {
       // Stale or duplicate ICE candidates are harmless.
+      logDebug(
+        'Failed to add remote ICE candidate',
+        target: 'stream',
+        error: e,
+      );
     }
   }
 
@@ -1342,6 +1674,12 @@ class StreamViewerController extends Notifier<StreamViewerState> {
     if (state.streamId != null && state.streamId != streamId) {
       return;
     }
+
+    logInfo(
+      'Stream ended',
+      target: 'stream',
+      fields: <String, dynamic>{'stream_id': streamId, 'reason': reason.name},
+    );
 
     final notice = switch (reason) {
       StreamEndReason.sourceStopped => StreamEndNotice.stopped,
@@ -1380,12 +1718,55 @@ class StreamViewerController extends Notifier<StreamViewerState> {
     if (normalized > 0.0) {
       _lastNonZeroVolume = normalized;
     }
-    if (state.volume == normalized) return;
+    if (state.volume == normalized && !_syncingVolume && !_volumeSyncDirty) {
+      return;
+    }
     state = state.copyWith(volume: normalized);
-    final bindings = ref.read(webRtcBindingsProvider);
-    for (final track in _remoteAudioTracks) {
-      track.enabled = normalized > 0.0;
-      await bindings.setTrackVolume(normalized, track);
+    await _syncRemoteAudioVolume();
+  }
+
+  Future<void> _syncRemoteAudioVolume() {
+    _volumeSyncDirty = true;
+    final inFlight = _volumeSyncFuture;
+    if (_syncingVolume && inFlight != null) {
+      return inFlight;
+    }
+    final future = _drainRemoteAudioVolume();
+    _volumeSyncFuture = future;
+    return future;
+  }
+
+  Future<void> _drainRemoteAudioVolume() async {
+    _syncingVolume = true;
+    try {
+      while (_volumeSyncDirty && ref.mounted) {
+        _volumeSyncDirty = false;
+        final targetVolume = state.volume;
+        final generation = _generation;
+        final tracks = List<MediaStreamTrack>.of(_remoteAudioTracks);
+        if (tracks.isEmpty) {
+          continue;
+        }
+        final bindings = ref.read(webRtcBindingsProvider);
+        for (final track in tracks) {
+          if (!ref.mounted || _generation != generation || _volumeSyncDirty) {
+            break;
+          }
+          try {
+            track.enabled = targetVolume > 0.0;
+          } catch (e) {
+            _logIgnoredViewerError('toggle_remote_audio_track', e);
+          }
+          try {
+            await bindings.setTrackVolume(targetVolume, track);
+          } catch (e) {
+            _logIgnoredViewerError('set_remote_audio_volume', e);
+          }
+        }
+      }
+    } finally {
+      _syncingVolume = false;
+      _volumeSyncFuture = null;
     }
   }
 
@@ -1426,6 +1807,94 @@ class StreamViewerController extends Notifier<StreamViewerState> {
     }
   }
 
+  /// Toggles visibility of the live stream quality stats HUD across embedded
+  /// and fullscreen views.
+  void toggleQualityOverlay() {
+    setQualityOverlayVisible(!state.showQualityOverlay);
+  }
+
+  /// Sets visibility of the live stream quality stats HUD and starts/stops
+  /// 1 Hz `getStats()` polling accordingly.
+  void setQualityOverlayVisible(bool visible) {
+    final effective = visible && state.isActive;
+    if (state.showQualityOverlay == effective) {
+      _syncQualityStatsPolling();
+      return;
+    }
+    state = state.copyWith(showQualityOverlay: effective);
+    _syncQualityStatsPolling();
+  }
+
+  /// Pauses quality stats polling when the video surface's `TickerMode` is off.
+  void setQualityOverlayTickerEnabled(bool enabled) {
+    if (_qualityOverlayTickerEnabled == enabled) return;
+    _qualityOverlayTickerEnabled = enabled;
+    _syncQualityStatsPolling();
+  }
+
+  void _syncQualityStatsPolling() {
+    final shouldPoll =
+        ref.mounted &&
+        state.isActive &&
+        state.showQualityOverlay &&
+        !_backgroundVideoSuspended &&
+        _qualityOverlayTickerEnabled &&
+        _peer != null;
+    if (!shouldPoll) {
+      _qualityStatsTimer?.cancel();
+      _qualityStatsTimer = null;
+      if (!state.showQualityOverlay || !state.isActive) {
+        _lastVideoStatsSample = null;
+        if (ref.mounted) {
+          ref.read(streamQualityStatsProvider.notifier).clear();
+        }
+      }
+      return;
+    }
+    if (_qualityStatsTimer != null) return;
+    final pollGeneration = _generation;
+    unawaited(_pollQualityStats(pollGeneration));
+    _qualityStatsTimer = Timer.periodic(
+      const Duration(seconds: 1),
+      (_) => unawaited(_pollQualityStats(pollGeneration)),
+    );
+  }
+
+  Future<void> _pollQualityStats(int generation) async {
+    if (_qualityStatsSampling ||
+        !_isCurrentGeneration(generation) ||
+        !ref.mounted ||
+        !state.showQualityOverlay ||
+        _backgroundVideoSuspended ||
+        !_qualityOverlayTickerEnabled) {
+      return;
+    }
+    final peer = _peer;
+    if (peer == null) return;
+    _qualityStatsSampling = true;
+    try {
+      final reports = await peer.getStats();
+      if (!_isCurrentGeneration(generation) ||
+          !ref.mounted ||
+          !state.showQualityOverlay) {
+        return;
+      }
+      final parsed = parseInboundVideoStats(
+        reports,
+        previous: _lastVideoStatsSample,
+        fallbackWidth: _renderer?.videoWidth,
+        fallbackHeight: _renderer?.videoHeight,
+      );
+      _lastVideoStatsSample = parsed.sample;
+      ref.read(streamQualityStatsProvider.notifier).update(parsed.stats);
+    } catch (e) {
+      // Ignore transient getStats errors during renegotiation or teardown.
+      _logIgnoredViewerError('get_stats', e);
+    } finally {
+      _qualityStatsSampling = false;
+    }
+  }
+
   /// Clears any transient stream end notice.
   void clearEndNotice() {
     if (state.endNotice == null) return;
@@ -1434,12 +1903,26 @@ class StreamViewerController extends Notifier<StreamViewerState> {
 
   /// Destroys the active `RTCPeerConnection` and `RTCVideoRenderer` immediately.
   Future<void> closeSession({StreamEndNotice? endNotice}) async {
+    if (state.streamId != null || _peer != null) {
+      logInfo(
+        'Closing viewer session',
+        target: 'stream',
+        fields: <String, dynamic>{
+          'stream_id': state.streamId,
+          'end_notice': endNotice?.name,
+        },
+      );
+    }
+    final closeGeneration = ++_generation;
     final preserveVolume = state.volume;
     final wasFullScreen = state.isFullScreen;
     final shouldExitNativeWindow =
         wasFullScreen && !_windowWasFullScreenBeforeStream;
     _windowWasFullScreenBeforeStream = false;
-    await _disposeResources();
+    await _disposeResources(bumpGeneration: false);
+    if (!_isCurrentGeneration(closeGeneration) || !ref.mounted) {
+      return;
+    }
     state = StreamViewerState(volume: preserveVolume, endNotice: endNotice);
     if (shouldExitNativeWindow && WindowChrome.fullScreen.value) {
       _changingWindowFullScreen = true;
@@ -1472,8 +1955,9 @@ class StreamViewerController extends Notifier<StreamViewerState> {
             mid: candidate.sdpMid,
             mLine: candidate.sdpMLineIndex,
           );
-    } catch (_) {
+    } catch (e) {
       // Ignore late ICE candidate signaling errors if the stream already ended.
+      _logIgnoredViewerError('send_local_ice_candidate', e);
     }
   }
 
@@ -1506,6 +1990,8 @@ class StreamViewerController extends Notifier<StreamViewerState> {
       capabilities: capabilities,
       transceiver: transceiver,
       preferredMimeType: preferredMimeType,
+      onError: (e) =>
+          logWarn('setCodecPreferences failed', target: 'stream', error: e),
     );
   }
 
@@ -1520,8 +2006,9 @@ class StreamViewerController extends Notifier<StreamViewerState> {
       if (!_isCurrentGeneration(generation)) return;
       try {
         await peer.addCandidate(candidate);
-      } catch (_) {
+      } catch (e) {
         // Ignore obsolete ICE candidates.
+        _logIgnoredViewerError('add_pending_remote_candidate', e);
       }
     }
   }
@@ -1530,12 +2017,14 @@ class StreamViewerController extends Notifier<StreamViewerState> {
     int generation,
     MediaStreamTrack track,
   ) async {
+    if (!_isCurrentGeneration(generation)) return;
     if (!_remoteAudioTracks.any((existing) => existing.id == track.id)) {
+      if (_remoteAudioTracks.isEmpty) {
+        logInfo('Remote audio track attached', target: 'stream');
+      }
       _remoteAudioTracks.add(track);
     }
-    final volume = state.volume;
-    track.enabled = volume > 0.0;
-    await ref.read(webRtcBindingsProvider).setTrackVolume(volume, track);
+    await _syncRemoteAudioVolume();
     if (!_isCurrentGeneration(generation)) return;
   }
 
@@ -1578,14 +2067,28 @@ class StreamViewerController extends Notifier<StreamViewerState> {
     // Fallback when remote peer sends tracks without an MSID stream container.
     var fallback = _fallbackStream;
     if (fallback == null) {
-      fallback = await ref
+      final created = await ref
           .read(webRtcBindingsProvider)
           .createMediaStream('flspeak-remote-${state.streamId ?? "stream"}');
-      if (!_isCurrentGeneration(generation)) {
-        await fallback.dispose();
+      if (!_isCurrentGeneration(generation) || !ref.mounted) {
+        try {
+          await created.dispose();
+        } catch (e) {
+          _logIgnoredViewerError('dispose_fallback_stream', e);
+        }
         return;
       }
-      _fallbackStream = fallback;
+      if (_fallbackStream != null) {
+        try {
+          await created.dispose();
+        } catch (e) {
+          _logIgnoredViewerError('dispose_fallback_stream', e);
+        }
+        fallback = _fallbackStream!;
+      } else {
+        _fallbackStream = created;
+        fallback = created;
+      }
     }
     await fallback.addTrack(track, addToNative: true);
     if (!_isCurrentGeneration(generation)) return;
@@ -1606,6 +2109,13 @@ class StreamViewerController extends Notifier<StreamViewerState> {
     if (renderer == null) return;
     _clearNegotiationTimer();
     if (!hasVideo) return;
+    if (!state.hasVideo) {
+      logInfo(
+        'Remote video attached',
+        target: 'stream',
+        fields: <String, dynamic>{'stream_id': state.streamId},
+      );
+    }
     _remoteVideoStream = stream;
     if ((!_backgroundVideoSuspended || kIsWeb) &&
         _rendererInitialized &&
@@ -1617,13 +2127,14 @@ class StreamViewerController extends Notifier<StreamViewerState> {
       hasVideo: true,
       clearEndNotice: true,
     );
+    _syncQualityStatsPolling();
   }
 
   void _armNegotiationTimer(int generation) {
     _clearNegotiationTimer();
     _negotiationTimer = Timer(defaultStreamNegotiationTimeout, () {
       if (!_isCurrentGeneration(generation)) return;
-      unawaited(_failNegotiation(generation));
+      unawaited(_failNegotiation(generation, reason: 'timeout'));
     });
   }
 
@@ -1632,24 +2143,96 @@ class StreamViewerController extends Notifier<StreamViewerState> {
     _negotiationTimer = null;
   }
 
-  Future<void> _failNegotiation(int generation) async {
+  Future<void> _failNegotiation(
+    int generation, {
+    String reason = 'unknown',
+  }) async {
     if (!_isCurrentGeneration(generation)) return;
     final activeStreamId = state.streamId;
+    logWarn(
+      'Stream negotiation failed',
+      target: 'stream',
+      fields: <String, dynamic>{
+        'stream_id': activeStreamId,
+        'reason': reason,
+        if (reason == 'timeout')
+          'timeout_seconds': defaultStreamNegotiationTimeout.inSeconds,
+      },
+    );
     await closeSession(endNotice: StreamEndNotice.negotiationFailed);
     if (activeStreamId != null) {
       try {
         await ref
             .read(coreSessionProvider)
             .leaveStream(streamId: activeStreamId);
-      } catch (_) {
+      } catch (e) {
         // Ignore FFI error if already disconnected.
+        logWarn(
+          'Failed to leave stream after negotiation failure',
+          target: 'stream',
+          fields: <String, dynamic>{'stream_id': activeStreamId},
+          error: e,
+        );
       }
     }
   }
 
-  Future<void> _disposeResources({bool updateState = true}) async {
-    _generation++;
+  Future<void> _disposeRendererQuietly(RTCVideoRenderer renderer) async {
+    try {
+      if (renderer.textureId != null && renderer.srcObject != null) {
+        renderer.srcObject = null;
+      }
+    } catch (e) {
+      // Ignore if renderer was not initialized.
+      _logIgnoredViewerError('detach_renderer_source', e);
+    }
+    try {
+      await renderer.dispose();
+    } catch (e) {
+      // Ignore platform disposal errors.
+      _logIgnoredViewerError('dispose_renderer', e);
+    }
+  }
+
+  Future<void> _disposePeerQuietly(RTCPeerConnection peer) async {
+    peer.onIceCandidate = null;
+    peer.onTrack = null;
+    peer.onAddStream = null;
+    peer.onConnectionState = null;
+    peer.onIceConnectionState = null;
+    // Upstream flutter_webrtc C++ erases `peerconnections_` on `close()` and
+    // looks it up before erasing `peerconnection_observers_` in `dispose()`.
+    // Disposing first then closing clears both maps cleanly across Windows,
+    // Linux, macOS, and Android.
+    try {
+      await peer.dispose();
+    } catch (e) {
+      // Ignore peer disposal errors.
+      _logIgnoredViewerError('dispose_peer', e);
+    }
+    try {
+      await peer.close();
+    } catch (e) {
+      // Closing an already disposed peer is harmless.
+      _logIgnoredViewerError('close_peer', e);
+    }
+  }
+
+  Future<void> _disposeResources({
+    bool updateState = true,
+    bool bumpGeneration = true,
+  }) async {
+    if (bumpGeneration) {
+      _generation++;
+    }
     _clearNegotiationTimer();
+    _qualityStatsTimer?.cancel();
+    _qualityStatsTimer = null;
+    _lastVideoStatsSample = null;
+    _qualityStatsSampling = false;
+    if (updateState && ref.mounted) {
+      ref.read(streamQualityStatsProvider.notifier).clear();
+    }
     _rendererInitialized = false;
     _remoteDescriptionSet = false;
     _answerSent = false;
@@ -1683,15 +2266,21 @@ class StreamViewerController extends Notifier<StreamViewerState> {
       for (final track in remoteAudioTracks) {
         try {
           track.enabled = false;
-        } catch (_) {}
+        } catch (e) {
+          _logIgnoredViewerError('disable_remote_audio_track', e);
+        }
         if (bindings != null) {
           try {
             await bindings.setTrackVolume(0.0, track);
-          } catch (_) {}
+          } catch (e) {
+            _logIgnoredViewerError('mute_remote_audio_track', e);
+          }
         }
         try {
           await track.stop();
-        } catch (_) {}
+        } catch (e) {
+          _logIgnoredViewerError('stop_remote_audio_track', e);
+        }
       }
     }
 
@@ -1704,18 +2293,7 @@ class StreamViewerController extends Notifier<StreamViewerState> {
     }
 
     if (renderer != null) {
-      try {
-        if (renderer.textureId != null && renderer.srcObject != null) {
-          renderer.srcObject = null;
-        }
-      } catch (_) {
-        // Ignore if renderer was not initialized.
-      }
-      try {
-        await renderer.dispose();
-      } catch (_) {
-        // Ignore platform disposal errors.
-      }
+      await _disposeRendererQuietly(renderer);
     }
 
     if (fallbackStream != null) {
@@ -1724,26 +2302,14 @@ class StreamViewerController extends Notifier<StreamViewerState> {
           await track.stop();
         }
         await fallbackStream.dispose();
-      } catch (_) {
+      } catch (e) {
         // Ignore fallback stream disposal errors.
+        _logIgnoredViewerError('dispose_fallback_stream', e);
       }
     }
 
     if (peer != null) {
-      // Upstream flutter_webrtc C++ erases `peerconnections_` on `close()` and
-      // looks it up before erasing `peerconnection_observers_` in `dispose()`.
-      // Disposing first then closing clears both maps cleanly across Windows,
-      // Linux, macOS, and Android.
-      try {
-        await peer.dispose();
-      } catch (_) {
-        // Ignore peer disposal errors.
-      }
-      try {
-        await peer.close();
-      } catch (_) {
-        // Closing an already disposed peer is harmless.
-      }
+      await _disposePeerQuietly(peer);
     }
   }
 }

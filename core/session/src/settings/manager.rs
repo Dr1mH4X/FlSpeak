@@ -1,17 +1,34 @@
 //! 设置存储：整仓只有这里对设置 JSON 做文件 IO 与序列化。
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{OnceLock, RwLock};
 
+use serde::Serialize;
+use server::ServerProfile;
+
 use crate::settings::schema::{AppSettings, AudioSettings, UiSettings};
+use crate::settings::secrets::{
+    SecretDriver, SecretStore, SecretStoreError, ServerSecrets, write_atomic_0600,
+};
 
 static SETTINGS_MANAGER: OnceLock<SettingsManager> = OnceLock::new();
 type AudioListener = Box<dyn Fn(&AudioSettings) -> bool + Send + Sync>;
 static AUDIO_LISTENERS: OnceLock<RwLock<Vec<AudioListener>>> = OnceLock::new();
 
+/// 跨 FFI 暴露给 Dart 的非敏感配置视图（显式剥离 `network`）。
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PublicSettingsSnapshot<'a> {
+    schema_version: u32,
+    audio: &'a AudioSettings,
+    ui: &'a UiSettings,
+}
+
 /// 设置管理器。
 pub struct SettingsManager {
     path: RwLock<PathBuf>,
+    secrets: RwLock<SecretStore>,
     inner: RwLock<AppSettings>,
 }
 
@@ -35,9 +52,16 @@ impl SettingsManager {
 
     /// 初始化或重置全局设置单例（幂等设计，兼容 Flutter Hot Restart）。
     ///
-    /// 若单例已存在，将重新读取 `path` 处的配置文件并更新内存缓存，返回已有的单例。
+    /// 若单例已存在，将重新读取 `path` 处的配置文件与受保护凭据库并更新内存缓存，返回已有的单例。
     pub fn init(path: PathBuf) -> Result<&'static Self, String> {
-        let loaded = Self::load_and_migrate(&path)?;
+        Self::init_with_driver(path, SecretDriver::for_current_platform())
+    }
+
+    pub(crate) fn init_with_driver(
+        path: PathBuf,
+        driver: SecretDriver,
+    ) -> Result<&'static Self, String> {
+        let (loaded, secret_store) = Self::load_with_secrets(&path, driver)?;
 
         if let Some(existing) = SETTINGS_MANAGER.get() {
             {
@@ -46,6 +70,11 @@ impl SettingsManager {
                     .write()
                     .map_err(|e| format!("failed to acquire the settings path lock: {e}"))?;
                 *path_guard = path;
+                let mut secrets_guard = existing
+                    .secrets
+                    .write()
+                    .map_err(|e| format!("failed to acquire the secret store write lock: {e}"))?;
+                *secrets_guard = secret_store;
                 let mut guard = existing
                     .inner
                     .write()
@@ -58,6 +87,7 @@ impl SettingsManager {
 
         let manager = Self {
             path: RwLock::new(path),
+            secrets: RwLock::new(secret_store),
             inner: RwLock::new(loaded.clone()),
         };
 
@@ -66,6 +96,90 @@ impl SettingsManager {
         SETTINGS_MANAGER
             .get()
             .ok_or_else(|| "failed to initialize the SettingsManager singleton".to_string())
+    }
+
+    /// 本地加密凭据库当前是否处于 `Locked` 状态。
+    pub fn is_secrets_locked() -> bool {
+        Self::global()
+            .ok()
+            .and_then(|manager| manager.secrets.read().ok().map(|s| s.is_locked()))
+            .unwrap_or(false)
+    }
+
+    /// 若凭据库处于 `Locked` 状态，返回原因描述（供日志诊断用）。
+    pub fn secrets_lock_reason() -> Option<String> {
+        Self::global().ok().and_then(|manager| {
+            manager
+                .secrets
+                .read()
+                .ok()
+                .and_then(|s| s.lock_reason().map(str::to_string))
+        })
+    }
+
+    /// 原子保存服务器档案与加密凭据：
+    /// - 当凭据库处于 `Locked` 状态且请求修改/写入/清除任一敏感凭据时，拒绝写入并返回 `SecretStoreError::Locked`；
+    /// - 先原子写入并读回校验加密凭据文件，再原子写入剥离敏感字段后的 `preferences.json`。
+    pub fn save_servers(
+        profiles: Vec<ServerProfile>,
+        secret_mutated: bool,
+    ) -> Result<(), SecretStoreError> {
+        let manager = Self::global().map_err(SecretStoreError::Io)?;
+        let path_guard = manager
+            .path
+            .read()
+            .map_err(|e| SecretStoreError::Io(format!("settings path lock failed: {e}")))?;
+        let mut secrets_guard = manager
+            .secrets
+            .write()
+            .map_err(|e| SecretStoreError::Io(format!("secret store write lock failed: {e}")))?;
+        let mut inner_guard = manager
+            .inner
+            .write()
+            .map_err(|e| SecretStoreError::Io(format!("settings write lock failed: {e}")))?;
+
+        let next_secrets = extract_secrets_map(&profiles);
+        if secret_mutated || (!secrets_guard.is_locked() && next_secrets != *secrets_guard.all()) {
+            secrets_guard.replace_all(next_secrets)?;
+        }
+
+        let mut candidate = inner_guard.clone();
+        candidate.network.servers = profiles;
+        Self::save_atomic(&path_guard, &candidate).map_err(SecretStoreError::Io)?;
+        *inner_guard = candidate;
+        Ok(())
+    }
+
+    /// 显式重置本地凭据库：归档旧密文为 `.bak`，重建主密钥与空库，并清空内存档案中的敏感字段。
+    pub fn reset_secret_store() -> Result<Vec<ServerProfile>, SecretStoreError> {
+        let manager = Self::global().map_err(SecretStoreError::Io)?;
+        let _path_guard = manager
+            .path
+            .read()
+            .map_err(|e| SecretStoreError::Io(format!("settings path lock failed: {e}")))?;
+        let mut secrets_guard = manager
+            .secrets
+            .write()
+            .map_err(|e| SecretStoreError::Io(format!("secret store write lock failed: {e}")))?;
+        let mut inner_guard = manager
+            .inner
+            .write()
+            .map_err(|e| SecretStoreError::Io(format!("settings write lock failed: {e}")))?;
+
+        let backup = secrets_guard.reset()?;
+        if let Some(backup_path) = backup {
+            tracing::info!(
+                target: "session",
+                backup = %backup_path.display(),
+                "archived locked secret store and initialized fresh master key"
+            );
+        } else {
+            tracing::info!(target: "session", "initialized fresh secret store");
+        }
+        for profile in &mut inner_guard.network.servers {
+            *profile = profile.stripped_secrets();
+        }
+        Ok(inner_guard.network.servers.clone())
     }
 
     /// 获取全局已初始化的单例引用。
@@ -123,11 +237,13 @@ impl SettingsManager {
                 .write()
                 .map_err(|e| format!("failed to acquire the settings write lock: {e}"))?;
 
-            let prev_audio = guard.audio.clone();
+            let prev_settings = guard.clone();
             let result = f(&mut guard);
-            Self::save_atomic(&path_guard, &guard)?;
+            if *guard != prev_settings || !path_guard.exists() {
+                Self::save_atomic(&path_guard, &guard)?;
+            }
             let changed_audio =
-                (notify_audio && guard.audio != prev_audio).then(|| guard.audio.clone());
+                (notify_audio && guard.audio != prev_settings.audio).then(|| guard.audio.clone());
             (result, changed_audio)
         };
         if let Some(audio) = changed_audio {
@@ -165,10 +281,53 @@ impl SettingsManager {
         )
     }
 
-    /// 获取当前完整配置的 JSON 字符串（严格由 manager 内部序列化）。
+    /// 由会话 Actor 更新隐式按设备记忆的麦克风增益表并原子写盘，不反向触发监听循环。
+    pub(crate) fn update_mic_gains(
+        mic_gains: Vec<super::schema::DeviceMicGain>,
+    ) -> Result<(), String> {
+        Self::update_with_notify(
+            |settings| {
+                settings.audio.mic_gains = mic_gains;
+                settings.audio.normalize_mic_gains();
+            },
+            false,
+        )
+    }
+
+    /// 获取面向 Dart 的非敏感配置 JSON（严格剥离 `network` 与凭据）。
     pub fn get_json() -> Result<String, String> {
         let settings = Self::get()?;
-        serde_json::to_string(&settings).map_err(|e| format!("failed to serialize settings: {e}"))
+        Self::serialize_public_json(&settings)
+    }
+
+    fn serialize_public_json(settings: &AppSettings) -> Result<String, String> {
+        let view = PublicSettingsSnapshot {
+            schema_version: settings.schema_version,
+            audio: &settings.audio,
+            ui: &settings.ui,
+        };
+        serde_json::to_string(&view).map_err(|e| format!("failed to serialize settings: {e}"))
+    }
+
+    /// 合并更新 UI 设置与可选音频降噪开关，单次原子落盘并返回归一化后的非敏感配置 JSON。
+    pub fn update_preferences_from_json(
+        ui_json: &str,
+        noise_suppression: Option<bool>,
+    ) -> Result<String, String> {
+        let mut ui: UiSettings = serde_json::from_str(ui_json)
+            .map_err(|e| format!("failed to deserialize UI settings: {e}"))?;
+        ui.normalize_nickname();
+        ui.normalize_hotkeys();
+        let snapshot = Self::update(|settings| {
+            settings.ui = ui;
+            settings.ui.normalize_nickname();
+            settings.ui.sync_ptt_hotkey();
+            if let Some(enabled) = noise_suppression {
+                settings.audio.noise_suppression = enabled;
+            }
+            settings.clone()
+        })?;
+        Self::serialize_public_json(&snapshot)
     }
 
     /// 从 JSON 字符串更新 UI 设置并原子写盘（严格由 manager 内部反序列化）。
@@ -182,31 +341,100 @@ impl SettingsManager {
         })
     }
 
-    /// 从 JSON 字符串更新音频设置并原子写盘（保留 Actor 管理的设备 ID）。
+    /// 从 JSON 字符串更新音频设置并原子写盘（保留 Actor 管理的设备 ID 与设备增益记忆）。
     pub fn update_audio_from_json(json: &str) -> Result<(), String> {
         let audio: AudioSettings = serde_json::from_str(json)
             .map_err(|e| format!("failed to deserialize audio settings: {e}"))?;
         Self::update_audio(|current| {
             let input_device_id = current.input_device_id.clone();
             let output_device_id = current.output_device_id.clone();
+            let mic_gains = current.mic_gains.clone();
             *current = audio;
             current.input_device_id = input_device_id;
             current.output_device_id = output_device_id;
+            current.mic_gains = mic_gains;
         })
     }
 
-    /// 从磁盘读取设置；若为旧版平铺格式或缺少字段，自动迁移并原子写回。
-    fn load_and_migrate(path: &Path) -> Result<AppSettings, String> {
-        if !path.exists() {
-            let default_settings = AppSettings::default();
-            Self::save_atomic(path, &default_settings)?;
-            return Ok(default_settings);
+    /// 加载配置并按严格顺序完成旧明文凭据迁移：
+    /// 先原子写完并校验 `secrets.enc`（Linux 为 `secrets.json`），再原子重写剥离凭据后的 `preferences.json`。
+    fn load_with_secrets(
+        path: &Path,
+        driver: SecretDriver,
+    ) -> Result<(AppSettings, SecretStore), String> {
+        let dir = path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let mut secret_store = SecretStore::open(dir, driver);
+
+        let (mut settings, _file_existed) = Self::parse_settings_file(path)?;
+        let legacy_secrets = extract_secrets_map(&settings.network.servers);
+
+        if !legacy_secrets.is_empty() {
+            match secret_store.migrate_legacy_secrets(legacy_secrets) {
+                Ok(()) => {
+                    // 仅在受保护凭据文件写盘并读回校验成功后，才剥离并重写 preferences.json。
+                    let migrated = settings.network.servers.len();
+                    for profile in &mut settings.network.servers {
+                        *profile = profile.stripped_secrets();
+                    }
+                    Self::save_atomic(path, &settings)?;
+                    tracing::info!(
+                        target: "session",
+                        servers = migrated,
+                        "migrated legacy plaintext server secrets into the protected store"
+                    );
+                }
+                Err(err) => {
+                    // 迁移失败绝不擦除旧 preferences.json，避免凭据永久丢失。
+                    tracing::warn!(
+                        target: "session",
+                        error = %err,
+                        "failed to migrate legacy plaintext server secrets; keeping original preferences.json intact"
+                    );
+                }
+            }
+        } else {
+            Self::save_atomic(path, &settings)?;
         }
 
-        let raw = std::fs::read_to_string(path)
-            .map_err(|e| format!("failed to read the settings file: {e}"))?;
-        let parsed: serde_json::Value = serde_json::from_str(&raw)
-            .map_err(|e| format!("invalid JSON in the settings file: {e}"))?;
+        // 用受保护凭据库向内存档案水合敏感字段（磁盘上的 preferences.json 始终无明文）。
+        if !secret_store.is_locked() {
+            for profile in &mut settings.network.servers {
+                if let Some(entry) = secret_store.get(&profile.id) {
+                    entry.apply_to_profile(profile);
+                }
+            }
+        }
+
+        Ok((settings, secret_store))
+    }
+
+    /// 仅解析并规范化 `preferences.json`（不落盘），供 `load_with_secrets` 编排安全迁移顺序。
+    fn parse_settings_file(path: &Path) -> Result<(AppSettings, bool), String> {
+        if !path.exists() {
+            return Ok((AppSettings::default(), false));
+        }
+
+        let raw = std::fs::read_to_string(path).map_err(|e| {
+            tracing::warn!(
+                target: "session",
+                error = %e,
+                path = %path.display(),
+                "failed to read the settings file"
+            );
+            format!("failed to read the settings file: {e}")
+        })?;
+        let parsed: serde_json::Value = serde_json::from_str(&raw).map_err(|e| {
+            tracing::warn!(
+                target: "session",
+                error = %e,
+                path = %path.display(),
+                "settings file contains invalid JSON"
+            );
+            format!("invalid JSON in the settings file: {e}")
+        })?;
 
         // 检测是否为旧版平铺格式（根节点存在 nickname/servers/theme/pttHotkey/hotkeys 等且无 ui 对象）
         let is_legacy = parsed.is_object()
@@ -217,6 +445,13 @@ impl SettingsManager {
                     || parsed.get("pttHotkey").is_some()
                     || parsed.get("hotkeys").is_some()));
 
+        if is_legacy {
+            tracing::info!(
+                target: "session",
+                path = %path.display(),
+                "legacy flat settings file migrated to the nested schema"
+            );
+        }
         let mut settings: AppSettings = if is_legacy {
             let mut migrated = AppSettings::default();
             if let Some(serde_json::Value::Array(servers)) = parsed.get("servers") {
@@ -274,12 +509,21 @@ impl SettingsManager {
             migrated.schema_version = 4;
             migrated
         } else {
-            serde_json::from_value(parsed).unwrap_or_default()
+            serde_json::from_value(parsed).unwrap_or_else(|err| {
+                tracing::warn!(
+                    target: "session",
+                    error = %err,
+                    path = %path.display(),
+                    "settings file does not match the expected schema; falling back to defaults"
+                );
+                AppSettings::default()
+            })
         };
 
-        // 规范化 UI 设置（例如空昵称自动回退为默认昵称，对齐热键与遗留 pttHotkey）
+        // 规范化 UI 与音频设置（例如空昵称自动回退为默认昵称，对齐热键与遗留 pttHotkey，清洗设备增益表）
         settings.ui.normalize_nickname();
         settings.ui.normalize_hotkeys();
+        settings.audio.normalize_mic_gains();
 
         // 统一保持最新的 schema 版本并迁移存量配置
         if settings.schema_version < 5 {
@@ -291,45 +535,52 @@ impl SettingsManager {
             settings.schema_version = 5;
         }
 
-        // 迁移或规范化后写盘一次，固化格式
+        Ok((settings, true))
+    }
+
+    /// 从磁盘读取设置；若为旧版平铺格式或缺少字段，自动迁移并原子写回。
+    #[cfg(test)]
+    fn load_and_migrate(path: &Path) -> Result<AppSettings, String> {
+        let (settings, _) = Self::parse_settings_file(path)?;
         Self::save_atomic(path, &settings)?;
         Ok(settings)
     }
 
-    /// 原子写入磁盘：临时文件 + fsync + rename 覆盖。
+    /// 原子写入磁盘：始终剥离服务器敏感凭据，按 Unix `0600` 写入临时文件 + fsync + rename 覆盖。
     fn save_atomic(path: &Path, settings: &AppSettings) -> Result<(), String> {
-        let serialized = serde_json::to_vec_pretty(settings)
-            .map_err(|e| format!("failed to serialize settings: {e}"))?;
-
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("failed to create the settings directory: {e}"))?;
+        let mut sanitized = settings.clone();
+        for profile in &mut sanitized.network.servers {
+            *profile = profile.stripped_secrets();
         }
-
-        let file_name = path
-            .file_name()
-            .ok_or_else(|| "file path is missing a file name".to_string())?;
-        let mut temp_name = file_name.to_os_string();
-        temp_name.push(format!(".{:032x}.tmp", rand::random::<u128>()));
-        let temp = path.with_file_name(temp_name);
-
-        {
-            use std::io::Write;
-            let mut file = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&temp)
-                .map_err(|e| format!("failed to create a temporary file: {e}"))?;
-            file.write_all(&serialized)
-                .map_err(|e| format!("failed to write settings: {e}"))?;
-            file.sync_all()
-                .map_err(|e| format!("failed to sync settings to disk: {e}"))?;
-        }
-
-        std::fs::rename(&temp, path)
-            .map_err(|e| format!("failed to atomically replace the settings file: {e}"))?;
-        Ok(())
+        let serialized = serde_json::to_vec_pretty(&sanitized).map_err(|e| {
+            tracing::warn!(
+                target: "session",
+                error = %e,
+                "failed to serialize settings"
+            );
+            format!("failed to serialize settings: {e}")
+        })?;
+        write_atomic_0600(path, &serialized).map_err(|e| {
+            tracing::warn!(
+                target: "session",
+                error = %e,
+                path = %path.display(),
+                "failed to save settings file"
+            );
+            e.to_string()
+        })
     }
+}
+
+fn extract_secrets_map(profiles: &[ServerProfile]) -> BTreeMap<String, ServerSecrets> {
+    let mut map = BTreeMap::new();
+    for profile in profiles {
+        let entry = ServerSecrets::from_profile(profile);
+        if !entry.is_empty() {
+            map.insert(profile.id.clone(), entry);
+        }
+    }
+    map
 }
 
 #[cfg(test)]
@@ -447,6 +698,10 @@ mod tests {
         // 模拟单独更新 UI
         let manager = SettingsManager {
             path: RwLock::new(path.clone()),
+            secrets: RwLock::new(SecretStore::open(
+                dir.clone(),
+                SecretDriver::for_current_platform(),
+            )),
             inner: RwLock::new(initial),
         };
         {
@@ -476,6 +731,10 @@ mod tests {
 
         let manager = SettingsManager {
             path: RwLock::new(path.clone()),
+            secrets: RwLock::new(SecretStore::open(
+                dir.clone(),
+                SecretDriver::for_current_platform(),
+            )),
             inner: RwLock::new(initial),
         };
 
@@ -965,6 +1224,201 @@ mod tests {
         let after_enable: serde_json::Value =
             serde_json::from_str(&SettingsManager::get_json().unwrap()).unwrap();
         assert_eq!(after_enable["ui"]["closeToTray"], true);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn update_preferences_from_json_skips_audio_notify_and_noop_disk_writes() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::{Duration, SystemTime};
+
+        let _guard = TEST_SETTINGS_LOCK.lock().await;
+        let dir = std::env::temp_dir().join(format!(
+            "flspeak-settings-prefs-batch-{:x}",
+            rand::random::<u64>()
+        ));
+        let path = dir.join("preferences.json");
+        let _ = std::fs::create_dir_all(&dir);
+        SettingsManager::init(path.clone()).unwrap();
+
+        let audio_notifications = Arc::new(AtomicUsize::new(0));
+        let active = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let notif_clone = Arc::clone(&audio_notifications);
+        let active_clone = Arc::clone(&active);
+        SettingsManager::subscribe_audio(move |_| {
+            if !active_clone.load(Ordering::Acquire) {
+                return false;
+            }
+            notif_clone.fetch_add(1, Ordering::AcqRel);
+            true
+        });
+
+        // 1. UI-only update writes once and never notifies audio listeners.
+        let saved_ui = SettingsManager::update_preferences_from_json(
+            r#"{"nickname":"  Alice  ","locale":"en"}"#,
+            None,
+        )
+        .unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&saved_ui).unwrap();
+        assert_eq!(parsed["ui"]["nickname"], "Alice");
+        assert_eq!(parsed["ui"]["locale"], "en");
+        assert_eq!(parsed["audio"]["noiseSuppression"], true);
+        assert_eq!(audio_notifications.load(Ordering::Acquire), 0);
+
+        // 2. Identical no-op update skips rewriting the file on disk.
+        let past = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.set_modified(past).unwrap();
+        drop(file);
+
+        let _ = SettingsManager::update_preferences_from_json(
+            r#"{"nickname":"Alice","locale":"en"}"#,
+            None,
+        )
+        .unwrap();
+        let mtime_after_noop = std::fs::metadata(&path).unwrap().modified().unwrap();
+        assert_eq!(mtime_after_noop, past);
+        assert_eq!(audio_notifications.load(Ordering::Acquire), 0);
+
+        // 3. Combined UI + audio update saves atomically once and notifies audio listeners once.
+        let saved_both = SettingsManager::update_preferences_from_json(
+            r#"{"nickname":"Alice","locale":"en"}"#,
+            Some(false),
+        )
+        .unwrap();
+        let parsed_both: serde_json::Value = serde_json::from_str(&saved_both).unwrap();
+        assert_eq!(parsed_both["audio"]["noiseSuppression"], false);
+        assert_eq!(audio_notifications.load(Ordering::Acquire), 1);
+
+        active.store(false, Ordering::Release);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn public_json_omits_network_and_legacy_secrets_migrate_before_scrubbing() {
+        use crate::settings::secrets::{
+            ENCRYPTED_SECRETS_FILE, InMemoryKeychain, KeychainProvider,
+        };
+        use std::sync::Arc;
+
+        let _guard = TEST_SETTINGS_LOCK.lock().await;
+        let dir = std::env::temp_dir().join(format!(
+            "flspeak-settings-secrets-mig-{:x}",
+            rand::random::<u64>()
+        ));
+        let path = dir.join("preferences.json");
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let legacy_json = r#"{
+            "schemaVersion": 5,
+            "network": {
+                "servers": [
+                    {
+                        "id": "ts.example.com:9987",
+                        "label": "Clan",
+                        "host": "ts.example.com",
+                        "port": 9987,
+                        "server_password": "plain-server-pw",
+                        "default_channel": "Lobby",
+                        "default_channel_password": "plain-channel-pw",
+                        "privilege_key": "PLAIN-TOKEN"
+                    }
+                ]
+            },
+            "ui": { "nickname": "Alice" }
+        }"#;
+        std::fs::write(&path, legacy_json).unwrap();
+
+        // 1. 钥匙串报错时迁移失败：必须原样保留旧 preferences.json，绝不提前擦除。
+        let failing_kc = Arc::new(InMemoryKeychain::with_error("keychain locked"));
+        SettingsManager::init_with_driver(
+            path.clone(),
+            SecretDriver::Keychain {
+                provider: failing_kc as Arc<dyn KeychainProvider>,
+                cached_key: None,
+            },
+        )
+        .unwrap();
+        assert!(SettingsManager::is_secrets_locked());
+        let raw_after_fail = std::fs::read_to_string(&path).unwrap();
+        assert!(raw_after_fail.contains("plain-server-pw"));
+        assert!(!dir.join(ENCRYPTED_SECRETS_FILE).exists());
+
+        // 2. 钥匙串可用后启动：先原子写入并校验 secrets.enc，再擦除 preferences.json 中的明文。
+        let good_kc = Arc::new(InMemoryKeychain::default());
+        SettingsManager::init_with_driver(
+            path.clone(),
+            SecretDriver::Keychain {
+                provider: Arc::clone(&good_kc) as Arc<dyn KeychainProvider>,
+                cached_key: None,
+            },
+        )
+        .unwrap();
+        assert!(!SettingsManager::is_secrets_locked());
+        assert!(dir.join(ENCRYPTED_SECRETS_FILE).exists());
+
+        let raw_after_ok = std::fs::read_to_string(&path).unwrap();
+        assert!(!raw_after_ok.contains("plain-server-pw"));
+        assert!(!raw_after_ok.contains("plain-channel-pw"));
+        assert!(!raw_after_ok.contains("PLAIN-TOKEN"));
+        assert!(raw_after_ok.contains("Lobby"));
+
+        // FFI 公共 JSON 严禁包含 network 或凭据。
+        let public_json = SettingsManager::get_json().unwrap();
+        let parsed_pub: serde_json::Value = serde_json::from_str(&public_json).unwrap();
+        assert!(parsed_pub.get("network").is_none());
+        assert!(!public_json.contains("plain-server-pw"));
+
+        // 内存档案完整水合了迁移后的凭据。
+        let servers = SettingsManager::with(|s| s.network.servers.clone()).unwrap();
+        assert_eq!(servers.len(), 1);
+        assert_eq!(
+            servers[0].server_password.as_deref(),
+            Some("plain-server-pw")
+        );
+        assert_eq!(
+            servers[0].default_channel_password.as_deref(),
+            Some("plain-channel-pw")
+        );
+        assert_eq!(servers[0].privilege_key.as_deref(), Some("PLAIN-TOKEN"));
+
+        // 3. 模拟损坏/更换钥匙串后进入 Locked：阻止写新密码但允许非敏感改名，reset 后归档 .bak 并恢复写入。
+        let wrong_kc = Arc::new(InMemoryKeychain::default());
+        SettingsManager::init_with_driver(
+            path.clone(),
+            SecretDriver::Keychain {
+                provider: wrong_kc as Arc<dyn KeychainProvider>,
+                cached_key: None,
+            },
+        )
+        .unwrap();
+        assert!(SettingsManager::is_secrets_locked());
+
+        let mut with_new_secret = SettingsManager::with(|s| s.network.servers.clone()).unwrap();
+        with_new_secret[0].server_password = Some("cannot-write-while-locked".into());
+        assert!(matches!(
+            SettingsManager::save_servers(with_new_secret, true),
+            Err(SecretStoreError::Locked(_))
+        ));
+
+        let mut rename_only = SettingsManager::with(|s| s.network.servers.clone()).unwrap();
+        rename_only[0].label = "Renamed While Locked".into();
+        SettingsManager::save_servers(rename_only, false).unwrap();
+
+        let reset_servers = SettingsManager::reset_secret_store().unwrap();
+        assert!(!SettingsManager::is_secrets_locked());
+        assert!(dir.join("secrets.enc.bak").exists());
+        assert!(!reset_servers[0].has_any_secret());
+
+        let mut saved_after_reset = reset_servers;
+        saved_after_reset[0].server_password = Some("fresh-secret".into());
+        SettingsManager::save_servers(saved_after_reset, true).unwrap();
+        assert_eq!(
+            SettingsManager::with(|s| s.network.servers[0].server_password.clone()).unwrap(),
+            Some("fresh-secret".into())
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -135,7 +135,11 @@ class _SwitchingCore extends _FakeCore {
   }
 
   @override
-  Future<void> connect({required String id, required String nickname}) {
+  Future<void> connect({
+    required String id,
+    required String nickname,
+    ConnectAuthOptionsView? options,
+  }) {
     calls.add(id);
     return connected.future;
   }

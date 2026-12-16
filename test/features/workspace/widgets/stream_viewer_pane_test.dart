@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flspeak_ffi/flspeak_ffi.dart';
 import 'package:material_ui/material_ui.dart'
     hide
@@ -10,6 +12,7 @@ import 'package:material_ui/material_ui.dart'
         TextButton;
 import 'package:flutter/foundation.dart'
     show TargetPlatform, debugDefaultTargetPlatformOverride;
+import 'package:flutter/gestures.dart' show kSecondaryMouseButton;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
@@ -26,6 +29,9 @@ import 'package:flspeak/theme/app_theme.dart';
 import 'package:flspeak/widgets/prism.dart';
 
 class _ViewerCore extends Fake implements CoreSession {
+  final kickedViewers = <int>[];
+  Completer<void>? kickGate;
+
   @override
   Future<AccessView> access() async => const AccessView();
 
@@ -55,6 +61,21 @@ class _ViewerCore extends Fake implements CoreSession {
 
   @override
   Future<void> stopScreenShare() async {}
+
+  @override
+  Future<void> respondStreamJoinRequest({
+    required int viewerClid,
+    required bool accept,
+    required String offerSdp,
+  }) async {}
+
+  @override
+  Future<void> kickStreamViewer({required int viewerClid}) async {
+    kickedViewers.add(viewerClid);
+    if (kickGate != null) {
+      await kickGate!.future;
+    }
+  }
 }
 
 class _FakeRenderer extends RTCVideoRenderer {
@@ -142,9 +163,25 @@ class _FakeMediaStream extends Fake implements MediaStream {
   Future<void> dispose() async {}
 }
 
+class _FakeSender extends Fake implements RTCRtpSender {
+  _FakeSender(this.track);
+
+  @override
+  final MediaStreamTrack? track;
+
+  @override
+  RTCRtpParameters get parameters => RTCRtpParameters(encodings: []);
+
+  @override
+  Future<bool> setParameters(RTCRtpParameters parameters) async => true;
+}
+
 class _FakeTransceiver extends Fake implements RTCRtpTransceiver {
   @override
   String get mid => '0';
+
+  @override
+  RTCRtpSender get sender => _FakeSender(null);
 
   @override
   Future<void> setCodecPreferences(List<RTCRtpCodecCapability> codecs) async {}
@@ -167,6 +204,12 @@ class _FakePeer extends Fake implements RTCPeerConnection {
   void Function(RTCIceConnectionState state)? onIceConnectionState;
 
   @override
+  Future<RTCRtpSender> addTrack(
+    MediaStreamTrack track, [
+    MediaStream? stream,
+  ]) async => _FakeSender(track);
+
+  @override
   Future<RTCRtpTransceiver> addTransceiver({
     MediaStreamTrack? track,
     RTCRtpMediaType? kind,
@@ -177,12 +220,35 @@ class _FakePeer extends Fake implements RTCPeerConnection {
   Future<void> setRemoteDescription(RTCSessionDescription description) async {}
 
   @override
+  Future<RTCSessionDescription> createOffer([
+    Map<String, dynamic>? constraints,
+  ]) async => RTCSessionDescription(
+    'v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=mid:0\r\na=rtpmap:96 VP8/90000\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=mid:1\r\na=rtpmap:111 opus/48000/2\r\n',
+    'offer',
+  );
+
+  @override
   Future<RTCSessionDescription> createAnswer([
     Map<String, dynamic>? constraints,
   ]) async => RTCSessionDescription(
     'v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=mid:0\r\na=rtpmap:96 VP8/90000\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=mid:1\r\na=rtpmap:111 opus/48000/2\r\n',
     'answer',
   );
+
+  @override
+  Future<List<StatsReport>> getStats([MediaStreamTrack? track]) async => [
+    StatsReport('codec-vp8', 'codec', 1000.0, {'mimeType': 'video/VP8'}),
+    StatsReport('inbound-video', 'inbound-rtp', 1000.0, {
+      'kind': 'video',
+      'frameWidth': 1920,
+      'frameHeight': 1080,
+      'framesPerSecond': 60,
+      'codecId': 'codec-vp8',
+      'bytesReceived': 250000,
+      'packetsReceived': 100,
+      'packetsLost': 0,
+    }),
+  ];
 
   @override
   Future<void> setLocalDescription(RTCSessionDescription description) async {}
@@ -261,7 +327,9 @@ class _ViewerSession extends SessionController {
 }
 
 class _StreamViewerHost extends ConsumerWidget {
-  const _StreamViewerHost();
+  const _StreamViewerHost({this.onVideoCanvasBuild});
+
+  final VoidCallback? onVideoCanvasBuild;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -269,7 +337,12 @@ class _StreamViewerHost extends ConsumerWidget {
     return Scaffold(
       body: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [StreamViewerSection(view: view)],
+        children: [
+          StreamViewerSection(
+            view: view,
+            onVideoCanvasBuild: onVideoCanvasBuild,
+          ),
+        ],
       ),
     );
   }
@@ -278,6 +351,8 @@ class _StreamViewerHost extends ConsumerWidget {
 Future<ProviderContainer> _mountViewerPane(
   WidgetTester tester, {
   required _FakeBindings bindings,
+  _ViewerCore? core,
+  VoidCallback? onVideoCanvasBuild,
   Brightness brightness = Brightness.light,
   Locale locale = const Locale('zh'),
   Size size = const Size(900, 700),
@@ -289,7 +364,7 @@ Future<ProviderContainer> _mountViewerPane(
 
   final container = ProviderContainer(
     overrides: [
-      coreSessionProvider.overrideWithValue(_ViewerCore()),
+      coreSessionProvider.overrideWithValue(core ?? _ViewerCore()),
       webRtcBindingsProvider.overrideWithValue(bindings),
       sessionViewProvider.overrideWith(_ViewerSession.new),
     ],
@@ -306,7 +381,7 @@ Future<ProviderContainer> _mountViewerPane(
         supportedLocales: AppLocalizations.supportedLocales,
         builder: (context, child) =>
             PrismRootScope(brightness: brightness, child: child!),
-        home: const _StreamViewerHost(),
+        home: _StreamViewerHost(onVideoCanvasBuild: onVideoCanvasBuild),
       ),
     ),
   );
@@ -641,6 +716,134 @@ void main() {
         find.byKey(const ValueKey('stream-publisher-audio-mute-toggle')),
         findsNothing,
       );
+    },
+  );
+
+  testWidgets(
+    'publisher viewer badge opens popover, kicks viewer, and auto-closes at zero',
+    (tester) async {
+      final core = _ViewerCore();
+      final bindings = _FakeBindings();
+      final container = await _mountViewerPane(
+        tester,
+        bindings: bindings,
+        core: core,
+        locale: const Locale('en'),
+      );
+
+      final started = await container
+          .read(sessionViewProvider.notifier)
+          .startScreenShare(
+            sourceId: 'screen:1',
+            sourceName: 'Display 1',
+            audio: false,
+          );
+      expect(started, isTrue);
+      final publisher = container.read(streamPublisherProvider.notifier);
+      publisher.handlePublished(streamId: 'pub-viewers');
+      await publisher.handleViewerJoinRequested(
+        streamId: 'pub-viewers',
+        viewerClid: 2,
+      );
+      await tester.pumpAndSettle();
+
+      // Open viewer list popover by tapping viewer count chip.
+      await tester.tap(
+        find.byKey(const ValueKey('stream-publisher-viewer-count')),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('stream-publisher-viewer-list')),
+        findsOneWidget,
+      );
+      expect(find.text('Alice'), findsOneWidget);
+
+      // Kick Alice -> invokes FFI kickStreamViewer and auto-closes popover at 0 viewers.
+      await tester.tap(find.byKey(const ValueKey('stream-viewer-kick-2')));
+      await tester.pumpAndSettle();
+
+      expect(core.kickedViewers, [2]);
+      expect(container.read(streamPublisherProvider).viewerCount, 0);
+      expect(
+        find.byKey(const ValueKey('stream-publisher-viewer-list')),
+        findsNothing,
+      );
+    },
+  );
+
+  testWidgets(
+    'viewer quality stats HUD toggles via right-click and updates without rebuilding video canvas',
+    (tester) async {
+      var videoCanvasBuilds = 0;
+      final bindings = _FakeBindings();
+      final container = await _mountViewerPane(
+        tester,
+        bindings: bindings,
+        locale: const Locale('en'),
+        onVideoCanvasBuild: () => videoCanvasBuilds++,
+      );
+
+      final session =
+          container.read(sessionViewProvider.notifier) as _ViewerSession;
+      session.publishStreams(const [
+        StreamView(id: 's-1', clientId: 2, name: 'Display 1', hasAudio: false),
+      ], watching: 's-1');
+      await container
+          .read(streamViewerProvider.notifier)
+          .handleOffer(
+            streamId: 's-1',
+            sourceClientId: 2,
+            sdp: 'v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=mid:0\r\na=rtpmap:96 VP8/90000\r\n',
+          );
+      bindings.peers.last.onAddStream?.call(_FakeMediaStream(withAudio: false));
+      await tester.pump();
+      await tester.pump();
+
+      expect(
+        find.byKey(const ValueKey('stream-quality-overlay')),
+        findsNothing,
+      );
+
+      // Right-click video stage and toggle Stream stats on.
+      final stageCenter = tester.getCenter(
+        find.byKey(const ValueKey('stream-viewer-stage')),
+      );
+      await tester.tapAt(
+        stageCenter + const Offset(0, 40),
+        buttons: kSecondaryMouseButton,
+      );
+      await tester.pump(const Duration(milliseconds: 250));
+      await tester.tap(find.text('Stream stats'));
+      await tester.pump();
+      await tester.pump();
+
+      expect(
+        find.byKey(const ValueKey('stream-quality-overlay')),
+        findsOneWidget,
+      );
+      expect(find.text('1920×1080'), findsOneWidget);
+      expect(find.text('VP8'), findsOneWidget);
+
+      // Emit 10 stats ticks -> HUD updates while video canvas rebuild count stays 0.
+      final buildsBeforeStats = videoCanvasBuilds;
+      for (var i = 1; i <= 10; i++) {
+        container
+            .read(streamQualityStatsProvider.notifier)
+            .update(
+              StreamQualityStats(
+                width: 1920,
+                height: 1080,
+                fps: 50.0 + i,
+                bitrateKbps: 1500.0 + i * 100,
+                packetLossPercent: 0.1 * i,
+                codec: 'VP8',
+              ),
+            );
+        await tester.pump();
+      }
+      expect(videoCanvasBuilds, buildsBeforeStats);
+      expect(find.text('60 fps'), findsOneWidget);
+      expect(find.text('2.5 Mbps'), findsOneWidget);
     },
   );
 }

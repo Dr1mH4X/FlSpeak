@@ -14,6 +14,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/identity/avatars.dart';
 import '../../../core/notices.dart';
+import '../../../core/preferences.dart';
 import '../../../l10n/app_localizations.dart';
 import '../../../theme/app_motion.dart';
 import '../../../theme/app_theme.dart';
@@ -27,6 +28,7 @@ import '../../../widgets/prism.dart';
 Future<void> showIdentityDialog(
   BuildContext context, {
   required String nickname,
+  required int serverCount,
   required ValueChanged<String> onRename,
   String? avatarUid,
   Uint8List? avatarBytes,
@@ -39,6 +41,7 @@ Future<void> showIdentityDialog(
     builder: (context) => _IdentityDialogContent(
       key: contentKey,
       nickname: nickname,
+      serverCount: serverCount,
       onRename: onRename,
       avatarUid: avatarUid,
       avatarBytes: avatarBytes,
@@ -59,12 +62,14 @@ class _IdentityDialogContent extends StatefulWidget {
   const _IdentityDialogContent({
     super.key,
     required this.nickname,
+    required this.serverCount,
     required this.onRename,
     this.avatarUid,
     this.avatarBytes,
   });
 
   final String nickname;
+  final int serverCount;
   final ValueChanged<String> onRename;
   final String? avatarUid;
   final Uint8List? avatarBytes;
@@ -73,16 +78,21 @@ class _IdentityDialogContent extends StatefulWidget {
   State<_IdentityDialogContent> createState() => _IdentityDialogContentState();
 }
 
+String _displayNickname(String raw) {
+  final trimmed = raw.trim();
+  return trimmed.isEmpty ? SessionPreferences.fallbackNickname : trimmed;
+}
+
 class _IdentityDialogContentState extends State<_IdentityDialogContent> {
   late final TextEditingController _draft = TextEditingController();
-  late String _nickname = widget.nickname;
+  late String _nickname = _displayNickname(widget.nickname);
   bool _editing = false;
 
   @override
   void didUpdateWidget(covariant _IdentityDialogContent oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.nickname != widget.nickname && !_editing) {
-      _nickname = widget.nickname;
+      _nickname = _displayNickname(widget.nickname);
     }
   }
 
@@ -119,7 +129,7 @@ class _IdentityDialogContentState extends State<_IdentityDialogContent> {
     final value = _draft.text;
     widget.onRename(value);
     setState(() {
-      _nickname = value;
+      _nickname = _displayNickname(value);
       _editing = false;
     });
   }
@@ -227,7 +237,7 @@ class _IdentityDialogContentState extends State<_IdentityDialogContent> {
               ),
               const SizedBox(height: 2),
               Text(
-                l10n.serversUsedBy(1),
+                l10n.serversUsedBy(widget.serverCount),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: context.texts.bodySmall?.copyWith(

@@ -144,23 +144,27 @@ const BAD: &str = r#"voice.teamspeak.com"#;
       expect(
         scanArbPair(
           'arb/intl_en.arb',
-          '{"@@locale": "en", "ok": "OK", "@ok": {}}',
+          '{"@@locale": "en", "ok": "OK", "@ok": {}, "muteMic": "Mute microphone"}',
           'arb/intl_zh.arb',
-          '{"@@locale": "zh", "ok": "确定"}',
+          '{"@@locale": "zh", "ok": "确定", "muteMic": "关闭麦克风"}',
         ),
         isEmpty,
       );
 
       final violations = scanArbPair(
         'arb/intl_en.arb',
-        '{"@@locale": "en", "a": "A", "@ghost": {}}',
+        '{"@@locale": "en", "a": "A", "c": "Undeafen", "@ghost": {}}',
         'arb/intl_zh.arb',
-        '{"@@locale": "zh", "b": "挂机"}',
+        '{"@@locale": "zh", "b": "挂机", "c": "取消闭麦"}',
       );
       final rules = violations.map((v) => v.rule).toSet();
       expect(rules, contains('arb-key-parity'));
       expect(rules, contains('arb-orphan-metadata'));
       expect(rules, contains('arb-glossary-avoided-term'));
+      expect(
+        violations.where((v) => v.rule == 'arb-glossary-avoided-term').length,
+        2,
+      );
     });
   });
 
@@ -331,6 +335,8 @@ core/session/src/lib.rs:99
 
       write('core/server/Cargo.toml', '[dependencies]\ntokio = "1"\n');
       write('core/audio/Cargo.toml', '[dependencies]\nsession = "0.1"\n');
+      write('core/df3-weights/Cargo.toml', '[dependencies]\nserde = "1"\n');
+      write('core/session/Cargo.toml', '[dependencies]\ndf3-weights = "0.1"\n');
       write('core/audio/src/capture.rs', 'fn f() { tracing::info!("x"); }\n');
       write(
         'core/session/src/logging.rs',
@@ -370,10 +376,21 @@ core/session/src/lib.rs:99
         'flutter_rust_bridge: 2.12.0\n',
       );
       write('rust-toolchain.toml', '[toolchain]\n');
+      write('pubspec.yaml', 'name: flspeak\nversion: 0.1.20+1\n');
+      write(
+        'Cargo.toml',
+        '[workspace]\nmembers = []\n[workspace.package]\nversion = "0.1.19"\n',
+      );
+      write(
+        'README.md',
+        '[Download](https://github.com/Dr1mH4X/FlSpeak/releases/download/v0.1.20/flspeak-0.1.19-macos-arm64.dmg)\n',
+      );
 
       final rules = scanRepository(tmp).map((v) => v.rule).toSet();
       expect(rules, contains('rust-server-pure'));
       expect(rules, contains('rust-audio-isolated'));
+      expect(rules, contains('rust-df3-weights-pure'));
+      expect(rules, contains('rust-df3-weights-audio-only'));
       expect(rules, contains('rust-audio-static-logging'));
       expect(rules, contains('rust-logging-lossy'));
       expect(rules, contains('rust-ffi-no-tsclient'));
@@ -385,7 +402,48 @@ core/session/src/lib.rs:99
       expect(rules, contains('linux-no-appindicator'));
       expect(rules, contains('ci-flutter-version-sync'));
       expect(rules, contains('ci-frb-version-sync'));
+      expect(rules, contains('app-version-sync'));
+      expect(rules, contains('readme-download-version-sync'));
       expect(rules, contains('rust-toolchain-location'));
+    });
+
+    test('checkAppVersionConsistency passes when manifests and README links align and catches tag or filename drift', () {
+      final tmp = Directory.systemTemp.createTempSync('flspeak_ver_test_');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+
+      void write(String rel, String content) {
+        final f = File(p.join(tmp.path, rel));
+        f.parent.createSync(recursive: true);
+        f.writeAsStringSync(content);
+      }
+
+      write('pubspec.yaml', 'name: flspeak\nversion: 0.2.0+1\n');
+      write(
+        'plugins/flspeak_ffi/pubspec.yaml',
+        'name: flspeak_ffi\nversion: 0.2.0\n',
+      );
+      write(
+        'Cargo.toml',
+        '[workspace.package]\nversion = "0.2.0"\nedition = "2024"\n',
+      );
+      write(
+        'README.md',
+        '[Download](https://github.com/Dr1mH4X/FlSpeak/releases/download/v0.2.0/flspeak-0.2.0-macos-arm64.dmg)\n',
+      );
+      write(
+        'README.zh.md',
+        '[下载链接](https://github.com/Dr1mH4X/FlSpeak/releases/download/v0.2.0/flspeak-0.2.0-windows-amd64-setup.exe)\n',
+      );
+
+      expect(checkAppVersionConsistency(tmp), isEmpty);
+
+      write(
+        'README.zh.md',
+        '[下载链接](https://github.com/Dr1mH4X/FlSpeak/releases/download/v0.1.9/flspeak-0.2.0-windows-amd64-setup.exe)\n',
+      );
+      final tagViolations = checkAppVersionConsistency(tmp);
+      expect(tagViolations, hasLength(1));
+      expect(tagViolations.single.rule, 'readme-download-version-sync');
     });
 
     test('handles multi-backtick inline markdown code spans without false link errors', () {

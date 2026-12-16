@@ -45,6 +45,17 @@ fn default_true() -> bool {
     true
 }
 
+/// 隐式记忆的输入设备增益条目上限（按最近使用淘汰）。
+pub const MAX_REMEMBERED_MIC_GAINS: usize = 32;
+
+/// 单台物理输入设备的记忆增益（按最近使用顺序排列，队尾为最近更新）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceMicGain {
+    pub key: String,
+    pub gain_db: i32,
+}
+
 /// 音频参数设置。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -55,13 +66,16 @@ pub struct AudioSettings {
     pub vad_hangover_frames: usize,
     /// 是否开启按住说话模式。
     pub ptt_mode: bool,
-    /// 是否启用 RNNoise 语音降噪（仅对 Opus Voice 单声道生效）。
+    /// 是否启用 DeepFilterNet3 语音降噪（仅对 Opus Voice 单声道生效）。
     #[serde(default = "default_true")]
     pub noise_suppression: bool,
     /// 用户选择的音频输入设备 ID（None 表示系统默认）。
     pub input_device_id: Option<String>,
     /// 用户选择的音频输出设备 ID（None 表示系统默认）。
     pub output_device_id: Option<String>,
+    /// 按输入设备稳定指纹隐式记忆的麦克风增益（dB），未命中或为 0 dB 时不占槽位。
+    #[serde(default)]
+    pub mic_gains: Vec<DeviceMicGain>,
 }
 
 impl Default for AudioSettings {
@@ -73,6 +87,61 @@ impl Default for AudioSettings {
             noise_suppression: true,
             input_device_id: None,
             output_device_id: None,
+            mic_gains: Vec::new(),
+        }
+    }
+}
+
+impl AudioSettings {
+    pub fn normalize_device_key(key: &str) -> &str {
+        let trimmed = key.trim();
+        if trimmed.is_empty() {
+            audio::recovery::DEFAULT_DEVICE_MEMORY_KEY
+        } else {
+            trimmed
+        }
+    }
+
+    pub fn lookup_mic_gain(entries: &[DeviceMicGain], key: &str) -> i32 {
+        let normalized = Self::normalize_device_key(key);
+        entries
+            .iter()
+            .rev()
+            .find(|entry| entry.key == normalized)
+            .map_or(audio::gain::DEFAULT_MIC_GAIN_DB, |entry| {
+                audio::gain::clamp_mic_gain_db(entry.gain_db)
+            })
+    }
+
+    pub fn upsert_mic_gain(entries: &mut Vec<DeviceMicGain>, key: &str, gain_db: i32) {
+        let normalized = Self::normalize_device_key(key);
+        let clamped = audio::gain::clamp_mic_gain_db(gain_db);
+        entries.retain(|entry| entry.key != normalized);
+        if clamped == audio::gain::DEFAULT_MIC_GAIN_DB {
+            return;
+        }
+        entries.push(DeviceMicGain {
+            key: normalized.to_string(),
+            gain_db: clamped,
+        });
+        if entries.len() > MAX_REMEMBERED_MIC_GAINS {
+            let excess = entries.len() - MAX_REMEMBERED_MIC_GAINS;
+            entries.drain(..excess);
+        }
+    }
+
+    pub fn mic_gain_for(&self, key: &str) -> i32 {
+        Self::lookup_mic_gain(&self.mic_gains, key)
+    }
+
+    pub fn set_mic_gain_for(&mut self, key: &str, gain_db: i32) {
+        Self::upsert_mic_gain(&mut self.mic_gains, key, gain_db);
+    }
+
+    pub fn normalize_mic_gains(&mut self) {
+        let raw = std::mem::take(&mut self.mic_gains);
+        for entry in raw {
+            Self::upsert_mic_gain(&mut self.mic_gains, &entry.key, entry.gain_db);
         }
     }
 }
@@ -352,6 +421,35 @@ mod tests {
         let disabled: AudioSettings =
             serde_json::from_str(r#"{"noiseSuppression":false}"#).unwrap();
         assert!(!disabled.noise_suppression);
+    }
+
+    #[test]
+    fn audio_settings_mic_gains_enforce_clamping_zero_eviction_and_lru_cap() {
+        use super::MAX_REMEMBERED_MIC_GAINS;
+
+        let mut audio = AudioSettings::default();
+        assert_eq!(audio.mic_gain_for("mic-a"), 0);
+
+        for idx in 0..(MAX_REMEMBERED_MIC_GAINS + 4) {
+            audio.set_mic_gain_for(&format!("mic-{idx}"), 10);
+        }
+        assert_eq!(audio.mic_gains.len(), MAX_REMEMBERED_MIC_GAINS);
+        assert_eq!(audio.mic_gain_for("mic-0"), 0);
+        assert_eq!(audio.mic_gain_for("mic-3"), 0);
+        assert_eq!(audio.mic_gain_for("mic-4"), 10);
+
+        // 更新已有设备会将其提升至最近使用队尾，并截断超界分贝值。
+        audio.set_mic_gain_for("mic-4", 99);
+        assert_eq!(audio.mic_gain_for("mic-4"), 20);
+        audio.set_mic_gain_for("mic-extra", -45);
+        assert_eq!(audio.mic_gain_for("mic-4"), 20);
+        assert_eq!(audio.mic_gain_for("mic-5"), 0);
+        assert_eq!(audio.mic_gain_for("mic-extra"), -20);
+
+        // 归零即释放记忆槽位，查询仍返回 0 dB。
+        audio.set_mic_gain_for("mic-4", 0);
+        assert_eq!(audio.mic_gain_for("mic-4"), 0);
+        assert_eq!(audio.mic_gains.len(), MAX_REMEMBERED_MIC_GAINS - 1);
     }
 
     #[test]

@@ -100,6 +100,11 @@ struct _MyApplication {
   FlMethodCodec* screen_audio_codec;
   GCancellable* screen_audio_cancellable;
 
+  // Native GTK3 file drag-and-drop channel.
+  FlMethodChannel* file_drop_channel;
+  FlMethodCodec* file_drop_codec;
+  gboolean file_drag_active;
+
   // 全局多动作热键：纯 X11 使用 XInput2（被动只观察）；Wayland / XWayland
   // 使用 org.freedesktop.portal.GlobalShortcuts。
   FlMethodChannel* hotkey_channel;
@@ -1504,6 +1509,8 @@ static void clear_linux_flutter_channels(MyApplication* self) {
     g_clear_object(&self->screen_audio_cancellable);
   }
   clear_method_channel(&self->screen_audio_channel, &self->screen_audio_codec);
+  clear_method_channel(&self->file_drop_channel, &self->file_drop_codec);
+  self->file_drag_active = FALSE;
   clear_method_channel(&self->tray_channel, &self->tray_codec);
   clear_method_channel(&self->window_channel, &self->window_codec);
   clear_method_channel(&self->hotkey_channel, &self->hotkey_codec);
@@ -1998,6 +2005,28 @@ static void window_method_call_cb(FlMethodChannel*, FlMethodCall* call,
     respond_window_bool(call, self->window_fullscreen);
     return;
   }
+  if (strcmp(name, "setFullScreen") == 0) {
+    FlValue* args = fl_method_call_get_args(call);
+    if (args == nullptr || fl_value_get_type(args) != FL_VALUE_TYPE_BOOL) {
+      g_autoptr(FlMethodResponse) response =
+          FL_METHOD_RESPONSE(fl_method_error_response_new(
+              "bad_args", "setFullScreen: value", nullptr));
+      if (!fl_method_call_respond(call, response, nullptr)) {
+        g_warning("flspeak/window: failed to respond to method call");
+      }
+      return;
+    }
+    const gboolean full_screen = fl_value_get_bool(args);
+    if (self->main_window != nullptr) {
+      if (full_screen) {
+        gtk_window_fullscreen(self->main_window);
+      } else {
+        gtk_window_unfullscreen(self->main_window);
+      }
+    }
+    respond_window_bool(call, TRUE);
+    return;
+  }
   if (strcmp(name, "isAlwaysOnTop") == 0) {
     respond_window_bool(call, FALSE);
     return;
@@ -2109,6 +2138,148 @@ static void first_frame_cb(MyApplication* self, FlView* view) {
   gtk_widget_show(gtk_widget_get_toplevel(GTK_WIDGET(view)));
 }
 
+static void emit_file_drop_event(MyApplication* self,
+                                 const char* type,
+                                 double x,
+                                 double y,
+                                 const std::vector<std::string>* paths) {
+  if (self == nullptr || self->file_drop_channel == nullptr) {
+    return;
+  }
+  g_autoptr(FlValue) args = fl_value_new_map();
+  fl_value_set_string_take(args, "type", fl_value_new_string(type));
+  fl_value_set_string_take(args, "x", fl_value_new_float(x));
+  fl_value_set_string_take(args, "y", fl_value_new_float(y));
+  if (paths != nullptr && !paths->empty()) {
+    g_autoptr(FlValue) list = fl_value_new_list();
+    for (const auto& path : *paths) {
+      fl_value_append_take(list, fl_value_new_string(path.c_str()));
+    }
+    fl_value_set_string(args, "paths", list);
+  }
+  fl_method_channel_invoke_method(self->file_drop_channel, "onDropEvent", args,
+                                  nullptr, nullptr, nullptr);
+}
+
+static void file_drop_method_call_cb(FlMethodChannel*,
+                                     FlMethodCall* call,
+                                     gpointer) {
+  const gchar* method = fl_method_call_get_name(call);
+  g_autoptr(FlMethodResponse) response = nullptr;
+  if (g_strcmp0(method, "releasePaths") == 0) {
+    g_autoptr(FlValue) result = fl_value_new_bool(TRUE);
+    response = FL_METHOD_RESPONSE(fl_method_success_response_new(result));
+  } else {
+    response = FL_METHOD_RESPONSE(fl_method_not_implemented_response_new());
+  }
+  fl_method_call_respond(call, response, nullptr);
+}
+
+static gboolean file_drop_motion_cb(GtkWidget* widget,
+                                    GdkDragContext* context,
+                                    gint x,
+                                    gint y,
+                                    guint time,
+                                    gpointer user_data) {
+  MyApplication* self = MY_APPLICATION(user_data);
+  GdkAtom target = gtk_drag_dest_find_target(widget, context, nullptr);
+  if (target == GDK_NONE) {
+    gdk_drag_status(context, static_cast<GdkDragAction>(0), time);
+    return FALSE;
+  }
+  gdk_drag_status(context, GDK_ACTION_COPY, time);
+  const char* event_type = self->file_drag_active ? "update" : "enter";
+  self->file_drag_active = TRUE;
+  emit_file_drop_event(self, event_type, static_cast<double>(x),
+                       static_cast<double>(y), nullptr);
+  return TRUE;
+}
+
+static void file_drop_leave_cb(GtkWidget*,
+                               GdkDragContext*,
+                               guint,
+                               gpointer user_data) {
+  MyApplication* self = MY_APPLICATION(user_data);
+  if (!self->file_drag_active) {
+    return;
+  }
+  self->file_drag_active = FALSE;
+  emit_file_drop_event(self, "leave", 0.0, 0.0, nullptr);
+}
+
+static gboolean file_drop_drop_cb(GtkWidget* widget,
+                                  GdkDragContext* context,
+                                  gint,
+                                  gint,
+                                  guint time,
+                                  gpointer) {
+  GdkAtom target = gtk_drag_dest_find_target(widget, context, nullptr);
+  if (target == GDK_NONE) {
+    return FALSE;
+  }
+  gtk_drag_get_data(widget, context, target, time);
+  return TRUE;
+}
+
+static void file_drop_data_received_cb(GtkWidget*,
+                                       GdkDragContext* context,
+                                       gint x,
+                                       gint y,
+                                       GtkSelectionData* selection_data,
+                                       guint,
+                                       guint time,
+                                       gpointer user_data) {
+  MyApplication* self = MY_APPLICATION(user_data);
+  self->file_drag_active = FALSE;
+  std::vector<std::string> paths;
+  const guchar* raw = gtk_selection_data_get_data(selection_data);
+  const gint len = gtk_selection_data_get_length(selection_data);
+  if (raw != nullptr && len > 0) {
+    std::string body(reinterpret_cast<const char*>(raw),
+                     static_cast<size_t>(len));
+    size_t start = 0;
+    while (start <= body.size()) {
+      size_t end = body.find('\n', start);
+      if (end == std::string::npos) {
+        end = body.size();
+      }
+      std::string line = body.substr(start, end - start);
+      while (!line.empty() && (line.back() == '\r' || line.back() == ' ' ||
+                               line.back() == '\t')) {
+        line.pop_back();
+      }
+      size_t first = 0;
+      while (first < line.size() &&
+             (line[first] == ' ' || line[first] == '\t')) {
+        ++first;
+      }
+      if (first > 0) {
+        line.erase(0, first);
+      }
+      if (!line.empty() && line[0] != '#' &&
+          g_str_has_prefix(line.c_str(), "file://")) {
+        gchar* decoded = g_filename_from_uri(line.c_str(), nullptr, nullptr);
+        if (decoded != nullptr) {
+          if (decoded[0] != '\0') {
+            paths.emplace_back(decoded);
+          }
+          g_free(decoded);
+        }
+      }
+      if (end == body.size()) {
+        break;
+      }
+      start = end + 1;
+    }
+  }
+  const gboolean success = !paths.empty();
+  if (success) {
+    emit_file_drop_event(self, "drop", static_cast<double>(x),
+                         static_cast<double>(y), &paths);
+  }
+  gtk_drag_finish(context, success, FALSE, time);
+}
+
 static void attach_flutter_view(MyApplication* self) {
   if (self->main_window == nullptr || self->view != nullptr) {
     return;
@@ -2179,6 +2350,24 @@ static void attach_flutter_view(MyApplication* self) {
       messenger, "flspeak/screen_audio", self->screen_audio_codec);
   fl_method_channel_set_method_call_handler(
       self->screen_audio_channel, screen_audio_method_call_cb, self, nullptr);
+
+  self->file_drag_active = FALSE;
+  self->file_drop_codec = FL_METHOD_CODEC(fl_standard_method_codec_new());
+  self->file_drop_channel = fl_method_channel_new(
+      messenger, "flspeak/file_drop", self->file_drop_codec);
+  fl_method_channel_set_method_call_handler(
+      self->file_drop_channel, file_drop_method_call_cb, self, nullptr);
+  static GtkTargetEntry file_drop_targets[] = {
+      {const_cast<gchar*>("text/uri-list"), 0, 0},
+  };
+  gtk_drag_dest_set(GTK_WIDGET(view), static_cast<GtkDestDefaults>(0),
+                    file_drop_targets, G_N_ELEMENTS(file_drop_targets),
+                    GDK_ACTION_COPY);
+  g_signal_connect(view, "drag-motion", G_CALLBACK(file_drop_motion_cb), self);
+  g_signal_connect(view, "drag-leave", G_CALLBACK(file_drop_leave_cb), self);
+  g_signal_connect(view, "drag-drop", G_CALLBACK(file_drop_drop_cb), self);
+  g_signal_connect(view, "drag-data-received",
+                   G_CALLBACK(file_drop_data_received_cb), self);
 
   gtk_widget_grab_focus(GTK_WIDGET(view));
 

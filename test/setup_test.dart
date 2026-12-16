@@ -52,6 +52,90 @@ void main() {
     });
   });
 
+  group('Android monotonic build number', () {
+    test('derives strictly increasing Android versionCodes across versions and prereleases', () {
+      const ordered = [
+        '0.1.0',
+        '0.1.19',
+        '0.1.20',
+        '0.1.21-dev.1',
+        '0.1.21-alpha.1',
+        '0.1.21-beta.1',
+        '0.1.21-beta.2',
+        '0.1.21-rc.1',
+        '0.1.21-rc.2',
+        '0.1.21',
+        '0.1.22',
+        '0.2.0',
+        '1.0.0',
+      ];
+      final codes = ordered.map(setup.deriveAndroidBuildNumber).toList();
+      expect(codes.first, greaterThan(4001));
+      for (var i = 1; i < codes.length; i++) {
+        expect(codes[i], greaterThan(codes[i - 1]));
+      }
+      // Verify no ABI versionCode collision across versions (+1000/+2000/+4000).
+      final allSplitCodes = <int>{};
+      for (final base in codes) {
+        for (final abiOffset in const [1000, 2000, 4000]) {
+          final splitCode = base + abiOffset;
+          expect(splitCode, lessThanOrEqualTo(0x7fffffff));
+          expect(allSplitCodes.add(splitCode), isTrue);
+        }
+      }
+    });
+
+    test('resolveReleaseBuildNumber derives Android code unless explicit +build is given', () {
+      expect(
+        setup.resolveReleaseBuildNumber(
+          platform: 'android',
+          version: '0.1.21',
+          explicitVersionArg: true,
+        ),
+        setup.deriveAndroidBuildNumber('0.1.21').toString(),
+      );
+      expect(
+        setup.resolveReleaseBuildNumber(
+          platform: 'android',
+          version: '0.1.20+1',
+          explicitVersionArg: false,
+        ),
+        setup.deriveAndroidBuildNumber('0.1.20').toString(),
+      );
+      expect(
+        setup.resolveReleaseBuildNumber(
+          platform: 'android',
+          version: '0.1.21+999999',
+          explicitVersionArg: true,
+        ),
+        '999999',
+      );
+      expect(
+        setup.resolveReleaseBuildNumber(
+          platform: 'windows',
+          version: '0.1.21',
+          explicitVersionArg: true,
+        ),
+        '1',
+      );
+    });
+
+    test('rejects out-of-range semver components', () {
+      expect(
+        () => setup.deriveAndroidBuildNumber('0.100.0'),
+        throwsFormatException,
+      );
+      expect(
+        () => setup.deriveAndroidBuildNumber('0.1.100'),
+        throwsFormatException,
+      );
+      expect(
+        () => setup.deriveAndroidBuildNumber('22.0.0'),
+        throwsFormatException,
+      );
+    });
+  });
+
   group('buildFlutterReleaseArgs', () {
     test('includes icon tree-shaking and split debug info for android', () {
       final args = setup.buildFlutterReleaseArgs(

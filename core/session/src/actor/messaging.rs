@@ -4,23 +4,246 @@ use super::*;
 #[allow(dead_code)]
 const MAX_TEXT_MESSAGE_BYTES: usize = 8192;
 
+pub(super) const DM_TYPING_TIMEOUT: Duration = Duration::from_secs(6);
+pub(super) const DM_TYPING_SWEEP_INTERVAL: Duration = Duration::from_secs(1);
+
+struct TypingEntry {
+    uid: String,
+    expires_at: Instant,
+}
+
+/// 私聊“对方正在输入”状态表，严格以 `client_id` 为主键，避免同 UID 多开或重连换 `clid` 时互相覆盖误清。
+#[derive(Default)]
+pub(super) struct DmTypingState {
+    entries: HashMap<i32, TypingEntry>,
+}
+
+impl DmTypingState {
+    pub(super) fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub(super) fn shrink_idle(&mut self) {
+        if self.entries.is_empty() {
+            self.entries.shrink_to_fit();
+        }
+    }
+
+    pub(super) fn active_peers(&self) -> Vec<crate::TypingPeerView> {
+        let mut peers: Vec<crate::TypingPeerView> = self
+            .entries
+            .iter()
+            .map(|(&client_id, entry)| crate::TypingPeerView {
+                client_id,
+                uid: entry.uid.clone(),
+            })
+            .collect();
+        peers.sort_by_key(|peer| peer.client_id);
+        peers
+    }
+
+    pub(super) fn active_peers_at(&self, now: Instant) -> Vec<crate::TypingPeerView> {
+        let mut peers: Vec<crate::TypingPeerView> = self
+            .entries
+            .iter()
+            .filter(|(_, entry)| entry.expires_at > now)
+            .map(|(&client_id, entry)| crate::TypingPeerView {
+                client_id,
+                uid: entry.uid.clone(),
+            })
+            .collect();
+        peers.sort_by_key(|peer| peer.client_id);
+        peers
+    }
+
+    pub(super) fn on_composing(&mut self, client_id: i32, uid: String, now: Instant) -> bool {
+        let expires_at = now + DM_TYPING_TIMEOUT;
+        match self.entries.get_mut(&client_id) {
+            Some(entry) => {
+                entry.expires_at = expires_at;
+                if !uid.is_empty() && entry.uid != uid {
+                    entry.uid = uid;
+                    true
+                } else {
+                    false
+                }
+            }
+            None => {
+                self.entries
+                    .insert(client_id, TypingEntry { uid, expires_at });
+                true
+            }
+        }
+    }
+
+    pub(super) fn on_stopped(&mut self, client_id: i32) -> bool {
+        self.entries.remove(&client_id).is_some()
+    }
+
+    pub(super) fn prune_expired(&mut self, now: Instant) -> bool {
+        let before = self.entries.len();
+        self.entries.retain(|_, entry| entry.expires_at > now);
+        self.entries.len() != before
+    }
+
+    pub(super) fn clear(&mut self) -> bool {
+        let had_any = !self.entries.is_empty();
+        self.entries.clear();
+        self.entries.shrink_to_fit();
+        had_any
+    }
+}
+
 impl Actor {
+    pub(super) async fn send_chat_composing(&self, client_id: i32) -> Result<(), SessionError> {
+        if client_id <= 0 || self.self_client_id == Some(client_id) {
+            return Ok(());
+        }
+        let Some(client) = self.client.clone() else {
+            return Ok(());
+        };
+        if let Err(err) = tsclient_rs::send_chat_composing(&client, client_id).await {
+            tracing::debug!(
+                target: "session",
+                client_id,
+                error = %err,
+                "failed to send clientchatcomposing"
+            );
+        }
+        Ok(())
+    }
+
+    pub(super) async fn close_private_chat(&self, client_id: i32) -> Result<(), SessionError> {
+        if client_id <= 0 || self.self_client_id == Some(client_id) {
+            return Ok(());
+        }
+        let Some(client) = self.client.clone() else {
+            return Ok(());
+        };
+        if let Err(err) = tsclient_rs::close_private_chat(&client, client_id).await {
+            tracing::debug!(
+                target: "session",
+                client_id,
+                error = %err,
+                "failed to send clientchatclosed"
+            );
+        }
+        Ok(())
+    }
+
+    pub(super) fn handle_client_chat_composing(
+        &mut self,
+        client_id: i32,
+        uid: String,
+        now: Instant,
+    ) {
+        if client_id <= 0 || self.self_client_id == Some(client_id) {
+            return;
+        }
+        let resolved_uid = if uid.is_empty() {
+            self.directory
+                .find_non_empty_client_uid(client_id)
+                .unwrap_or_default()
+        } else {
+            uid
+        };
+        if self.dm_typing.on_composing(client_id, resolved_uid, now) {
+            self.emit_typing(self.dm_typing.active_peers());
+        }
+    }
+
+    pub(super) fn clear_dm_typing_peer(&mut self, client_id: i32) {
+        if self.dm_typing.on_stopped(client_id) {
+            self.emit_typing(self.dm_typing.active_peers());
+        }
+    }
+
+    pub(super) fn sweep_expired_dm_typing(&mut self, now: Instant) {
+        if !self.dm_typing.is_empty() && self.dm_typing.prune_expired(now) {
+            self.emit_typing(self.dm_typing.active_peers());
+        }
+    }
+
+    pub(super) fn clear_dm_typing(&mut self) {
+        if self.dm_typing.clear() {
+            self.emit_typing(Vec::new());
+        }
+    }
     pub(super) async fn send_text(
         &self,
         target_mode: i32,
         target_id: u64,
         message: String,
     ) -> Result<(), SessionError> {
-        let client = self.connected()?;
+        let client = self.connected().inspect_err(|err| {
+            tracing::warn!(
+                target: "session",
+                target_mode,
+                target_id,
+                code = command_error_code(err),
+                "failed to send text message: not connected"
+            );
+        })?;
         // 将 Markdown 转换为安全 BBCode，并在 Block 级别按转义后预算完成分片，
         // 杜绝 BBCode 标签跨包断开和 ServerQuery 转义膨胀导致的截断。
         let packets = crate::text_format::markdown_to_bbcode_packets(&message, 1024);
-        for chunk in packets {
+        let total = packets.len();
+        for (chunk_idx, chunk) in packets.into_iter().enumerate() {
             tsclient_rs::send_text_message(&client, target_mode, target_id, &chunk)
                 .await
-                .map_err(protocol_error)?;
+                .map_err(|err| {
+                    // 只记分片位置与错误码，绝不记录消息正文。
+                    tracing::warn!(
+                        target: "session",
+                        target_mode,
+                        target_id,
+                        chunk_idx,
+                        total,
+                        code = tsclient_error_code(&err),
+                        error = %err,
+                        "failed to send text message"
+                    );
+                    protocol_error(err)
+                })?;
         }
         Ok(())
+    }
+
+    pub(super) async fn poke_client(
+        &self,
+        client_id: i32,
+        message: &str,
+    ) -> Result<(), SessionError> {
+        let client = self.connected().inspect_err(|err| {
+            tracing::warn!(
+                target: "session",
+                client_id,
+                code = command_error_code(err),
+                "failed to poke client: not connected"
+            );
+        })?;
+        match tsclient_rs::poke(&client, client_id, message).await {
+            Ok(()) => {
+                // 只记目标与正文长度，绝不记录戳一戳正文。
+                tracing::info!(
+                    target: "session",
+                    client_id,
+                    message_len = message.len(),
+                    "sent poke"
+                );
+                Ok(())
+            }
+            Err(err) => {
+                tracing::warn!(
+                    target: "session",
+                    client_id,
+                    code = tsclient_error_code(&err),
+                    error = %err,
+                    "failed to poke client"
+                );
+                Err(protocol_error(err))
+            }
+        }
     }
 
     pub(super) async fn move_to_channel(
@@ -29,28 +252,94 @@ impl Actor {
         channel_id: u64,
         password: Option<String>,
     ) -> Result<(), SessionError> {
-        let client = self.connected()?;
-        tsclient_rs::client_move(
+        let client = self.connected().inspect_err(|err| {
+            tracing::warn!(
+                target: "session",
+                client_id,
+                to_channel_id = channel_id,
+                code = command_error_code(err),
+                "failed to move client: not connected"
+            );
+        })?;
+        let from_channel_id = if self.self_client_id == Some(client_id) {
+            self.self_channel_id
+        } else {
+            self.directory
+                .known_client_row(client_id)
+                .map(|row| row.channel_id)
+                .unwrap_or_default()
+        };
+        let is_self = self.self_client_id == Some(client_id);
+        match tsclient_rs::client_move(
             &client,
             client_id,
             channel_id,
             password.as_deref().unwrap_or(""),
         )
         .await
-        .map_err(crate::channel_tools::protocol_error)
+        {
+            Ok(()) => {
+                tracing::info!(
+                    target: "session",
+                    client_id,
+                    is_self,
+                    from_channel_id,
+                    to_channel_id = channel_id,
+                    "moved client to channel"
+                );
+                Ok(())
+            }
+            Err(err) => {
+                // 781 频道密码错误、2568 权限不足、频道已满等均带稳定错误码；密码本身不入日志。
+                tracing::warn!(
+                    target: "session",
+                    client_id,
+                    is_self,
+                    from_channel_id,
+                    to_channel_id = channel_id,
+                    code = tsclient_error_code(&err),
+                    error = %err,
+                    "failed to move client to channel"
+                );
+                Err(crate::channel_tools::protocol_error(err))
+            }
+        }
     }
 
     pub(super) async fn channel_description(
         &self,
         channel_id: u64,
     ) -> Result<String, SessionError> {
-        let client = self.connected()?;
+        let client = self.connected().inspect_err(|err| {
+            tracing::warn!(
+                target: "session",
+                channel_id,
+                code = command_error_code(err),
+                "failed to load channel description: not connected"
+            );
+        })?;
         let desc = match tsclient_rs::get_channel_description(&client, channel_id).await {
             Ok(desc) => desc,
-            Err(_) => {
+            Err(primary) => {
+                tracing::debug!(
+                    target: "session",
+                    channel_id,
+                    code = tsclient_error_code(&primary),
+                    error = %primary,
+                    "channel description lookup failed, falling back to channel info"
+                );
                 let info = tsclient_rs::get_channel_info(&client, channel_id)
                     .await
-                    .map_err(crate::channel_tools::protocol_error)?;
+                    .map_err(|err| {
+                        tracing::warn!(
+                            target: "session",
+                            channel_id,
+                            code = tsclient_error_code(&err),
+                            error = %err,
+                            "failed to load channel description"
+                        );
+                        crate::channel_tools::protocol_error(err)
+                    })?;
                 info.description.unwrap_or_default()
             }
         };
@@ -726,5 +1015,161 @@ mod tests {
             sent[0]
         );
         assert!(sent[1].starts_with("sendtextmessage "));
+    }
+
+    #[tokio::test]
+    async fn dm_typing_tracks_by_client_id_expires_clears_and_respects_sleep() {
+        let mut actor = audio_actor();
+        actor.connection_epoch = 3;
+        actor.self_client_id = Some(1);
+        actor.state = SessionState::Connected {
+            client_id: 1,
+            channel_id: 5,
+        };
+        let mut events = actor.events.subscribe();
+        let base = Instant::now();
+
+        // Two clones sharing the same UID must stay isolated by client_id.
+        actor.handle_client_chat_composing(10, "shared-uid".into(), base);
+        actor.handle_client_chat_composing(11, "shared-uid".into(), base);
+        // Repeat composing for clid=10 extends TTL without emitting a duplicate event.
+        actor.handle_client_chat_composing(10, "shared-uid".into(), base + Duration::from_secs(2));
+        // Self composing is ignored.
+        actor.handle_client_chat_composing(1, "self-uid".into(), base);
+
+        let typing_events: Vec<Vec<crate::TypingPeerView>> =
+            std::iter::from_fn(|| events.try_recv().ok())
+                .filter_map(|ev| match ev {
+                    SessionEvent::Typing { peers } => Some(peers),
+                    _ => None,
+                })
+                .collect();
+        assert_eq!(typing_events.len(), 2);
+        assert_eq!(typing_events[1].len(), 2);
+        assert_eq!(typing_events[1][0].client_id, 10);
+        assert_eq!(typing_events[1][1].client_id, 11);
+
+        // Incoming DM from clid=10 clears only clid=10 and leaves clid=11 intact.
+        actor
+            .handle_signal(SessionSignal::TextMessage {
+                epoch: 3,
+                message: TextMessageView {
+                    seq: 0,
+                    from: "CloneA".into(),
+                    from_uid: "shared-uid".into(),
+                    from_id: 10,
+                    message: "hi".into(),
+                    target_mode: 1,
+                    target_id: 1,
+                    peer_uid: String::new(),
+                    from_self: false,
+                    at: 1000,
+                },
+            })
+            .await;
+        let after_dm: Vec<Vec<crate::TypingPeerView>> =
+            std::iter::from_fn(|| events.try_recv().ok())
+                .filter_map(|ev| match ev {
+                    SessionEvent::Typing { peers } => Some(peers),
+                    _ => None,
+                })
+                .collect();
+        assert_eq!(after_dm.len(), 1);
+        assert_eq!(after_dm[0].len(), 1);
+        assert_eq!(after_dm[0][0].client_id, 11);
+
+        // ClientChatClosed clears clid=11.
+        actor
+            .handle_signal(SessionSignal::ClientChatClosed {
+                epoch: 3,
+                client_id: 11,
+            })
+            .await;
+        assert!(matches!(
+            events.try_recv(),
+            Ok(SessionEvent::Typing { peers }) if peers.is_empty()
+        ));
+
+        // Expiry sweep drops timed-out peers after 6 seconds.
+        actor.handle_client_chat_composing(12, "uid-12".into(), base);
+        let _ = events.try_recv();
+        actor.sweep_expired_dm_typing(base + Duration::from_secs(5));
+        assert!(events.try_recv().is_err());
+        actor.sweep_expired_dm_typing(base + Duration::from_secs(7));
+        assert!(matches!(
+            events.try_recv(),
+            Ok(SessionEvent::Typing { peers }) if peers.is_empty()
+        ));
+
+        // ClientLeft clears active typing.
+        actor.handle_client_chat_composing(13, "uid-13".into(), Instant::now());
+        let _ = events.try_recv();
+        actor
+            .handle_signal(SessionSignal::ClientLeft { epoch: 3, id: 13 })
+            .await;
+        let left_events: Vec<SessionEvent> =
+            std::iter::from_fn(|| events.try_recv().ok()).collect();
+        assert!(
+            left_events
+                .iter()
+                .any(|ev| matches!(ev, SessionEvent::Typing { peers } if peers.is_empty()))
+        );
+
+        // Sleep suppresses Typing events; wakeup emits current live peers.
+        actor.set_power_mode(PowerMode::ShallowSleep);
+        let now = Instant::now();
+        actor.handle_client_chat_composing(14, "uid-14".into(), now);
+        assert!(events.try_recv().is_err());
+        actor.set_power_mode(PowerMode::Foreground);
+        let wakeup: Vec<SessionEvent> = std::iter::from_fn(|| events.try_recv().ok()).collect();
+        assert!(wakeup.iter().any(|ev| matches!(
+            ev,
+            SessionEvent::Typing { peers }
+                if peers.len() == 1 && peers[0].client_id == 14 && peers[0].uid == "uid-14"
+        )));
+
+        // Hydration snapshot includes active typing peers.
+        let hydrated = actor.build_hydration_snapshot();
+        assert_eq!(hydrated.typing_peers.len(), 1);
+        assert_eq!(hydrated.typing_peers[0].client_id, 14);
+
+        // Disconnect clears typing state.
+        actor.invalidate_handlers();
+        assert!(actor.dm_typing.is_empty());
+    }
+
+    #[tokio::test]
+    async fn outbound_chat_composing_and_close_private_chat_send_wire_commands_silently() {
+        let commands = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let client = Client::new(
+            tsclient_rs::generateIdentity(0),
+            "127.0.0.1:9987".into(),
+            "Self".into(),
+            tsclient_rs::ClientOptions {
+                command_middleware: vec![Box::new(CapturingMiddleware {
+                    commands: Arc::clone(&commands),
+                    error_id: Some("2568"),
+                })],
+                ..Default::default()
+            },
+        );
+        client.mark_connected();
+        let mut actor = audio_actor();
+        actor.self_client_id = Some(1);
+        actor.client = Some(Arc::new(client));
+
+        // Ignored targets: invalid id and self.
+        assert!(actor.send_chat_composing(0).await.is_ok());
+        assert!(actor.send_chat_composing(1).await.is_ok());
+        assert!(actor.close_private_chat(1).await.is_ok());
+        assert!(commands.lock().unwrap().is_empty());
+
+        // Valid remote peer sends exact TS3 commands and swallows protocol errors silently.
+        assert!(actor.send_chat_composing(15).await.is_ok());
+        assert!(actor.close_private_chat(15).await.is_ok());
+        let sent = commands.lock().unwrap().clone();
+        assert_eq!(sent.len(), 2);
+        assert!(sent[0].starts_with("clientchatcomposing clid=15"));
+        assert!(sent[1].starts_with("clientchatclosed clid=15"));
     }
 }

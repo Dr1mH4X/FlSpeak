@@ -4,7 +4,7 @@ import 'package:flspeak_ffi/flspeak_ffi.dart';
 import 'package:flutter/foundation.dart'
     show TargetPlatform, defaultTargetPlatform;
 import 'package:material_ui/material_ui.dart'
-    hide IconButton, Scaffold, Switch, TextButton;
+    hide IconButton, Scaffold, Slider, Switch, TextButton;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -238,12 +238,10 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   Widget _hotkeyTile(
     AppLocalizations l10n, {
     required HotkeyAction action,
-    required SessionPreferences preferences,
-    required Map<HotkeyAction, HotkeyActionStatus> statuses,
+    required HotkeyBinding? binding,
+    required HotkeyActionStatus? status,
     String? title,
   }) {
-    final binding = preferences.hotkeyFor(action);
-    final status = statuses[action];
     return SettingsTile(
       icon: _hotkeyActionIcon(action),
       title: title ?? _hotkeyActionTitle(l10n, action),
@@ -259,35 +257,424 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     );
   }
 
-  Widget _voiceHotkeyTile(
+  Widget _buildOverviewContent(AppLocalizations l10n) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      generateSection(
+        items: [
+          Consumer(
+            builder: (context, ref, _) {
+              final locale = ref.watch(
+                preferencesProvider.select((p) => p.locale),
+              );
+              return SettingsOptionsTile<String?>(
+                icon: Icons.translate_rounded,
+                title: l10n.settingsLanguage,
+                options: const [null, 'zh', 'en'],
+                value: locale,
+                textBuilder: (value) => _localeLabel(l10n, value),
+                onChanged: (value) {
+                  if (!mounted) return;
+                  ref.read(preferencesProvider.notifier).setLocale(value);
+                },
+              );
+            },
+          ),
+          SettingsTile(
+            icon: Icons.palette_outlined,
+            title: l10n.settingsTheme,
+            onTap: () => _enterCategory(SettingsCategory.appearance),
+          ),
+          SettingsTile(
+            icon: Icons.tune_rounded,
+            title: l10n.settingsGeneral,
+            onTap: () => _enterCategory(SettingsCategory.general),
+          ),
+          Consumer(
+            builder: (context, ref, _) {
+              final latestVersion = ref.watch(
+                updateProvider.select(
+                  (update) => update.available ? update.latestVersion : null,
+                ),
+              );
+              return SettingsTile(
+                icon: Icons.info_outline_rounded,
+                title: l10n.settingsAbout,
+                badge: latestVersion == null
+                    ? null
+                    : UpdateDot(
+                        semanticLabel: l10n.updateAvailableBadge(latestVersion),
+                      ),
+                onTap: () => _enterCategory(SettingsCategory.about),
+              );
+            },
+          ),
+        ],
+      ),
+    ],
+  );
+
+  Widget _buildGeneralMenuContent(
     AppLocalizations l10n, {
-    required HotkeyAction activeAction,
-    required SessionPreferences preferences,
-    required Map<HotkeyAction, HotkeyActionStatus> statuses,
-  }) => _hotkeyTile(
-    l10n,
-    action: activeAction,
-    preferences: preferences,
-    statuses: statuses,
-    title: activeAction == HotkeyAction.pushToTalk
-        ? l10n.settingsPttHotkey
-        : l10n.settingsMicHotkey,
+    required bool showHotkeys,
+    required bool showDesktopTray,
+  }) => Consumer(
+    builder: (context, ref, _) {
+      final (:closeToTray, :autoCheckUpdate, :logLevel) = ref.watch(
+        preferencesProvider.select(
+          (p) => (
+            closeToTray: p.closeToTray,
+            autoCheckUpdate: p.autoCheckUpdate,
+            logLevel: p.logLevel,
+          ),
+        ),
+      );
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          generateSection(
+            items: [
+              SettingsTile(
+                icon: Icons.headphones_outlined,
+                title: l10n.settingsVoice,
+                onTap: () => _enterGeneralSubcategory(GeneralSubcategory.voice),
+              ),
+              if (showHotkeys)
+                SettingsTile(
+                  icon: Icons.keyboard_alt_outlined,
+                  title: l10n.settingsHotkeys,
+                  onTap: () =>
+                      _enterGeneralSubcategory(GeneralSubcategory.hotkeys),
+                ),
+              SettingsTile(
+                icon: Icons.screen_share_outlined,
+                title: l10n.settingsScreenShare,
+                onTap: () =>
+                    _enterGeneralSubcategory(GeneralSubcategory.screenShare),
+              ),
+              SettingsTile(
+                icon: Icons.cloud_upload_outlined,
+                title: l10n.imageHostTitle,
+                onTap: () => showImageHostSettings(context),
+              ),
+              if (showDesktopTray)
+                SettingsTile(
+                  icon: Icons.close_fullscreen_rounded,
+                  title: l10n.settingsCloseToTray,
+                  trailing: Switch(
+                    value: closeToTray,
+                    onChanged: ref
+                        .read(preferencesProvider.notifier)
+                        .setCloseToTray,
+                  ),
+                  onTap: () => ref
+                      .read(preferencesProvider.notifier)
+                      .setCloseToTray(!closeToTray),
+                ),
+              SettingsTile(
+                icon: Icons.update_rounded,
+                title: l10n.settingsAutoCheckUpdate,
+                trailing: Switch(
+                  value: autoCheckUpdate,
+                  onChanged: ref
+                      .read(preferencesProvider.notifier)
+                      .setAutoCheckUpdate,
+                ),
+                onTap: () => ref
+                    .read(preferencesProvider.notifier)
+                    .setAutoCheckUpdate(!autoCheckUpdate),
+              ),
+              SettingsOptionsTile<AppLogLevel>(
+                icon: Icons.bug_report_outlined,
+                title: l10n.settingsLogLevel,
+                options: AppLogLevel.values,
+                value: logLevel,
+                textBuilder: (level) => level.id,
+                onChanged: (level) {
+                  if (!mounted) return;
+                  ref.read(preferencesProvider.notifier).setLogLevel(level);
+                },
+              ),
+            ],
+          ),
+        ],
+      );
+    },
+  );
+
+  Widget _buildVoiceSubpageContent(
+    AppLocalizations l10n, {
+    required bool showHotkeys,
+  }) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      Consumer(
+        builder: (context, ref, _) {
+          final (:pttMode, :testingMic) = ref.watch(
+            sessionViewProvider.select(
+              (v) => (pttMode: v.pttMode, testingMic: v.testingMic),
+            ),
+          );
+          final noiseSuppression = ref.watch(
+            preferencesProvider.select((p) => p.noiseSuppression),
+          );
+          final activeAction = pttMode
+              ? HotkeyAction.pushToTalk
+              : HotkeyAction.toggleMic;
+          return generateSection(
+            title: l10n.settingsVoiceMicrophone,
+            items: [
+              SettingsTile(
+                icon: Icons.record_voice_over_rounded,
+                title: l10n.settingsPttMode,
+                trailing: Switch(
+                  value: pttMode,
+                  onChanged: (enabled) => unawaited(
+                    ref.read(sessionViewProvider.notifier).setPttMode(enabled),
+                  ),
+                ),
+                onTap: () => unawaited(
+                  ref.read(sessionViewProvider.notifier).setPttMode(!pttMode),
+                ),
+              ),
+              if (showHotkeys)
+                Consumer(
+                  builder: (context, ref, _) {
+                    final binding = ref.watch(
+                      preferencesProvider.select(
+                        (p) => p.hotkeyFor(activeAction),
+                      ),
+                    );
+                    final status = ref.watch(
+                      hotkeyStatusesProvider.select(
+                        (statuses) => statuses[activeAction],
+                      ),
+                    );
+                    return _hotkeyTile(
+                      l10n,
+                      action: activeAction,
+                      binding: binding,
+                      status: status,
+                      title: activeAction == HotkeyAction.pushToTalk
+                          ? l10n.settingsPttHotkey
+                          : l10n.settingsMicHotkey,
+                    );
+                  },
+                ),
+              SettingsTile(
+                icon: Icons.settings_voice_rounded,
+                title: l10n.settingsNoiseSuppression,
+                trailing: Switch(
+                  value: noiseSuppression,
+                  onChanged: ref
+                      .read(preferencesProvider.notifier)
+                      .setNoiseSuppression,
+                ),
+                onTap: () => ref
+                    .read(preferencesProvider.notifier)
+                    .setNoiseSuppression(!noiseSuppression),
+              ),
+              const _MicGainTile(),
+              SettingsTile(
+                icon: Icons.hearing_rounded,
+                title: l10n.settingsMicTest,
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (testingMic) ...[
+                      const SizedBox(
+                        width: 88,
+                        height: 28,
+                        child: MicTestMeter(),
+                      ),
+                      const SizedBox(width: 8),
+                    ],
+                    TonalButton(
+                      size: TonalButtonSize.compact,
+                      label: testingMic
+                          ? l10n.settingsMicTestStop
+                          : l10n.settingsMicTestStart,
+                      onPressed: () => unawaited(
+                        ref
+                            .read(sessionViewProvider.notifier)
+                            .setMicTest(!testingMic),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+      Consumer(
+        builder: (context, ref, _) {
+          final devicesView = ref.watch(audioDevicesProvider).asData?.value;
+          return generateSection(
+            title: l10n.settingsVoiceDevices,
+            items: [
+              SettingsTile(
+                icon: Icons.mic_rounded,
+                title: l10n.settingsInputDevice,
+                subtitle:
+                    devicesView?.currentInputName ?? l10n.settingsDeviceDefault,
+                onTap: () => unawaited(_pickAudioDevice(output: false)),
+              ),
+              SettingsTile(
+                icon: Icons.volume_up_rounded,
+                title: l10n.settingsOutputDevice,
+                subtitle:
+                    devicesView?.currentOutputName ??
+                    l10n.settingsDeviceDefault,
+                onTap: () => unawaited(_pickAudioDevice(output: true)),
+              ),
+            ],
+          );
+        },
+      ),
+      Consumer(
+        builder: (context, ref, _) {
+          final voiceMeterSource = ref.watch(
+            preferencesProvider.select((p) => p.voiceMeterSource),
+          );
+          return generateSection(
+            items: [
+              SettingsOptionsTile<VoiceMeterSource>(
+                icon: Icons.graphic_eq_rounded,
+                title: l10n.settingsVoiceMeter,
+                options: VoiceMeterSource.values,
+                value: voiceMeterSource,
+                textBuilder: (source) => _voiceMeterLabel(l10n, source),
+                onChanged: (source) {
+                  if (!mounted) return;
+                  ref
+                      .read(preferencesProvider.notifier)
+                      .setVoiceMeterSource(source);
+                },
+              ),
+            ],
+          );
+        },
+      ),
+    ],
+  );
+
+  Widget _buildHotkeysSubpageContent(AppLocalizations l10n) => Consumer(
+    builder: (context, ref, _) {
+      final hotkeys = ref.watch(preferencesProvider.select((p) => p.hotkeys));
+      final hotkeyStatuses = ref.watch(hotkeyStatusesProvider);
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          generateSection(
+            title: l10n.settingsHotkeysSection,
+            items: [
+              for (final action in HotkeyAction.values)
+                _hotkeyTile(
+                  l10n,
+                  action: action,
+                  binding: hotkeys[action],
+                  status: hotkeyStatuses[action],
+                ),
+            ],
+          ),
+        ],
+      );
+    },
+  );
+
+  Widget _buildScreenShareSubpageContent(AppLocalizations l10n) => Consumer(
+    builder: (context, ref, _) {
+      final (:resolution, :frameRate, :codec, :degradation) = ref.watch(
+        preferencesProvider.select(
+          (p) => (
+            resolution: p.screenShareResolution,
+            frameRate: p.screenShareFrameRate,
+            codec: p.screenShareCodec,
+            degradation: p.screenShareDegradation,
+          ),
+        ),
+      );
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          generateSection(
+            title: l10n.settingsScreenShareCapture,
+            items: [
+              SettingsOptionsTile<ScreenShareResolutionPreset>(
+                icon: Icons.hd_rounded,
+                title: l10n.settingsScreenShareResolution,
+                options: ScreenShareResolutionPreset.values,
+                value: resolution,
+                textBuilder: (preset) =>
+                    _screenShareResolutionLabel(l10n, preset),
+                onChanged: (preset) {
+                  if (!mounted) return;
+                  ref
+                      .read(preferencesProvider.notifier)
+                      .setScreenShareResolution(preset);
+                },
+              ),
+              SettingsOptionsTile<ScreenShareFrameRatePreset>(
+                icon: Icons.speed_rounded,
+                title: l10n.settingsScreenShareFrameRate,
+                options: ScreenShareFrameRatePreset.values,
+                value: frameRate,
+                textBuilder: (preset) =>
+                    _screenShareFrameRateLabel(l10n, preset),
+                onChanged: (preset) {
+                  if (!mounted) return;
+                  ref
+                      .read(preferencesProvider.notifier)
+                      .setScreenShareFrameRate(preset);
+                },
+              ),
+            ],
+          ),
+          generateSection(
+            title: l10n.settingsScreenShareEncoding,
+            items: [
+              SettingsOptionsTile<ScreenShareCodecPreference>(
+                icon: Icons.memory_rounded,
+                title: l10n.settingsScreenShareCodec,
+                options: ScreenShareCodecPreference.values,
+                value: codec,
+                textBuilder: (value) => _screenShareCodecLabel(l10n, value),
+                onChanged: (value) {
+                  if (!mounted) return;
+                  ref
+                      .read(preferencesProvider.notifier)
+                      .setScreenShareCodec(value);
+                },
+              ),
+              SettingsOptionsTile<ScreenShareDegradationPreference>(
+                icon: Icons.network_check_rounded,
+                title: l10n.settingsScreenShareDegradation,
+                options: ScreenShareDegradationPreference.values,
+                value: degradation,
+                textBuilder: (value) =>
+                    _screenShareDegradationLabel(l10n, value),
+                onChanged: (value) {
+                  if (!mounted) return;
+                  ref
+                      .read(preferencesProvider.notifier)
+                      .setScreenShareDegradation(value);
+                },
+              ),
+            ],
+          ),
+        ],
+      );
+    },
   );
 
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
-    final preferences = ref.watch(preferencesProvider);
-    final view = ref.watch(sessionViewProvider);
-    final update = ref.watch(updateProvider);
-    final latestVersion = update.available ? update.latestVersion : null;
     final compact = context.isCompact;
 
     final showHotkeys = isDesktopHotkeyPlatform();
     final showDesktopTray = isDesktopTrayPlatform();
-    final hotkeyStatuses = showHotkeys
-        ? ref.watch(hotkeyStatusesProvider)
-        : const <HotkeyAction, HotkeyActionStatus>{};
 
     final isSubPage =
         _activeCategory != null || _activeGeneralSubcategory != null;
@@ -304,353 +691,33 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
       },
     };
 
-    // 一级概览卡片入口（一级不允许小标题）
-    final Widget overviewContent = Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        generateSection(
-          items: [
-            SettingsOptionsTile<String?>(
-              icon: Icons.translate_rounded,
-              title: l10n.settingsLanguage,
-              options: const [null, 'zh', 'en'],
-              value: preferences.locale,
-              textBuilder: (locale) => _localeLabel(l10n, locale),
-              onChanged: (locale) {
-                if (!mounted) return;
-                ref.read(preferencesProvider.notifier).setLocale(locale);
-              },
-            ),
-            SettingsTile(
-              icon: Icons.palette_outlined,
-              title: l10n.settingsTheme,
-              onTap: () => _enterCategory(SettingsCategory.appearance),
-            ),
-            SettingsTile(
-              icon: Icons.tune_rounded,
-              title: l10n.settingsGeneral,
-              onTap: () => _enterCategory(SettingsCategory.general),
-            ),
-            SettingsTile(
-              icon: Icons.info_outline_rounded,
-              title: l10n.settingsAbout,
-              badge: latestVersion == null
-                  ? null
-                  : UpdateDot(
-                      semanticLabel: l10n.updateAvailableBadge(latestVersion),
-                    ),
-              onTap: () => _enterCategory(SettingsCategory.about),
-            ),
-          ],
-        ),
-      ],
-    );
-
-    // 二级/三级页面（占满主区域）
-    Widget subPageContent;
-    switch (_activeCategory) {
-      case SettingsCategory.appearance:
-        subPageContent = const ThemeSettingsView();
-      case SettingsCategory.general:
-        if (_activeGeneralSubcategory == null) {
-          subPageContent = Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              generateSection(
-                items: [
-                  SettingsTile(
-                    icon: Icons.headphones_outlined,
-                    title: l10n.settingsVoice,
-                    onTap: () =>
-                        _enterGeneralSubcategory(GeneralSubcategory.voice),
-                  ),
-                  if (showHotkeys)
-                    SettingsTile(
-                      icon: Icons.keyboard_alt_outlined,
-                      title: l10n.settingsHotkeys,
-                      onTap: () =>
-                          _enterGeneralSubcategory(GeneralSubcategory.hotkeys),
-                    ),
-                  SettingsTile(
-                    icon: Icons.screen_share_outlined,
-                    title: l10n.settingsScreenShare,
-                    onTap: () => _enterGeneralSubcategory(
-                      GeneralSubcategory.screenShare,
-                    ),
-                  ),
-                  SettingsTile(
-                    icon: Icons.cloud_upload_outlined,
-                    title: l10n.imageHostTitle,
-                    onTap: () => showImageHostSettings(context),
-                  ),
-                  if (showDesktopTray)
-                    SettingsTile(
-                      icon: Icons.close_fullscreen_rounded,
-                      title: l10n.settingsCloseToTray,
-                      trailing: Switch(
-                        value: preferences.closeToTray,
-                        onChanged: ref
-                            .read(preferencesProvider.notifier)
-                            .setCloseToTray,
-                      ),
-                      onTap: () => ref
-                          .read(preferencesProvider.notifier)
-                          .setCloseToTray(!preferences.closeToTray),
-                    ),
-                  SettingsTile(
-                    icon: Icons.update_rounded,
-                    title: l10n.settingsAutoCheckUpdate,
-                    trailing: Switch(
-                      value: preferences.autoCheckUpdate,
-                      onChanged: ref
-                          .read(preferencesProvider.notifier)
-                          .setAutoCheckUpdate,
-                    ),
-                    onTap: () => ref
-                        .read(preferencesProvider.notifier)
-                        .setAutoCheckUpdate(!preferences.autoCheckUpdate),
-                  ),
-                  SettingsOptionsTile<AppLogLevel>(
-                    icon: Icons.bug_report_outlined,
-                    title: l10n.settingsLogLevel,
-                    options: AppLogLevel.values,
-                    value: preferences.logLevel,
-                    textBuilder: (level) => level.id,
-                    onChanged: (level) {
-                      if (!mounted) return;
-                      ref.read(preferencesProvider.notifier).setLogLevel(level);
-                    },
-                  ),
-                ],
-              ),
-            ],
-          );
-        } else {
-          switch (_activeGeneralSubcategory!) {
-            case GeneralSubcategory.voice:
-              subPageContent = Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  generateSection(
-                    title: l10n.settingsVoiceMicrophone,
-                    items: [
-                      SettingsTile(
-                        icon: Icons.record_voice_over_rounded,
-                        title: l10n.settingsPttMode,
-                        trailing: Switch(
-                          value: view.pttMode,
-                          onChanged: (enabled) => unawaited(
-                            ref
-                                .read(sessionViewProvider.notifier)
-                                .setPttMode(enabled),
-                          ),
-                        ),
-                        onTap: () => unawaited(
-                          ref
-                              .read(sessionViewProvider.notifier)
-                              .setPttMode(!view.pttMode),
-                        ),
-                      ),
-                      if (showHotkeys)
-                        _voiceHotkeyTile(
-                          l10n,
-                          activeAction: view.pttMode
-                              ? HotkeyAction.pushToTalk
-                              : HotkeyAction.toggleMic,
-                          preferences: preferences,
-                          statuses: hotkeyStatuses,
-                        ),
-                      SettingsTile(
-                        icon: Icons.settings_voice_rounded,
-                        title: l10n.settingsNoiseSuppression,
-                        trailing: Switch(
-                          value: preferences.noiseSuppression,
-                          onChanged: ref
-                              .read(preferencesProvider.notifier)
-                              .setNoiseSuppression,
-                        ),
-                        onTap: () => ref
-                            .read(preferencesProvider.notifier)
-                            .setNoiseSuppression(!preferences.noiseSuppression),
-                      ),
-                      SettingsTile(
-                        icon: Icons.hearing_rounded,
-                        title: l10n.settingsMicTest,
-                        trailing: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            if (view.testingMic) ...[
-                              const SizedBox(
-                                width: 88,
-                                height: 28,
-                                child: MicTestMeter(),
-                              ),
-                              const SizedBox(width: 8),
-                            ],
-                            TonalButton(
-                              size: TonalButtonSize.compact,
-                              label: view.testingMic
-                                  ? l10n.settingsMicTestStop
-                                  : l10n.settingsMicTestStart,
-                              onPressed: () => unawaited(
-                                ref
-                                    .read(sessionViewProvider.notifier)
-                                    .setMicTest(!view.testingMic),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                  Consumer(
-                    builder: (context, ref, _) {
-                      final devicesView = ref
-                          .watch(audioDevicesProvider)
-                          .asData
-                          ?.value;
-                      return generateSection(
-                        title: l10n.settingsVoiceDevices,
-                        items: [
-                          SettingsTile(
-                            icon: Icons.mic_rounded,
-                            title: l10n.settingsInputDevice,
-                            subtitle:
-                                devicesView?.currentInputName ??
-                                l10n.settingsDeviceDefault,
-                            onTap: () =>
-                                unawaited(_pickAudioDevice(output: false)),
-                          ),
-                          SettingsTile(
-                            icon: Icons.volume_up_rounded,
-                            title: l10n.settingsOutputDevice,
-                            subtitle:
-                                devicesView?.currentOutputName ??
-                                l10n.settingsDeviceDefault,
-                            onTap: () =>
-                                unawaited(_pickAudioDevice(output: true)),
-                          ),
-                        ],
-                      );
-                    },
-                  ),
-                  generateSection(
-                    items: [
-                      SettingsOptionsTile<VoiceMeterSource>(
-                        icon: Icons.graphic_eq_rounded,
-                        title: l10n.settingsVoiceMeter,
-                        options: VoiceMeterSource.values,
-                        value: preferences.voiceMeterSource,
-                        textBuilder: (source) => _voiceMeterLabel(l10n, source),
-                        onChanged: (source) {
-                          if (!mounted) return;
-                          ref
-                              .read(preferencesProvider.notifier)
-                              .setVoiceMeterSource(source);
-                        },
-                      ),
-                    ],
-                  ),
-                ],
-              );
-            case GeneralSubcategory.hotkeys:
-              subPageContent = showHotkeys
-                  ? Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        generateSection(
-                          title: l10n.settingsHotkeysSection,
-                          items: [
-                            for (final action in HotkeyAction.values)
-                              _hotkeyTile(
-                                l10n,
-                                action: action,
-                                preferences: preferences,
-                                statuses: hotkeyStatuses,
-                              ),
-                          ],
-                        ),
-                      ],
-                    )
-                  : const SizedBox.shrink();
-            case GeneralSubcategory.screenShare:
-              subPageContent = Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  generateSection(
-                    title: l10n.settingsScreenShareCapture,
-                    items: [
-                      SettingsOptionsTile<ScreenShareResolutionPreset>(
-                        icon: Icons.hd_rounded,
-                        title: l10n.settingsScreenShareResolution,
-                        options: ScreenShareResolutionPreset.values,
-                        value: preferences.screenShareResolution,
-                        textBuilder: (preset) =>
-                            _screenShareResolutionLabel(l10n, preset),
-                        onChanged: (preset) {
-                          if (!mounted) return;
-                          ref
-                              .read(preferencesProvider.notifier)
-                              .setScreenShareResolution(preset);
-                        },
-                      ),
-                      SettingsOptionsTile<ScreenShareFrameRatePreset>(
-                        icon: Icons.speed_rounded,
-                        title: l10n.settingsScreenShareFrameRate,
-                        options: ScreenShareFrameRatePreset.values,
-                        value: preferences.screenShareFrameRate,
-                        textBuilder: (preset) =>
-                            _screenShareFrameRateLabel(l10n, preset),
-                        onChanged: (preset) {
-                          if (!mounted) return;
-                          ref
-                              .read(preferencesProvider.notifier)
-                              .setScreenShareFrameRate(preset);
-                        },
-                      ),
-                    ],
-                  ),
-                  generateSection(
-                    title: l10n.settingsScreenShareEncoding,
-                    items: [
-                      SettingsOptionsTile<ScreenShareCodecPreference>(
-                        icon: Icons.memory_rounded,
-                        title: l10n.settingsScreenShareCodec,
-                        options: ScreenShareCodecPreference.values,
-                        value: preferences.screenShareCodec,
-                        textBuilder: (codec) =>
-                            _screenShareCodecLabel(l10n, codec),
-                        onChanged: (codec) {
-                          if (!mounted) return;
-                          ref
-                              .read(preferencesProvider.notifier)
-                              .setScreenShareCodec(codec);
-                        },
-                      ),
-                      SettingsOptionsTile<ScreenShareDegradationPreference>(
-                        icon: Icons.network_check_rounded,
-                        title: l10n.settingsScreenShareDegradation,
-                        options: ScreenShareDegradationPreference.values,
-                        value: preferences.screenShareDegradation,
-                        textBuilder: (degradation) =>
-                            _screenShareDegradationLabel(l10n, degradation),
-                        onChanged: (degradation) {
-                          if (!mounted) return;
-                          ref
-                              .read(preferencesProvider.notifier)
-                              .setScreenShareDegradation(degradation);
-                        },
-                      ),
-                    ],
-                  ),
-                ],
-              );
-          }
-        }
-      case SettingsCategory.about:
-        subPageContent = const AboutCard();
-      case null:
-        subPageContent = const SizedBox.shrink();
+    final Widget activeContent;
+    if (!isSubPage) {
+      activeContent = _buildOverviewContent(l10n);
+    } else {
+      activeContent = switch (_activeCategory) {
+        SettingsCategory.appearance => const ThemeSettingsView(),
+        SettingsCategory.general => switch (_activeGeneralSubcategory) {
+          null => _buildGeneralMenuContent(
+            l10n,
+            showHotkeys: showHotkeys,
+            showDesktopTray: showDesktopTray,
+          ),
+          GeneralSubcategory.voice => _buildVoiceSubpageContent(
+            l10n,
+            showHotkeys: showHotkeys,
+          ),
+          GeneralSubcategory.hotkeys =>
+            showHotkeys
+                ? _buildHotkeysSubpageContent(l10n)
+                : const SizedBox.shrink(),
+          GeneralSubcategory.screenShare => _buildScreenShareSubpageContent(
+            l10n,
+          ),
+        },
+        SettingsCategory.about => const AboutCard(),
+        null => const SizedBox.shrink(),
+      };
     }
 
     final Color pageColor = context.pageColor;
@@ -667,7 +734,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
         child: Center(
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 720),
-            child: isSubPage ? subPageContent : overviewContent,
+            child: activeContent,
           ),
         ),
       ),
@@ -840,6 +907,155 @@ String _voiceMeterLabel(AppLocalizations l10n, VoiceMeterSource source) =>
       VoiceMeterSource.microphone => l10n.settingsVoiceMeterMic,
       VoiceMeterSource.received => l10n.settingsVoiceMeterReceived,
     };
+
+String formatMicGainDb(int gainDb) {
+  final clamped = gainDb.clamp(-20, 20);
+  return clamped > 0 ? '+$clamped dB' : '$clamped dB';
+}
+
+class _MicGainTile extends ConsumerStatefulWidget {
+  const _MicGainTile();
+
+  @override
+  ConsumerState<_MicGainTile> createState() => _MicGainTileState();
+}
+
+class _MicGainTileState extends ConsumerState<_MicGainTile> {
+  static const int _minGainDb = -20;
+  static const int _maxGainDb = 20;
+  static const int _divisions = _maxGainDb - _minGainDb;
+
+  int? _draggingGainDb;
+  SessionController? _controller;
+  StreamSubscription<({bool input, bool output})>? _resetSub;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = ref.read(sessionViewProvider.notifier);
+    _resetSub = ref.read(audioDeviceResetBusProvider).stream.listen((event) {
+      if (event.input && _draggingGainDb != null && mounted) {
+        setState(() => _draggingGainDb = null);
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _resetSub?.cancel();
+    if (_draggingGainDb case final pending?) {
+      final controller = _controller;
+      if (controller != null) {
+        unawaited(controller.setMicGain(pending, persist: true));
+      }
+    }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
+    final scheme = Theme.of(context).colorScheme;
+    final committedGainDb = ref.watch(
+      sessionViewProvider.select((view) => view.micGainDb),
+    );
+    final effectiveGainDb = (_draggingGainDb ?? committedGainDb).clamp(
+      _minGainDb,
+      _maxGainDb,
+    );
+    final formatted = formatMicGainDb(effectiveGainDb);
+
+    return DecorationListItem(
+      leading: Icon(
+        Icons.tune_rounded,
+        size: IconSizes.standard,
+        color: scheme.onSurfaceVariant,
+      ),
+      contentPadding: const EdgeInsets.fromLTRB(16, 6, 16, 4),
+      title: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  l10n.settingsMicGain,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppTextStyle.subheadline
+                      .of(context)
+                      .copyWith(color: scheme.onSurface),
+                ),
+              ),
+              if (effectiveGainDb != 0) ...[
+                TonalButtonTheme(
+                  size: TonalButtonSize.section,
+                  child: ElasticPress(
+                    child: IconButton(
+                      onPressed: () {
+                        setState(() => _draggingGainDb = null);
+                        unawaited(
+                          ref
+                              .read(sessionViewProvider.notifier)
+                              .setMicGain(0, persist: true),
+                        );
+                      },
+                      icon: Semantics(
+                        label: l10n.settingsMicGainReset,
+                        child: const GlyphIcon(AppGlyphs.reset),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 4),
+              ],
+              Text(
+                formatted,
+                style: AppTextStyle.subheadline
+                    .of(context, emphasized: effectiveGainDb != 0)
+                    .copyWith(
+                      color: scheme.onSurfaceVariant,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+              ),
+            ],
+          ),
+          MergeSemantics(
+            child: Semantics(
+              label: l10n.settingsMicGain,
+              child: Slider(
+                min: _minGainDb.toDouble(),
+                max: _maxGainDb.toDouble(),
+                divisions: _divisions,
+                value: effectiveGainDb.toDouble(),
+                label: formatted,
+                onChanged: (value) {
+                  final next = value.round().clamp(_minGainDb, _maxGainDb);
+                  setState(() => _draggingGainDb = next);
+                  unawaited(
+                    ref
+                        .read(sessionViewProvider.notifier)
+                        .setMicGain(next, persist: false),
+                  );
+                },
+                onChangeEnd: (value) {
+                  final next = value.round().clamp(_minGainDb, _maxGainDb);
+                  setState(() => _draggingGainDb = null);
+                  unawaited(
+                    ref
+                        .read(sessionViewProvider.notifier)
+                        .setMicGain(next, persist: true),
+                  );
+                },
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
 
 String _screenShareResolutionLabel(
   AppLocalizations l10n,

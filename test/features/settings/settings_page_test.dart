@@ -52,6 +52,10 @@ class _Core extends Fake implements CoreSession {
 class _Session extends SessionController {
   @override
   SessionView build() => const SessionView();
+
+  void setView(SessionView next) {
+    state = next;
+  }
 }
 
 class _ModeSession extends SessionController {
@@ -1413,7 +1417,7 @@ void main() {
         platform: 'macos',
       );
       await tester.pump();
-      expect(find.text('仅支持单键或组合键，请按一个非修饰键。'), findsNothing);
+      expect(find.text('请包含一个非修饰键。'), findsNothing);
 
       // Releasing Ctrl without pressing any primary key displays modifier-only error.
       await tester.sendKeyUpEvent(
@@ -1421,7 +1425,7 @@ void main() {
         platform: 'macos',
       );
       await tester.pump();
-      expect(find.text('仅支持单键或组合键，请按一个非修饰键。'), findsOneWidget);
+      expect(find.text('请包含一个非修饰键。'), findsOneWidget);
 
       // Recording Ctrl + M saves cleanly without errors.
       await tester.sendKeyDownEvent(
@@ -1551,15 +1555,15 @@ void main() {
         ),
       );
       await tester.pump();
-      expect(find.text('按住说话仅支持单键，请勿组合修饰键。'), findsOneWidget);
+      expect(find.text('按住说话仅支持单键。'), findsOneWidget);
 
       await tester.sendKeyUpEvent(
         LogicalKeyboardKey.controlLeft,
         platform: 'windows',
       );
       await tester.pump();
-      expect(find.text('按住说话仅支持单键，请勿组合修饰键。'), findsOneWidget);
-      expect(find.text('仅支持单键或组合键，请按一个非修饰键。'), findsNothing);
+      expect(find.text('按住说话仅支持单键。'), findsOneWidget);
+      expect(find.text('请包含一个非修饰键。'), findsNothing);
 
       // Bare Mouse 4 saves push-to-talk and closes modal.
       await tester.sendEventToBinding(
@@ -1600,7 +1604,7 @@ void main() {
         platform: 'windows',
       );
       await tester.pump();
-      expect(find.text('仅支持单键或组合键，请按一个非修饰键。'), findsNothing);
+      expect(find.text('请包含一个非修饰键。'), findsNothing);
 
       await tester.sendEventToBinding(
         PointerDownEvent(
@@ -1847,6 +1851,81 @@ void main() {
         container.read(preferencesProvider).hotkeyFor(HotkeyAction.toggleMic),
         isNull,
       );
+    },
+  );
+
+  testWidgets(
+    'SettingsPage overview does not rebuild on unrelated sessionView or preference changes',
+    (tester) async {
+      final session = _Session();
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(_Core()),
+          sessionViewProvider.overrideWith(() => session),
+          updateProvider.overrideWith(_Update.new),
+          appVersionProvider.overrideWithValue('0.1.0'),
+          storePathProvider.overrideWithValue(
+            '/tmp/flspeak-test/preferences.json',
+          ),
+          preferencesStoreProvider.overrideWithValue(
+            PreferencesStore.inMemory(
+              preferences: const SessionPreferences(
+                nickname: 'Test',
+                locale: 'zh',
+              ),
+            ),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: buildAppTheme(Brightness.light),
+            locale: const Locale('zh'),
+            localizationsDelegates: appLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            builder: (context, child) =>
+                PrismRootScope(brightness: Brightness.light, child: child!),
+            home: const SettingsPage(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      var settingsRebuilds = 0;
+      final prevRebuild = debugOnRebuildDirtyWidget;
+      debugOnRebuildDirtyWidget = (element, _) {
+        if (element.widget is SettingsPage) {
+          settingsRebuilds++;
+        }
+      };
+      try {
+        session.setView(
+          const SessionView(
+            state: CoreSessionState.connected(clientId: 1, channelId: 2),
+            speaking: {1, 2},
+            network: NetworkTelemetry(
+              roundTripMs: 25,
+              jitterMs: 1,
+              recentFailurePercent: 0,
+              probesSent: 10,
+              probesFailed: 0,
+              connectedSeconds: 10,
+              lossInPercent: 0,
+              lossOutPercent: 0,
+              sampledAt: 100,
+            ),
+          ),
+        );
+        container.read(preferencesProvider.notifier).setNoiseSuppression(false);
+        await tester.pump();
+        expect(settingsRebuilds, 0);
+      } finally {
+        debugOnRebuildDirtyWidget = prevRebuild;
+      }
     },
   );
 }

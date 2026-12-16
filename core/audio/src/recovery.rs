@@ -95,10 +95,50 @@ impl RecoveryState {
     }
 }
 
+/// 无可用输入设备或无法解析物理设备指纹时的回退记忆键。
+pub const DEFAULT_DEVICE_MEMORY_KEY: &str = "default";
+
 /// 判断设备 ID 是否指向虚拟默认设备占位（如 Android AAudio 的 `-1` / `aaudio:-1`）。
 pub fn is_virtual_default_device_id(id: &str) -> bool {
     let device_part = id.split_once(':').map_or(id, |(_, rest)| rest);
     device_part == "-1"
+}
+
+/// 生成跨会话稳定的设备记忆键：桌面端保留非虚拟 `cpal` 端点 ID，
+/// Android AAudio 规避易变数字编号，改用「接口 + 设备类型 + 地址 + 名称」组合指纹。
+pub fn stable_device_memory_key(
+    id: &str,
+    name: &str,
+    kind_tag: Option<&str>,
+    interface_tag: Option<&str>,
+    address: Option<&str>,
+) -> String {
+    let trimmed_id = id.trim();
+    if trimmed_id.is_empty() || is_virtual_default_device_id(trimmed_id) {
+        return DEFAULT_DEVICE_MEMORY_KEY.to_string();
+    }
+    if trimmed_id.starts_with("aaudio:") {
+        let iface = interface_tag
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("unknown");
+        let kind = kind_tag
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("unknown");
+        let addr = address.map(str::trim).unwrap_or("");
+        let clean_name = name.trim();
+        let effective_name = if clean_name.is_empty() || clean_name == trimmed_id {
+            ""
+        } else {
+            clean_name
+        };
+        if addr.is_empty() && effective_name.is_empty() {
+            return format!("android:{iface}:{kind}");
+        }
+        return format!("android:{iface}:{kind}:{addr}:{effective_name}");
+    }
+    trimmed_id.to_string()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -306,6 +346,61 @@ mod tests {
             },
         ];
         assert_eq!(pick_fallback_default_index(true, &inputs), Some(1));
+    }
+
+    #[test]
+    fn stable_device_memory_key_handles_desktop_virtual_and_android_renumbering() {
+        assert_eq!(
+            stable_device_memory_key(
+                "coreaudio:BuiltInMicrophoneDevice",
+                "MacBook Pro Microphone",
+                Some("microphone"),
+                Some("builtin"),
+                None,
+            ),
+            "coreaudio:BuiltInMicrophoneDevice"
+        );
+        assert_eq!(
+            stable_device_memory_key("", "", None, None, None),
+            DEFAULT_DEVICE_MEMORY_KEY
+        );
+        assert_eq!(
+            stable_device_memory_key("aaudio:-1", "Default", None, None, None),
+            DEFAULT_DEVICE_MEMORY_KEY
+        );
+
+        // Android 蓝牙耳麦重连后 AAudio 数字编号从 14 变为 27，稳定键必须完全一致。
+        let first = stable_device_memory_key(
+            "aaudio:14",
+            "AirPods Pro",
+            Some("headset"),
+            Some("bluetooth"),
+            Some("AA:BB:CC:DD:EE:FF"),
+        );
+        let reconnected = stable_device_memory_key(
+            "aaudio:27",
+            "AirPods Pro",
+            Some("headset"),
+            Some("bluetooth"),
+            Some("AA:BB:CC:DD:EE:FF"),
+        );
+        assert_eq!(
+            first,
+            "android:bluetooth:headset:AA:BB:CC:DD:EE:FF:AirPods Pro"
+        );
+        assert_eq!(first, reconnected);
+
+        // 描述缺失导致回退名称等于原始 `aaudio:<id>` 时，不得将易变编号拼入稳定键。
+        assert_eq!(
+            stable_device_memory_key(
+                "aaudio:9",
+                "aaudio:9",
+                Some("microphone"),
+                Some("usb"),
+                None
+            ),
+            "android:usb:microphone"
+        );
     }
 
     #[test]

@@ -15,7 +15,7 @@
   "commonDone": "Done",
   "commonCopy": "Copy",
   "commonCopied": "Copied",
-  "loggingUnavailable": "File logging is unavailable; the app keeps running with console logs.",
+  "loggingUnavailable": "File logging is unavailable.",
   "commonRetry": "Retry",
   "connectAddressLabel": "Server address",
   "connectAddressHint": "ts.example.com or ts.example.com:9987",
@@ -165,7 +165,6 @@
       }
     }
   },
-  "chatWelcomeBody": "This is the start of the channel. Share text, images and videos.",
   "chatComposerHintTo": "Message {target}",
   "@chatComposerHintTo": {
     "placeholders": {
@@ -186,9 +185,9 @@
   "chatImageLoading": "Loading image…",
   "chatImageLoadFailed": "Image failed to load",
   "chatTs6Attachment": "TS6 official attachment",
-  "chatTs6AttachmentPolicy": "myTeamSpeak media is not used; showing file metadata only.",
+  "chatTs6AttachmentPolicy": "This attachment cannot be downloaded.",
   "chatDirectTag": "Direct",
-  "mediaEmpty": "No images or videos in this channel yet",
+  "mediaEmpty": "No images in this channel",
   "mediaViewerTitle": "Media viewer",
   "mediaPrevious": "Previous",
   "mediaNext": "Next",
@@ -213,10 +212,10 @@
   "settingsHotkeyPushToTalk": "Push to talk",
   "settingsHotkeyToggleAway": "Toggle away status",
   "settingsHotkeyToggleVoiceMode": "Toggle voice mode",
-  "settingsHotkeyRecordConflict": "That shortcut is already used by another action. Choose another.",
-  "settingsHotkeyRecordModifierOnly": "Press a non-modifier key, alone or with modifiers.",
-  "settingsHotkeyRecordModifierNotAllowed": "Push to talk accepts a single key without modifiers.",
-  "settingsHotkeyRecordUnsupported": "That key is not supported. Choose another.",
+  "settingsHotkeyRecordConflict": "Shortcut already in use.",
+  "settingsHotkeyRecordModifierOnly": "Include a non-modifier key.",
+  "settingsHotkeyRecordModifierNotAllowed": "Push to talk supports a single key only.",
+  "settingsHotkeyRecordUnsupported": "Key not supported.",
   "settingsMicHotkey": "Microphone hotkey",
   "settingsPttHotkeyNone": "Not set",
   "settingsPttHotkeyRecordTitle": "Record hotkey",
@@ -227,6 +226,8 @@
   "settingsPttHotkeyPortalPermissionRequired": "Global shortcut not authorized",
   "settingsPttHotkeyGrantPermission": "Authorize",
   "settingsNoiseSuppression": "Noise suppression",
+  "settingsMicGain": "Microphone gain",
+  "settingsMicGainReset": "Reset microphone gain",
   "settingsMicTest": "Test microphone",
   "settingsMicTestStart": "Start test",
   "settingsMicTestStop": "Stop",
@@ -278,7 +279,6 @@
   "connectPromptWhere": "Where to chat today?",
   "connectPromptDoing": "What are we doing today?",
   "connectPromptHopIn": "Ready to hop in?",
-  "serverEmptyBody": "Add a server address to join your people in a channel.",
   "serverSearchLabel": "Search servers",
   "serverSearchEmpty": "No matching servers",
   "membersTitle": "Channel members",
@@ -359,7 +359,7 @@
       }
     }
   },
-  "chatDestinationChanged": "The destination changed. Your draft was kept; confirm the recipient and retry.",
+  "chatDestinationChanged": "Destination changed. Confirm and try again.",
   "chatImageTooLarge": "Images must be no larger than 20 MiB",
   "chatImageTooLargeWithLimit": "Images must be no larger than {limit}.",
   "@chatImageTooLargeWithLimit": {
@@ -373,6 +373,7 @@
   "chatImageInputFailed": "Could not read the image. Please choose it again.",
   "chatAttachImage": "Attach image",
   "chatRemoveImage": "Remove image",
+  "chatQuote": "Quote",
   "chatSelectMessages": "Select messages",
   "chatSelectedCount": "{count} selected",
   "@chatSelectedCount": {
@@ -384,7 +385,7 @@
   },
   "imageHostTitle": "Image uploads",
   "imageHostRequired": "Configure an image host in Image uploads first",
-  "imageHostStorageFailed": "Could not access secure storage for image uploads",
+  "imageHostStorageFailed": "Could not access image upload settings",
   "imageHostUploadBase": "HTTP PUT upload base URL",
   "imageHostPublicBase": "Public image base URL",
   "imageHostToken": "Bearer token (optional)",
@@ -495,7 +496,7 @@
   "noticeHistoryWriteFailed": "Could not save message history.",
   "noticeHistoryCompactFailed": "Could not compact message history.",
   "noticeSettingsLoadFailed": "Could not load settings.",
-  "noticeActorStartFailed": "The session engine failed to start.",
+  "noticeActorStartFailed": "Could not start the connection service.",
   "noticeScreenShareAudioEchoWarning": "System audio may include channel voice and cause echo.",
   "noticeScreenShareWindowAudioUnavailable": "Could not capture this window's audio; sharing video only.",
   "noticeScreenShareAudioEnded": "Shared audio stopped; continuing with video only.",
@@ -504,14 +505,6 @@
   "errorBlockedAddress": "This address is blocked.",
   "errorConnectionFailed": "Could not connect to the server.",
   "errorInternal": "An internal error occurred.",
-  "fileSizeBytes": "{count} bytes",
-  "@fileSizeBytes": {
-    "placeholders": {
-      "count": {
-        "type": "int"
-      }
-    }
-  },
   "fileConnectionChanged": "Connection changed. Start the download again.",
   "fileCleanupFailed": "Temporary download files could not be removed",
   "kickChannel": "Kick from channel",
@@ -522,7 +515,7 @@
   "kickConfirm": "Confirm kick",
   "kickSent": "Kicked {nickname}",
   "kickTargetUnavailable": "The member is offline or has changed channel. Select them again.",
-  "kickConnectionChanged": "The connection changed. Close this dialog and try again.",
+  "kickConnectionChanged": "Connection changed. Try again.",
   "@kickChannelConfirm": {
     "placeholders": {
       "nickname": {
@@ -564,7 +557,7 @@
   },
   "updateCheck": "Check for updates",
   "updateDiscoverNewVersion": "New version available",
-  "updateUpToDate": "You are already on the latest version",
+  "updateUpToDate": "Already up to date",
   "updateGoDownload": "Download",
   "updateNoLongerRemind": "Don't remind again",
   "updateCheckFailed": "Failed to check for updates. Try again later.",
@@ -728,5 +721,156 @@
   "trayUnmuteSpeaker": "Unmute Speaker",
   "traySetAway": "Set Away",
   "trayUnsetAway": "Unset Away",
-  "trayQuit": "Quit"
+  "trayQuit": "Quit",
+  "serverConnectionOptions": "Connection options",
+  "serverPasswordLabel": "Server password",
+  "serverPasswordHint": "Optional",
+  "serverDefaultChannelLabel": "Default channel",
+  "serverDefaultChannelHint": "Channel name or path",
+  "serverUseCurrentChannel": "Use current channel",
+  "serverDefaultChannelPasswordLabel": "Default channel password",
+  "serverPrivilegeKeyLabel": "Privilege key",
+  "serverPrivilegeKeyHint": "Optional",
+  "serverSecretSavedPlaceholder": "Saved",
+  "serverSecretClear": "Clear",
+  "serverPasswordTitle": "Server password",
+  "serverPasswordWrong": "Server password is required or incorrect.",
+  "serverDefaultChannelPasswordTitle": "Default channel password",
+  "serverPasswordSaveOption": "Save password for this server",
+  "serverDefaultChannelPasswordSaveOption": "Save default channel password",
+  "serverSkipDefaultChannel": "Skip default channel",
+  "serverConnectAction": "Connect",
+  "privilegeKeyMenu": "Use privilege key",
+  "privilegeKeyTitle": "Use privilege key",
+  "privilegeKeyLabel": "Privilege key",
+  "privilegeKeyRequired": "Enter a privilege key.",
+  "privilegeKeyRedeem": "Redeem",
+  "privilegeKeyInvalid": "Invalid or already used privilege key.",
+  "privilegeKeyPermissionDenied": "You do not have permission to use a privilege key.",
+  "privilegeKeySuccess": "Privilege key redeemed.",
+  "secretsLockedNotice": "Saved server credentials could not be unlocked.",
+  "secretsLockedHint": "Reset local credentials to save new passwords.",
+  "secretsResetAction": "Reset credentials",
+  "secretsResetTitle": "Reset local credentials",
+  "secretsResetWarning": "Saved server passwords and keys will be cleared.",
+  "secretsResetConfirm": "Reset",
+  "secretsResetSuccess": "Local credentials reset.",
+  "serverMenu": "Server actions",
+  "memberStatusPrioritySpeaker": "Priority speaker",
+  "chatTyping": "{name} is typing…",
+  "@chatTyping": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "fileAlreadyExists": "A file or folder with this name already exists.",
+  "fileNotFound": "The file or folder no longer exists.",
+  "filePermissionDenied": "You do not have permission for this file action.",
+  "fileQuotaExceeded": "File transfer limit exceeded.",
+  "fileInvalidPath": "Invalid file or folder name.",
+  "fileOperationUnsupported": "This server does not support this operation.",
+  "fileTransferCancelled": "Transfer cancelled",
+  "fileUpload": "Upload files",
+  "fileUploadSuccess": "File uploaded",
+  "fileUploadFailed": "Could not upload the file. Try again.",
+  "fileDropHint": "Drop files to upload",
+  "fileDropDirectoriesUnsupported": "Folders cannot be uploaded; skipped {count}.",
+  "@fileDropDirectoriesUnsupported": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "fileDropInvalidSkipped": "Skipped {count} unreadable items.",
+  "@fileDropInvalidSkipped": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "fileOverwriteTitle": "Replace existing file?",
+  "fileOverwriteBody": "“{name}” already exists in this folder.",
+  "@fileOverwriteBody": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "fileOverwriteConfirm": "Replace",
+  "fileTransferCancel": "Cancel transfer",
+  "fileNewFolder": "New folder",
+  "fileNewFolderTitle": "New folder",
+  "fileNewFolderHint": "Folder name",
+  "fileNewFolderConfirm": "Create",
+  "fileNewFolderUnsupported": "This server does not support creating folders.",
+  "fileRename": "Rename",
+  "fileRenameTitle": "Rename",
+  "fileRenameHint": "New name",
+  "fileRenameConfirm": "Rename",
+  "fileDelete": "Delete",
+  "fileDeleteTitle": "Delete “{name}”?",
+  "@fileDeleteTitle": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "fileDeleteBody": "This cannot be undone.",
+  "fileDeleteDirBody": "Contains {count} files ({size}). This cannot be undone.",
+  "@fileDeleteDirBody": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "size": {
+        "type": "String"
+      }
+    }
+  },
+  "fileDeleteConfirm": "Delete",
+  "fileBatchPartialFailure": "Completed {succeeded}, failed {failed}.",
+  "@fileBatchPartialFailure": {
+    "placeholders": {
+      "succeeded": {
+        "type": "int"
+      },
+      "failed": {
+        "type": "int"
+      }
+    }
+  },
+  "fileBatchCancelled": "Cancelled after {succeeded} items.",
+  "@fileBatchCancelled": {
+    "placeholders": {
+      "succeeded": {
+        "type": "int"
+      }
+    }
+  },
+  "fileMoreActions": "More actions",
+  "imageUploadModeTsServer": "Server files",
+  "imageUploadModeHttpPut": "Custom image host",
+  "chatImageTsChannelOnly": "Only the current channel supports server file images. Switch to a custom image host.",
+  "chatImageChannelLocked": "Unlock this channel in Files to view images",
+  "chatImageChannelUnavailable": "Image is only available in its original channel",
+  "streamViewersTitle": "Viewers",
+  "streamViewersEmpty": "No viewers",
+  "streamViewerKick": "Remove viewer",
+  "streamQualityStats": "Stream stats",
+  "streamQualityStatsShow": "Show stream stats",
+  "streamQualityStatsHide": "Hide stream stats",
+  "streamQualityResolution": "Resolution",
+  "streamQualityFps": "FPS",
+  "streamQualityBitrate": "Bitrate",
+  "streamQualityPacketLoss": "Packet loss",
+  "streamQualityCodec": "Codec",
+  "mediaSaveImage": "Save image",
+  "mediaSaveSuccess": "Image saved",
+  "mediaSaveFailed": "Could not save the image. Try again."
 }

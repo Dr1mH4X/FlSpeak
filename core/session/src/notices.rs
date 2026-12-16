@@ -21,4 +21,5 @@ pub const SESSION_IDENTITY_THREAD_FAILED: &str = "session.identity_thread_failed
 pub const SESSION_HISTORY_WRITE_FAILED: &str = "session.history_write_failed";
 pub const SESSION_HISTORY_COMPACT_FAILED: &str = "session.history_compact_failed";
 pub const SESSION_SETTINGS_LOAD_FAILED: &str = "session.settings_load_failed";
+pub const SESSION_SECRETS_LOCKED: &str = "session.secrets_locked";
 pub const SESSION_ACTOR_START_FAILED: &str = "session.actor_start_failed";

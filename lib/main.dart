@@ -56,6 +56,13 @@ Future<void> main() async {
   final bootstrap = reattached
       ? await SessionBootstrap.capture(session, reattached: true)
       : null;
+  if (!reattached) {
+    logInfo(
+      'cold start with a fresh session',
+      target: 'app',
+      fields: <String, dynamic>{'desktop': isDesktop},
+    );
+  }
 
   runApp(
     ProviderScope(
@@ -76,7 +83,11 @@ Future<Uint8List?> _loadInitialSelfAvatar(CoreSession session) async {
   try {
     return await session.loadSelfAvatarSnapshot();
   } on Object catch (error) {
-    logWarn('failed to preload the self avatar snapshot', error: error);
+    logWarn(
+      'failed to preload the self avatar snapshot',
+      target: 'app',
+      error: error,
+    );
     return null;
   }
 }

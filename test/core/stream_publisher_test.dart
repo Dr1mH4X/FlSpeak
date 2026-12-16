@@ -4,6 +4,7 @@ import 'package:fake_async/fake_async.dart';
 import 'package:flspeak/core/notices.dart';
 import 'package:flspeak/core/platform/android_audio_permission.dart';
 import 'package:flspeak/core/platform/android_session_service.dart';
+import 'package:flspeak/core/power_mode.dart';
 import 'package:flspeak/core/preferences.dart';
 import 'package:flspeak/core/providers.dart';
 import 'package:flspeak/core/stream_publisher.dart';
@@ -52,6 +53,9 @@ class _FakeCoreSession extends Fake implements CoreSession {
   Future<void> setMuted({required bool muted}) async {
     callLog?.add('core.setMuted:$muted');
   }
+
+  @override
+  Future<void> setPowerMode({required CorePowerMode mode}) async {}
 
   @override
   Future<void> startScreenShare({
@@ -229,6 +233,10 @@ class _FakeMediaStreamTrack extends Fake implements MediaStreamTrack {
   Future<void> applyConstraints([Map<String, dynamic>? constraints]) async {
     appliedConstraints = constraints;
   }
+
+  @override
+  Map<String, dynamic> getSettings() =>
+      trackKind == 'video' ? const {'width': 1920, 'height': 1080} : const {};
 
   @override
   Future<void> stop() async {
@@ -3397,6 +3405,84 @@ void main() {
       final fallbackPeer = bindings.createdPeers.last;
       expect(fallbackPeer.localDescription?.sdp, oversizedStereoRawOffer);
       expect(core.joinResponses.single.offerSdp, oversizedStereoRawOffer);
+    });
+
+    test('keeps local preview video texture unmounted when collapsed and detaches it during deep sleep', () async {
+      final events = StreamController<CoreEvent>.broadcast();
+      final core = _FakeCoreSession(events);
+      final bindings = _FakePublisherWebRtcBindings();
+
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(core),
+          webRtcBindingsProvider.overrideWithValue(bindings),
+          deepSleepDelayProvider.overrideWithValue(Duration.zero),
+        ],
+      );
+      addTearDown(() async {
+        await events.close();
+        container.dispose();
+      });
+
+      container.read(sessionViewProvider);
+      events.add(
+        const CoreEvent.state(
+          state: CoreSessionState.connected(clientId: 1, channelId: 5),
+        ),
+      );
+      await _pumpEventQueue();
+
+      final publisher = container.read(streamPublisherProvider.notifier);
+      expect(
+        await publisher.startScreenShare(
+          sourceId: 'screen:0',
+          sourceName: 'Display 0',
+        ),
+        isTrue,
+      );
+      final renderer = bindings.createdRenderers.single;
+
+      // Collapsed by default: renderer must NOT attach the local video texture.
+      expect(
+        container.read(streamPublisherProvider).isPreviewExpanded,
+        isFalse,
+      );
+      expect(renderer.srcObject, isNull);
+      expect(publisher.isPreviewTextureAttached, isFalse);
+
+      // Expanding preview attaches local stream to renderer.
+      publisher.togglePreviewExpanded();
+      expect(container.read(streamPublisherProvider).isPreviewExpanded, isTrue);
+      expect(renderer.srcObject, isNotNull);
+      expect(publisher.isPreviewTextureAttached, isTrue);
+
+      // Entering deep sleep detaches local texture while preserving expanded preference.
+      container
+          .read(appPowerModeProvider.notifier)
+          .updateWindowState(minimized: true);
+      expect(container.read(appPowerModeProvider), AppPowerMode.deepSleep);
+      expect(container.read(streamPublisherProvider).isPreviewExpanded, isTrue);
+      expect(renderer.srcObject, isNull);
+      expect(publisher.isPreviewTextureAttached, isFalse);
+
+      // Waking back to foreground re-attaches local preview texture.
+      container
+          .read(appPowerModeProvider.notifier)
+          .updateWindowState(minimized: false);
+      expect(container.read(appPowerModeProvider), AppPowerMode.foreground);
+      expect(renderer.srcObject, isNotNull);
+      expect(publisher.isPreviewTextureAttached, isTrue);
+
+      // Collapsing preview detaches local texture immediately, and deep sleep wake keeps it detached.
+      publisher.togglePreviewExpanded();
+      expect(renderer.srcObject, isNull);
+      container
+          .read(appPowerModeProvider.notifier)
+          .updateWindowState(minimized: true);
+      container
+          .read(appPowerModeProvider.notifier)
+          .updateWindowState(minimized: false);
+      expect(renderer.srcObject, isNull);
     });
   });
 }

@@ -30,12 +30,22 @@ pub fn stream_offer_fits_command(offer_sdp: &str) -> bool {
         <= MAX_COMMAND_LINE_BYTES
 }
 
+#[inline]
+fn ts_escaped_char_len(ch: char) -> usize {
+    match ch {
+        ' ' | '/' | '|' | '\n' | '\r' | '\t' | '\x08' | '\x0c' | '\x0b' | '\\' => 2,
+        _ => ch.len_utf8(),
+    }
+}
+
 /// 将 Markdown 文本按 Block 转换为 BBCode，并在转义膨胀预算内完成分包。
 ///
 /// 核心不变量：
 /// 1. 分包在顶层 Block（段落、列表、代码块、引用等）边界完成，避免在 BBCode 标签中间断开。
 /// 2. 分包长度计算以“TS 转义后的实际字节数”为准，杜绝转义后超限导致的截断或拒收。
 pub fn markdown_to_bbcode_packets(markdown: &str, max_escaped_bytes: usize) -> Vec<String> {
+    const NEWLINE_ESCAPED_LEN: usize = 2;
+
     let trimmed = markdown.trim();
     if trimmed.is_empty() {
         return Vec::new();
@@ -48,6 +58,7 @@ pub fn markdown_to_bbcode_packets(markdown: &str, max_escaped_bytes: usize) -> V
 
     let mut packets: Vec<String> = Vec::new();
     let mut current_packet = String::new();
+    let mut current_escaped_len = 0usize;
 
     for block in blocks {
         let block_escaped_len = ts_escaped_len(&block);
@@ -56,6 +67,7 @@ pub fn markdown_to_bbcode_packets(markdown: &str, max_escaped_bytes: usize) -> V
         if block_escaped_len > max_escaped_bytes {
             if !current_packet.is_empty() {
                 packets.push(std::mem::take(&mut current_packet));
+                current_escaped_len = 0;
             }
             let sub_chunks = split_oversized_block(&block, max_escaped_bytes);
             packets.extend(sub_chunks);
@@ -64,14 +76,19 @@ pub fn markdown_to_bbcode_packets(markdown: &str, max_escaped_bytes: usize) -> V
 
         if current_packet.is_empty() {
             current_packet = block;
+            current_escaped_len = block_escaped_len;
+        } else if current_escaped_len
+            .saturating_add(NEWLINE_ESCAPED_LEN)
+            .saturating_add(block_escaped_len)
+            <= max_escaped_bytes
+        {
+            current_packet.push('\n');
+            current_packet.push_str(&block);
+            current_escaped_len += NEWLINE_ESCAPED_LEN + block_escaped_len;
         } else {
-            let combined = format!("{current_packet}\n{block}");
-            if ts_escaped_len(&combined) <= max_escaped_bytes {
-                current_packet = combined;
-            } else {
-                packets.push(std::mem::take(&mut current_packet));
-                current_packet = block;
-            }
+            packets.push(std::mem::take(&mut current_packet));
+            current_packet = block;
+            current_escaped_len = block_escaped_len;
         }
     }
 
@@ -84,19 +101,41 @@ pub fn markdown_to_bbcode_packets(markdown: &str, max_escaped_bytes: usize) -> V
 
 /// 将 Markdown 解析为自包含的 BBCode 顶层块列表。
 fn markdown_to_bbcode_blocks(markdown: &str) -> Vec<String> {
+    enum Container {
+        BlockQuote { has_child: bool },
+        Other,
+    }
+
     let parser = Parser::new(markdown);
     let mut blocks = Vec::new();
     let mut current_block = String::new();
-    let mut top_level_depth = 0;
+    let mut containers: Vec<Container> = Vec::new();
     let mut ignore_text_depth = 0;
 
     for event in parser {
         match event {
             Event::Start(tag) => {
-                if top_level_depth == 0 {
+                if containers.is_empty() {
                     current_block.clear();
+                } else if matches!(
+                    tag,
+                    Tag::Paragraph
+                        | Tag::Heading { .. }
+                        | Tag::BlockQuote(_)
+                        | Tag::CodeBlock(_)
+                        | Tag::List(_)
+                ) && let Some(Container::BlockQuote { has_child: true }) =
+                    containers.last()
+                {
+                    current_block.push_str("\n\n");
                 }
-                top_level_depth += 1;
+
+                let is_blockquote = matches!(tag, Tag::BlockQuote(_));
+                containers.push(if is_blockquote {
+                    Container::BlockQuote { has_child: false }
+                } else {
+                    Container::Other
+                });
 
                 match tag {
                     Tag::Paragraph => {}
@@ -173,10 +212,19 @@ fn markdown_to_bbcode_blocks(markdown: &str) -> Vec<String> {
                     _ => {}
                 }
 
-                if top_level_depth > 0 {
-                    top_level_depth -= 1;
+                containers.pop();
+                if matches!(
+                    tag_end,
+                    TagEnd::Paragraph
+                        | TagEnd::Heading(_)
+                        | TagEnd::BlockQuote(_)
+                        | TagEnd::CodeBlock
+                        | TagEnd::List(_)
+                ) && let Some(Container::BlockQuote { has_child }) = containers.last_mut()
+                {
+                    *has_child = true;
                 }
-                if top_level_depth == 0 {
+                if containers.is_empty() {
                     let trimmed = current_block.trim();
                     if !trimmed.is_empty() {
                         blocks.push(trimmed.to_string());
@@ -199,7 +247,7 @@ fn markdown_to_bbcode_blocks(markdown: &str) -> Vec<String> {
                 current_block.push('\n');
             }
             Event::Rule => {
-                if top_level_depth == 0 {
+                if containers.is_empty() {
                     blocks.push("[hr]".to_string());
                 } else {
                     current_block.push_str("\n[hr]\n");
@@ -231,18 +279,20 @@ fn markdown_to_bbcode_blocks(markdown: &str) -> Vec<String> {
     blocks
 }
 
-/// 超大块兜底切分：按字符边界和转义后预算切分。
+/// 超大块兜底切分：按字符边界和转义后预算线性切分。
 fn split_oversized_block(block: &str, max_escaped_bytes: usize) -> Vec<String> {
     let mut chunks = Vec::new();
     let mut current = String::new();
+    let mut current_escaped_len = 0usize;
 
     for ch in block.chars() {
-        let mut test = current.clone();
-        test.push(ch);
-        if ts_escaped_len(&test) > max_escaped_bytes && !current.is_empty() {
+        let ch_len = ts_escaped_char_len(ch);
+        if current_escaped_len.saturating_add(ch_len) > max_escaped_bytes && !current.is_empty() {
             chunks.push(std::mem::take(&mut current));
+            current_escaped_len = 0;
         }
         current.push(ch);
+        current_escaped_len = current_escaped_len.saturating_add(ch_len);
     }
 
     if !current.is_empty() {
@@ -266,6 +316,11 @@ pub fn bbcode_to_markdown(raw: &str) -> String {
     } else {
         Cow::Borrowed(raw)
     };
+
+    // 纯文本不含 `[`，无需执行多趟 BBCode 标签扫描与小写拷贝。
+    if !text.as_bytes().contains(&b'[') {
+        return text.into_owned();
+    }
 
     // 1. [hr] -> ---
     text = Cow::Owned(replace_tag_simple(&text, "[hr]", "---"));
@@ -313,15 +368,15 @@ pub fn bbcode_to_markdown(raw: &str) -> String {
 }
 
 fn replace_tag_simple(source: &str, target: &str, replacement: &str) -> String {
-    let lower_src = source.to_lowercase();
-    let lower_target = target.to_lowercase();
+    let lower_src = source.to_ascii_lowercase();
+    let lower_target = target.to_ascii_lowercase();
     let mut result = String::with_capacity(source.len());
     let mut last = 0;
 
     for (pos, _) in lower_src.match_indices(&lower_target) {
         result.push_str(&source[last..pos]);
         result.push_str(replacement);
-        last = pos + target.len();
+        last = pos + lower_target.len();
     }
     result.push_str(&source[last..]);
     result
@@ -368,10 +423,10 @@ fn replace_paired_tag(
     open_replacement: &str,
     close_replacement: &str,
 ) -> String {
-    let open_pattern = format!("[{tag}]");
-    let close_pattern = format!("[/{tag}]");
+    let open_pattern = format!("[{}]", tag.to_ascii_lowercase());
+    let close_pattern = format!("[/{}]", tag.to_ascii_lowercase());
     let trim_horizontal_whitespace = matches!(tag, "b" | "i" | "s");
-    let lower = source.to_lowercase();
+    let lower = source.to_ascii_lowercase();
     let mut result = String::with_capacity(source.len());
     let mut idx = 0;
 
@@ -405,9 +460,9 @@ fn replace_paired_tag(
 }
 
 fn strip_paired_tag(source: &str, tag: &str) -> String {
-    let open_prefix = format!("[{tag}");
-    let close_tag = format!("[/{tag}]");
-    let lower = source.to_lowercase();
+    let open_prefix = format!("[{}", tag.to_ascii_lowercase());
+    let close_tag = format!("[/{}]", tag.to_ascii_lowercase());
+    let lower = source.to_ascii_lowercase();
     let mut result = String::with_capacity(source.len());
     let mut idx = 0;
 
@@ -504,7 +559,7 @@ fn extract_hex_attr(html: &str) -> Option<String> {
 }
 
 fn find_matching_close(source: &str, open_prefix: &str, close_tag: &str) -> Option<usize> {
-    let lower = source.to_lowercase();
+    let lower = source.to_ascii_lowercase();
     let mut depth = 1;
     let mut idx = 0;
 
@@ -538,7 +593,7 @@ fn find_matching_close(source: &str, open_prefix: &str, close_tag: &str) -> Opti
 }
 
 fn transform_color_tag(source: &str) -> String {
-    let lower = source.to_lowercase();
+    let lower = source.to_ascii_lowercase();
     let open_prefix = "[color=";
     let close_tag = "[/color]";
     let mut result = String::with_capacity(source.len());
@@ -590,7 +645,7 @@ fn transform_color_tag(source: &str) -> String {
 }
 
 fn transform_size_tag(source: &str) -> String {
-    let lower = source.to_lowercase();
+    let lower = source.to_ascii_lowercase();
     let open_prefix = "[size=";
     let close_tag = "[/size]";
     let mut result = String::with_capacity(source.len());
@@ -641,7 +696,7 @@ fn transform_size_tag(source: &str) -> String {
 }
 
 fn transform_url_tag(source: &str) -> String {
-    let lower = source.to_lowercase();
+    let lower = source.to_ascii_lowercase();
     let mut result = String::with_capacity(source.len());
     let mut idx = 0;
 
@@ -693,7 +748,7 @@ fn transform_url_tag(source: &str) -> String {
 }
 
 fn transform_img_tag(source: &str) -> String {
-    let lower = source.to_lowercase();
+    let lower = source.to_ascii_lowercase();
     let mut result = String::with_capacity(source.len());
     let mut idx = 0;
 
@@ -722,7 +777,7 @@ fn transform_img_tag(source: &str) -> String {
 }
 
 fn transform_code_tag(source: &str) -> String {
-    let lower = source.to_lowercase();
+    let lower = source.to_ascii_lowercase();
     let mut result = String::with_capacity(source.len());
     let mut idx = 0;
 
@@ -755,7 +810,7 @@ fn transform_code_tag(source: &str) -> String {
 }
 
 fn transform_quote_tag(source: &str) -> String {
-    let lower = source.to_lowercase();
+    let lower = source.to_ascii_lowercase();
     let mut result = String::with_capacity(source.len());
     let mut idx = 0;
 
@@ -768,10 +823,28 @@ fn transform_quote_tag(source: &str) -> String {
             if let Some(close_rel) = lower[content_start..].find("[/quote]") {
                 let close_pos = content_start + close_rel;
                 let quote = &source[content_start..close_pos];
-                let formatted: Vec<String> =
-                    quote.lines().map(|line| format!("> {line}")).collect();
+                let formatted: Vec<String> = quote
+                    .lines()
+                    .map(|line| {
+                        if line.is_empty() {
+                            ">".to_string()
+                        } else {
+                            format!("> {line}")
+                        }
+                    })
+                    .collect();
                 result.push_str(&formatted.join("\n"));
                 idx = close_pos + 8;
+                // CommonMark 中引用行后只隔一个换行会被当作懒续行并入引用块，
+                // 后续还有正文时补足空行边界。
+                let rest = &source[idx..];
+                if !rest.trim_start_matches('\n').is_empty() {
+                    if rest.starts_with('\n') && !rest.starts_with("\n\n") {
+                        result.push('\n');
+                    } else if !rest.starts_with('\n') {
+                        result.push_str("\n\n");
+                    }
+                }
             } else {
                 result.push_str(&source[open_pos..content_start]);
                 idx = content_start;
@@ -786,7 +859,7 @@ fn transform_quote_tag(source: &str) -> String {
 }
 
 fn transform_list_tag(source: &str) -> String {
-    let lower = source.to_lowercase();
+    let lower = source.to_ascii_lowercase();
     let mut result = String::with_capacity(source.len());
     let mut idx = 0;
 
@@ -933,5 +1006,154 @@ mod tests {
                 "2. !next",
             )
         );
+    }
+
+    #[test]
+    fn bbcode_to_markdown_handles_unicode_case_length_changes_without_panicking() {
+        // U+0130 ('İ', 2 -> 3 bytes), U+212A ('K', 3 -> 1 byte), U+023A ('Ⱥ', 2 -> 3 bytes),
+        // U+1E9E ('ẞ', 3 -> 2 bytes): str::to_lowercase() shifts byte offsets across every tag.
+        let samples = [
+            ("\u{0130}[B]bold[/B]\u{0130}", "\u{0130}**bold**\u{0130}"),
+            ("\u{212A}[I]italic[/I]", "\u{212A}*italic*"),
+            ("\u{023A}[U]under[/U]", "\u{023A}<u>under</u>"),
+            ("\u{1E9E}[S]strike[/S]", "\u{1E9E}~~strike~~"),
+            ("\u{0130}[HR]\u{212A}", "\u{0130}---\u{212A}"),
+            (
+                "\u{0130}[COLOR=red]outer [COLOR=blue]inner \u{0130}[/COLOR] tail[/COLOR]",
+                "\u{0130}<color hex=\"#f44336\">outer <color hex=\"#2196f3\">inner \u{0130}</color> tail</color>",
+            ),
+            (
+                "\u{0130}\u{0130}[SIZE=18]Big \u{212A}[/SIZE]",
+                "\u{0130}\u{0130}### Big \u{212A}",
+            ),
+            (
+                "\u{0130}[URL=https://example.com/\u{0130}]Visit \u{212A}[/URL]",
+                "\u{0130}[Visit \u{212A}](https://example.com/\u{0130})",
+            ),
+            (
+                "\u{0130}[URL]https://example.com/\u{023A}[/URL]",
+                "\u{0130}[https://example.com/\u{023A}](https://example.com/\u{023A})",
+            ),
+            (
+                "\u{0130}[IMG]https://example.com/a.png[/IMG]",
+                "\u{0130}![image](https://example.com/a.png)",
+            ),
+            (
+                "\u{0130}[CODE]let x = \"\u{0130}\";[/CODE]",
+                "\u{0130}`let x = \"\u{0130}\";`",
+            ),
+            (
+                "\u{0130}[QUOTE]Line \u{212A}[/QUOTE]",
+                "\u{0130}> Line \u{212A}",
+            ),
+            (
+                "\u{0130}[LIST][*]One \u{0130}[*]Two \u{212A}[/LIST]",
+                "\u{0130}- One \u{0130}\n- Two \u{212A}\n",
+            ),
+            (
+                "\u{0130}[CENTER][FONT=mono]Keep \u{023A}[/FONT][/CENTER]",
+                "\u{0130}Keep \u{023A}",
+            ),
+        ];
+
+        for (raw, expected) in samples {
+            assert_eq!(bbcode_to_markdown(raw), expected, "input={raw:?}");
+        }
+
+        // Unclosed tags after length-changing Unicode must also not panic on slice boundaries.
+        for malformed in [
+            "\u{0130}[color=red]unclosed",
+            "\u{0130}[size=14]unclosed",
+            "\u{0130}[url=https://example.com]unclosed",
+            "\u{0130}[img]https://example.com/a.png",
+            "\u{0130}[code]unclosed",
+            "\u{0130}[quote]unclosed",
+            "\u{0130}[list][*]unclosed",
+            "\u{212A}\u{212A}[color=red]unclosed",
+        ] {
+            let _ = bbcode_to_markdown(malformed);
+        }
+    }
+
+    #[test]
+    fn quote_roundtrip_separates_reply_and_preserves_paragraphs() {
+        let single = "> **Alice**: hello\n\nreceived";
+        let packets = markdown_to_bbcode_packets(single, 1024);
+        assert_eq!(
+            packets,
+            vec!["[quote][b]Alice[/b]: hello[/quote]\nreceived"]
+        );
+        assert_eq!(bbcode_to_markdown(&packets[0]), single);
+
+        let multi = "> **Alice**:\n> first paragraph\n>\n> second paragraph\n\nunderstood";
+        let multi_packets = markdown_to_bbcode_packets(multi, 1024);
+        assert_eq!(
+            multi_packets,
+            vec!["[quote][b]Alice[/b]:\nfirst paragraph\n\nsecond paragraph[/quote]\nunderstood"]
+        );
+        assert_eq!(bbcode_to_markdown(&multi_packets[0]), multi);
+
+        assert_eq!(
+            bbcode_to_markdown("[quote]Hello[/quote]Reply"),
+            "> Hello\n\nReply"
+        );
+        assert_eq!(
+            bbcode_to_markdown("[quote]Hello[/quote]\n\nReply"),
+            "> Hello\n\nReply"
+        );
+    }
+
+    #[test]
+    fn plain_text_fast_path_and_linear_packet_splitting_respect_escaped_byte_budget() {
+        let plain = "Hello plain world!\r\nSecond line without tags.\rThird line";
+        assert_eq!(
+            bbcode_to_markdown(plain),
+            "Hello plain world!\nSecond line without tags.\nThird line"
+        );
+        let ascii_plain = "Just a regular chat message with emoji 🎉 and slashes /|\\";
+        assert_eq!(bbcode_to_markdown(ascii_plain), ascii_plain);
+
+        // Verify ts_escaped_char_len matches ts_escaped_len for ASCII, escaped, and multi-byte chars.
+        for ch in [
+            'a',
+            ' ',
+            '/',
+            '|',
+            '\n',
+            '\\',
+            '\u{00E9}',
+            '\u{4E2D}',
+            '\u{1F389}',
+        ] {
+            let mut s = String::new();
+            s.push(ch);
+            assert_eq!(ts_escaped_char_len(ch), ts_escaped_len(&s));
+        }
+
+        // Large single block with mixed ASCII, escaped characters, and multi-byte UTF-8.
+        let large_block = "a /|\\\n\u{1F389}\u{4E2D}".repeat(4000);
+        let max_budget = 256;
+        let chunks = split_oversized_block(&large_block, max_budget);
+        assert!(chunks.len() > 10);
+        for chunk in &chunks {
+            assert!(
+                ts_escaped_len(chunk) <= max_budget,
+                "chunk exceeded budget: {} > {}",
+                ts_escaped_len(chunk),
+                max_budget
+            );
+        }
+        assert_eq!(chunks.concat(), large_block);
+
+        // Many paragraph blocks packed linearly within budget.
+        let many_blocks = (0..500)
+            .map(|i| format!("paragraph-{i} with spaces / pipes |"))
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let packets = markdown_to_bbcode_packets(&many_blocks, 512);
+        assert!(packets.len() > 10);
+        for packet in &packets {
+            assert!(ts_escaped_len(packet) <= 512);
+        }
     }
 }

@@ -341,7 +341,7 @@ export const ChangelogSection: React.FC<ChangelogSectionProps> = ({
                 href={`https://github.com/${repoSlug}/commits`}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="build-empty-link"
+                className="cl-empty-link"
               >
                 <span>{t('changelogViewCommits')}</span>
                 <LuArrowUpRight size={15} strokeWidth={2} aria-hidden="true" />

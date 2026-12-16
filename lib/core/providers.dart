@@ -29,7 +29,7 @@ import 'stream_viewer.dart';
 
 final appLocalizationsProvider = Provider<AppLocalizations>((ref) {
   final code =
-      ref.watch(preferencesProvider).locale ??
+      ref.watch(preferencesProvider.select((p) => p.locale)) ??
       PlatformDispatcher.instance.locale.languageCode;
   return lookupAppLocalizations(Locale(code == 'zh' ? 'zh' : 'en'));
 });
@@ -139,7 +139,7 @@ final sessionViewProvider = NotifierProvider<SessionController, SessionView>(
 );
 
 /// 电平独立成流：50Hz 的更新只让电平条重建，并在无活跃订阅时自动释放底层监听。
-final voiceLevelsProvider = StreamProvider.autoDispose<VoiceLevels>((ref) {
+final voiceLevelsProvider = Provider.autoDispose<Stream<VoiceLevels>>((ref) {
   return ref.watch(sessionViewProvider.notifier).levels;
 });
 
@@ -155,6 +155,25 @@ final sessionAccessProvider = FutureProvider.autoDispose<AccessView>((
   if (!target.$1) return const AccessView();
   return ref.read(coreSessionProvider).access();
 });
+
+/// 频道文件操作权限与能力门控（如对象存储是否支持新建空目录）。
+final channelFileAccessProvider = FutureProvider.autoDispose
+    .family<ChannelFileAccessView, int>((ref, channelId) async {
+      final target = ref.watch(
+        sessionViewProvider.select(
+          (v) => (
+            v.connected,
+            v.connectionEpoch,
+            v.selfChannelId,
+            v.accessRevision,
+          ),
+        ),
+      );
+      if (!target.$1) return const ChannelFileAccessView();
+      return ref
+          .read(coreSessionProvider)
+          .channelFileAccess(channelId: channelId);
+    });
 
 extension AccessViewCapabilities on AccessView {
   bool canKick(KickTarget target) => switch (target) {
@@ -182,12 +201,17 @@ final memberGroupsProvider = FutureProvider.autoDispose
           .memberGroups(uid: target.uid, clientId: target.clientId);
     });
 
-/// 频道简介缓存；同一连接内共用，重连或切服销毁旧请求。
+/// 频道简介缓存；同一连接内共用，重连、切服或收到该频道失效通知时重查。
 final channelDescriptionProvider = FutureProvider.autoDispose
     .family<String, int>((ref, channelId) async {
       final session = ref.watch(
         sessionViewProvider.select(
-          (v) => (v.activeServerId, v.connectionEpoch, v.connected),
+          (v) => (
+            v.activeServerId,
+            v.connectionEpoch,
+            v.connected,
+            v.channelDescriptionRevisions[channelId] ?? 0,
+          ),
         ),
       );
       if (!session.$3 || session.$1 == null) {
@@ -214,8 +238,43 @@ final channelIconProvider = FutureProvider.autoDispose.family<Uint8List, int>((
   return ref.read(coreSessionProvider).fetchIcon(iconId: iconId);
 }, retry: (retryCount, error) => null);
 
+typedef ChannelImageKey = ({
+  String? serverId,
+  int connectionEpoch,
+  int channelId,
+  String remotePath,
+});
+
+/// 频道内 `tsfile://` 图片按服务器与连接周期缓存；切服、重连或离开视图时释放。
+final channelImageProvider = FutureProvider.autoDispose
+    .family<Uint8List, ChannelImageKey>((ref, key) async {
+      final connected = ref.watch(
+        sessionViewProvider.select(
+          (view) =>
+              view.connected &&
+              view.activeServerId == key.serverId &&
+              view.connectionEpoch == key.connectionEpoch,
+        ),
+      );
+      if (!connected) {
+        throw const CoreError.connection(
+          message: 'Channel image requires an active connection',
+        );
+      }
+      return ref
+          .read(coreSessionProvider)
+          .fetchChannelImage(
+            channelId: key.channelId,
+            remotePath: key.remotePath,
+          );
+    }, retry: (retryCount, error) => null);
+
+typedef _TransferReply = ({bool ok, bool cancelled});
+
 class SessionController extends Notifier<SessionView> {
-  final _transferReplies = <int, Completer<bool>>{};
+  final _transferReplies = <int, Completer<_TransferReply>>{};
+  final _activeDownloadCounts = <(int, int), int>{};
+  final _inFlightDownloadKeys = <(int, int, String)>{};
   final _levels = StreamController<VoiceLevels>.broadcast();
   final _avatarUpdates = StreamController<String>.broadcast(sync: true);
   VoiceLevels _latestLevels = VoiceLevels.silent;
@@ -239,6 +298,8 @@ class SessionController extends Notifier<SessionView> {
   int? _androidAudioRoutePendingRefreshGen;
   AppPowerMode? _pendingPowerMode;
   bool _syncingPowerMode = false;
+  ({int gainDb, bool persist})? _pendingMicGain;
+  bool _syncingMicGain = false;
 
   /// 最近一次已提示的语音错误；Voice 事件重复带同一句时不再刷新提示。
   String? _lastVoiceNotice;
@@ -246,11 +307,16 @@ class SessionController extends Notifier<SessionView> {
   /// 最近一次已见或已折叠的聊天消息单调序号，用于无头重接后的未读判定与去重。
   int _lastSeenMessageSeq = 0;
 
+  /// 自动重连建连密码弹窗事件的递增序号。
+  int _connectPasswordSeq = 1;
+
   /// 视图初始化/水合完成之后才新建的文件传输 ID；其结束不得提前扣减 `hydratedActiveTransferCount`。
   final Set<int> _postHydrationTransferIds = <int>{};
 
   /// 仅在真实 `build()` 执行后持有会话句柄；测试子类重写 `build()` 时为空。
   CoreSession? _session;
+  StreamSubscription<CoreEvent>? _eventSubscription;
+  bool _eventsDetachedForUnload = false;
 
   int get lastSeenMessageSeq => _lastSeenMessageSeq;
   Stream<VoiceLevels> get levels => _levels.stream;
@@ -279,25 +345,39 @@ class SessionController extends Notifier<SessionView> {
     _androidAudioRoutePendingRefreshGen = null;
     _pendingPowerMode = null;
     _syncingPowerMode = false;
+    _pendingMicGain = null;
+    _syncingMicGain = false;
     _postHydrationTransferIds.clear();
+    _activeDownloadCounts.clear();
+    _inFlightDownloadKeys.clear();
 
     final session = ref.watch(coreSessionProvider);
     _session = session;
+    _eventsDetachedForUnload = false;
     final bootstrap = ref.read(sessionBootstrapProvider);
     _lastSeenMessageSeq = bootstrap?.lastSeenMessageSeq ?? 0;
     _lastVoiceNotice = bootstrap?.initialVoiceMessage;
 
-    final subscription =
+    _eventSubscription =
         bootstrap?.takeLiveSubscription() ?? session.events().listen(_onEvent);
     if (bootstrap != null) {
-      subscription.onData(_onEvent);
+      _eventSubscription?.onData(_onEvent);
     }
-    ref.onDispose(subscription.cancel);
+    ref.onDispose(() {
+      final activeSubscription = _eventSubscription;
+      _eventSubscription = null;
+      _eventsDetachedForUnload = false;
+      if (activeSubscription != null) {
+        unawaited(activeSubscription.cancel());
+      }
+    });
     ref.onDispose(_levels.close);
     ref.onDispose(_avatarUpdates.close);
     ref.onDispose(() {
       for (final reply in _transferReplies.values) {
-        if (!reply.isCompleted) reply.complete(false);
+        if (!reply.isCompleted) {
+          reply.complete((ok: false, cancelled: false));
+        }
       }
     });
 
@@ -373,6 +453,71 @@ class SessionController extends Notifier<SessionView> {
     unawaited(_loadServers(session));
     unawaited(_loadServerIcons(session));
     return const SessionView();
+  }
+
+  /// 卸载桌面 UI 引擎前先断开前端事件流与 Rust 转发任务，避免引擎销毁与 `sink.add` 竞态。
+  Future<void> suspendEventsForEngineUnload() async {
+    final subscription = _eventSubscription;
+    _eventSubscription = null;
+    _eventsDetachedForUnload = true;
+    await subscription?.cancel();
+    if (!ref.mounted) {
+      return;
+    }
+    final session = _session ?? ref.read<CoreSession>(coreSessionProvider);
+    session.detachView();
+  }
+
+  /// 原生端拒绝卸载或卸载前取消时恢复事件流订阅，并尽量通过一次 hydrate 补齐期间变更。
+  Future<void> resumeEventsAfterEngineUnloadRejected() async {
+    if (!ref.mounted || !_eventsDetachedForUnload) {
+      return;
+    }
+    _eventsDetachedForUnload = false;
+    final session = _session;
+    if (session == null) {
+      return;
+    }
+    final buffered = <CoreEvent>[];
+    var hydrating = true;
+    final previous = _eventSubscription;
+    _eventSubscription = session.events().listen((event) {
+      if (hydrating) {
+        buffered.add(event);
+      } else {
+        _onEvent(event);
+      }
+    });
+    final currentSubscription = _eventSubscription;
+    if (previous != null) {
+      unawaited(previous.cancel());
+    }
+    try {
+      final hydration = await session.hydrate();
+      if (!ref.mounted || !identical(_eventSubscription, currentSubscription)) {
+        return;
+      }
+      final hydrated = buildHydratedBootstrapData(hydration);
+      _lastSeenMessageSeq = hydrated.lastSeenMessageSeq;
+      _lastVoiceNotice = hydrated.initialVoiceMessage;
+      var next = hydrated.initialView.copyWith(transfers: state.transfers);
+      hydrating = false;
+      for (final event in buffered) {
+        next = _applyEvent(next, event, allowSideEffects: false);
+      }
+      buffered.clear();
+      state = next;
+    } catch (_) {
+      if (!ref.mounted || !identical(_eventSubscription, currentSubscription)) {
+        return;
+      }
+      hydrating = false;
+      final pending = List<CoreEvent>.of(buffered);
+      buffered.clear();
+      for (final event in pending) {
+        _onEvent(event);
+      }
+    }
   }
 
   void _syncAndroidSessionService(
@@ -707,10 +852,11 @@ class SessionController extends Notifier<SessionView> {
   Future<ServerProfileView> addServer({
     required String label,
     required String address,
+    ServerProfileOptionsView? options,
   }) {
     return ref
         .read(coreSessionProvider)
-        .registerServer(label: label, address: address);
+        .registerServer(label: label, address: address, options: options);
   }
 
   Future<void> removeServer(String id) async {
@@ -721,10 +867,11 @@ class SessionController extends Notifier<SessionView> {
     required String id,
     required String label,
     required String address,
+    ServerProfileOptionsView? options,
   }) async {
     final profile = await ref
         .read(coreSessionProvider)
-        .updateServer(id: id, label: label, address: address);
+        .updateServer(id: id, label: label, address: address, options: options);
     if (ref.mounted && profile.id != id) {
       if (state.activeServerId == id) {
         state = state.copyWith(activeServerId: profile.id);
@@ -736,44 +883,102 @@ class SessionController extends Notifier<SessionView> {
     return profile;
   }
 
-  Future<bool> connect({required String id, required String nickname}) async {
+  /// 重置受损的本地加密凭据库（归档旧文件并重建空凭据库）。
+  Future<bool> resetSecretStore() async {
+    final ok = await _run(
+      () => ref.read(coreSessionProvider).resetSecretStore(),
+    );
+    if (ok && ref.mounted) {
+      state = state.copyWith(secretsLocked: false);
+      _notify(
+        ref.read(appLocalizationsProvider).secretsResetSuccess,
+        tone: NoticeTone.info,
+      );
+    }
+    return ok;
+  }
+
+  void clearPendingConnectPassword() {
+    if (state.pendingConnectPassword != null) {
+      state = state.copyWith(pendingConnectPassword: null);
+    }
+  }
+
+  Future<bool> connect({
+    required String id,
+    required String nickname,
+    ConnectAuthOptionsView? options,
+    bool passwordPrompt = false,
+  }) async {
     if (!ref.mounted || state.busy || state.connecting) return false;
     if (state.connected && state.activeServerId == id) return true;
+    clearPendingConnectPassword();
     _connectingServerId = id;
     _awaitingDisconnect = true;
     var attempted = false;
-    final connected = await _run(() async {
-      final session = ref.read(coreSessionProvider);
-      // 核心可能已进入界面尚未收到的重连流程，显式重置句柄再连接。
-      await session.disconnect();
-      if (!ref.mounted || _connectingServerId != id) return;
-      final permission = ref.read(microphonePermissionProvider);
-      if (permission.enforcesRuntimePermission) {
-        final status = await permission.request();
+    final connected = await _run(
+      () async {
+        final session = ref.read(coreSessionProvider);
+        // 核心可能已进入界面尚未收到的重连流程，显式重置句柄再连接。
+        await session.disconnect();
         if (!ref.mounted || _connectingServerId != id) return;
-        final granted = status == MicrophonePermissionStatus.granted;
-        await session.setMicrophonePermission(granted: granted);
-        if (!granted) {
-          await session.setMuted(muted: true);
-          if (ref.mounted) {
-            _notify(
-              ref.read(appLocalizationsProvider).voiceMicPermissionDenied,
-              tone: NoticeTone.info,
-            );
+        final permission = ref.read(microphonePermissionProvider);
+        if (permission.enforcesRuntimePermission) {
+          final status = await permission.request();
+          if (!ref.mounted || _connectingServerId != id) return;
+          final granted = status == MicrophonePermissionStatus.granted;
+          await session.setMicrophonePermission(granted: granted);
+          if (!granted) {
+            await session.setMuted(muted: true);
+            if (ref.mounted) {
+              _notify(
+                ref.read(appLocalizationsProvider).voiceMicPermissionDenied,
+                tone: NoticeTone.info,
+              );
+            }
           }
         }
-      }
-      if (!ref.mounted || _connectingServerId != id) return;
-      final sessionService = ref.read(androidSessionServiceProvider);
-      if (sessionService.isSupported && !_notificationPermissionRequested) {
-        _notificationPermissionRequested = true;
-        await sessionService.requestNotificationPermission();
         if (!ref.mounted || _connectingServerId != id) return;
-      }
-      attempted = true;
-      await session.connect(id: id, nickname: nickname);
-    }, recordFailure: true);
+        final sessionService = ref.read(androidSessionServiceProvider);
+        if (sessionService.isSupported && !_notificationPermissionRequested) {
+          _notificationPermissionRequested = true;
+          await sessionService.requestNotificationPermission();
+          if (!ref.mounted || _connectingServerId != id) return;
+        }
+        attempted = true;
+        await session.connect(id: id, nickname: nickname, options: options);
+      },
+      passwordPrompt: passwordPrompt,
+      recordFailure: true,
+    );
     return connected && attempted;
+  }
+
+  /// 在已连接状态下兑换权限密钥；无效密钥或权限不足直接抛出给表单就地校验。
+  Future<void> usePrivilegeKey(String token) async {
+    await ref.read(coreSessionProvider).usePrivilegeKey(token: token);
+  }
+
+  /// 私聊输入中状态（尽力而为，忽略未连接或协议拒绝）。
+  void sendChatComposing(int clientId) {
+    final session = _session;
+    if (session == null || !state.connected || clientId <= 0) return;
+    try {
+      session.sendChatComposing(clientId: clientId);
+    } on CoreError {
+      // 忽略瞬态或协议拒绝错误。
+    }
+  }
+
+  /// 私聊关闭状态（尽力而为，忽略未连接或协议拒绝）。
+  void closePrivateChat(int clientId) {
+    final session = _session;
+    if (session == null || !state.connected || clientId <= 0) return;
+    try {
+      session.closePrivateChat(clientId: clientId);
+    } on CoreError {
+      // 忽略瞬态或协议拒绝错误。
+    }
   }
 
   Future<bool> disconnect() {
@@ -1051,6 +1256,37 @@ class SessionController extends Notifier<SessionView> {
     }
   }
 
+  /// 调整当前输入设备的麦克风增益（dB，-20..=20）；拖动时 `persist: false` 仅实时下发引擎，松手或重置时 `persist: true` 写盘。
+  Future<void> setMicGain(int gainDb, {required bool persist}) async {
+    final clamped = gainDb.clamp(-20, 20);
+    if (ref.mounted && state.micGainDb != clamped) {
+      state = state.copyWith(micGainDb: clamped);
+    }
+    final existing = _pendingMicGain;
+    _pendingMicGain = (
+      gainDb: clamped,
+      persist: (existing?.persist ?? false) || persist,
+    );
+    if (_syncingMicGain) return;
+    _syncingMicGain = true;
+    try {
+      while (_pendingMicGain != null) {
+        final next = _pendingMicGain!;
+        _pendingMicGain = null;
+        final session =
+            _session ?? (ref.mounted ? ref.read(coreSessionProvider) : null);
+        if (session == null) break;
+        try {
+          await session.setMicGain(gainDb: next.gainDb, persist: next.persist);
+        } on CoreError catch (error) {
+          if (ref.mounted) _notifyCoreError(error);
+        }
+      }
+    } finally {
+      _syncingMicGain = false;
+    }
+  }
+
   Future<void> setPttActive(bool active) async {
     if (!ref.mounted || (active && (!state.connected || !state.pttMode))) {
       return;
@@ -1229,18 +1465,31 @@ class SessionController extends Notifier<SessionView> {
     final l10n = ref.read(appLocalizationsProvider);
     ref.read(activeChatImageUploadsProvider.notifier).increment();
     try {
-      final config = await ref.read(imageHostProvider.future);
+      final settings = await ref.read(imageUploadSettingsProvider.future);
       if (!ref.mounted) return null;
-      if (config == null) {
-        _notify(l10n.imageHostRequired);
-        return null;
+      final ChatImageUploader uploader;
+      switch (settings.mode) {
+        case ImageUploadMode.tsServer:
+          final channelId = state.selfChannelId;
+          if (!state.connected ||
+              state.chatScope != ChatScope.channel ||
+              channelId == null) {
+            _notify(l10n.chatImageTsChannelOnly);
+            return null;
+          }
+          uploader = TsServerChatImageUploader(
+            core: ref.read(coreSessionProvider),
+            channelId: channelId,
+          );
+        case ImageUploadMode.customHttpPut:
+          final config = settings.httpPut;
+          if (config == null) {
+            _notify(l10n.imageHostRequired);
+            return null;
+          }
+          uploader = HttpPutChatImageUploader(config);
       }
-      return await uploadImage(
-        uploadBase: config.uploadBase,
-        publicBase: config.publicBase,
-        token: config.token.isEmpty ? null : config.token,
-        bytes: bytes,
-      );
+      return await uploader.upload(bytes);
     } on CoreError catch (error) {
       if (ref.mounted) {
         _notifyCoreError(error);
@@ -1280,13 +1529,24 @@ class SessionController extends Notifier<SessionView> {
 
   Future<bool> _ensureImageHostConfigured(AppLocalizations l10n) async {
     try {
-      final config = await ref.read(imageHostProvider.future);
+      final settings = await ref.read(imageUploadSettingsProvider.future);
       if (!ref.mounted) return false;
-      if (config == null) {
-        _notify(l10n.imageHostRequired);
-        return false;
+      switch (settings.mode) {
+        case ImageUploadMode.tsServer:
+          if (!state.connected ||
+              state.chatScope != ChatScope.channel ||
+              state.selfChannelId == null) {
+            _notify(l10n.chatImageTsChannelOnly);
+            return false;
+          }
+          return true;
+        case ImageUploadMode.customHttpPut:
+          if (settings.httpPut == null) {
+            _notify(l10n.imageHostRequired);
+            return false;
+          }
+          return true;
       }
-      return true;
     } on Exception {
       if (ref.mounted) _notify(l10n.imageHostStorageFailed);
       return false;
@@ -1379,6 +1639,41 @@ class SessionController extends Notifier<SessionView> {
     return sent;
   }
 
+  void _trackChannelTransfer(int epoch, int channelId, int transferId) {
+    if (!ref.mounted) return;
+    final key = (epoch, channelId);
+    final existing = state.channelTransferIds[key] ?? const <int>[];
+    if (existing.contains(transferId)) return;
+    state = state.copyWith(
+      channelTransferIds: {
+        ...state.channelTransferIds,
+        key: [...existing, transferId],
+      },
+    );
+  }
+
+  Map<(int, int), List<int>> _withoutChannelTransfer(
+    Map<(int, int), List<int>> current,
+    int transferId,
+  ) {
+    var changed = false;
+    final next = <(int, int), List<int>>{};
+    for (final entry in current.entries) {
+      if (entry.value.contains(transferId)) {
+        changed = true;
+        final remaining = entry.value
+            .where((id) => id != transferId)
+            .toList(growable: false);
+        if (remaining.isNotEmpty) {
+          next[entry.key] = remaining;
+        }
+      } else {
+        next[entry.key] = entry.value;
+      }
+    }
+    return changed ? next : current;
+  }
+
   Future<bool> saveChannelFile(
     int channelId,
     String remotePath,
@@ -1387,10 +1682,13 @@ class SessionController extends Notifier<SessionView> {
     ValueChanged<int>? onStarted,
   }) async {
     final l10n = ref.read(appLocalizationsProvider);
-    final key = (state.connectionEpoch, channelId);
-    if (state.activeFileDownloads.containsKey(key)) return false;
-    final target = (state.activeServerId, state.connectionEpoch);
+    final epoch = state.connectionEpoch;
+    final key = (epoch, channelId);
+    final fileKey = (epoch, channelId, remotePath);
+    if (!_inFlightDownloadKeys.add(fileKey)) return false;
+    final target = (state.activeServerId, epoch);
     final export = ref.read(fileExportProvider);
+    _activeDownloadCounts[key] = (_activeDownloadCounts[key] ?? 0) + 1;
     state = state.copyWith(
       activeFileDownloads: {...state.activeFileDownloads, key: null},
     );
@@ -1431,9 +1729,16 @@ class SessionController extends Notifier<SessionView> {
       if (ref.mounted) _notify(l10n.fileDownloadFailed);
       return false;
     } finally {
-      if (ref.mounted && state.activeFileDownloads.containsKey(key)) {
-        final next = {...state.activeFileDownloads}..remove(key);
-        state = state.copyWith(activeFileDownloads: next);
+      _inFlightDownloadKeys.remove(fileKey);
+      final remaining = (_activeDownloadCounts[key] ?? 1) - 1;
+      if (remaining <= 0) {
+        _activeDownloadCounts.remove(key);
+        if (ref.mounted && state.activeFileDownloads.containsKey(key)) {
+          final next = {...state.activeFileDownloads}..remove(key);
+          state = state.copyWith(activeFileDownloads: next);
+        }
+      } else {
+        _activeDownloadCounts[key] = remaining;
       }
       try {
         if (directory != null && await directory.exists()) {
@@ -1452,6 +1757,7 @@ class SessionController extends Notifier<SessionView> {
     String? password,
     ValueChanged<int>? onStarted,
   }) async {
+    final epoch = state.connectionEpoch;
     int? transferId;
     final started = await _run(() async {
       transferId = await ref
@@ -1465,15 +1771,186 @@ class SessionController extends Notifier<SessionView> {
     }, passwordPrompt: true);
     if (!started || !ref.mounted) return false;
     final id = transferId!;
-    onStarted?.call(id);
     final transfer = state.transfers[id];
-    final success = transfer?.finished == true
-        ? transfer!.error == null
-        : await _transferReplies.putIfAbsent(id, Completer<bool>.new).future;
-    if (!success && ref.mounted) {
-      _notify(ref.read(appLocalizationsProvider).fileDownloadFailed);
+    if (transfer?.finished != true) {
+      _trackChannelTransfer(epoch, channelId, id);
     }
-    return success;
+    onStarted?.call(id);
+    final reply = transfer?.finished == true
+        ? (
+            ok: transfer!.error == null && !transfer.cancelled,
+            cancelled: transfer.cancelled,
+          )
+        : await _transferReplies
+              .putIfAbsent(id, Completer<_TransferReply>.new)
+              .future;
+    if (ref.mounted) {
+      if (reply.cancelled) {
+        _notify(
+          ref.read(appLocalizationsProvider).fileTransferCancelled,
+          tone: NoticeTone.info,
+        );
+      } else if (!reply.ok) {
+        _notify(ref.read(appLocalizationsProvider).fileDownloadFailed);
+      }
+    }
+    return reply.ok;
+  }
+
+  Future<bool> uploadChannelFile(
+    int channelId,
+    String localPath,
+    String remotePath, {
+    String? password,
+    bool overwrite = false,
+    ValueChanged<int>? onStarted,
+  }) async {
+    final epoch = state.connectionEpoch;
+    final int id;
+    try {
+      id = await ref
+          .read(coreSessionProvider)
+          .uploadFile(
+            localPath: localPath,
+            remotePath: remotePath,
+            channelId: channelId,
+            password: password,
+            overwrite: overwrite,
+          );
+    } on CoreError_ChannelPasswordRequired {
+      rethrow;
+    } on CoreError_FileAlreadyExists {
+      rethrow;
+    } on CoreError catch (error) {
+      if (ref.mounted) _notifyCoreError(error);
+      return false;
+    }
+    if (!ref.mounted) return false;
+    final transfer = state.transfers[id];
+    if (transfer?.finished != true) {
+      _trackChannelTransfer(epoch, channelId, id);
+    }
+    onStarted?.call(id);
+    final reply = transfer?.finished == true
+        ? (
+            ok: transfer!.error == null && !transfer.cancelled,
+            cancelled: transfer.cancelled,
+          )
+        : await _transferReplies
+              .putIfAbsent(id, Completer<_TransferReply>.new)
+              .future;
+    if (ref.mounted) {
+      final l10n = ref.read(appLocalizationsProvider);
+      if (reply.cancelled) {
+        _notify(l10n.fileTransferCancelled, tone: NoticeTone.info);
+      } else if (reply.ok) {
+        _notify(l10n.fileUploadSuccess, tone: NoticeTone.info);
+      } else {
+        _notify(l10n.fileUploadFailed);
+      }
+    }
+    return reply.ok;
+  }
+
+  Future<void> cancelFileTransfer(int transferId) async {
+    try {
+      await ref.read(coreSessionProvider).cancelTransfer(id: transferId);
+    } on CoreError_TransferCancelled {
+      return;
+    } on CoreError catch (error) {
+      if (ref.mounted) _notifyCoreError(error);
+    }
+  }
+
+  Future<bool> createChannelDirectory(
+    int channelId,
+    String path, {
+    String? password,
+  }) async {
+    try {
+      await ref
+          .read(coreSessionProvider)
+          .createDirectory(
+            channelId: channelId,
+            path: path,
+            password: password,
+          );
+      return true;
+    } on CoreError_ChannelPasswordRequired {
+      rethrow;
+    } on CoreError catch (error) {
+      if (ref.mounted) _notifyCoreError(error);
+      return false;
+    }
+  }
+
+  Future<DirectorySummaryView?> inspectChannelDirectory(
+    int channelId,
+    String path, {
+    String? password,
+  }) async {
+    try {
+      return await ref
+          .read(coreSessionProvider)
+          .inspectDirectory(
+            channelId: channelId,
+            path: path,
+            password: password,
+          );
+    } on CoreError_ChannelPasswordRequired {
+      rethrow;
+    } on CoreError catch (error) {
+      if (ref.mounted) _notifyCoreError(error);
+      return null;
+    }
+  }
+
+  Future<BatchFileOperationView?> renameChannelFile(
+    int channelId,
+    String oldPath,
+    String newPath, {
+    required bool isDirectory,
+    String? password,
+  }) async {
+    try {
+      return await ref
+          .read(coreSessionProvider)
+          .renameFile(
+            channelId: channelId,
+            oldPath: oldPath,
+            newPath: newPath,
+            isDirectory: isDirectory,
+            password: password,
+          );
+    } on CoreError_ChannelPasswordRequired {
+      rethrow;
+    } on CoreError catch (error) {
+      if (ref.mounted) _notifyCoreError(error);
+      return null;
+    }
+  }
+
+  Future<BatchFileOperationView?> deleteChannelFile(
+    int channelId,
+    String path, {
+    required bool isDirectory,
+    String? password,
+  }) async {
+    try {
+      return await ref
+          .read(coreSessionProvider)
+          .deleteFile(
+            channelId: channelId,
+            path: path,
+            isDirectory: isDirectory,
+            password: password,
+          );
+    } on CoreError_ChannelPasswordRequired {
+      rethrow;
+    } on CoreError catch (error) {
+      if (ref.mounted) _notifyCoreError(error);
+      return null;
+    }
   }
 
   /// 按当前范围发送。频道范围要求已进入某个频道，否则拒绝发送而不是发错地方。
@@ -1592,7 +2069,11 @@ class SessionController extends Notifier<SessionView> {
       await action();
       return ref.mounted;
     } on CoreError catch (error) {
-      if (passwordPrompt && error is CoreError_ChannelPasswordRequired) rethrow;
+      if (passwordPrompt &&
+          (error is CoreError_ChannelPasswordRequired ||
+              error is CoreError_ServerPasswordRequired)) {
+        rethrow;
+      }
       if (ref.mounted) {
         if (recordFailure) {
           _notifyFailure(
@@ -1632,6 +2113,14 @@ class SessionController extends Notifier<SessionView> {
         if (next is CoreSessionState_Disconnected) {
           _awaitingDisconnect = false;
           _postHydrationTransferIds.clear();
+          _activeDownloadCounts.clear();
+          _inFlightDownloadKeys.clear();
+          for (final reply in _transferReplies.values) {
+            if (!reply.isCompleted) {
+              reply.complete((ok: false, cancelled: false));
+            }
+          }
+          _transferReplies.clear();
         }
         if (allowSideEffects) {
           if (next is! CoreSessionState_Connected) {
@@ -1665,11 +2154,14 @@ class SessionController extends Notifier<SessionView> {
             watchingStreamId: null,
             speaking: const {},
             selfSpeaking: false,
+            typingPeers: const [],
+            channelDescriptionRevisions: const {},
             identityUpgradeTarget: null,
             chatScope: ChatScope.server,
             directRecipientUid: null,
             directRecipientId: null,
             activeFileDownloads: const {},
+            channelTransferIds: const {},
             hydratedActiveTransferCount: 0,
             busy: _pendingActions != 0,
           ),
@@ -1692,6 +2184,8 @@ class SessionController extends Notifier<SessionView> {
             unreadPeers: const {},
             speaking: const {},
             selfSpeaking: false,
+            typingPeers: const [],
+            channelDescriptionRevisions: const {},
           ),
           CoreSessionState_Reconnecting() => current.copyWith(
             network: null,
@@ -1706,6 +2200,7 @@ class SessionController extends Notifier<SessionView> {
             watchingStreamId: null,
             speaking: const {},
             selfSpeaking: false,
+            typingPeers: const [],
           ),
           _ => current.copyWith(
             state: next,
@@ -1728,6 +2223,16 @@ class SessionController extends Notifier<SessionView> {
       case CoreEvent_Servers(:final profiles):
         _serversRevision++;
         return current.copyWith(servers: profiles);
+      case CoreEvent_SecretsStoreState(:final locked):
+        return current.copyWith(secretsLocked: locked);
+      case CoreEvent_ConnectPasswordRequired(:final serverId, :final kind):
+        return current.copyWith(
+          pendingConnectPassword: (
+            serverId: serverId,
+            kind: kind,
+            seq: _connectPasswordSeq++,
+          ),
+        );
       case CoreEvent_ServerIconUpdated(:final serverId, :final bytes):
         _serverIconsRevision++;
         final next = {...current.serverIconBytes};
@@ -1747,6 +2252,22 @@ class SessionController extends Notifier<SessionView> {
           channels: channels,
           clients: sortClients(clients),
           accessRevision: current.accessRevision + 1,
+        );
+      case CoreEvent_Channels(:final channels):
+        // 纯频道目录变更不推进 accessRevision，避免无关权限探针缓存失效。
+        return current.copyWith(channels: channels);
+      case CoreEvent_ChannelDescriptionsInvalidated(:final channelIds):
+        if (channelIds.isEmpty) return current;
+        final nextRevisions = {...current.channelDescriptionRevisions};
+        for (final id in channelIds) {
+          nextRevisions[id] = (nextRevisions[id] ?? 0) + 1;
+        }
+        return current.copyWith(
+          channelDescriptionRevisions: Map.unmodifiable(nextRevisions),
+        );
+      case CoreEvent_Typing(:final peers):
+        return current.copyWith(
+          typingPeers: List<TypingPeerView>.unmodifiable(peers),
         );
       case CoreEvent_History(:final messages):
         for (final message in messages) {
@@ -1872,6 +2393,7 @@ class SessionController extends Notifier<SessionView> {
           away: voice.away,
           pttMode: voice.pttMode,
           testingMic: voice.testingMic,
+          micGainDb: voice.micGainDb,
           voiceInputReady: voice.inputReady,
           voiceOutputReady: voice.outputReady,
         );
@@ -1939,6 +2461,7 @@ class SessionController extends Notifier<SessionView> {
         return current.copyWith(identityUpgradeTarget: null);
       case CoreEvent_TransferStarted(
         :final id,
+        :final direction,
         :final remotePath,
         :final total,
       ):
@@ -1952,24 +2475,37 @@ class SessionController extends Notifier<SessionView> {
               .firstOrNull;
           if (old != null) transfers.remove(old);
         }
-        transfers[id] = FileTransfer(remotePath: remotePath, total: total);
+        transfers[id] = FileTransfer(
+          direction: direction,
+          remotePath: remotePath,
+          total: total,
+        );
         return current.copyWith(transfers: transfers);
-      case CoreEvent_TransferProgress(:final id, :final transferred):
+      case CoreEvent_TransferProgress(
+        :final id,
+        :final transferred,
+        :final total,
+      ):
         final transfer = current.transfers[id];
         if (transfer != null) {
           return current.copyWith(
             transfers: {
               ...current.transfers,
               id: FileTransfer(
+                direction: transfer.direction,
                 remotePath: transfer.remotePath,
-                total: transfer.total,
+                total: total > 0 ? total : transfer.total,
                 transferred: transferred,
               ),
             },
           );
         }
         return current;
-      case CoreEvent_TransferFinished(:final id, :final error):
+      case CoreEvent_TransferFinished(
+        :final id,
+        :final error,
+        :final cancelled,
+      ):
         final isPostHydration = _postHydrationTransferIds.remove(id);
         final transfer =
             current.transfers[id] ??
@@ -1982,19 +2518,28 @@ class SessionController extends Notifier<SessionView> {
           transfers: {
             ...current.transfers,
             id: FileTransfer(
+              direction: transfer.direction,
               remotePath: transfer.remotePath,
               total: transfer.total,
-              transferred: error == null
+              transferred: error == null && !cancelled
                   ? transfer.total
                   : transfer.transferred,
               finished: true,
+              cancelled: cancelled,
               error: error,
             ),
           },
+          channelTransferIds: _withoutChannelTransfer(
+            current.channelTransferIds,
+            id,
+          ),
           hydratedActiveTransferCount: nextHydratedActiveCount,
         );
         if (allowSideEffects) {
-          _transferReplies.remove(id)?.complete(error == null);
+          _transferReplies.remove(id)?.complete((
+            ok: error == null && !cancelled,
+            cancelled: cancelled,
+          ));
         }
         return nextView;
       case CoreEvent_Streams(:final streams, :final watching):

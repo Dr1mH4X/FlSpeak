@@ -95,6 +95,8 @@ void main() {
         RegExp(r'emitWindowEvent\(visible \? "show" : "hide"\)'),
         RegExp(r'case "isMinimized":'),
         RegExp(r'case "isVisible":'),
+        RegExp(r'case "setFullScreen":'),
+        RegExp(r'self\.toggleFullScreen\(nil\)'),
       ]) {
         expect(
           pattern.hasMatch(source),
@@ -132,6 +134,9 @@ void main() {
         RegExp(r'strcmp\(name, "isVisible"\)'),
         RegExp(r'strcmp\(name, "isMaximized"\)'),
         RegExp(r'strcmp\(name, "isFullScreen"\)'),
+        RegExp(r'strcmp\(name, "setFullScreen"\) == 0'),
+        RegExp(r'gtk_window_fullscreen\(self->main_window\)'),
+        RegExp(r'gtk_window_unfullscreen\(self->main_window\)'),
         RegExp(r'strcmp\(name, "isAlwaysOnTop"\)'),
       ]) {
         expect(

@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart'
         Switch,
         TextButton;
 
+import '../../../core/image_host.dart';
 import '../../../l10n/app_localizations.dart';
 import '../../../theme/app_theme.dart';
 import '../../../widgets/prism.dart';
@@ -17,15 +18,24 @@ import 'media_viewer.dart';
 ///
 /// 展示已收到的 URL 图片；本地图片由聊天输入框上传。
 class MediaGrid extends StatelessWidget {
-  const MediaGrid({required this.urls, required this.onOpen, super.key});
+  const MediaGrid({
+    required this.urls,
+    this.items,
+    required this.onOpen,
+    super.key,
+  });
 
   final List<String> urls;
+  final List<MediaImageItem>? items;
   final ValueChanged<int> onOpen;
 
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
-    if (urls.isEmpty) {
+    final resolved =
+        items ??
+        urls.map((url) => MediaImageItem(url: url)).toList(growable: false);
+    if (resolved.isEmpty) {
       return Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -64,9 +74,9 @@ class MediaGrid extends StatelessWidget {
             crossAxisSpacing: 8,
             mainAxisSpacing: 8,
           ),
-          itemCount: urls.length,
+          itemCount: resolved.length,
           itemBuilder: (context, index) =>
-              _MediaTile(url: urls[index], onTap: () => onOpen(index)),
+              _MediaTile(item: resolved[index], onTap: () => onOpen(index)),
         ),
       ),
     );
@@ -74,15 +84,15 @@ class MediaGrid extends StatelessWidget {
 }
 
 class _MediaTile extends StatelessWidget {
-  const _MediaTile({required this.url, required this.onTap});
+  const _MediaTile({required this.item, required this.onTap});
 
-  final String url;
+  final MediaImageItem item;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
-    final name = mediaFileName(url);
+    final name = mediaFileName(item.url);
     return Semantics(
       button: true,
       label: name.isEmpty ? l10n.mediaViewerTitle : name,
@@ -106,7 +116,8 @@ class _MediaTile extends StatelessWidget {
                           .clamp(1, 512)
                     : 512;
                 return RemoteImage(
-                  url: url,
+                  url: item.url,
+                  channelId: item.channelId,
                   width: double.infinity,
                   height: double.infinity,
                   cacheWidth: maxDecodeWidth,

@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart'
         FilledButton,
         IconButton,
         OutlinedButton,
+        PopupMenuItem,
         Switch,
         TextButton;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -29,6 +30,7 @@ import '../../widgets/scaffold/scaffold.dart' as app_scaffold;
 import 'widgets/channel_pane.dart';
 import 'widgets/channel_pane_resizer.dart';
 import 'widgets/network_status.dart';
+import 'widgets/privilege_key_dialog.dart';
 import 'workspace_page.dart';
 
 /// 工作区统一的返回动作：优先退出已入栈路由，否则回到连接页且保留会话连接。
@@ -216,6 +218,13 @@ class _WorkspaceShellState extends ConsumerState<WorkspaceShell> {
             const _CompactSpeakerButton(),
             _CompactDisconnectButton(
               onDisconnect: () => unawaited(disconnect()),
+            ),
+          ],
+          menuItems: [
+            PopupMenuItem(
+              glyph: AppGlyphs.key,
+              label: l10n.privilegeKeyMenu,
+              onPressed: () => unawaited(showPrivilegeKeyDialog(context, ref)),
             ),
           ],
           body: Builder(

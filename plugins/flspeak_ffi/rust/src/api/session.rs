@@ -10,22 +10,76 @@ use server::ServerProfile as ServerProfileCore;
 use session::{
     AudioDeviceView as CoreAudioDeviceView, BotCommandView as CoreBotCommandView,
     ChannelView as CoreChannelView, ClientType as CoreClientType, ClientView as CoreClientView,
+    ConnectAuthOptions as CoreConnectAuthOptions, ConnectPasswordKind as CoreConnectPasswordKind,
     KickKind as CoreSessionKickKind, NetworkTelemetry as CoreNetworkTelemetry,
     PowerMode as CoreSessionPowerMode, PublisherSignal as CorePublisherSignal,
-    ServerIconView as CoreServerIconView, SessionError, SessionEvent, SessionHandle,
+    SecretUpdate as CoreSecretUpdate, ServerIconView as CoreServerIconView,
+    ServerProfileOptions as CoreServerProfileOptions, SessionError, SessionEvent, SessionHandle,
     SessionHydrationSnapshot, SessionState as SessionStateCore,
     StreamEndReason as CoreStreamEndReason, StreamView as CoreStreamView,
     TextMessageView as CoreTextMessage, TransferDirection as SessionTransferDirection,
+    TypingPeerView as CoreTypingPeerView,
 };
 
 use crate::frb_generated::StreamSink;
 
+#[frb]
 #[derive(Debug, Clone)]
 pub struct ServerProfileView {
     pub id: String,
     pub label: String,
     pub host: String,
     pub port: u16,
+    #[frb(default = "false")]
+    pub explicit_port: bool,
+    pub default_channel: Option<String>,
+    #[frb(default = "false")]
+    pub has_server_password: bool,
+    #[frb(default = "false")]
+    pub has_default_channel_password: bool,
+    #[frb(default = "false")]
+    pub has_privilege_key: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SecretUpdateView {
+    Unchanged,
+    Clear,
+    Set { value: String },
+}
+
+#[frb]
+#[derive(Debug, Clone)]
+pub struct ServerProfileOptionsView {
+    pub default_channel: Option<String>,
+    pub server_password: Option<SecretUpdateView>,
+    pub default_channel_password: Option<SecretUpdateView>,
+    pub privilege_key: Option<SecretUpdateView>,
+}
+
+#[frb]
+#[derive(Debug, Clone)]
+pub struct ConnectAuthOptionsView {
+    pub server_password: Option<String>,
+    pub default_channel_password: Option<String>,
+    #[frb(default = "false")]
+    pub skip_default_channel: bool,
+    #[frb(default = "false")]
+    pub save_server_password: bool,
+    #[frb(default = "false")]
+    pub save_default_channel_password: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConnectPasswordKindView {
+    Server,
+    DefaultChannel,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypingPeerView {
+    pub client_id: i32,
+    pub uid: String,
 }
 
 #[derive(Debug, Clone)]
@@ -154,6 +208,9 @@ pub struct CoreVoiceState {
     /// 是否正在测试麦克风。
     #[frb(default = "false")]
     pub testing_mic: bool,
+    /// 当前生效输入设备的麦克风增益（dB，范围 -20..=20）。
+    #[frb(default = "0")]
+    pub mic_gain_db: i32,
 }
 
 #[derive(Debug, Clone)]
@@ -251,6 +308,15 @@ pub enum CoreEvent {
     Servers {
         profiles: Vec<ServerProfileView>,
     },
+    /// 本地凭据库锁定状态（密钥不可用或解密失败时为 `true`，阻断凭据写入直到用户重置）。
+    SecretsStoreState {
+        locked: bool,
+    },
+    /// 自动重连遇到服务器密码或默认频道密码失效，需中止重连并转交前端弹窗输入。
+    ConnectPasswordRequired {
+        server_id: String,
+        kind: ConnectPasswordKindView,
+    },
     ServerIconUpdated {
         server_id: String,
         bytes: Option<Vec<u8>>,
@@ -261,6 +327,18 @@ pub enum CoreEvent {
     Snapshot {
         channels: Vec<ChannelView>,
         clients: Vec<ClientView>,
+    },
+    /// 纯频道目录增量同步事件，不触发权限探针缓存失效。
+    Channels {
+        channels: Vec<ChannelView>,
+    },
+    /// 指定频道描述缓存失效（描述被编辑或整棵子树被删除）。
+    ChannelDescriptionsInvalidated {
+        channel_ids: Vec<u64>,
+    },
+    /// 私聊正在输入中的活跃对端列表（按 `client_id` 排序）。
+    Typing {
+        peers: Vec<TypingPeerView>,
     },
     History {
         messages: Vec<CoreMessage>,
@@ -344,6 +422,8 @@ pub enum CoreEvent {
     TransferFinished {
         id: u64,
         error: Option<String>,
+        #[frb(default = "false")]
+        cancelled: bool,
     },
     Streams {
         streams: Vec<StreamView>,
@@ -408,7 +488,23 @@ pub enum CoreError {
     Connection {
         message: String,
     },
+    /// 服务器要求密码或密码错误（TS 错误码 `1028`）。
+    ServerPasswordRequired {
+        message: String,
+    },
     ChannelPasswordRequired {
+        message: String,
+    },
+    /// 权限密钥无效或已被使用（TS 错误码 `3840`）。
+    PrivilegeKeyInvalid {
+        message: String,
+    },
+    /// 当前无权限使用权限密钥（TS 错误码 `2568`）。
+    PrivilegeKeyPermissionDenied {
+        message: String,
+    },
+    /// 本地加密凭据库锁定（读取/解密失败），必须经用户确认重置后才可再次写入凭据。
+    SecretsLocked {
         message: String,
     },
     /// 头像超过客户端或服务器上限。
@@ -427,6 +523,20 @@ pub enum CoreError {
     },
     /// 聊天图片不是受支持的 PNG / JPEG / GIF / WebP 格式。
     ImageUnsupportedFormat,
+    /// 目标文件或目录已存在。
+    FileAlreadyExists,
+    /// 远端文件或目录不存在。
+    FileNotFound,
+    /// 当前无权执行该频道文件操作。
+    FilePermissionDenied,
+    /// 文件传输超出服务器或客户端配额。
+    FileQuotaExceeded,
+    /// 远端文件路径或名称非法。
+    FileInvalidPath,
+    /// 当前服务器不支持该操作（如 S3 模式创建空目录）。
+    OperationUnsupported,
+    /// 文件传输已被用户主动取消。
+    TransferCancelled,
     /// 桥自身的问题。
     Internal {
         message: String,
@@ -474,6 +584,49 @@ pub struct ChannelFileView {
     pub path: String,
     pub directory: bool,
     pub size: u64,
+}
+
+#[frb]
+#[derive(Debug, Clone)]
+pub struct ChannelFileAccessView {
+    #[frb(default = "false")]
+    pub supports_create_directory: bool,
+    #[frb(default = "false")]
+    pub can_browse: bool,
+    #[frb(default = "false")]
+    pub can_upload: bool,
+    #[frb(default = "false")]
+    pub can_download: bool,
+    #[frb(default = "false")]
+    pub can_create_directory: bool,
+    #[frb(default = "false")]
+    pub can_rename: bool,
+    #[frb(default = "false")]
+    pub can_delete: bool,
+}
+
+#[frb]
+#[derive(Debug, Clone)]
+pub struct DirectorySummaryView {
+    #[frb(default = "0")]
+    pub file_count: u64,
+    #[frb(default = "0")]
+    pub total_bytes: u64,
+    #[frb(default = "false")]
+    pub is_s3: bool,
+}
+
+#[frb]
+#[derive(Debug, Clone)]
+pub struct BatchFileOperationView {
+    #[frb(default = "0")]
+    pub succeeded: u32,
+    #[frb(default = "0")]
+    pub failed: u32,
+    #[frb(default = "false")]
+    pub cancelled: bool,
+    #[frb(default = "const []")]
+    pub failed_paths: Vec<String>,
 }
 
 #[frb]
@@ -531,6 +684,8 @@ pub struct SessionHydrationView {
     pub connection_epoch: u64,
     pub active_server_id: Option<String>,
     pub servers: Vec<ServerProfileView>,
+    #[frb(default = "false")]
+    pub secrets_locked: bool,
     pub server_icons: Vec<ServerIconView>,
     pub channels: Vec<ChannelView>,
     pub clients: Vec<ClientView>,
@@ -539,6 +694,8 @@ pub struct SessionHydrationView {
     pub voice: CoreVoiceState,
     pub speaking: Vec<i32>,
     pub self_speaking: bool,
+    #[frb(default = "const []")]
+    pub typing_peers: Vec<TypingPeerView>,
     pub streams: Vec<StreamView>,
     pub watching_stream_id: Option<String>,
     pub network: Option<NetworkTelemetry>,
@@ -587,6 +744,9 @@ impl CoreSession {
         if let Some(tx) = sender {
             let _ = tx.send(true);
         }
+        if self.persistent {
+            crate::persistent::cancel_view_events();
+        }
     }
 
     #[cfg(test)]
@@ -601,6 +761,7 @@ impl CoreSession {
                 PathBuf::from(store_path),
                 session::SessionOptions {
                     audio: audio_enabled.unwrap_or(true),
+                    ..session::SessionOptions::default()
                 },
             )?),
             events_cancel: Mutex::new(None),
@@ -660,6 +821,9 @@ impl CoreSession {
     /// 可通过 `detach_view()` / 丢弃句柄立即唤醒退出，或在 `shutdown()` 之后随广播关闭收尾。
     pub fn events(&self, sink: StreamSink<CoreEvent, SseCodec>) -> Result<(), CoreError> {
         let (cancel_tx, mut cancel_rx) = tokio::sync::watch::channel(false);
+        if self.persistent {
+            crate::persistent::register_view_events_cancel(cancel_tx.clone());
+        }
         {
             let mut guard = self
                 .events_cancel
@@ -711,8 +875,18 @@ impl CoreSession {
         &self,
         label: String,
         address: String,
+        options: Option<ServerProfileOptionsView>,
     ) -> Result<ServerProfileView, CoreError> {
-        let profile = self.handle.register_server(label, address).await?;
+        let profile = self
+            .handle
+            .register_server_with_options(
+                label,
+                address,
+                options
+                    .map(CoreServerProfileOptions::from)
+                    .unwrap_or_default(),
+            )
+            .await?;
         Ok(ServerProfileView::from(profile))
     }
 
@@ -725,19 +899,55 @@ impl CoreSession {
         id: String,
         label: String,
         address: String,
+        options: Option<ServerProfileOptionsView>,
     ) -> Result<ServerProfileView, CoreError> {
-        Ok(self.handle.update_server(id, label, address).await?.into())
+        Ok(self
+            .handle
+            .update_server_with_options(
+                id,
+                label,
+                address,
+                options
+                    .map(CoreServerProfileOptions::from)
+                    .unwrap_or_default(),
+            )
+            .await?
+            .into())
+    }
+
+    /// 归档受损凭据文件并重建本地加密凭据库（用户显式确认后调用）。
+    pub async fn reset_secret_store(&self) -> Result<(), CoreError> {
+        Ok(self.handle.reset_secret_store().await?)
     }
 
     pub async fn state(&self) -> Result<CoreSessionState, CoreError> {
         Ok(self.handle.state().await?.into())
     }
 
-    pub async fn connect(&self, id: String, nickname: String) -> Result<(), CoreError> {
+    pub async fn connect(
+        &self,
+        id: String,
+        nickname: String,
+        options: Option<ConnectAuthOptionsView>,
+    ) -> Result<(), CoreError> {
         if self.persistent {
             crate::persistent::note_connecting_server(&self.handle, &id);
         }
-        Ok(self.handle.connect(id, nickname).await?)
+        Ok(self
+            .handle
+            .connect_with_options(
+                id,
+                nickname,
+                options
+                    .map(CoreConnectAuthOptions::from)
+                    .unwrap_or_default(),
+            )
+            .await?)
+    }
+
+    /// 在已连接状态下兑换权限密钥。
+    pub async fn use_privilege_key(&self, token: String) -> Result<(), CoreError> {
+        Ok(self.handle.use_privilege_key(token).await?)
     }
 
     pub async fn disconnect(&self) -> Result<(), CoreError> {
@@ -754,6 +964,16 @@ impl CoreSession {
             .handle
             .send_text(target_mode, target_id, message)
             .await?)
+    }
+
+    /// 向私聊对端发送正在输入状态（`clientchatcomposing`），忽略未连接或协议拒绝。
+    pub fn send_chat_composing(&self, client_id: i32) -> Result<(), CoreError> {
+        Ok(self.handle.send_chat_composing(client_id)?)
+    }
+
+    /// 向私聊对端发送关闭私聊状态（`clientchatclosed`），忽略未连接或协议拒绝。
+    pub fn close_private_chat(&self, client_id: i32) -> Result<(), CoreError> {
+        Ok(self.handle.close_private_chat(client_id)?)
     }
 
     pub async fn poke(&self, client_id: i32, message: String) -> Result<(), CoreError> {
@@ -791,7 +1011,7 @@ impl CoreSession {
         Ok(self.handle.subscribe_channel(channel_id).await?)
     }
 
-    /// 主动拉一次频道/成员快照。连接期间 actor 也会每 30 秒自动刷新。
+    /// 主动拉一次频道/成员快照；平时由实时频道通知与 5 分钟低频校对同步。
     pub async fn request_snapshot(&self) -> Result<(), CoreError> {
         Ok(self.handle.request_snapshot().await?)
     }
@@ -848,6 +1068,10 @@ impl CoreSession {
         output: Option<String>,
     ) -> Result<(), CoreError> {
         Ok(self.handle.set_audio_devices(input, output).await?)
+    }
+
+    pub async fn set_mic_gain(&self, gain_db: i32, persist: bool) -> Result<(), CoreError> {
+        Ok(self.handle.set_mic_gain(gain_db, persist).await?)
     }
 
     pub async fn set_microphone_permission(&self, granted: bool) -> Result<(), CoreError> {
@@ -999,6 +1223,117 @@ impl CoreSession {
             .await?)
     }
 
+    pub async fn cancel_transfer(&self, id: u64) -> Result<(), CoreError> {
+        Ok(self.handle.cancel_transfer(id).await?)
+    }
+
+    pub async fn channel_file_access(
+        &self,
+        channel_id: u64,
+    ) -> Result<ChannelFileAccessView, CoreError> {
+        let access = self.handle.channel_file_access(channel_id).await?;
+        Ok(ChannelFileAccessView {
+            supports_create_directory: access.supports_create_directory,
+            can_browse: access.can_browse,
+            can_upload: access.can_upload,
+            can_download: access.can_download,
+            can_create_directory: access.can_create_directory,
+            can_rename: access.can_rename,
+            can_delete: access.can_delete,
+        })
+    }
+
+    pub async fn create_directory(
+        &self,
+        channel_id: u64,
+        path: String,
+        password: Option<String>,
+    ) -> Result<(), CoreError> {
+        Ok(self
+            .handle
+            .create_directory(channel_id, path, password)
+            .await?)
+    }
+
+    pub async fn inspect_directory(
+        &self,
+        channel_id: u64,
+        path: String,
+        password: Option<String>,
+    ) -> Result<DirectorySummaryView, CoreError> {
+        let summary = self
+            .handle
+            .inspect_directory(channel_id, path, password)
+            .await?;
+        Ok(DirectorySummaryView {
+            file_count: summary.file_count,
+            total_bytes: summary.total_bytes,
+            is_s3: summary.is_s3,
+        })
+    }
+
+    pub async fn rename_file(
+        &self,
+        channel_id: u64,
+        old_path: String,
+        new_path: String,
+        is_directory: bool,
+        password: Option<String>,
+    ) -> Result<BatchFileOperationView, CoreError> {
+        let result = self
+            .handle
+            .rename_file(channel_id, old_path, new_path, is_directory, password)
+            .await?;
+        Ok(BatchFileOperationView {
+            succeeded: result.succeeded,
+            failed: result.failed,
+            cancelled: result.cancelled,
+            failed_paths: result.failed_paths,
+        })
+    }
+
+    pub async fn delete_file(
+        &self,
+        channel_id: u64,
+        path: String,
+        is_directory: bool,
+        password: Option<String>,
+    ) -> Result<BatchFileOperationView, CoreError> {
+        let result = self
+            .handle
+            .delete_file(channel_id, path, is_directory, password)
+            .await?;
+        Ok(BatchFileOperationView {
+            succeeded: result.succeeded,
+            failed: result.failed,
+            cancelled: result.cancelled,
+            failed_paths: result.failed_paths,
+        })
+    }
+
+    pub async fn upload_channel_image(
+        &self,
+        channel_id: u64,
+        bytes: Vec<u8>,
+        password: Option<String>,
+    ) -> Result<String, CoreError> {
+        Ok(self
+            .handle
+            .upload_channel_image(channel_id, bytes, password)
+            .await?)
+    }
+
+    pub async fn fetch_channel_image(
+        &self,
+        channel_id: u64,
+        remote_path: String,
+    ) -> Result<Vec<u8>, CoreError> {
+        Ok(self
+            .handle
+            .fetch_channel_image(channel_id, remote_path)
+            .await?)
+    }
+
     pub async fn join_stream(&self, stream_id: String, source_clid: i32) -> Result<(), CoreError> {
         Ok(self.handle.join_stream(stream_id, source_clid).await?)
     }
@@ -1095,7 +1430,11 @@ impl CoreSession {
     }
 
     pub async fn set_power_mode(&self, mode: CorePowerMode) -> Result<(), CoreError> {
-        Ok(self.handle.set_power_mode(mode.into()).await?)
+        if self.persistent {
+            Ok(crate::persistent::set_power_mode(&self.handle, mode.into()).await?)
+        } else {
+            Ok(self.handle.set_power_mode(mode.into()).await?)
+        }
     }
 
     pub async fn shutdown(&self) -> Result<(), CoreError> {
@@ -1193,6 +1532,7 @@ impl SessionHydrationView {
                 .into_iter()
                 .map(ServerProfileView::from)
                 .collect(),
+            secrets_locked: snapshot.secrets_locked,
             server_icons: snapshot
                 .server_icons
                 .into_iter()
@@ -1213,6 +1553,11 @@ impl SessionHydrationView {
             voice: snapshot.voice.into(),
             speaking: snapshot.speaking,
             self_speaking: snapshot.self_speaking,
+            typing_peers: snapshot
+                .typing_peers
+                .into_iter()
+                .map(TypingPeerView::from)
+                .collect(),
             streams: snapshot.streams.into_iter().map(StreamView::from).collect(),
             watching_stream_id: snapshot.watching_stream_id,
             network: snapshot.network.map(NetworkTelemetry::from),
@@ -1226,11 +1571,79 @@ impl SessionHydrationView {
 
 impl From<ServerProfileCore> for ServerProfileView {
     fn from(profile: ServerProfileCore) -> Self {
+        let has_server_password = profile.has_server_password();
+        let has_default_channel_password = profile.has_default_channel_password();
+        let has_privilege_key = profile.has_privilege_key();
         Self {
             id: profile.id,
             label: profile.label,
             host: profile.host,
             port: profile.port,
+            explicit_port: profile.explicit_port,
+            default_channel: profile.default_channel,
+            has_server_password,
+            has_default_channel_password,
+            has_privilege_key,
+        }
+    }
+}
+
+impl From<SecretUpdateView> for CoreSecretUpdate {
+    fn from(update: SecretUpdateView) -> Self {
+        match update {
+            SecretUpdateView::Unchanged => CoreSecretUpdate::Unchanged,
+            SecretUpdateView::Clear => CoreSecretUpdate::Clear,
+            SecretUpdateView::Set { value } => CoreSecretUpdate::Set(value),
+        }
+    }
+}
+
+impl From<ServerProfileOptionsView> for CoreServerProfileOptions {
+    fn from(options: ServerProfileOptionsView) -> Self {
+        Self {
+            default_channel: options.default_channel,
+            server_password: options
+                .server_password
+                .map(CoreSecretUpdate::from)
+                .unwrap_or(CoreSecretUpdate::Unchanged),
+            default_channel_password: options
+                .default_channel_password
+                .map(CoreSecretUpdate::from)
+                .unwrap_or(CoreSecretUpdate::Unchanged),
+            privilege_key: options
+                .privilege_key
+                .map(CoreSecretUpdate::from)
+                .unwrap_or(CoreSecretUpdate::Unchanged),
+        }
+    }
+}
+
+impl From<ConnectAuthOptionsView> for CoreConnectAuthOptions {
+    fn from(options: ConnectAuthOptionsView) -> Self {
+        Self {
+            server_password: options.server_password,
+            default_channel_password: options.default_channel_password,
+            skip_default_channel: options.skip_default_channel,
+            save_server_password: options.save_server_password,
+            save_default_channel_password: options.save_default_channel_password,
+        }
+    }
+}
+
+impl From<CoreConnectPasswordKind> for ConnectPasswordKindView {
+    fn from(kind: CoreConnectPasswordKind) -> Self {
+        match kind {
+            CoreConnectPasswordKind::Server => Self::Server,
+            CoreConnectPasswordKind::DefaultChannel => Self::DefaultChannel,
+        }
+    }
+}
+
+impl From<CoreTypingPeerView> for TypingPeerView {
+    fn from(peer: CoreTypingPeerView) -> Self {
+        Self {
+            client_id: peer.client_id,
+            uid: peer.uid,
         }
     }
 }
@@ -1422,6 +1835,7 @@ impl From<session::VoiceStateView> for CoreVoiceState {
             output_ready: state.output_ready,
             message: state.message,
             testing_mic: state.testing_mic,
+            mic_gain_db: state.mic_gain_db,
         }
     }
 }
@@ -1460,6 +1874,13 @@ impl From<SessionEvent> for CoreEvent {
             SessionEvent::Servers(profiles) => CoreEvent::Servers {
                 profiles: profiles.into_iter().map(ServerProfileView::from).collect(),
             },
+            SessionEvent::SecretsStoreState { locked } => CoreEvent::SecretsStoreState { locked },
+            SessionEvent::ConnectPasswordRequired { server_id, kind } => {
+                CoreEvent::ConnectPasswordRequired {
+                    server_id,
+                    kind: kind.into(),
+                }
+            }
             SessionEvent::ServerIconUpdated { server_id, bytes } => {
                 CoreEvent::ServerIconUpdated { server_id, bytes }
             }
@@ -1467,6 +1888,15 @@ impl From<SessionEvent> for CoreEvent {
             SessionEvent::Snapshot { channels, clients } => CoreEvent::Snapshot {
                 channels: channels.into_iter().map(ChannelView::from).collect(),
                 clients: clients.into_iter().map(ClientView::from).collect(),
+            },
+            SessionEvent::Channels { channels } => CoreEvent::Channels {
+                channels: channels.into_iter().map(ChannelView::from).collect(),
+            },
+            SessionEvent::ChannelDescriptionsInvalidated { channel_ids } => {
+                CoreEvent::ChannelDescriptionsInvalidated { channel_ids }
+            }
+            SessionEvent::Typing { peers } => CoreEvent::Typing {
+                peers: peers.into_iter().map(TypingPeerView::from).collect(),
             },
             SessionEvent::History { messages } => CoreEvent::History {
                 messages: messages.into_iter().map(CoreMessage::from).collect(),
@@ -1539,9 +1969,15 @@ impl From<SessionEvent> for CoreEvent {
                 transferred,
                 total,
             },
-            SessionEvent::TransferFinished { id, error } => {
-                CoreEvent::TransferFinished { id, error }
-            }
+            SessionEvent::TransferFinished {
+                id,
+                error,
+                cancelled,
+            } => CoreEvent::TransferFinished {
+                id,
+                error,
+                cancelled,
+            },
             SessionEvent::Streams { streams, watching } => CoreEvent::Streams {
                 streams: streams.into_iter().map(StreamView::from).collect(),
                 watching,
@@ -1624,13 +2060,32 @@ impl From<SessionError> for CoreError {
             SessionError::Connect(ConnectError::Blocked { .. }) => CoreError::BlockedAddress {
                 message: err.to_string(),
             },
+            SessionError::ServerPasswordRequired => CoreError::ServerPasswordRequired {
+                message: err.to_string(),
+            },
             SessionError::ChannelPasswordRequired => CoreError::ChannelPasswordRequired {
                 message: err.to_string(),
             },
+            SessionError::PrivilegeKeyInvalid => CoreError::PrivilegeKeyInvalid {
+                message: err.to_string(),
+            },
+            SessionError::PrivilegeKeyPermissionDenied => CoreError::PrivilegeKeyPermissionDenied {
+                message: err.to_string(),
+            },
+            SessionError::SecretsLocked(message) => CoreError::SecretsLocked { message },
             SessionError::AvatarTooLarge { max_bytes } => CoreError::AvatarTooLarge { max_bytes },
             SessionError::AvatarPermissionDenied => CoreError::AvatarPermissionDenied,
             SessionError::AvatarUnsupportedFormat => CoreError::AvatarUnsupportedFormat,
             SessionError::AvatarUnavailable => CoreError::AvatarUnavailable,
+            SessionError::ImageTooLarge { max_bytes } => CoreError::ImageTooLarge { max_bytes },
+            SessionError::ImageUnsupportedFormat => CoreError::ImageUnsupportedFormat,
+            SessionError::FileAlreadyExists => CoreError::FileAlreadyExists,
+            SessionError::FileNotFound => CoreError::FileNotFound,
+            SessionError::FilePermissionDenied => CoreError::FilePermissionDenied,
+            SessionError::FileQuotaExceeded => CoreError::FileQuotaExceeded,
+            SessionError::FileInvalidPath => CoreError::FileInvalidPath,
+            SessionError::OperationUnsupported => CoreError::OperationUnsupported,
+            SessionError::TransferCancelled => CoreError::TransferCancelled,
             SessionError::Closed | SessionError::Spawn(_) | SessionError::Storage(_) => {
                 CoreError::Internal {
                     message: err.to_string(),
@@ -1728,6 +2183,25 @@ pub fn update_audio_settings_json(json: String) -> Result<(), CoreError> {
     session::SettingsManager::update_audio_from_json(&json).map_err(|e| CoreError::Internal {
         message: format!("update_audio_settings_json failed: {e}"),
     })
+}
+
+/// 异步原子保存前端 UI 与可选音频降噪偏好，避免在 Flutter UI 线程同步 fsync。
+pub async fn save_preferences_json(
+    ui_json: String,
+    noise_suppression: Option<bool>,
+) -> Result<String, CoreError> {
+    let saved_json = tokio::task::spawn_blocking(move || {
+        session::SettingsManager::update_preferences_from_json(&ui_json, noise_suppression)
+    })
+    .await
+    .map_err(|e| CoreError::Internal {
+        message: format!("save_preferences_json join failed: {e}"),
+    })?
+    .map_err(|e| CoreError::Internal {
+        message: format!("save_preferences_json failed: {e}"),
+    })?;
+    crate::persistent::notify_tray_changed_if_headless();
+    Ok(saved_json)
 }
 
 /// 同步 Android 当前活跃网络的 DNS 服务器 IP 列表（用于 SRV 与 A 记录解析）。
@@ -2007,7 +2481,7 @@ mod tests {
         let mut retained_events = session1.handle.subscribe();
 
         let created = session1
-            .register_server("Home".into(), "ts.example.com:9987".into())
+            .register_server("Home".into(), "ts.example.com:9987".into(), None)
             .await
             .unwrap();
         session1.detach_view();
@@ -2099,7 +2573,7 @@ mod tests {
             CoreSession::attach_or_init(store_path.to_string_lossy().into_owned(), Some(false))
                 .unwrap();
         session
-            .register_server("Guild".into(), "guild.example.com:9987".into())
+            .register_server("Guild".into(), "guild.example.com:9987".into(), None)
             .await
             .unwrap();
         session
@@ -2156,5 +2630,80 @@ mod tests {
 
         shutdown_persistent_session().await.unwrap();
         let _ = tokio::fs::remove_dir_all(&dir).await;
+    }
+
+    #[test]
+    fn server_profile_new_events_and_auth_errors_map_with_minimal_exposure() {
+        let profile = ServerProfileCore {
+            id: "s1".into(),
+            label: "Home".into(),
+            host: "ts.example.com".into(),
+            port: 9987,
+            explicit_port: false,
+            server_password: Some("secret-server".into()),
+            default_channel: Some("Lobby/Raid".into()),
+            default_channel_password: None,
+            privilege_key: Some("TOKEN-123".into()),
+            ..ServerProfileCore::default()
+        };
+        let view = ServerProfileView::from(profile);
+        assert!(!view.explicit_port);
+        assert_eq!(view.default_channel.as_deref(), Some("Lobby/Raid"));
+        assert!(view.has_server_password);
+        assert!(!view.has_default_channel_password);
+        assert!(view.has_privilege_key);
+
+        assert!(matches!(
+            CoreError::from(SessionError::ServerPasswordRequired),
+            CoreError::ServerPasswordRequired { .. }
+        ));
+        assert!(matches!(
+            CoreError::from(SessionError::PrivilegeKeyInvalid),
+            CoreError::PrivilegeKeyInvalid { .. }
+        ));
+        assert!(matches!(
+            CoreError::from(SessionError::PrivilegeKeyPermissionDenied),
+            CoreError::PrivilegeKeyPermissionDenied { .. }
+        ));
+        assert!(matches!(
+            CoreError::from(SessionError::SecretsLocked("locked".into())),
+            CoreError::SecretsLocked { message } if message == "locked"
+        ));
+
+        assert!(matches!(
+            CoreEvent::from(SessionEvent::SecretsStoreState { locked: true }),
+            CoreEvent::SecretsStoreState { locked: true }
+        ));
+        assert!(matches!(
+            CoreEvent::from(SessionEvent::ConnectPasswordRequired {
+                server_id: "s1".into(),
+                kind: CoreConnectPasswordKind::DefaultChannel,
+            }),
+            CoreEvent::ConnectPasswordRequired {
+                server_id,
+                kind: ConnectPasswordKindView::DefaultChannel,
+            } if server_id == "s1"
+        ));
+        assert!(matches!(
+            CoreEvent::from(SessionEvent::Channels {
+                channels: Vec::new(),
+            }),
+            CoreEvent::Channels { channels } if channels.is_empty()
+        ));
+        assert!(matches!(
+            CoreEvent::from(SessionEvent::ChannelDescriptionsInvalidated {
+                channel_ids: vec![10, 11],
+            }),
+            CoreEvent::ChannelDescriptionsInvalidated { channel_ids } if channel_ids == vec![10, 11]
+        ));
+        assert!(matches!(
+            CoreEvent::from(SessionEvent::Typing {
+                peers: vec![CoreTypingPeerView {
+                    client_id: 9,
+                    uid: "u9".into(),
+                }],
+            }),
+            CoreEvent::Typing { peers } if peers.len() == 1 && peers[0].client_id == 9
+        ));
     }
 }

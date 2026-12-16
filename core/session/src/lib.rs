@@ -23,7 +23,10 @@ pub use streams::{PublisherSignal, StreamEndReason, StreamView};
 mod channel_tools;
 pub mod text_format;
 pub use audio::{log_debug, log_error, log_info, log_warn};
-pub use channel_tools::{AccessView, ChannelFileView, GroupKind, KickTarget, MemberGroupView};
+pub use channel_tools::{
+    AccessView, BatchFileOperationView, ChannelFileAccessView, ChannelFileView,
+    DirectorySummaryView, GroupKind, KickTarget, MemberGroupView,
+};
 pub use events::SessionSubscription;
 
 use std::path::{Path, PathBuf};
@@ -33,12 +36,14 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use server::{AddressError, ServerError, ServerProfile};
+pub use server::{SecretUpdate, ServerProfileOptions};
 use tokio::runtime::Builder;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::LocalSet;
 
 pub use media::{
-    ImageError, MAX_AVATAR_BYTES, MAX_IMAGE_BYTES, fetch_image, upload_image, validate_image_host,
+    HttpPutUploader, ImageError, ImageUploader, MAX_AVATAR_BYTES, MAX_IMAGE_BYTES,
+    TsServerUploader, fetch_image, upload_image, validate_image_host,
 };
 pub use proto::ConnectError;
 pub use streams::DEFAULT_MAX_STREAM_VIEWERS;
@@ -51,8 +56,11 @@ pub use updates::{UpdateError, UpdateState, check_for_updates, force_check_for_u
 /// 事件广播通道容量，溢出时订阅者收到 Lagged 并跳过旧事件。
 pub const EVENT_CHANNEL_CAPACITY: usize = 256;
 
-/// 连接期间刷新频道/成员快照的间隔。
+/// 服务端不支持实时视图时刷新频道/成员快照的兜底间隔。
 pub const SNAPSHOT_INTERVAL: Duration = Duration::from_secs(30);
+
+/// 实时视图（`ViewStatus::Live`）正常推送时的低频一致性兜底对齐间隔（5 分钟）。
+pub const LIVE_VIEW_SNAPSHOT_INTERVAL: Duration = Duration::from_secs(300);
 
 /// 每台服务器保留的历史消息条数。
 pub const HISTORY_LIMIT: usize = 500;
@@ -197,6 +205,8 @@ pub struct VoiceStateView {
     pub message: Option<String>,
     /// 是否正在测试麦克风（本地回环试听，不向服务器发送语音）。
     pub testing_mic: bool,
+    /// 当前生效输入设备的麦克风增益（dB，范围 -20..=20）。
+    pub mic_gain_db: i32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -226,6 +236,55 @@ pub struct ServerIconView {
     pub bytes: Vec<u8>,
 }
 
+/// 建连阶段的一次性认证覆盖参数（密码绝不输出到 `Debug`）。
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct ConnectAuthOptions {
+    pub server_password: Option<String>,
+    pub default_channel_password: Option<String>,
+    pub skip_default_channel: bool,
+    pub save_server_password: bool,
+    pub save_default_channel_password: bool,
+}
+
+impl std::fmt::Debug for ConnectAuthOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let redact = |opt: &Option<String>| {
+            if opt.as_deref().is_some_and(|v| !v.is_empty()) {
+                "[redacted]"
+            } else {
+                "None"
+            }
+        };
+        f.debug_struct("ConnectAuthOptions")
+            .field("server_password", &redact(&self.server_password))
+            .field(
+                "default_channel_password",
+                &redact(&self.default_channel_password),
+            )
+            .field("skip_default_channel", &self.skip_default_channel)
+            .field("save_server_password", &self.save_server_password)
+            .field(
+                "save_default_channel_password",
+                &self.save_default_channel_password,
+            )
+            .finish()
+    }
+}
+
+/// 建连或自动重连被服务端拒绝时需要补录的密码类型。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConnectPasswordKind {
+    Server,
+    DefaultChannel,
+}
+
+/// 正在向本端输入私聊消息的对端在线客户端（以 `client_id` 为主键，附带 `uid`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypingPeerView {
+    pub client_id: i32,
+    pub uid: String,
+}
+
 /// 前端引擎重建时单次往返恢复完整状态所需的零 IO 会话快照。
 #[derive(Debug, Clone)]
 pub struct SessionHydrationSnapshot {
@@ -233,6 +292,7 @@ pub struct SessionHydrationSnapshot {
     pub connection_epoch: u64,
     pub active_server_id: Option<String>,
     pub servers: Vec<ServerProfile>,
+    pub secrets_locked: bool,
     pub server_icons: Vec<ServerIconView>,
     pub channels: Vec<ChannelView>,
     pub clients: Vec<ClientView>,
@@ -241,6 +301,7 @@ pub struct SessionHydrationSnapshot {
     pub voice: VoiceStateView,
     pub speaking: Vec<i32>,
     pub self_speaking: bool,
+    pub typing_peers: Vec<TypingPeerView>,
     pub streams: Vec<StreamView>,
     pub watching_stream_id: Option<String>,
     pub network: Option<NetworkTelemetry>,
@@ -276,6 +337,15 @@ pub enum SessionEvent {
         connection_epoch: u64,
     },
     Servers(Vec<ServerProfile>),
+    /// 本地加密凭据库锁定状态变更（启动解密失败为 `true`，归档重置解锁后为 `false`）。
+    SecretsStoreState {
+        locked: bool,
+    },
+    /// 自动重连阶段遇到服务器密码（1028）或默认频道密码（781）错误，已中止重连等待交互输入。
+    ConnectPasswordRequired {
+        server_id: String,
+        kind: ConnectPasswordKind,
+    },
     ServerIconUpdated {
         server_id: String,
         bytes: Option<Vec<u8>>,
@@ -286,6 +356,18 @@ pub enum SessionEvent {
     Snapshot {
         channels: Vec<ChannelView>,
         clients: Vec<ClientView>,
+    },
+    /// 纯频道目录实时增量更新（创建/编辑/移动/删除/密码变更）；不触发权限重查。
+    Channels {
+        channels: Vec<ChannelView>,
+    },
+    /// 指定频道（或被删除频道整棵子树）的简介缓存已失效，前端应按 `channel_id` 清理/重拉。
+    ChannelDescriptionsInvalidated {
+        channel_ids: Vec<u64>,
+    },
+    /// 私聊“对方正在输入”活跃在线客户端列表（以 `client_id` 为主键）。
+    Typing {
+        peers: Vec<TypingPeerView>,
     },
     History {
         messages: Vec<TextMessageView>,
@@ -348,6 +430,7 @@ pub enum SessionEvent {
     TransferFinished {
         id: u64,
         error: Option<String>,
+        cancelled: bool,
     },
     /// 当前频道的屏幕共享目录或观看状态变了；`watching` 是正在观看的流 id。
     Streams {
@@ -411,6 +494,7 @@ pub enum SessionCommand {
     RegisterServer {
         label: String,
         address: String,
+        options: ServerProfileOptions,
         reply: oneshot::Sender<Result<ServerProfile, SessionError>>,
     },
     RemoveServer {
@@ -421,7 +505,11 @@ pub enum SessionCommand {
         id: String,
         label: String,
         address: String,
+        options: ServerProfileOptions,
         reply: oneshot::Sender<Result<ServerProfile, SessionError>>,
+    },
+    ResetSecretStore {
+        reply: oneshot::Sender<Result<(), SessionError>>,
     },
     ListServers {
         reply: oneshot::Sender<Vec<ServerProfile>>,
@@ -438,6 +526,11 @@ pub enum SessionCommand {
     Connect {
         id: String,
         nickname: String,
+        options: ConnectAuthOptions,
+        reply: oneshot::Sender<Result<(), SessionError>>,
+    },
+    UsePrivilegeKey {
+        token: String,
         reply: oneshot::Sender<Result<(), SessionError>>,
     },
     RetryConnect {
@@ -451,6 +544,12 @@ pub enum SessionCommand {
         target_id: u64,
         message: String,
         reply: oneshot::Sender<Result<(), SessionError>>,
+    },
+    SendChatComposing {
+        client_id: i32,
+    },
+    ClosePrivateChat {
+        client_id: i32,
     },
     Poke {
         client_id: i32,
@@ -529,6 +628,11 @@ pub enum SessionCommand {
         output: Option<String>,
         reply: oneshot::Sender<Result<(), SessionError>>,
     },
+    SetMicGain {
+        gain_db: i32,
+        persist: bool,
+        reply: oneshot::Sender<Result<(), SessionError>>,
+    },
     SetMicPermitted {
         granted: bool,
         reply: oneshot::Sender<Result<(), SessionError>>,
@@ -554,6 +658,52 @@ pub enum SessionCommand {
         channel_id: u64,
         password: Option<String>,
         reply: oneshot::Sender<Result<u64, SessionError>>,
+    },
+    CancelTransfer {
+        id: u64,
+        reply: oneshot::Sender<Result<(), SessionError>>,
+    },
+    ChannelFileAccess {
+        channel_id: u64,
+        reply: oneshot::Sender<Result<ChannelFileAccessView, SessionError>>,
+    },
+    CreateDirectory {
+        channel_id: u64,
+        path: String,
+        password: Option<String>,
+        reply: oneshot::Sender<Result<(), SessionError>>,
+    },
+    InspectDirectory {
+        channel_id: u64,
+        path: String,
+        password: Option<String>,
+        reply: oneshot::Sender<Result<DirectorySummaryView, SessionError>>,
+    },
+    RenameFile {
+        channel_id: u64,
+        old_path: String,
+        new_path: String,
+        is_directory: bool,
+        password: Option<String>,
+        reply: oneshot::Sender<Result<BatchFileOperationView, SessionError>>,
+    },
+    DeleteFile {
+        channel_id: u64,
+        path: String,
+        is_directory: bool,
+        password: Option<String>,
+        reply: oneshot::Sender<Result<BatchFileOperationView, SessionError>>,
+    },
+    UploadChannelImage {
+        channel_id: u64,
+        bytes: Vec<u8>,
+        password: Option<String>,
+        reply: oneshot::Sender<Result<String, SessionError>>,
+    },
+    FetchChannelImage {
+        channel_id: u64,
+        remote_path: String,
+        reply: oneshot::Sender<Result<Vec<u8>, SessionError>>,
     },
     FetchIcon {
         icon_id: u32,
@@ -704,11 +854,50 @@ pub enum SessionError {
     #[error("not connected to a server")]
     NotConnected,
 
+    #[error("incorrect server password or password required")]
+    ServerPasswordRequired,
+
     #[error("incorrect channel password or password required")]
     ChannelPasswordRequired,
 
+    #[error("invalid or already used privilege key")]
+    PrivilegeKeyInvalid,
+
+    #[error("insufficient permission to redeem privilege key")]
+    PrivilegeKeyPermissionDenied,
+
+    #[error("local secret store is locked: {0}")]
+    SecretsLocked(String),
+
     #[error("not in a channel")]
     NotInChannel,
+
+    #[error("file already exists")]
+    FileAlreadyExists,
+
+    #[error("file not found")]
+    FileNotFound,
+
+    #[error("insufficient file permission")]
+    FilePermissionDenied,
+
+    #[error("file transfer quota exceeded")]
+    FileQuotaExceeded,
+
+    #[error("invalid remote file path")]
+    FileInvalidPath,
+
+    #[error("operation is not supported by this server")]
+    OperationUnsupported,
+
+    #[error("file transfer cancelled")]
+    TransferCancelled,
+
+    #[error("image exceeds size limit ({max_bytes} bytes)")]
+    ImageTooLarge { max_bytes: u64 },
+
+    #[error("unsupported image format")]
+    ImageUnsupportedFormat,
 
     #[error("avatar is too large (limit: {max_bytes:?})")]
     AvatarTooLarge { max_bytes: Option<u64> },
@@ -729,25 +918,32 @@ pub enum SessionError {
     Spawn(String),
 }
 
-/// 会话启动选项。集成测试可以关掉音频，避免在无麦克风/CI 环境里打开设备。
+/// 会话启动选项。集成测试可以关掉音频或关闭定时兜底轮询以独立验证实时事件。
 #[derive(Debug, Clone, Copy)]
 pub struct SessionOptions {
     pub audio: bool,
+    pub fallback_sync_interval: Option<Duration>,
 }
 
 impl Default for SessionOptions {
     fn default() -> Self {
-        Self { audio: true }
+        Self {
+            audio: true,
+            fallback_sync_interval: Some(LIVE_VIEW_SNAPSHOT_INTERVAL),
+        }
     }
 }
 
 /// 会话句柄。
+#[derive(Clone)]
 pub struct SessionHandle {
     commands: mpsc::UnboundedSender<SessionCommand>,
     events: broadcast::Sender<SessionEvent>,
     levels: watch::Receiver<audio::level::LevelReading>,
     levels_active: Arc<AtomicBool>,
     store_path: PathBuf,
+    transfer_aborts:
+        Arc<std::sync::Mutex<std::collections::HashMap<u64, tsclient_rs::AbortSignal>>>,
 }
 
 impl SessionHandle {
@@ -780,12 +976,15 @@ impl SessionHandle {
             },
         )?;
 
+        let transfer_aborts = Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+        let actor_transfer_aborts = Arc::clone(&transfer_aborts);
         let handle = Self {
             commands: commands.clone(),
             events: events.clone(),
             levels,
             levels_active,
             store_path: store_path.clone(),
+            transfer_aborts,
         };
 
         std::thread::Builder::new()
@@ -821,7 +1020,13 @@ impl SessionHandle {
                         SettingsManager::with(|s| s.network.servers.clone()).unwrap_or_default();
                     let registry = server::ServerRegistry::from_profiles(servers);
                     let _ = events.send(SessionEvent::Servers(registry.profiles().to_vec()));
-                    actor::Actor::new(
+                    if SettingsManager::is_secrets_locked() {
+                        let _ = events.send(SessionEvent::SecretsStoreState { locked: true });
+                        let _ = events.send(SessionEvent::Failed {
+                            message: notices::SESSION_SECRETS_LOCKED.into(),
+                        });
+                    }
+                    let mut actor = actor::Actor::new(
                         store_path,
                         registry,
                         events,
@@ -832,9 +1037,10 @@ impl SessionHandle {
                             levels: level_publisher,
                             enabled: options.audio,
                         },
-                    )
-                    .run(command_rx)
-                    .await;
+                    );
+                    actor.set_transfer_aborts(actor_transfer_aborts);
+                    actor.set_fallback_sync_interval(options.fallback_sync_interval);
+                    actor.run(command_rx).await;
                 });
             })
             .map_err(|err| SessionError::Spawn(err.to_string()))?;
@@ -869,10 +1075,21 @@ impl SessionHandle {
         label: String,
         address: String,
     ) -> Result<ServerProfile, SessionError> {
+        self.register_server_with_options(label, address, ServerProfileOptions::default())
+            .await
+    }
+
+    pub async fn register_server_with_options(
+        &self,
+        label: String,
+        address: String,
+        options: ServerProfileOptions,
+    ) -> Result<ServerProfile, SessionError> {
         let (reply, rx) = oneshot::channel();
         self.send(SessionCommand::RegisterServer {
             label,
             address,
+            options,
             reply,
         })?;
         rx.await.map_err(|_| SessionError::Closed)?
@@ -890,13 +1107,45 @@ impl SessionHandle {
         label: String,
         address: String,
     ) -> Result<ServerProfile, SessionError> {
+        let existing_channel = self
+            .list_servers()
+            .await?
+            .into_iter()
+            .find(|p| p.id == id)
+            .and_then(|p| p.default_channel);
+        self.update_server_with_options(
+            id,
+            label,
+            address,
+            ServerProfileOptions {
+                default_channel: existing_channel,
+                ..ServerProfileOptions::default()
+            },
+        )
+        .await
+    }
+
+    pub async fn update_server_with_options(
+        &self,
+        id: String,
+        label: String,
+        address: String,
+        options: ServerProfileOptions,
+    ) -> Result<ServerProfile, SessionError> {
         let (reply, rx) = oneshot::channel();
         self.send(SessionCommand::UpdateServer {
             id,
             label,
             address,
+            options,
             reply,
         })?;
+        rx.await.map_err(|_| SessionError::Closed)?
+    }
+
+    pub async fn reset_secret_store(&self) -> Result<(), SessionError> {
+        let (reply, rx) = oneshot::channel();
+        self.send(SessionCommand::ResetSecretStore { reply })?;
         rx.await.map_err(|_| SessionError::Closed)?
     }
 
@@ -925,12 +1174,29 @@ impl SessionHandle {
     }
 
     pub async fn connect(&self, id: String, nickname: String) -> Result<(), SessionError> {
+        self.connect_with_options(id, nickname, ConnectAuthOptions::default())
+            .await
+    }
+
+    pub async fn connect_with_options(
+        &self,
+        id: String,
+        nickname: String,
+        options: ConnectAuthOptions,
+    ) -> Result<(), SessionError> {
         let (reply, rx) = oneshot::channel();
         self.send(SessionCommand::Connect {
             id,
             nickname,
+            options,
             reply,
         })?;
+        rx.await.map_err(|_| SessionError::Closed)?
+    }
+
+    pub async fn use_privilege_key(&self, token: String) -> Result<(), SessionError> {
+        let (reply, rx) = oneshot::channel();
+        self.send(SessionCommand::UsePrivilegeKey { token, reply })?;
         rx.await.map_err(|_| SessionError::Closed)?
     }
 
@@ -954,6 +1220,14 @@ impl SessionHandle {
             reply,
         })?;
         rx.await.map_err(|_| SessionError::Closed)?
+    }
+
+    pub fn send_chat_composing(&self, client_id: i32) -> Result<(), SessionError> {
+        self.send(SessionCommand::SendChatComposing { client_id })
+    }
+
+    pub fn close_private_chat(&self, client_id: i32) -> Result<(), SessionError> {
+        self.send(SessionCommand::ClosePrivateChat { client_id })
     }
 
     pub async fn poke(&self, client_id: i32, message: String) -> Result<(), SessionError> {
@@ -1095,6 +1369,16 @@ impl SessionHandle {
         rx.await.map_err(|_| SessionError::Closed)?
     }
 
+    pub async fn set_mic_gain(&self, gain_db: i32, persist: bool) -> Result<(), SessionError> {
+        let (reply, rx) = oneshot::channel();
+        self.send(SessionCommand::SetMicGain {
+            gain_db,
+            persist,
+            reply,
+        })?;
+        rx.await.map_err(|_| SessionError::Closed)?
+    }
+
     pub async fn set_mic_permitted(&self, granted: bool) -> Result<(), SessionError> {
         let (reply, rx) = oneshot::channel();
         self.send(SessionCommand::SetMicPermitted { granted, reply })?;
@@ -1222,6 +1506,126 @@ impl SessionHandle {
             local_path,
             channel_id,
             password,
+            reply,
+        })?;
+        rx.await.map_err(|_| SessionError::Closed)?
+    }
+
+    pub async fn cancel_transfer(&self, id: u64) -> Result<(), SessionError> {
+        if let Ok(guard) = self.transfer_aborts.lock()
+            && let Some(signal) = guard.get(&id)
+        {
+            signal.abort();
+        }
+        let (reply, rx) = oneshot::channel();
+        self.send(SessionCommand::CancelTransfer { id, reply })?;
+        rx.await.map_err(|_| SessionError::Closed)?
+    }
+
+    pub async fn channel_file_access(
+        &self,
+        channel_id: u64,
+    ) -> Result<ChannelFileAccessView, SessionError> {
+        let (reply, rx) = oneshot::channel();
+        self.send(SessionCommand::ChannelFileAccess { channel_id, reply })?;
+        rx.await.map_err(|_| SessionError::Closed)?
+    }
+
+    pub async fn create_directory(
+        &self,
+        channel_id: u64,
+        path: String,
+        password: Option<String>,
+    ) -> Result<(), SessionError> {
+        let (reply, rx) = oneshot::channel();
+        self.send(SessionCommand::CreateDirectory {
+            channel_id,
+            path,
+            password,
+            reply,
+        })?;
+        rx.await.map_err(|_| SessionError::Closed)?
+    }
+
+    pub async fn inspect_directory(
+        &self,
+        channel_id: u64,
+        path: String,
+        password: Option<String>,
+    ) -> Result<DirectorySummaryView, SessionError> {
+        let (reply, rx) = oneshot::channel();
+        self.send(SessionCommand::InspectDirectory {
+            channel_id,
+            path,
+            password,
+            reply,
+        })?;
+        rx.await.map_err(|_| SessionError::Closed)?
+    }
+
+    pub async fn rename_file(
+        &self,
+        channel_id: u64,
+        old_path: String,
+        new_path: String,
+        is_directory: bool,
+        password: Option<String>,
+    ) -> Result<BatchFileOperationView, SessionError> {
+        let (reply, rx) = oneshot::channel();
+        self.send(SessionCommand::RenameFile {
+            channel_id,
+            old_path,
+            new_path,
+            is_directory,
+            password,
+            reply,
+        })?;
+        rx.await.map_err(|_| SessionError::Closed)?
+    }
+
+    pub async fn delete_file(
+        &self,
+        channel_id: u64,
+        path: String,
+        is_directory: bool,
+        password: Option<String>,
+    ) -> Result<BatchFileOperationView, SessionError> {
+        let (reply, rx) = oneshot::channel();
+        self.send(SessionCommand::DeleteFile {
+            channel_id,
+            path,
+            is_directory,
+            password,
+            reply,
+        })?;
+        rx.await.map_err(|_| SessionError::Closed)?
+    }
+
+    pub async fn upload_channel_image(
+        &self,
+        channel_id: u64,
+        bytes: Vec<u8>,
+        password: Option<String>,
+    ) -> Result<String, SessionError> {
+        let (reply, rx) = oneshot::channel();
+        self.send(SessionCommand::UploadChannelImage {
+            channel_id,
+            bytes,
+            password,
+            reply,
+        })?;
+        rx.await.map_err(|_| SessionError::Closed)?
+    }
+
+    pub async fn fetch_channel_image(
+        &self,
+        channel_id: u64,
+        remote_path: String,
+    ) -> Result<Vec<u8>, SessionError> {
+        let (reply, rx) = oneshot::channel();
+        self.send(SessionCommand::FetchChannelImage {
+            channel_id,
+            remote_path,
             reply,
         })?;
         rx.await.map_err(|_| SessionError::Closed)?
@@ -1383,9 +1787,18 @@ impl SessionHandle {
     /// 切换后端运行档位：进入浅/深休眠后关停高频视觉事件与非必要后台轮询，
     /// 恢复前台后由 actor 确定性补齐权威快照与说话状态。
     pub async fn set_power_mode(&self, mode: PowerMode) -> Result<(), SessionError> {
+        let rx = self.enqueue_power_mode(mode)?;
+        rx.await.map_err(|_| SessionError::Closed)?
+    }
+
+    /// 非阻塞入队省电模式切换命令，供调用方在锁内保证与无头切换之间的严格入队顺序。
+    pub fn enqueue_power_mode(
+        &self,
+        mode: PowerMode,
+    ) -> Result<oneshot::Receiver<Result<(), SessionError>>, SessionError> {
         let (reply, rx) = oneshot::channel();
         self.send(SessionCommand::SetPowerMode { mode, reply })?;
-        rx.await.map_err(|_| SessionError::Closed)?
+        Ok(rx)
     }
 
     /// 采集当前完整会话快照，供前端引擎重建后单次往返恢复状态。
@@ -1441,7 +1854,10 @@ mod tests {
             tokio::fs::create_dir_all(&root).await.unwrap();
             let handle = SessionHandle::spawn_with_options(
                 root.join("preferences.json"),
-                SessionOptions { audio: false },
+                SessionOptions {
+                    audio: false,
+                    ..SessionOptions::default()
+                },
             )
             .unwrap();
             handle.list_servers().await.unwrap();
@@ -1477,9 +1893,14 @@ mod tests {
         tokio::fs::create_dir_all(&dir).await.unwrap();
         let path = dir.join("preferences.json");
         tokio::fs::write(&path, b"{invalid registry").await.unwrap();
-        let handle =
-            SessionHandle::spawn_with_options(path.clone(), SessionOptions { audio: false })
-                .unwrap();
+        let handle = SessionHandle::spawn_with_options(
+            path.clone(),
+            SessionOptions {
+                audio: false,
+                ..SessionOptions::default()
+            },
+        )
+        .unwrap();
         let result = tokio::time::timeout(Duration::from_secs(2), handle.list_servers())
             .await
             .unwrap();
@@ -1507,7 +1928,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("flspeak-kick-test-{}", rand::random::<u64>()));
         let handle = SessionHandle::spawn_with_options(
             dir.join("preferences.json"),
-            SessionOptions { audio: false },
+            SessionOptions {
+                audio: false,
+                ..SessionOptions::default()
+            },
         )
         .unwrap();
         assert!(

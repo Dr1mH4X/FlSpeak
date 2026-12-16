@@ -633,6 +633,11 @@ class SessionPreferences {
         }
         final binding = HotkeyBinding.tryFromJson(entry.value);
         if (binding == null) {
+          logWarn(
+            'ignored invalid hotkey binding in preferences',
+            target: 'preferences',
+            fields: <String, dynamic>{'action_id': action.wireId},
+          );
           continue;
         }
         parsedHotkeys[action] = binding.normalized(
@@ -647,8 +652,45 @@ class SessionPreferences {
       );
     }
     final pttBinding = parsedHotkeys[HotkeyAction.pushToTalk];
+    if (rawPttHotkey != null && legacyPttHotkey == null) {
+      logWarn(
+        'ignored invalid legacy pttHotkey during migration',
+        target: 'preferences',
+        fields: <String, dynamic>{
+          'value_type': rawPttHotkey.runtimeType.toString(),
+        },
+      );
+    }
     final rawPanelWidth = ui['channelPanelWidth'];
     final rawStreamViewerHeight = ui['streamViewerHeight'];
+    if (rawTextScale is num &&
+        (!rawTextScale.isFinite ||
+            rawTextScale < minTextScale ||
+            rawTextScale > maxTextScale)) {
+      logWarn(
+        'textScale out of range; using a clamped or default value',
+        target: 'preferences',
+        fields: <String, dynamic>{
+          'field': 'textScale',
+          'finite': rawTextScale.isFinite,
+          if (rawTextScale.isFinite) 'value': rawTextScale.toDouble(),
+          'min': minTextScale,
+          'max': maxTextScale,
+        },
+      );
+    }
+    for (final (field, raw) in <(String, Object?)>[
+      ('channelPanelWidth', rawPanelWidth),
+      ('streamViewerHeight', rawStreamViewerHeight),
+    ]) {
+      if (raw is num && !raw.isFinite) {
+        logWarn(
+          'non-finite numeric preference ignored',
+          target: 'preferences',
+          fields: <String, dynamic>{'field': field},
+        );
+      }
+    }
     final audio = json['audio'] is Map
         ? (json['audio'] as Map).cast<String, Object?>()
         : null;
@@ -721,17 +763,36 @@ class SessionPreferences {
 
 const Object _unset = Object();
 
+typedef PreferencesFfiSaver = Future<String> Function({
+  required String uiJson,
+  bool? noiseSuppression,
+});
+
 /// 读写 `<store>/preferences.json`。文件缺失或损坏时退回默认值，绝不阻塞启动。
 class PreferencesStore {
-  PreferencesStore._(this.path, this._preferences);
+  PreferencesStore._(
+    this.path,
+    this._preferences, {
+    PreferencesFfiSaver? ffiSaver,
+  }) : _saveOverFfi = ffiSaver,
+       _persistedNoiseSuppression = _preferences.noiseSuppression;
 
-  PreferencesStore.inMemory({SessionPreferences? preferences})
-    : path = null,
-      _preferences =
-          preferences ??
-          const SessionPreferences(
-            nickname: SessionPreferences.fallbackNickname,
-          );
+  PreferencesStore.inMemory({
+    SessionPreferences? preferences,
+    PreferencesFfiSaver? ffiSaver,
+  }) : path = null,
+       _saveOverFfi = ffiSaver,
+       _preferences =
+           preferences ??
+           const SessionPreferences(
+             nickname: SessionPreferences.fallbackNickname,
+           ),
+       _persistedNoiseSuppression =
+           (preferences ??
+                   const SessionPreferences(
+                     nickname: SessionPreferences.fallbackNickname,
+                   ))
+               .noiseSuppression;
 
   /// 和 `identity.json` 等状态文件放在同一目录。若传入的本身就是 `preferences.json` 则直接使用。
   static String pathFor(String storePath) {
@@ -742,7 +803,10 @@ class PreferencesStore {
   }
 
   final String? path;
+  final PreferencesFfiSaver? _saveOverFfi;
   SessionPreferences _preferences;
+  bool _persistedNoiseSuppression;
+  int _saveSeq = 0;
   Future<void> _writeCompleted = Future.value();
 
   SessionPreferences get current => _preferences;
@@ -765,6 +829,7 @@ class PreferencesStore {
       } on Object catch (error) {
         logWarn(
           'failed to read settings over FFI; falling back to disk',
+          target: 'preferences',
           error: error,
         );
       }
@@ -779,8 +844,22 @@ class PreferencesStore {
             SessionPreferences.fromJson(decoded.cast<String, Object?>()),
           );
         }
+        logWarn(
+          'preferences file has an unexpected shape; using defaults',
+          target: 'preferences',
+          fields: <String, dynamic>{
+            'root_type': decoded.runtimeType.toString(),
+          },
+        );
       }
-    } catch (_) {}
+    } on Object catch (error) {
+      // 不记录 error 文本：FormatException 会带出文件内容片段。
+      logWarn(
+        'preferences file is unreadable or corrupted; using defaults',
+        target: 'preferences',
+        fields: <String, dynamic>{'error_type': error.runtimeType.toString()},
+      );
+    }
     return PreferencesStore._(
       path,
       const SessionPreferences(nickname: SessionPreferences.fallbackNickname),
@@ -788,16 +867,22 @@ class PreferencesStore {
   }
 
   Future<SessionPreferences> save(SessionPreferences preferences) async {
+    final seq = ++_saveSeq;
     _preferences = preferences;
     final target = path;
-    if (target == null) {
+    final customFfiSaver = _saveOverFfi;
+    if (target == null && customFfiSaver == null) {
       // 内存模式（测试）：对齐 Rust 核心行为，由抽象层统一收敛回退与 trim
       final trimmed = preferences.nickname.trim();
       final normalizedNickname = trimmed.isEmpty
           ? SessionPreferences.fallbackNickname
           : trimmed;
-      _preferences = preferences.copyWith(nickname: normalizedNickname);
-      return _preferences;
+      final normalized = preferences.copyWith(nickname: normalizedNickname);
+      _persistedNoiseSuppression = normalized.noiseSuppression;
+      if (seq == _saveSeq) {
+        _preferences = normalized;
+      }
+      return normalized;
     }
 
     final previous = _writeCompleted;
@@ -805,35 +890,43 @@ class PreferencesStore {
     _writeCompleted = completed.future;
     try {
       await previous;
-      if (ffi.isRustLibInitialized) {
+      final saver =
+          customFfiSaver ??
+          (ffi.isRustLibInitialized ? ffi.savePreferencesJson : null);
+      if (saver != null) {
         try {
-          ffi.updateUiSettingsJson(json: jsonEncode(preferences.toJson()));
-          final currentDecoded = jsonDecode(ffi.getSettingsJson());
-          final audioMap =
-              currentDecoded is Map && currentDecoded['audio'] is Map
-              ? Map<String, Object?>.from(
-                  (currentDecoded['audio'] as Map).cast<String, Object?>(),
-                )
-              : <String, Object?>{};
-          audioMap['noiseSuppression'] = preferences.noiseSuppression;
-          ffi.updateAudioSettingsJson(json: jsonEncode(audioMap));
-          final jsonStr = ffi.getSettingsJson();
+          final noiseChanged =
+              _persistedNoiseSuppression != preferences.noiseSuppression;
+          final jsonStr = await saver(
+            uiJson: jsonEncode(preferences.toJson()),
+            noiseSuppression: noiseChanged
+                ? preferences.noiseSuppression
+                : null,
+          );
           final decoded = jsonDecode(jsonStr);
           if (decoded is Map) {
-            _preferences = SessionPreferences.fromJson(
+            final normalized = SessionPreferences.fromJson(
               decoded.cast<String, Object?>(),
             );
-            return _preferences;
+            _persistedNoiseSuppression = normalized.noiseSuppression;
+            if (seq == _saveSeq) {
+              _preferences = normalized;
+            }
+            return normalized;
           }
         } on Object catch (e) {
+          if (target == null) {
+            rethrow;
+          }
           logWarn(
             'failed to save settings over FFI; falling back to direct disk write',
+            target: 'preferences',
             error: e,
           );
         }
       }
 
-      final file = File(target);
+      final file = File(target!);
       await file.parent.create(recursive: true);
 
       Map<String, Object?> existing = {};
@@ -843,7 +936,15 @@ class PreferencesStore {
           if (decoded is Map) {
             existing = decoded.cast<String, Object?>();
           }
-        } catch (_) {}
+        } on Object catch (error) {
+          logWarn(
+            'existing preferences file is unreadable; it will be overwritten',
+            target: 'preferences',
+            fields: <String, dynamic>{
+              'error_type': error.runtimeType.toString(),
+            },
+          );
+        }
       }
 
       final trimmed = preferences.nickname.trim();
@@ -880,8 +981,11 @@ class PreferencesStore {
       final temporary = File('$target.tmp');
       await temporary.writeAsString(jsonEncode(payload), flush: true);
       await temporary.rename(target);
-      _preferences = normalizedPreferences;
-      return _preferences;
+      _persistedNoiseSuppression = normalizedPreferences.noiseSuppression;
+      if (seq == _saveSeq) {
+        _preferences = normalizedPreferences;
+      }
+      return normalizedPreferences;
     } finally {
       completed.complete();
     }
@@ -910,8 +1014,13 @@ final preferencesProvider =
     );
 
 class PreferencesController extends Notifier<SessionPreferences> {
+  int _persistGeneration = 0;
+
   @override
-  SessionPreferences build() => ref.watch(preferencesStoreProvider).current;
+  SessionPreferences build() {
+    _persistGeneration = 0;
+    return ref.watch(preferencesStoreProvider).current;
+  }
 
   void setNickname(String value) {
     if (value == state.nickname) {
@@ -1136,15 +1245,25 @@ class PreferencesController extends Notifier<SessionPreferences> {
 
   void _update(SessionPreferences next) {
     state = next;
-    unawaited(_persist(next));
+    final generation = ++_persistGeneration;
+    unawaited(_persist(next, generation));
   }
 
-  Future<void> _persist(SessionPreferences next) async {
+  Future<void> _persist(SessionPreferences next, int generation) async {
     try {
       final normalized = await ref.read(preferencesStoreProvider).save(next);
-      state = state.copyWith(nickname: normalized.nickname);
+      if (!ref.mounted || generation != _persistGeneration) {
+        return;
+      }
+      if (state.nickname != normalized.nickname) {
+        state = state.copyWith(nickname: normalized.nickname);
+      }
     } on Object catch (error) {
-      logError('failed to save preferences', error: error);
+      logError(
+        'failed to save preferences',
+        target: 'preferences',
+        error: error,
+      );
     }
   }
 }

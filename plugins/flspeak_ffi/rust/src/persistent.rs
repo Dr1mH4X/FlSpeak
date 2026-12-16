@@ -64,6 +64,7 @@ impl HeadlessMirror {
                 output_ready: false,
                 message: None,
                 testing_mic: false,
+                mic_gain_db: 0,
             },
         }
     }
@@ -98,10 +99,21 @@ struct TrayMenuItemPayload {
 
 type TrayCallbackFn = extern "C" fn(*mut c_void);
 
+struct HeadlessTransitionState {
+    epoch: u64,
+    cancel: Option<oneshot::Sender<()>>,
+}
+
 static PERSISTENT_SESSION: Mutex<Option<PersistentSlot>> = Mutex::new(None);
 static UI_TRANSIENT_CONTEXT: Mutex<Option<UiTransientContextData>> = Mutex::new(None);
 static HEADLESS_STATE: RwLock<HeadlessMirror> = RwLock::new(HeadlessMirror::new());
 static HEADLESS_ACTIVE: AtomicBool = AtomicBool::new(false);
+static HEADLESS_TRANSITION: Mutex<HeadlessTransitionState> = Mutex::new(HeadlessTransitionState {
+    epoch: 0,
+    cancel: None,
+});
+static PERSISTENT_VIEW_EVENTS_CANCEL: Mutex<Option<tokio::sync::watch::Sender<bool>>> =
+    Mutex::new(None);
 static TRAY_CALLBACK: Mutex<Option<(TrayCallbackFn, usize)>> = Mutex::new(None);
 
 fn lock_slot() -> MutexGuard<'static, Option<PersistentSlot>> {
@@ -120,6 +132,39 @@ fn lock_tray_callback() -> MutexGuard<'static, Option<(TrayCallbackFn, usize)>> 
     TRAY_CALLBACK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn lock_headless_transition() -> MutexGuard<'static, HeadlessTransitionState> {
+    HEADLESS_TRANSITION
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn lock_view_events_cancel() -> MutexGuard<'static, Option<tokio::sync::watch::Sender<bool>>> {
+    PERSISTENT_VIEW_EVENTS_CANCEL
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+pub(crate) fn register_view_events_cancel(tx: tokio::sync::watch::Sender<bool>) {
+    let mut guard = lock_view_events_cancel();
+    if let Some(prev) = guard.replace(tx) {
+        let _ = prev.send(true);
+    }
+}
+
+pub(crate) fn cancel_view_events() {
+    let prev = lock_view_events_cancel().take();
+    if let Some(tx) = prev {
+        let _ = tx.send(true);
+    }
+}
+
+fn cancel_headless_transition_locked(transition: &mut HeadlessTransitionState) {
+    transition.epoch = transition.epoch.wrapping_add(1);
+    if let Some(cancel) = transition.cancel.take() {
+        let _ = cancel.send(());
+    }
 }
 
 fn read_headless() -> RwLockReadGuard<'static, HeadlessMirror> {
@@ -176,6 +221,12 @@ pub(crate) fn attach_or_init(
     let mut guard = lock_slot();
     if let Some(existing) = guard.as_ref() {
         if existing.store_path != normalized {
+            tracing::warn!(
+                target: "headless",
+                existing_path = %existing.store_path.display(),
+                requested_path = %normalized.display(),
+                "persistent session store path mismatch"
+            );
             return Err(CoreError::Internal {
                 message: format!(
                     "persistent session already initialized for a different store path: {}",
@@ -184,6 +235,14 @@ pub(crate) fn attach_or_init(
             });
         }
         if !existing.handle.is_closed() {
+            let mut transition = lock_headless_transition();
+            cancel_headless_transition_locked(&mut transition);
+            HEADLESS_ACTIVE.store(false, Ordering::Release);
+            tracing::info!(
+                target: "headless",
+                reattached = true,
+                "persistent session attached"
+            );
             return Ok(Arc::clone(&existing.handle));
         }
     }
@@ -200,6 +259,7 @@ pub(crate) fn attach_or_init(
         store_path,
         SessionOptions {
             audio: audio_enabled,
+            ..SessionOptions::default()
         },
     )?);
     let subscription = handle.subscribe_events();
@@ -218,6 +278,12 @@ pub(crate) fn attach_or_init(
         handle: Arc::clone(&handle),
         mirror_cancel: Some(mirror_cancel_tx),
     });
+    tracing::info!(
+        target: "headless",
+        reattached = false,
+        audio_enabled,
+        "persistent session initialized"
+    );
     Ok(handle)
 }
 
@@ -255,27 +321,97 @@ pub(crate) fn set_tray_callback(cb: Option<TrayCallbackFn>, user_data: *mut c_vo
 }
 
 pub(crate) fn set_headless_active(active: bool) {
-    HEADLESS_ACTIVE.store(active, Ordering::Release);
-    if !active {
-        return;
-    }
-    let handle = {
-        let guard = lock_slot();
-        guard.as_ref().map(|slot| Arc::clone(&slot.handle))
-    };
-    let Some(handle) = handle else {
-        return;
+    let (epoch, cancel_rx, handle) = {
+        let mut transition = lock_headless_transition();
+        cancel_headless_transition_locked(&mut transition);
+        let was_active = HEADLESS_ACTIVE.swap(active, Ordering::AcqRel);
+        if !active {
+            if was_active {
+                tracing::info!(target: "headless", "headless mode exited, waking session");
+            }
+            return;
+        }
+        cancel_view_events();
+        let handle = {
+            let guard = lock_slot();
+            guard.as_ref().map(|slot| Arc::clone(&slot.handle))
+        };
+        let Some(handle) = handle else {
+            return;
+        };
+        let (cancel_tx, cancel_rx) = oneshot::channel();
+        transition.cancel = Some(cancel_tx);
+        tracing::info!(target: "headless", "headless mode entered, scheduling deep sleep");
+        (transition.epoch, cancel_rx, handle)
     };
     crate::api::FLUTTER_RUST_BRIDGE_HANDLER
         .async_runtime()
-        .spawn(async move {
-            let _ = handle.set_power_mode(session::PowerMode::DeepSleep).await;
-            if let Ok(snapshot) = handle.hydrate().await
+        .spawn(run_headless_sleep_transition(handle, epoch, cancel_rx));
+}
+
+async fn run_headless_sleep_transition(
+    handle: Arc<SessionHandle>,
+    epoch: u64,
+    mut cancel_rx: oneshot::Receiver<()>,
+) {
+    if cancel_rx.try_recv().is_ok() {
+        return;
+    }
+    let sleep_rx = {
+        let transition = lock_headless_transition();
+        if transition.epoch != epoch || !HEADLESS_ACTIVE.load(Ordering::Acquire) {
+            return;
+        }
+        handle.enqueue_power_mode(session::PowerMode::DeepSleep)
+    };
+    let Ok(sleep_rx) = sleep_rx else {
+        return;
+    };
+    tokio::select! {
+        biased;
+        _ = &mut cancel_rx => return,
+        _ = sleep_rx => {}
+    }
+    {
+        let transition = lock_headless_transition();
+        if transition.epoch != epoch || !HEADLESS_ACTIVE.load(Ordering::Acquire) {
+            return;
+        }
+    }
+    tracing::info!(target: "headless", "session entered deep sleep");
+    tokio::select! {
+        biased;
+        _ = &mut cancel_rx => {}
+        snap = handle.hydrate() => {
+            let still_current = {
+                let transition = lock_headless_transition();
+                transition.epoch == epoch && HEADLESS_ACTIVE.load(Ordering::Acquire)
+            };
+            if still_current
+                && let Ok(snapshot) = snap
                 && apply_hydration_to_headless(&snapshot, true)
             {
                 notify_tray_changed_if_headless();
             }
-        });
+        }
+    }
+}
+
+/// 持久化会话的前端功耗模式切换：与无头休眠任务共享同一串行入队闸门，
+/// 确保快速隐藏/唤醒时旧的 DeepSleep 任务不会排在新的前台模式之后覆写状态。
+pub(crate) async fn set_power_mode(
+    handle: &Arc<SessionHandle>,
+    mode: session::PowerMode,
+) -> Result<(), session::SessionError> {
+    let rx = {
+        let mut transition = lock_headless_transition();
+        if mode != session::PowerMode::DeepSleep {
+            cancel_headless_transition_locked(&mut transition);
+            HEADLESS_ACTIVE.store(false, Ordering::Release);
+        }
+        handle.enqueue_power_mode(mode)?
+    };
+    rx.await.map_err(|_| session::SessionError::Closed)?
 }
 
 pub(crate) fn notify_tray_changed_if_headless() {
@@ -311,7 +447,12 @@ pub(crate) fn dispatch_headless_tray_action(action: HeadlessTrayAction) -> bool 
 }
 
 pub(crate) async fn shutdown_persistent_session_async() {
-    HEADLESS_ACTIVE.store(false, Ordering::Release);
+    {
+        let mut transition = lock_headless_transition();
+        cancel_headless_transition_locked(&mut transition);
+        HEADLESS_ACTIVE.store(false, Ordering::Release);
+    }
+    cancel_view_events();
     *lock_tray_callback() = None;
     *lock_ui_context() = None;
     let slot = lock_slot().take();
@@ -336,16 +477,26 @@ pub(crate) async fn shutdown_persistent_session_async() {
 fn run_shutdown_with_timeout_on_frb_runtime() -> bool {
     let runtime = crate::api::FLUTTER_RUST_BRIDGE_HANDLER.async_runtime();
     runtime.0.block_on(async {
-        tokio::time::timeout(
+        let completed = tokio::time::timeout(
             HEADLESS_SHUTDOWN_TIMEOUT,
             shutdown_persistent_session_async(),
         )
         .await
-        .is_ok()
+        .is_ok();
+        if !completed {
+            tracing::warn!(
+                target: "headless",
+                completed,
+                timeout_secs = HEADLESS_SHUTDOWN_TIMEOUT.as_secs(),
+                "persistent session shutdown timed out"
+            );
+        }
+        completed
     })
 }
 
 pub(crate) fn shutdown_persistent_session_blocking() -> bool {
+    tracing::info!(target: "headless", "headless shutdown requested");
     let completed = if tokio::runtime::Handle::try_current().is_err() {
         run_shutdown_with_timeout_on_frb_runtime()
     } else {
@@ -365,7 +516,7 @@ async fn run_headless_mirror(
 ) {
     tokio::select! {
         biased;
-        _ = &mut cancel_rx => return,
+        _ = &mut cancel_rx => {}
         snap = handle.hydrate() => {
             if let Ok(snapshot) = snap && apply_hydration_to_headless(&snapshot, true) {
                 notify_tray_changed_if_headless();
@@ -393,7 +544,12 @@ async fn run_headless_mirror(
                         spawn_mirror_hydrate(Arc::clone(&handle), false);
                     }
                 }
-                Err(broadcast::error::RecvError::Lagged(_)) => {
+                Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                    tracing::warn!(
+                        target: "headless",
+                        skipped,
+                        "headless mirror lagged, backfilling from hydrate"
+                    );
                     spawn_mirror_hydrate(Arc::clone(&handle), true);
                 }
                 Err(broadcast::error::RecvError::Closed) => break,
@@ -494,7 +650,7 @@ fn apply_event_to_headless(event: SessionEvent) -> bool {
             guard.servers = servers;
             before != projection(&guard)
         }
-        SessionEvent::Snapshot { channels, .. } => {
+        SessionEvent::Snapshot { channels, .. } | SessionEvent::Channels { channels } => {
             let mut guard = write_headless();
             if guard.channels == channels {
                 return false;
@@ -958,5 +1114,57 @@ mod tests {
         // 非 spacer 的中文前缀不能因字节切片触发 panic。
         // language-check: allow external-data
         assert_eq!(channel_display_name(5, "[c语音]大厅"), "[c语音]大厅");
+    }
+
+    #[tokio::test]
+    async fn stale_headless_sleep_transition_cannot_overwrite_foreground_and_cancels_view_events() {
+        let _guard = TEST_PERSISTENT_LOCK.lock().await;
+        shutdown_persistent_session_async().await;
+        let dir =
+            std::env::temp_dir().join(format!("flspeak-persistent-race-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let store_path = dir.join("preferences.json");
+        let _ = SettingsManager::init(store_path.clone());
+
+        let handle = attach_or_init(store_path.clone(), false).unwrap();
+        set_power_mode(&handle, session::PowerMode::Foreground)
+            .await
+            .unwrap();
+
+        // Register a mock persistent view event cancel channel and verify entering headless cancels it.
+        let (view_tx, view_rx) = tokio::sync::watch::channel(false);
+        register_view_events_cancel(view_tx);
+
+        set_headless_active(true);
+        assert!(*view_rx.borrow());
+
+        // Capture a stale epoch before immediately waking back to foreground.
+        let stale_epoch = lock_headless_transition().epoch;
+        set_headless_active(false);
+        set_power_mode(&handle, session::PowerMode::Foreground)
+            .await
+            .unwrap();
+
+        // Run a delayed stale transition with the obsolete epoch directly: it must be a complete no-op.
+        let (_stale_cancel_tx, stale_cancel_rx) = oneshot::channel();
+        run_headless_sleep_transition(Arc::clone(&handle), stale_epoch, stale_cancel_rx).await;
+
+        let snapshot = handle.hydrate().await.unwrap();
+        assert_eq!(snapshot.power_mode, session::PowerMode::Foreground);
+
+        // Rapid hide/wake bursts followed by Foreground must deterministically land in Foreground.
+        for _ in 0..8 {
+            set_headless_active(true);
+            set_headless_active(false);
+        }
+        set_power_mode(&handle, session::PowerMode::Foreground)
+            .await
+            .unwrap();
+        tokio::task::yield_now().await;
+        let final_snapshot = handle.hydrate().await.unwrap();
+        assert_eq!(final_snapshot.power_mode, session::PowerMode::Foreground);
+
+        shutdown_persistent_session_async().await;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

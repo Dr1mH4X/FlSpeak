@@ -164,7 +164,11 @@ class _PowerCoreSession extends Fake implements CoreSession {
   }
 
   @override
-  Future<void> connect({required String id, required String nickname}) async {
+  Future<void> connect({
+    required String id,
+    required String nickname,
+    ConnectAuthOptionsView? options,
+  }) async {
     eventsController.add(
       const CoreEvent.state(
         state: CoreSessionState.connected(clientId: 1, channelId: 5),

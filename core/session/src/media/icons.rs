@@ -3,6 +3,8 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use tokio::sync::mpsc;
+
 use super::cache::{self, MediaCacheSpec};
 
 const MAX_ICON_BYTES: usize = 1024 * 1024;
@@ -45,17 +47,21 @@ fn channel_icon_file_name(icon_id: u32) -> String {
     format!("{icon_id}.bin")
 }
 
+fn write_server_icon_index_map(dir: &Path, index: &HashMap<String, u32>) -> Result<(), String> {
+    let encoded = serde_json::to_vec_pretty(index)
+        .map_err(|err| format!("failed to serialize the server icon index: {err}"))?;
+    cache::write_atomic(&server_icon_index_path(dir), &encoded, true, "server icon")
+}
+
 fn write_server_icon_index(
     dir: &Path,
     server_icons: &HashMap<String, CachedServerIcon>,
 ) -> Result<(), String> {
-    let index: HashMap<&str, u32> = server_icons
+    let index: HashMap<String, u32> = server_icons
         .iter()
-        .map(|(server_id, entry)| (server_id.as_str(), entry.icon_id))
+        .map(|(server_id, entry)| (server_id.clone(), entry.icon_id))
         .collect();
-    let encoded = serde_json::to_vec_pretty(&index)
-        .map_err(|err| format!("failed to serialize the server icon index: {err}"))?;
-    cache::write_atomic(&server_icon_index_path(dir), &encoded, true, "server icon")
+    write_server_icon_index_map(dir, &index)
 }
 
 fn load_server_icons(
@@ -104,11 +110,64 @@ fn load_server_icons(
 }
 
 impl IconCache {
+    /// 启动时仅加载本地服务器图标内存索引；频道图标孤儿清理交由异步磁盘队列执行。
+    pub(crate) fn load_server_icons_only(store_path: &Path, active_server_ids: &[&str]) -> Self {
+        let server_icons = load_server_icons(store_path, active_server_ids);
+        Self { server_icons }
+    }
+
     /// 启动时加载本地服务器图标索引并清理未注册服务器的频道图标目录。
+    #[cfg(test)]
     pub(crate) fn load(store_path: &Path, active_server_ids: &[&str]) -> Self {
         let server_icons = load_server_icons(store_path, active_server_ids);
         cache::prune_orphans(store_path, CHANNEL_ICON_SPEC, active_server_ids);
         Self { server_icons }
+    }
+
+    fn server_icon_index_snapshot(&self) -> HashMap<String, u32> {
+        self.server_icons
+            .iter()
+            .map(|(server_id, entry)| (server_id.clone(), entry.icon_id))
+            .collect()
+    }
+
+    /// 仅更新服务器图标内存索引并返回待落盘的索引快照，供异步磁盘队列持久化。
+    pub(crate) fn upsert_server_icon_in_memory(
+        &mut self,
+        server_id: &str,
+        icon_id: u32,
+        bytes: Vec<u8>,
+    ) -> Result<HashMap<String, u32>, String> {
+        if icon_id == 0 || bytes.is_empty() || bytes.len() > MAX_ICON_BYTES {
+            return Err("invalid server icon cache data".to_string());
+        }
+        self.server_icons
+            .insert(server_id.to_string(), CachedServerIcon { icon_id, bytes });
+        Ok(self.server_icon_index_snapshot())
+    }
+
+    /// 仅清理指定服务器的内存图标条目并返回 `(是否曾存在, 新索引快照)`。
+    pub(crate) fn clear_server_icon_in_memory(
+        &mut self,
+        server_id: &str,
+    ) -> (bool, HashMap<String, u32>) {
+        let removed = self.server_icons.remove(server_id).is_some();
+        (removed, self.server_icon_index_snapshot())
+    }
+
+    /// 仅迁移服务器图标内存条目并返回 `(迁移的字节, 新索引快照)`。
+    pub(crate) fn move_server_in_memory(
+        &mut self,
+        old_id: &str,
+        new_id: &str,
+    ) -> Option<(Vec<u8>, HashMap<String, u32>)> {
+        if old_id == new_id {
+            return None;
+        }
+        let entry = self.server_icons.remove(old_id)?;
+        let bytes = entry.bytes.clone();
+        self.server_icons.insert(new_id.to_string(), entry);
+        Some((bytes, self.server_icon_index_snapshot()))
     }
 
     pub(crate) fn list_server_icons(&self) -> Vec<crate::ServerIconView> {
@@ -127,6 +186,7 @@ impl IconCache {
             .is_some_and(|entry| entry.icon_id == icon_id)
     }
 
+    #[cfg(test)]
     pub(crate) fn save_server_icon(
         &mut self,
         store_path: &Path,
@@ -153,6 +213,7 @@ impl IconCache {
     }
 
     /// 仅清理指定服务器的服务器图标（用于服务端通告 `icon_id == 0`），不删除频道图标缓存。
+    #[cfg(test)]
     pub(crate) fn clear_server_icon(
         &mut self,
         store_path: &Path,
@@ -172,6 +233,7 @@ impl IconCache {
         Ok(removed)
     }
 
+    #[cfg(test)]
     pub(crate) fn remove_server(
         &mut self,
         store_path: &Path,
@@ -181,6 +243,7 @@ impl IconCache {
         self.clear_server_icon(store_path, server_id)
     }
 
+    #[cfg(test)]
     pub(crate) fn move_server(
         &mut self,
         store_path: &Path,
@@ -212,23 +275,17 @@ impl IconCache {
         Ok(Some(bytes))
     }
 
+    #[cfg(test)]
     pub(crate) fn load_channel_icon(
         &self,
         store_path: &Path,
         server_id: &str,
         icon_id: u32,
     ) -> Option<Vec<u8>> {
-        if icon_id == 0 {
-            return None;
-        }
-        cache::load_hit(
-            store_path,
-            CHANNEL_ICON_SPEC,
-            server_id,
-            &channel_icon_file_name(icon_id),
-        )
+        load_channel_icon_from_disk(store_path, server_id, icon_id)
     }
 
+    #[cfg(test)]
     pub(crate) fn save_channel_icon(
         &self,
         store_path: &Path,
@@ -236,16 +293,7 @@ impl IconCache {
         icon_id: u32,
         bytes: &[u8],
     ) -> Result<(), String> {
-        if icon_id == 0 {
-            return Err("invalid channel icon cache data".to_string());
-        }
-        cache::save(
-            store_path,
-            CHANNEL_ICON_SPEC,
-            server_id,
-            &channel_icon_file_name(icon_id),
-            bytes,
-        )
+        save_channel_icon_to_disk(store_path, server_id, icon_id, bytes)
     }
 
     #[cfg(test)]
@@ -280,6 +328,414 @@ impl IconCache {
             max_files,
             max_bytes,
         )
+    }
+}
+
+fn load_channel_icon_from_disk(
+    store_path: &Path,
+    server_id: &str,
+    icon_id: u32,
+) -> Option<Vec<u8>> {
+    if icon_id == 0 {
+        return None;
+    }
+    cache::load_hit(
+        store_path,
+        CHANNEL_ICON_SPEC,
+        server_id,
+        &channel_icon_file_name(icon_id),
+    )
+}
+
+fn save_channel_icon_to_disk(
+    store_path: &Path,
+    server_id: &str,
+    icon_id: u32,
+    bytes: &[u8],
+) -> Result<(), String> {
+    if icon_id == 0 {
+        return Err("invalid channel icon cache data".to_string());
+    }
+    cache::save(
+        store_path,
+        CHANNEL_ICON_SPEC,
+        server_id,
+        &channel_icon_file_name(icon_id),
+        bytes,
+    )
+}
+
+fn save_server_icon_to_disk(
+    store_path: &Path,
+    server_id: &str,
+    bytes: &[u8],
+    index: &HashMap<String, u32>,
+) -> Result<(), String> {
+    if store_path.as_os_str().is_empty() {
+        return Err("server icon cache store path is empty".to_string());
+    }
+    let dir = server_icons_dir(store_path);
+    cache::write_atomic(
+        &server_icon_file_path(&dir, server_id),
+        bytes,
+        true,
+        "server icon",
+    )?;
+    write_server_icon_index_map(&dir, index)
+}
+
+fn clear_server_icon_on_disk(
+    store_path: &Path,
+    server_id: &str,
+    write_index: bool,
+    index: &HashMap<String, u32>,
+) -> Result<(), String> {
+    if store_path.as_os_str().is_empty() {
+        return Ok(());
+    }
+    let dir = server_icons_dir(store_path);
+    let bin_path = server_icon_file_path(&dir, server_id);
+    if bin_path.exists() {
+        let _ = std::fs::remove_file(&bin_path);
+    }
+    if write_index {
+        write_server_icon_index_map(&dir, index)?;
+    }
+    Ok(())
+}
+
+fn move_server_icon_on_disk(
+    store_path: &Path,
+    old_id: &str,
+    new_id: &str,
+    moved_bytes: Option<&[u8]>,
+    index: Option<&HashMap<String, u32>>,
+) -> Result<(), String> {
+    if old_id == new_id {
+        return Ok(());
+    }
+    cache::move_server(store_path, CHANNEL_ICON_SPEC, old_id, new_id);
+    if store_path.as_os_str().is_empty() {
+        return Ok(());
+    }
+    if let (Some(bytes), Some(index)) = (moved_bytes, index) {
+        let dir = server_icons_dir(store_path);
+        cache::write_atomic(
+            &server_icon_file_path(&dir, new_id),
+            bytes,
+            true,
+            "server icon",
+        )?;
+        let _ = std::fs::remove_file(server_icon_file_path(&dir, old_id));
+        write_server_icon_index_map(&dir, index)?;
+    }
+    Ok(())
+}
+
+enum IconDiskJob {
+    LoadChannelIcon {
+        store_path: PathBuf,
+        server_id: String,
+        icon_id: u32,
+        on_done: Box<dyn FnOnce(Option<Vec<u8>>) + Send>,
+    },
+    SaveChannelIcon {
+        store_path: PathBuf,
+        server_id: String,
+        icon_id: u32,
+        bytes: Vec<u8>,
+    },
+    SaveServerIcon {
+        store_path: PathBuf,
+        server_id: String,
+        bytes: Vec<u8>,
+        index: HashMap<String, u32>,
+    },
+    ClearServerIcon {
+        store_path: PathBuf,
+        server_id: String,
+        write_index: bool,
+        index: HashMap<String, u32>,
+    },
+    RemoveServer {
+        store_path: PathBuf,
+        server_id: String,
+        write_index: bool,
+        index: HashMap<String, u32>,
+    },
+    MoveServer {
+        store_path: PathBuf,
+        old_id: String,
+        new_id: String,
+        moved_bytes: Option<Vec<u8>>,
+        index: Option<HashMap<String, u32>>,
+    },
+    PruneChannelIconOrphans {
+        store_path: PathBuf,
+        active_server_ids: Vec<String>,
+    },
+    #[cfg(test)]
+    Flush(tokio::sync::oneshot::Sender<()>),
+}
+
+impl IconDiskJob {
+    fn run(self) {
+        match self {
+            IconDiskJob::LoadChannelIcon {
+                store_path,
+                server_id,
+                icon_id,
+                on_done,
+            } => {
+                on_done(load_channel_icon_from_disk(
+                    &store_path,
+                    &server_id,
+                    icon_id,
+                ));
+            }
+            IconDiskJob::SaveChannelIcon {
+                store_path,
+                server_id,
+                icon_id,
+                bytes,
+            } => {
+                if let Err(error) =
+                    save_channel_icon_to_disk(&store_path, &server_id, icon_id, &bytes)
+                {
+                    tracing::warn!(
+                        target: "session",
+                        icon_id,
+                        error = %error,
+                        "failed to save the channel icon cache"
+                    );
+                }
+            }
+            IconDiskJob::SaveServerIcon {
+                store_path,
+                server_id,
+                bytes,
+                index,
+            } => {
+                if let Err(error) =
+                    save_server_icon_to_disk(&store_path, &server_id, &bytes, &index)
+                {
+                    tracing::warn!(
+                        target: "session",
+                        server_id = %server_id,
+                        error = %error,
+                        "failed to save the server icon cache"
+                    );
+                }
+            }
+            IconDiskJob::ClearServerIcon {
+                store_path,
+                server_id,
+                write_index,
+                index,
+            } => {
+                if let Err(error) =
+                    clear_server_icon_on_disk(&store_path, &server_id, write_index, &index)
+                {
+                    tracing::warn!(
+                        target: "session",
+                        server_id = %server_id,
+                        error = %error,
+                        "failed to clean the server icon cache"
+                    );
+                }
+            }
+            IconDiskJob::RemoveServer {
+                store_path,
+                server_id,
+                write_index,
+                index,
+            } => {
+                cache::remove_server(&store_path, CHANNEL_ICON_SPEC, &server_id);
+                if let Err(error) =
+                    clear_server_icon_on_disk(&store_path, &server_id, write_index, &index)
+                {
+                    tracing::warn!(
+                        target: "session",
+                        server_id = %server_id,
+                        error = %error,
+                        "failed to remove the server icon cache"
+                    );
+                }
+            }
+            IconDiskJob::MoveServer {
+                store_path,
+                old_id,
+                new_id,
+                moved_bytes,
+                index,
+            } => {
+                if let Err(error) = move_server_icon_on_disk(
+                    &store_path,
+                    &old_id,
+                    &new_id,
+                    moved_bytes.as_deref(),
+                    index.as_ref(),
+                ) {
+                    tracing::warn!(
+                        target: "session",
+                        old_id = %old_id,
+                        new_id = %new_id,
+                        error = %error,
+                        "failed to move the server icon cache"
+                    );
+                }
+            }
+            IconDiskJob::PruneChannelIconOrphans {
+                store_path,
+                active_server_ids,
+            } => {
+                let refs: Vec<&str> = active_server_ids.iter().map(String::as_str).collect();
+                cache::prune_orphans(&store_path, CHANNEL_ICON_SPEC, &refs);
+            }
+            #[cfg(test)]
+            IconDiskJob::Flush(reply) => {
+                let _ = reply.send(());
+            }
+        }
+    }
+}
+
+/// 单一 FIFO 阻塞工作线程队列：保证频道与服务器图标读写/迁移/清理严格有序，
+/// 同时不让任何磁盘 fsync 或目录扫描阻塞单线程会话 Actor。
+pub(crate) struct IconDiskQueue {
+    tx: Option<mpsc::UnboundedSender<IconDiskJob>>,
+}
+
+impl IconDiskQueue {
+    pub(crate) fn new() -> Self {
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return Self { tx: None };
+        };
+        let (tx, mut rx) = mpsc::unbounded_channel::<IconDiskJob>();
+        handle.spawn_blocking(move || {
+            while let Some(job) = rx.blocking_recv() {
+                job.run();
+            }
+        });
+        Self { tx: Some(tx) }
+    }
+
+    fn dispatch(&self, job: IconDiskJob) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(job);
+        } else {
+            job.run();
+        }
+    }
+
+    pub(crate) fn load_channel_icon(
+        &self,
+        store_path: PathBuf,
+        server_id: String,
+        icon_id: u32,
+        on_done: impl FnOnce(Option<Vec<u8>>) + Send + 'static,
+    ) {
+        self.dispatch(IconDiskJob::LoadChannelIcon {
+            store_path,
+            server_id,
+            icon_id,
+            on_done: Box::new(on_done),
+        });
+    }
+
+    pub(crate) fn save_channel_icon(
+        &self,
+        store_path: PathBuf,
+        server_id: String,
+        icon_id: u32,
+        bytes: Vec<u8>,
+    ) {
+        self.dispatch(IconDiskJob::SaveChannelIcon {
+            store_path,
+            server_id,
+            icon_id,
+            bytes,
+        });
+    }
+
+    pub(crate) fn save_server_icon(
+        &self,
+        store_path: PathBuf,
+        server_id: String,
+        bytes: Vec<u8>,
+        index: HashMap<String, u32>,
+    ) {
+        self.dispatch(IconDiskJob::SaveServerIcon {
+            store_path,
+            server_id,
+            bytes,
+            index,
+        });
+    }
+
+    pub(crate) fn clear_server_icon(
+        &self,
+        store_path: PathBuf,
+        server_id: String,
+        write_index: bool,
+        index: HashMap<String, u32>,
+    ) {
+        self.dispatch(IconDiskJob::ClearServerIcon {
+            store_path,
+            server_id,
+            write_index,
+            index,
+        });
+    }
+
+    pub(crate) fn remove_server(
+        &self,
+        store_path: PathBuf,
+        server_id: String,
+        write_index: bool,
+        index: HashMap<String, u32>,
+    ) {
+        self.dispatch(IconDiskJob::RemoveServer {
+            store_path,
+            server_id,
+            write_index,
+            index,
+        });
+    }
+
+    pub(crate) fn move_server(
+        &self,
+        store_path: PathBuf,
+        old_id: String,
+        new_id: String,
+        moved_bytes: Option<Vec<u8>>,
+        index: Option<HashMap<String, u32>>,
+    ) {
+        self.dispatch(IconDiskJob::MoveServer {
+            store_path,
+            old_id,
+            new_id,
+            moved_bytes,
+            index,
+        });
+    }
+
+    pub(crate) fn prune_channel_icon_orphans(
+        &self,
+        store_path: PathBuf,
+        active_server_ids: Vec<String>,
+    ) {
+        self.dispatch(IconDiskJob::PruneChannelIconOrphans {
+            store_path,
+            active_server_ids,
+        });
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn flush(&self) {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.dispatch(IconDiskJob::Flush(tx));
+        let _ = rx.await;
     }
 }
 
@@ -532,5 +988,48 @@ mod tests {
         );
         assert!(!icons.clear_server_icon(&empty, "srv:9987").unwrap());
         assert!(!icons.remove_server(&empty, "srv:9987").unwrap());
+    }
+
+    #[tokio::test]
+    async fn icon_disk_queue_executes_off_caller_thread_in_fifo_order() {
+        let (dir, store_path) = temp_store_path("disk-queue-fifo");
+        let caller_thread = std::thread::current().id();
+        let queue = IconDiskQueue::new();
+
+        queue.save_channel_icon(
+            store_path.clone(),
+            "srv.example:9987".into(),
+            55,
+            vec![10, 20, 30],
+        );
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        queue.load_channel_icon(
+            store_path.clone(),
+            "srv.example:9987".into(),
+            55,
+            move |bytes| {
+                let _ = tx.send((std::thread::current().id(), bytes));
+            },
+        );
+        let (worker_thread, loaded) = rx.await.unwrap();
+        assert_ne!(worker_thread, caller_thread);
+        assert_eq!(loaded, Some(vec![10, 20, 30]));
+
+        let mut cache = IconCache::default();
+        let index = cache
+            .upsert_server_icon_in_memory("srv.example:9987", 99, vec![1, 2, 3])
+            .unwrap();
+        queue.save_server_icon(
+            store_path.clone(),
+            "srv.example:9987".into(),
+            vec![1, 2, 3],
+            index,
+        );
+        queue.flush().await;
+
+        let reloaded = IconCache::load_server_icons_only(&store_path, &["srv.example:9987"]);
+        assert!(reloaded.has_server_icon("srv.example:9987", 99));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

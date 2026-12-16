@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -6,7 +7,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:flspeak/core/hotkeys.dart';
+import 'package:flspeak/core/logging/json_lines_file_observer.dart';
+import 'package:flspeak/core/logging/logger.dart';
 import 'package:flspeak/core/preferences.dart';
+import 'package:talker/talker.dart';
 import 'package:flspeak/core/server_icon.dart';
 
 class _RenameFailure extends Fake implements File {
@@ -56,6 +60,30 @@ Future<void> _deleteTempDir(Directory directory) async {
 }
 
 void main() {
+  test(
+    'a corrupted preferences file falls back to defaults with a warning',
+    () async {
+      final directory = await Directory.systemTemp.createTemp(
+        'flspeak-corrupt-',
+      );
+      addTearDown(() => directory.delete(recursive: true));
+      final path = '${directory.path}/preferences.json';
+      await File(path).writeAsString('{"nickname": "secret-nick"');
+      final before = talker.history.length;
+
+      final store = await PreferencesStore.load(path);
+
+      expect(store.current.nickname, SessionPreferences.fallbackNickname);
+      final entries = talker.history
+          .skip(before)
+          .whereType<StructuredTalkerLog>();
+      final warn = entries.singleWhere((e) => e.logLevel == LogLevel.warning);
+      expect(warn.title, 'preferences');
+      expect(warn.message, isNot(contains('secret-nick')));
+      expect('${warn.fields}', isNot(contains('secret-nick')));
+    },
+  );
+
   test('a failed rename preserves the existing preferences file', () async {
     final directory = await Directory.systemTemp.createTemp('flspeak-rename-');
     addTearDown(() => directory.delete(recursive: true));
@@ -952,4 +980,79 @@ void main() {
 
     expect((await PreferencesStore.load(path)).current.nickname, 'second');
   });
+
+  test('concurrent preference controller saves resolving out of order never overwrite newer state', () async {
+    final firstGate = Completer<SessionPreferences>();
+    final secondGate = Completer<SessionPreferences>();
+    var callCount = 0;
+    final store = _OutOfOrderPreferencesStore((prefs) {
+      callCount++;
+      return callCount == 1 ? firstGate.future : secondGate.future;
+    });
+    final container = ProviderContainer(
+      overrides: [preferencesStoreProvider.overrideWithValue(store)],
+    );
+    addTearDown(container.dispose);
+
+    final notifier = container.read(preferencesProvider.notifier);
+    notifier.setNickname('Alice');
+    notifier.setNickname('  Bob  ');
+
+    // Second save finishes first with normalized 'Bob'.
+    secondGate.complete(const SessionPreferences(nickname: 'Bob'));
+    await Future<void>.delayed(Duration.zero);
+    expect(container.read(preferencesProvider).nickname, 'Bob');
+
+    // Older first save finishes later with stale 'Alice': must NOT overwrite 'Bob'.
+    firstGate.complete(const SessionPreferences(nickname: 'Alice'));
+    await Future<void>.delayed(Duration.zero);
+    expect(container.read(preferencesProvider).nickname, 'Bob');
+  });
+
+  test('FFI preference save invokes a single async write and skips audio updates when only UI changes', () async {
+    final ffiCalls = <({String uiJson, bool? noiseSuppression})>[];
+    var persistedAudioNoise = true;
+    final store = PreferencesStore.inMemory(
+      preferences: const SessionPreferences(
+        nickname: 'Tester',
+        noiseSuppression: true,
+      ),
+      ffiSaver: ({required String uiJson, bool? noiseSuppression}) async {
+        ffiCalls.add((uiJson: uiJson, noiseSuppression: noiseSuppression));
+        if (noiseSuppression != null) {
+          persistedAudioNoise = noiseSuppression;
+        }
+        final uiMap = jsonDecode(uiJson) as Map<String, Object?>;
+        return jsonEncode({
+          'ui': uiMap,
+          'audio': {'noiseSuppression': persistedAudioNoise},
+        });
+      },
+    );
+
+    // UI-only change: single FFI call, noiseSuppression omitted (null).
+    await store.save(store.current.copyWith(locale: 'en'));
+    expect(ffiCalls, hasLength(1));
+    expect(ffiCalls.single.noiseSuppression, isNull);
+
+    // Noise suppression toggle: single FFI call carrying the new boolean.
+    await store.save(store.current.copyWith(noiseSuppression: false));
+    expect(ffiCalls, hasLength(2));
+    expect(ffiCalls.last.noiseSuppression, isFalse);
+
+    // Subsequent UI-only change: again omits audio write (null).
+    await store.save(store.current.copyWith(closeToTray: false));
+    expect(ffiCalls, hasLength(3));
+    expect(ffiCalls.last.noiseSuppression, isNull);
+  });
+}
+
+class _OutOfOrderPreferencesStore extends PreferencesStore {
+  _OutOfOrderPreferencesStore(this._onSave) : super.inMemory();
+
+  final Future<SessionPreferences> Function(SessionPreferences) _onSave;
+
+  @override
+  Future<SessionPreferences> save(SessionPreferences preferences) =>
+      _onSave(preferences);
 }

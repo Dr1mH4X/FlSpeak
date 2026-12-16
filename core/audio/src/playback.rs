@@ -1,14 +1,33 @@
 //! 播放侧流水线：基于 `seq` 的自适应抖动缓冲 + FEC/PLC 三层恢复 + 平滑过渡 + 10ms 混音。
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use crate::AudioError;
 use crate::codec::OpusDecoder;
 use crate::format::{
-    FRAME_MS, FRAME_SAMPLES, FRAME_SAMPLES_PER_CHANNEL, MAX_OPUS_SAMPLES, MUSIC_CODEC, VOICE_CODEC,
+    FRAME_MS, FRAME_SAMPLES, FRAME_SAMPLES_PER_CHANNEL, MAX_OPUS_SAMPLES, MUSIC_CODEC, OPUS_STEREO,
+    VOICE_CODEC,
 };
 use crate::softclip::soft_clip;
+
+/// 优先发言人闪避目标增益（约 -15 dB = 10^(-15/20)）。
+pub const PRIORITY_DUCK_TARGET_GAIN: f32 = 0.177_827_94;
+/// 闪避起音平滑时间常数（ms）。
+const PRIORITY_DUCK_ATTACK_MS: f32 = 25.0;
+/// 优先发言人停声后保持闪避的时间（ms）。
+const PRIORITY_DUCK_HOLD_MS: usize = 250;
+/// 闪避释放回升时间常数（ms）。
+const PRIORITY_DUCK_RELEASE_MS: f32 = 350.0;
+/// 优先发言人有效发声检测幅值门限（约 -80 dBFS），过滤静音包与极低底噪。
+const PRIORITY_DUCK_ACTIVITY_THRESHOLD: f32 = 1e-4;
+const PRIORITY_DUCK_HOLD_FRAMES: usize =
+    (OPUS_STEREO.sample_rate_hz as usize / 1_000) * PRIORITY_DUCK_HOLD_MS;
+
+fn priority_duck_coeff(time_constant_ms: f32) -> f32 {
+    let frames = (OPUS_STEREO.sample_rate_hz as f32 / 1_000.0) * time_constant_ms;
+    (-1.0 / frames).exp()
+}
 
 /// 10ms 混音 tick。
 pub const MIX_FRAME_MS: u64 = 10;
@@ -833,19 +852,65 @@ pub struct PlaybackTick {
     pub remote_rms: f32,
 }
 
+/// 零分配播放 tick 借用视图，复用 `PlaybackPipeline` 内部工作缓冲。
+pub struct PlaybackTickRef<'a> {
+    pub samples: &'a [f32],
+    pub talkers: &'a [i32],
+    pub remote_rms: f32,
+    pub has_audio: bool,
+}
+
 pub struct PlaybackPipeline {
     talkers: HashMap<i32, Talker>,
+    priority_speakers: HashSet<i32>,
     deafened: bool,
     dropped: u64,
+    duck_gain: f32,
+    duck_hold_frames: usize,
+    duck_attack_coeff: f32,
+    duck_release_coeff: f32,
+    mix_buf: Vec<f32>,
+    priority_buf: Vec<f32>,
+    normal_buf: Vec<f32>,
+    loopback_buf: Vec<f32>,
+    talkers_buf: Vec<i32>,
 }
 
 impl PlaybackPipeline {
     pub fn new() -> Self {
         Self {
             talkers: HashMap::new(),
+            priority_speakers: HashSet::new(),
             deafened: false,
             dropped: 0,
+            duck_gain: 1.0,
+            duck_hold_frames: 0,
+            duck_attack_coeff: priority_duck_coeff(PRIORITY_DUCK_ATTACK_MS),
+            duck_release_coeff: priority_duck_coeff(PRIORITY_DUCK_RELEASE_MS),
+            mix_buf: Vec::new(),
+            priority_buf: Vec::new(),
+            normal_buf: Vec::new(),
+            loopback_buf: Vec::new(),
+            talkers_buf: Vec::new(),
         }
+    }
+
+    /// 更新当前频道内的远端优先发言人集合（不含本端与回环流）。
+    pub fn set_priority_speakers(&mut self, client_ids: impl IntoIterator<Item = i32>) {
+        self.priority_speakers.clear();
+        for id in client_ids {
+            if id != LOOPBACK_CLIENT_ID {
+                self.priority_speakers.insert(id);
+            }
+        }
+        if self.priority_speakers.is_empty() {
+            self.duck_hold_frames = 0;
+        }
+    }
+
+    /// 当前闪避包络增益（1.0 为未闪避，约 0.178 为 -15 dB 闪避态）。
+    pub fn duck_gain(&self) -> f32 {
+        self.duck_gain
     }
 
     /// 扬声器静音只清空远端说话人，回环流不受影响。
@@ -854,6 +919,8 @@ impl PlaybackPipeline {
         if deafened {
             self.talkers
                 .retain(|client_id, _| *client_id == LOOPBACK_CLIENT_ID);
+            self.duck_gain = 1.0;
+            self.duck_hold_frames = 0;
         }
     }
 
@@ -873,10 +940,15 @@ impl PlaybackPipeline {
     }
 
     pub fn restart(&mut self) {
-        *self = Self {
-            deafened: self.deafened,
-            ..Self::new()
-        };
+        self.talkers.clear();
+        self.dropped = 0;
+        self.duck_gain = 1.0;
+        self.duck_hold_frames = 0;
+        self.mix_buf.clear();
+        self.priority_buf.clear();
+        self.normal_buf.clear();
+        self.loopback_buf.clear();
+        self.talkers_buf.clear();
     }
 
     pub fn dropped_frames(&self) -> u64 {
@@ -910,56 +982,159 @@ impl PlaybackPipeline {
         }
     }
 
-    pub fn tick(&mut self, now: Instant, samples_per_channel: usize) -> PlaybackTick {
-        let mut mix = vec![0.0f32; samples_per_channel * 2];
-        let mut loopback: Option<Vec<f32>> = None;
-        let mut talkers = Vec::new();
+    /// 在内部复用缓冲上执行优先/普通双总线混音、逐样本平滑闪避、单遍软削波与远端电平计算，稳态每帧零堆分配。
+    pub fn tick_ref(&mut self, now: Instant, samples_per_channel: usize) -> PlaybackTickRef<'_> {
+        let sample_count = samples_per_channel * 2;
+        self.mix_buf.resize(sample_count, 0.0);
+        self.mix_buf.fill(0.0);
+        self.talkers_buf.clear();
+
+        let mut has_priority_mix = false;
+        let mut has_normal_mix = false;
+        let mut has_loopback = false;
 
         for (client_id, talker) in &mut self.talkers {
             if self.deafened && *client_id != LOOPBACK_CLIENT_ID {
                 continue;
             }
-            if talker.fill(now, mix.len()).is_err() {
+            if talker.fill(now, sample_count).is_err() {
                 self.dropped += 1;
             }
             if *client_id == LOOPBACK_CLIENT_ID {
-                let target = loopback.get_or_insert_with(|| vec![0.0f32; mix.len()]);
-                talker.mix_into(now, target);
+                if !has_loopback {
+                    self.loopback_buf.resize(sample_count, 0.0);
+                    self.loopback_buf.fill(0.0);
+                    has_loopback = true;
+                }
+                talker.mix_into(now, &mut self.loopback_buf);
                 continue;
             }
-            talker.mix_into(now, &mut mix);
+            if self.priority_speakers.contains(client_id) {
+                if !has_priority_mix {
+                    self.priority_buf.resize(sample_count, 0.0);
+                    self.priority_buf.fill(0.0);
+                    has_priority_mix = true;
+                }
+                talker.mix_into(now, &mut self.priority_buf);
+            } else {
+                if !has_normal_mix {
+                    self.normal_buf.resize(sample_count, 0.0);
+                    self.normal_buf.fill(0.0);
+                    has_normal_mix = true;
+                }
+                talker.mix_into(now, &mut self.normal_buf);
+            }
             if talker.is_active(now) {
-                talkers.push(*client_id);
+                self.talkers_buf.push(*client_id);
             }
         }
-        talkers.sort_unstable();
+        self.talkers_buf.sort_unstable();
 
-        let remote_rms = if talkers.is_empty() {
-            0.0
-        } else {
-            let energy: f32 = mix
-                .iter()
-                .map(|sample| {
-                    let clipped = soft_clip(*sample);
-                    clipped * clipped
-                })
-                .sum();
-            (energy / mix.len() as f32).sqrt()
-        };
-        if let Some(loopback) = loopback {
-            for (target, sample) in mix.iter_mut().zip(loopback) {
-                *target += sample;
+        let has_remote_mix = has_priority_mix || has_normal_mix;
+        if has_remote_mix || self.duck_gain < 1.0 || self.duck_hold_frames > 0 {
+            let attack = self.duck_attack_coeff;
+            let release = self.duck_release_coeff;
+            for frame_idx in 0..samples_per_channel {
+                let left = frame_idx * 2;
+                let right = left + 1;
+                let (pl, pr) = if has_priority_mix {
+                    (self.priority_buf[left], self.priority_buf[right])
+                } else {
+                    (0.0, 0.0)
+                };
+                // 仅在实际混入输出（已排除本地禁听/静音/零增益）且超过极低幅值门限时才触发闪避。
+                if pl.abs().max(pr.abs()) > PRIORITY_DUCK_ACTIVITY_THRESHOLD {
+                    self.duck_hold_frames = PRIORITY_DUCK_HOLD_FRAMES;
+                }
+                let target_gain = if self.duck_hold_frames > 0 {
+                    self.duck_hold_frames -= 1;
+                    PRIORITY_DUCK_TARGET_GAIN
+                } else {
+                    1.0
+                };
+                if target_gain < self.duck_gain {
+                    self.duck_gain = target_gain + (self.duck_gain - target_gain) * attack;
+                } else if self.duck_gain < 1.0 {
+                    self.duck_gain = target_gain + (self.duck_gain - target_gain) * release;
+                    if (1.0 - self.duck_gain).abs() < 1e-5 {
+                        self.duck_gain = 1.0;
+                    }
+                }
+                if has_remote_mix {
+                    let (nl, nr) = if has_normal_mix {
+                        (self.normal_buf[left], self.normal_buf[right])
+                    } else {
+                        (0.0, 0.0)
+                    };
+                    self.mix_buf[left] = pl + nl * self.duck_gain;
+                    self.mix_buf[right] = pr + nr * self.duck_gain;
+                }
             }
         }
-        for sample in &mut mix {
-            *sample = soft_clip(*sample);
-        }
+
+        let (remote_rms, has_audio) = if !has_loopback {
+            if !has_remote_mix {
+                (0.0, false)
+            } else {
+                let compute_rms = !self.talkers_buf.is_empty() && sample_count > 0;
+                let mut energy = 0.0f32;
+                let mut any_nonzero = false;
+                for sample in &mut self.mix_buf {
+                    let clipped = soft_clip(*sample);
+                    *sample = clipped;
+                    if clipped != 0.0 {
+                        any_nonzero = true;
+                    }
+                    if compute_rms {
+                        energy += clipped * clipped;
+                    }
+                }
+                let rms = if compute_rms {
+                    (energy / sample_count as f32).sqrt()
+                } else {
+                    0.0
+                };
+                (rms, any_nonzero)
+            }
+        } else {
+            let compute_remote_rms =
+                has_remote_mix && !self.talkers_buf.is_empty() && sample_count > 0;
+            let mut remote_energy = 0.0f32;
+            let mut any_nonzero = false;
+            for (target, &lb) in self.mix_buf.iter_mut().zip(self.loopback_buf.iter()) {
+                if compute_remote_rms {
+                    let remote_clipped = soft_clip(*target);
+                    remote_energy += remote_clipped * remote_clipped;
+                }
+                let combined = soft_clip(*target + lb);
+                *target = combined;
+                if combined != 0.0 {
+                    any_nonzero = true;
+                }
+            }
+            let rms = if compute_remote_rms {
+                (remote_energy / sample_count as f32).sqrt()
+            } else {
+                0.0
+            };
+            (rms, any_nonzero)
+        };
 
         self.talkers.retain(|_, talker| !talker.is_done(now));
-        PlaybackTick {
-            samples: mix,
-            talkers,
+        PlaybackTickRef {
+            samples: &self.mix_buf,
+            talkers: &self.talkers_buf,
             remote_rms,
+            has_audio,
+        }
+    }
+
+    pub fn tick(&mut self, now: Instant, samples_per_channel: usize) -> PlaybackTick {
+        let tick = self.tick_ref(now, samples_per_channel);
+        PlaybackTick {
+            samples: tick.samples.to_vec(),
+            talkers: tick.talkers.to_vec(),
+            remote_rms: tick.remote_rms,
         }
     }
 
@@ -2024,5 +2199,204 @@ mod tests {
             music_dropped,
             "music backlog should trigger forced catchup after 15 ticks"
         );
+    }
+
+    #[test]
+    fn tick_ref_reuses_buffers_without_reallocating_and_matches_single_pass_soft_clip() {
+        let t0 = Instant::now();
+        let mut pipeline = PlaybackPipeline::new();
+        let voice_pkts = music_packets(8, 0.75);
+        let loopback_pkts = music_packets(8, 0.35);
+
+        // Warm up remote + loopback buffers once to establish steady-state capacity.
+        pipeline.push_incoming(frame(10, 0, t0, voice_pkts[0].clone()), t0);
+        pipeline.push_incoming(
+            frame(LOOPBACK_CLIENT_ID, 0, t0, loopback_pkts[0].clone()),
+            t0,
+        );
+        let _ = pipeline.tick_ref(t0 + Duration::from_millis(60), MIX_SAMPLES_PER_CHANNEL);
+
+        let mix_ptr = pipeline.mix_buf.as_ptr();
+        let mix_cap = pipeline.mix_buf.capacity();
+        let lb_ptr = pipeline.loopback_buf.as_ptr();
+        let lb_cap = pipeline.loopback_buf.capacity();
+        let talkers_ptr = pipeline.talkers_buf.as_ptr();
+        let talkers_cap = pipeline.talkers_buf.capacity();
+        assert!(mix_cap >= MIX_SAMPLES_PER_CHANNEL * 2);
+        assert!(lb_cap >= MIX_SAMPLES_PER_CHANNEL * 2);
+
+        for (seq, (v_pkt, lb_pkt)) in voice_pkts
+            .into_iter()
+            .zip(loopback_pkts)
+            .enumerate()
+            .skip(1)
+        {
+            let at = t0 + Duration::from_millis(seq as u64 * 20);
+            pipeline.push_incoming(frame(10, seq as u16, at, v_pkt), at);
+            pipeline.push_incoming(frame(LOOPBACK_CLIENT_ID, seq as u16, at, lb_pkt), at);
+        }
+
+        let mut now = t0 + Duration::from_millis(80);
+        let mut saw_audio = false;
+        for _ in 0..16 {
+            let tick = pipeline.tick_ref(now, MIX_SAMPLES_PER_CHANNEL);
+            if tick.has_audio {
+                saw_audio = true;
+            }
+            assert_eq!(tick.samples.len(), MIX_SAMPLES_PER_CHANNEL * 2);
+            assert!(tick.samples.iter().all(|s| s.abs() <= 1.0));
+            assert!(tick.remote_rms >= 0.0 && tick.remote_rms <= 1.0);
+            now += Duration::from_millis(MIX_FRAME_MS);
+        }
+
+        assert!(saw_audio);
+        assert_eq!(pipeline.mix_buf.as_ptr(), mix_ptr);
+        assert_eq!(pipeline.mix_buf.capacity(), mix_cap);
+        assert_eq!(pipeline.loopback_buf.as_ptr(), lb_ptr);
+        assert_eq!(pipeline.loopback_buf.capacity(), lb_cap);
+        assert_eq!(pipeline.talkers_buf.as_ptr(), talkers_ptr);
+        assert_eq!(pipeline.talkers_buf.capacity(), talkers_cap);
+    }
+
+    fn rms(samples: &[f32]) -> f32 {
+        if samples.is_empty() {
+            return 0.0;
+        }
+        let sum: f32 = samples.iter().map(|s| s * s).sum();
+        (sum / samples.len() as f32).sqrt()
+    }
+
+    #[test]
+    fn priority_speaker_smoothly_ducks_normal_speaker_and_releases() {
+        let t0 = Instant::now();
+        let mut baseline = PlaybackPipeline::new();
+        let mut ducked = PlaybackPipeline::new();
+        ducked.set_priority_speakers([1]);
+
+        let normal_pkts = music_packets(16, 0.30);
+        let priority_pkts = music_packets(8, 0.30);
+
+        // 先测无优先发言人时的基线普通说话人 RMS。
+        for (seq, pkt) in normal_pkts.iter().enumerate() {
+            let at = t0 + Duration::from_millis(seq as u64 * 20);
+            baseline.push_incoming(frame(2, seq as u16, at, pkt.clone()), at);
+            ducked.push_incoming(frame(2, seq as u16, at, pkt.clone()), at);
+        }
+        for (seq, pkt) in priority_pkts.iter().enumerate() {
+            let at = t0 + Duration::from_millis(seq as u64 * 20);
+            ducked.push_incoming(frame(1, seq as u16, at, pkt.clone()), at);
+        }
+
+        let mut now = t0 + Duration::from_millis(60);
+        let mut min_duck_gain = 1.0f32;
+        for _ in 0..20 {
+            let _ = baseline.tick_ref(now, MIX_SAMPLES_PER_CHANNEL);
+            let _ = ducked.tick_ref(now, MIX_SAMPLES_PER_CHANNEL);
+            min_duck_gain = min_duck_gain.min(ducked.duck_gain());
+            now += Duration::from_millis(MIX_FRAME_MS);
+        }
+        // 经过 150+ ms，闪避增益应平滑收敛至接近 PRIORITY_DUCK_TARGET_GAIN (~0.178)。
+        assert!(
+            (min_duck_gain - PRIORITY_DUCK_TARGET_GAIN).abs() < 0.05,
+            "expected duck gain near {PRIORITY_DUCK_TARGET_GAIN}, got {min_duck_gain}"
+        );
+
+        // 优先发言人停声后，经过 250ms 保持 + 释放窗口，增益应平滑回升回 1.0。
+        for _ in 0..200 {
+            let _ = ducked.tick_ref(now, MIX_SAMPLES_PER_CHANNEL);
+            now += Duration::from_millis(MIX_FRAME_MS);
+        }
+        assert!(
+            (ducked.duck_gain() - 1.0).abs() < 0.02,
+            "expected duck gain to recover to 1.0, got {}",
+            ducked.duck_gain()
+        );
+    }
+
+    #[test]
+    fn silent_priority_speaker_and_loopback_and_peer_priority_speakers_behave_correctly() {
+        let t0 = Instant::now();
+        let mut pipeline = PlaybackPipeline::new();
+        pipeline.set_priority_speakers([1, 2]);
+
+        // 1. 静音优先发言人（幅值 0.0）绝不触发闪避。
+        let silent_pkts = music_packets(8, 0.0);
+        for (seq, pkt) in silent_pkts.iter().enumerate() {
+            let at = t0 + Duration::from_millis(seq as u64 * 20);
+            pipeline.push_incoming(frame(1, seq as u16, at, pkt.clone()), at);
+        }
+        let mut now = t0 + Duration::from_millis(60);
+        for _ in 0..16 {
+            let _ = pipeline.tick_ref(now, MIX_SAMPLES_PER_CHANNEL);
+            now += Duration::from_millis(MIX_FRAME_MS);
+        }
+        assert_eq!(
+            pipeline.duck_gain(),
+            1.0,
+            "silent priority speaker must not trigger ducking"
+        );
+
+        // 2. 两位优先发言人同时发声互不闪避：混音能量应高于单人（不压低第二位优先发言人）。
+        let mut one_priority = PlaybackPipeline::new();
+        one_priority.set_priority_speakers([1]);
+        let mut two_priorities = PlaybackPipeline::new();
+        two_priorities.set_priority_speakers([1, 2]);
+        let pkts_a = music_packets(10, 0.22);
+        let pkts_b = music_packets(10, 0.22);
+        for seq in 0..10 {
+            let at = t0 + Duration::from_millis(seq as u64 * 20);
+            one_priority.push_incoming(frame(1, seq as u16, at, pkts_a[seq].clone()), at);
+            two_priorities.push_incoming(frame(1, seq as u16, at, pkts_a[seq].clone()), at);
+            two_priorities.push_incoming(frame(2, seq as u16, at, pkts_b[seq].clone()), at);
+        }
+        let mut r_one = 0.0f32;
+        let mut r_two = 0.0f32;
+        now = t0 + Duration::from_millis(60);
+        for _ in 0..12 {
+            r_one = r_one.max(rms(one_priority
+                .tick_ref(now, MIX_SAMPLES_PER_CHANNEL)
+                .samples));
+            r_two = r_two.max(rms(two_priorities
+                .tick_ref(now, MIX_SAMPLES_PER_CHANNEL)
+                .samples));
+            now += Duration::from_millis(MIX_FRAME_MS);
+        }
+        assert!(
+            r_two > r_one * 1.4,
+            "multiple priority speakers must not duck each other: one={r_one}, two={r_two}"
+        );
+
+        // 3. 本地回环测试流绝不受优先发言人闪避影响（禁听态优先发言人也不应触发闪避）。
+        let mut lb_only = PlaybackPipeline::new();
+        let mut lb_with_priority = PlaybackPipeline::new();
+        lb_with_priority.set_priority_speakers([1]);
+        lb_with_priority.set_deafened(true);
+        let lb_pkts = music_packets(10, 0.25);
+        for seq in 0..10 {
+            let at = t0 + Duration::from_millis(seq as u64 * 20);
+            lb_only.push_incoming(
+                frame(LOOPBACK_CLIENT_ID, seq as u16, at, lb_pkts[seq].clone()),
+                at,
+            );
+            lb_with_priority.push_incoming(
+                frame(LOOPBACK_CLIENT_ID, seq as u16, at, lb_pkts[seq].clone()),
+                at,
+            );
+            lb_with_priority.push_incoming(frame(1, seq as u16, at, pkts_a[seq].clone()), at);
+        }
+        now = t0 + Duration::from_millis(60);
+        for _ in 0..12 {
+            let a = lb_only
+                .tick_ref(now, MIX_SAMPLES_PER_CHANNEL)
+                .samples
+                .to_vec();
+            let b = lb_with_priority
+                .tick_ref(now, MIX_SAMPLES_PER_CHANNEL)
+                .samples
+                .to_vec();
+            assert_eq!(a, b);
+            assert_eq!(lb_with_priority.duck_gain(), 1.0);
+            now += Duration::from_millis(MIX_FRAME_MS);
+        }
     }
 }

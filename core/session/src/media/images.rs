@@ -33,9 +33,38 @@ pub enum ImageError {
 
 /// 抓取一张第三方 URL 图片，返回原始字节。
 pub async fn fetch_image(raw_url: &str) -> Result<Vec<u8>, ImageError> {
-    tokio::time::timeout(TIMEOUT, fetch_image_inner(raw_url))
+    let result = tokio::time::timeout(TIMEOUT, fetch_image_inner(raw_url))
         .await
-        .map_err(|_| ImageError::Request("image load timed out".into()))?
+        .map_err(|_| ImageError::Request("image load timed out".into()))
+        .and_then(|inner| inner);
+    if let Err(error) = &result {
+        log_fetch_failure(raw_url, error);
+    }
+    result
+}
+
+/// 只记录域名与稳定原因码：完整 URL（含查询串）与 reqwest 错误文本都可能带出敏感信息。
+fn log_fetch_failure(raw_url: &str, error: &ImageError) {
+    let (domain, reason) = match error {
+        ImageError::BlockedHost(host) => (host.clone(), "blocked_host"),
+        ImageError::BlockedAddress(address) => (address.clone(), "blocked_address"),
+        other => {
+            let domain = Url::parse(raw_url.trim())
+                .ok()
+                .and_then(|url| url.host_str().map(str::to_owned))
+                .unwrap_or_default();
+            let reason = match other {
+                ImageError::InvalidUrl(_) => "invalid_url",
+                ImageError::Request(_) => "request_failed",
+                ImageError::UnsupportedContent(_) => "unsupported_content",
+                ImageError::TooLarge => "too_large",
+                ImageError::TooManyRedirects => "too_many_redirects",
+                ImageError::BlockedHost(_) | ImageError::BlockedAddress(_) => "blocked",
+            };
+            (domain, reason)
+        }
+    };
+    tracing::warn!(target: "session", domain = %domain, reason, "external image fetch failed");
 }
 
 async fn fetch_image_inner(raw_url: &str) -> Result<Vec<u8>, ImageError> {
@@ -138,6 +167,9 @@ fn validate_url(raw: &str) -> Result<Url, ImageError> {
     let host = url
         .host_str()
         .ok_or_else(|| ImageError::InvalidUrl("hostname is missing".into()))?;
+    if server::normalize_host(host).is_empty() {
+        return Err(ImageError::InvalidUrl("hostname is missing".into()));
+    }
     if proto::forbidden_host(host).is_some() {
         return Err(ImageError::BlockedHost(host.to_string()));
     }
@@ -148,12 +180,12 @@ fn validate_url(raw: &str) -> Result<Url, ImageError> {
 }
 
 fn is_forbidden_local_host(host: &str) -> bool {
-    let lower = host.to_ascii_lowercase();
-    lower == "localhost"
-        || lower.ends_with(".localhost")
-        || lower.ends_with(".local")
-        || lower.ends_with(".internal")
-        || lower.ends_with(".lan")
+    let normalized = server::normalize_host(host);
+    normalized == "localhost"
+        || normalized.ends_with(".localhost")
+        || normalized.ends_with(".local")
+        || normalized.ends_with(".internal")
+        || normalized.ends_with(".lan")
 }
 
 async fn build_client(url: &Url) -> Result<Client, ImageError> {
@@ -167,7 +199,7 @@ async fn build_client(url: &Url) -> Result<Client, ImageError> {
     let (mut builder, has_proxy) =
         crate::proxy::configure(Client::builder().timeout(TIMEOUT).redirect(Policy::none()));
 
-    let literal_host = host.trim_start_matches('[').trim_end_matches(']');
+    let literal_host = server::normalize_host(host);
     if let Ok(ip) = literal_host.parse::<IpAddr>() {
         if !is_public_ip(ip) {
             return Err(ImageError::BlockedAddress(host.to_string()));
@@ -273,26 +305,45 @@ mod tests {
     #[test]
     fn rejects_forbidden_hosts() {
         let host = proto::FORBIDDEN_HOST_SUFFIXES[0];
-        let url = format!("https://{host}/a.png");
-        assert!(matches!(
-            validate_url(&url),
-            Err(ImageError::BlockedHost(_))
-        ));
+        for url in [
+            format!("https://{host}/a.png"),
+            format!("https://{host}./a.png"),
+            format!("https://{host}../a.png"),
+            format!("https://cdn.{host}./a.png"),
+        ] {
+            assert!(
+                matches!(validate_url(&url), Err(ImageError::BlockedHost(_))),
+                "{url}"
+            );
+        }
     }
 
     #[test]
     fn rejects_local_and_private_hostnames() {
         for url in [
             "http://localhost/a.png",
+            "http://localhost./a.png",
+            "http://LOCALHOST../a.png",
             "http://app.localhost/a.png",
+            "http://app.localhost./a.png",
             "http://my-nas.local/a.png",
+            "http://my-nas.local./a.png",
             "http://router.lan/a.png",
+            "http://router.lan./a.png",
+            "http://router.lan../a.png",
             "http://service.internal/a.png",
+            "http://service.internal./a.png",
         ] {
-            assert!(matches!(
-                validate_url(url),
-                Err(ImageError::BlockedAddress(_))
-            ));
+            assert!(
+                matches!(validate_url(url), Err(ImageError::BlockedAddress(_))),
+                "{url}"
+            );
+        }
+        for empty_dot_url in ["http://./a.png", "https://../a.png"] {
+            assert!(
+                matches!(validate_url(empty_dot_url), Err(ImageError::InvalidUrl(_))),
+                "{empty_dot_url}"
+            );
         }
     }
 
@@ -300,6 +351,8 @@ mod tests {
     fn rejects_private_address_literals() {
         for url in [
             "http://127.0.0.1/a.png",
+            "http://127.0.0.1./a.png",
+            "http://127.0.0.1../a.png",
             "http://10.0.0.1/a.png",
             "http://192.168.1.1/a.png",
             "http://100.64.0.1/a.png",
@@ -307,10 +360,13 @@ mod tests {
             "http://[::ffff:127.0.0.1]/a.png",
         ] {
             let parsed = validate_url(url).unwrap();
-            assert!(matches!(
-                build_client_blocking(&parsed),
-                Err(ImageError::BlockedAddress(_))
-            ));
+            assert!(
+                matches!(
+                    build_client_blocking(&parsed),
+                    Err(ImageError::BlockedAddress(_))
+                ),
+                "{url}"
+            );
         }
     }
 

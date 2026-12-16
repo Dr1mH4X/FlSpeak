@@ -23,6 +23,7 @@ import '../../../widgets/expressive_frame.dart';
 import '../../../widgets/monogram.dart';
 import '../../../widgets/prism.dart';
 import '../../../widgets/server_icon_picker.dart';
+import 'secrets_reset_dialog.dart';
 
 /// 添加服务器：只收 IP/域名与备注名；官方基础设施的最终边界由 Rust 决定。
 ///
@@ -130,7 +131,22 @@ class _AddServerFormState extends ConsumerState<_AddServerForm> {
   ServerIconChoice _icon = ServerIconChoice.auto;
   final _address = TextEditingController();
   final _label = TextEditingController();
+  final _defaultChannel = TextEditingController();
+  final _serverPassword = TextEditingController();
+  final _defaultChannelPassword = TextEditingController();
+  final _privilegeKey = TextEditingController();
   final _addressFocus = FocusNode();
+
+  bool _optionsExpanded = false;
+  bool _hadServerPassword = false;
+  bool _hadDefaultChannelPassword = false;
+  bool _hadPrivilegeKey = false;
+  bool _clearServerPassword = false;
+  bool _clearDefaultChannelPassword = false;
+  bool _clearPrivilegeKey = false;
+  bool _serverPasswordEdited = false;
+  bool _defaultChannelPasswordEdited = false;
+  bool _privilegeKeyEdited = false;
 
   String? _error;
   bool _submitting = false;
@@ -140,10 +156,22 @@ class _AddServerFormState extends ConsumerState<_AddServerForm> {
     super.initState();
     final server = widget.server;
     if (server != null) {
-      _address.text = server.host.contains(':')
-          ? '[${server.host}]:${server.port}'
-          : '${server.host}:${server.port}';
+      final hostText = server.host.contains(':')
+          ? '[${server.host}]'
+          : server.host;
+      _address.text = (server.explicitPort || server.port != 9987)
+          ? '$hostText:${server.port}'
+          : hostText;
       _label.text = server.label;
+      _defaultChannel.text = server.defaultChannel ?? '';
+      _hadServerPassword = server.hasServerPassword;
+      _hadDefaultChannelPassword = server.hasDefaultChannelPassword;
+      _hadPrivilegeKey = server.hasPrivilegeKey;
+      _optionsExpanded =
+          (server.defaultChannel?.isNotEmpty ?? false) ||
+          _hadServerPassword ||
+          _hadDefaultChannelPassword ||
+          _hadPrivilegeKey;
       _icon =
           ref.read(preferencesProvider).serverIcons[server.id] ??
           ServerIconChoice.auto;
@@ -154,8 +182,34 @@ class _AddServerFormState extends ConsumerState<_AddServerForm> {
   void dispose() {
     _address.dispose();
     _label.dispose();
+    _defaultChannel.dispose();
+    _serverPassword.dispose();
+    _defaultChannelPassword.dispose();
+    _privilegeKey.dispose();
     _addressFocus.dispose();
     super.dispose();
+  }
+
+  SecretUpdateView _buildSecretUpdate({
+    required bool edited,
+    required bool cleared,
+    required bool hadExisting,
+    required String value,
+    required bool trim,
+  }) {
+    final normalized = trim ? value.trim() : value;
+    if (edited) {
+      if (normalized.isEmpty) {
+        return hadExisting
+            ? const SecretUpdateView.clear()
+            : const SecretUpdateView.unchanged();
+      }
+      return SecretUpdateView.set_(value: normalized);
+    }
+    if (cleared && hadExisting) {
+      return const SecretUpdateView.clear();
+    }
+    return const SecretUpdateView.unchanged();
   }
 
   Future<void> submit() async {
@@ -180,6 +234,31 @@ class _AddServerFormState extends ConsumerState<_AddServerForm> {
     setState(() => _error = null);
 
     final label = _label.text.trim();
+    final defaultChannel = _defaultChannel.text.trim();
+    final options = ServerProfileOptionsView(
+      defaultChannel: defaultChannel.isEmpty ? null : defaultChannel,
+      serverPassword: _buildSecretUpdate(
+        edited: _serverPasswordEdited,
+        cleared: _clearServerPassword,
+        hadExisting: _hadServerPassword,
+        value: _serverPassword.text,
+        trim: false,
+      ),
+      defaultChannelPassword: _buildSecretUpdate(
+        edited: _defaultChannelPasswordEdited,
+        cleared: _clearDefaultChannelPassword,
+        hadExisting: _hadDefaultChannelPassword,
+        value: _defaultChannelPassword.text,
+        trim: false,
+      ),
+      privilegeKey: _buildSecretUpdate(
+        edited: _privilegeKeyEdited,
+        cleared: _clearPrivilegeKey,
+        hadExisting: _hadPrivilegeKey,
+        value: _privilegeKey.text,
+        trim: true,
+      ),
+    );
     final ServerProfileView profile;
     try {
       final controller = ref.read(sessionViewProvider.notifier);
@@ -187,11 +266,13 @@ class _AddServerFormState extends ConsumerState<_AddServerForm> {
           ? await controller.addServer(
               label: label.isEmpty ? _hostOf(address) : label,
               address: address,
+              options: options,
             )
           : await controller.updateServer(
               id: widget.server!.id,
               label: label.isEmpty ? _hostOf(address) : label,
               address: address,
+              options: options,
             );
     } on CoreError catch (error) {
       widget.submitting.value = false;
@@ -202,7 +283,9 @@ class _AddServerFormState extends ConsumerState<_AddServerForm> {
         _submitting = false;
         _error = describeCoreError(error, AppLocalizations.of(context));
       });
-      _addressFocus.requestFocus();
+      if (error is! CoreError_SecretsLocked) {
+        _addressFocus.requestFocus();
+      }
       return;
     }
     widget.submitting.value = false;
@@ -268,11 +351,132 @@ class _AddServerFormState extends ConsumerState<_AddServerForm> {
           controller: _label,
           enabled: !_submitting,
           autocorrect: false,
-          textInputAction: TextInputAction.done,
+          textInputAction: _optionsExpanded
+              ? TextInputAction.next
+              : TextInputAction.done,
           onTapOutside: (_) => FocusManager.instance.primaryFocus?.unfocus(),
-          onSubmitted: (_) => submit(),
+          onSubmitted: _optionsExpanded ? null : (_) => submit(),
           decoration: InputDecoration(hintText: l10n.serverLabelHint),
         ),
+        const SizedBox(height: 16),
+        _ConnectionOptionsToggle(
+          label: l10n.serverConnectionOptions,
+          expanded: _optionsExpanded,
+          onTap: () => setState(() => _optionsExpanded = !_optionsExpanded),
+        ),
+        if (_optionsExpanded) ...[
+          const SizedBox(height: 12),
+          if (view.secretsLocked) ...[
+            const SecretsLockedBanner(),
+            const SizedBox(height: 12),
+          ],
+          _SecretInputSection(
+            label: l10n.serverPasswordLabel,
+            labelStyle: labelStyle,
+            controller: _serverPassword,
+            enabled: !_submitting,
+            obscureText: true,
+            showSavedPlaceholder:
+                _hadServerPassword &&
+                !_clearServerPassword &&
+                !_serverPasswordEdited,
+            savedPlaceholder: l10n.serverSecretSavedPlaceholder,
+            emptyHint: l10n.serverPasswordHint,
+            clearLabel: l10n.serverSecretClear,
+            onChanged: (_) => setState(() {
+              _serverPasswordEdited = true;
+              _clearServerPassword = false;
+              if (_error != null) _error = null;
+            }),
+            onClear: () => setState(() {
+              _serverPassword.clear();
+              _serverPasswordEdited = false;
+              _clearServerPassword = true;
+            }),
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: Text(l10n.serverDefaultChannelLabel, style: labelStyle),
+              ),
+              if (widget.server != null &&
+                  view.connected &&
+                  view.activeServerId == widget.server!.id &&
+                  view.selfChannelId != null)
+                TextButton(
+                  onPressed: _submitting
+                      ? null
+                      : () {
+                          final path = view.channelPathOf(view.selfChannelId!);
+                          if (path != null && path.isNotEmpty) {
+                            _defaultChannel.text = path;
+                          }
+                        },
+                  child: Text(l10n.serverUseCurrentChannel),
+                ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          TextField(
+            controller: _defaultChannel,
+            enabled: !_submitting,
+            autocorrect: false,
+            textInputAction: TextInputAction.next,
+            onTapOutside: (_) => FocusManager.instance.primaryFocus?.unfocus(),
+            decoration: InputDecoration(
+              hintText: l10n.serverDefaultChannelHint,
+            ),
+          ),
+          const SizedBox(height: 12),
+          _SecretInputSection(
+            label: l10n.serverDefaultChannelPasswordLabel,
+            labelStyle: labelStyle,
+            controller: _defaultChannelPassword,
+            enabled: !_submitting,
+            obscureText: true,
+            showSavedPlaceholder:
+                _hadDefaultChannelPassword &&
+                !_clearDefaultChannelPassword &&
+                !_defaultChannelPasswordEdited,
+            savedPlaceholder: l10n.serverSecretSavedPlaceholder,
+            emptyHint: l10n.serverPasswordHint,
+            clearLabel: l10n.serverSecretClear,
+            onChanged: (_) => setState(() {
+              _defaultChannelPasswordEdited = true;
+              _clearDefaultChannelPassword = false;
+              if (_error != null) _error = null;
+            }),
+            onClear: () => setState(() {
+              _defaultChannelPassword.clear();
+              _defaultChannelPasswordEdited = false;
+              _clearDefaultChannelPassword = true;
+            }),
+          ),
+          const SizedBox(height: 12),
+          _SecretInputSection(
+            label: l10n.serverPrivilegeKeyLabel,
+            labelStyle: labelStyle,
+            controller: _privilegeKey,
+            enabled: !_submitting,
+            obscureText: false,
+            showSavedPlaceholder:
+                _hadPrivilegeKey && !_clearPrivilegeKey && !_privilegeKeyEdited,
+            savedPlaceholder: l10n.serverSecretSavedPlaceholder,
+            emptyHint: l10n.serverPrivilegeKeyHint,
+            clearLabel: l10n.serverSecretClear,
+            onChanged: (_) => setState(() {
+              _privilegeKeyEdited = true;
+              _clearPrivilegeKey = false;
+              if (_error != null) _error = null;
+            }),
+            onClear: () => setState(() {
+              _privilegeKey.clear();
+              _privilegeKeyEdited = false;
+              _clearPrivilegeKey = true;
+            }),
+          ),
+        ],
         const SizedBox(height: 20),
         Row(
           children: [
@@ -310,6 +514,118 @@ class _AddServerFormState extends ConsumerState<_AddServerForm> {
           ],
         ),
         const SizedBox(height: 8),
+      ],
+    );
+  }
+}
+
+class _ConnectionOptionsToggle extends StatelessWidget {
+  const _ConnectionOptionsToggle({
+    required this.label,
+    required this.expanded,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool expanded;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = context.scheme;
+    return Semantics(
+      button: true,
+      expanded: expanded,
+      child: PressSurface(
+        fill: Colors.transparent,
+        shape: AppShape.all(8),
+        look: PressLook.tint,
+        onPressed: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  label,
+                  style: context.texts.bodyMedium?.copyWith(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w500,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+              ),
+              Icon(
+                expanded
+                    ? Icons.expand_less_rounded
+                    : Icons.expand_more_rounded,
+                size: IconSizes.medium,
+                color: scheme.onSurfaceVariant,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SecretInputSection extends StatelessWidget {
+  const _SecretInputSection({
+    required this.label,
+    required this.labelStyle,
+    required this.controller,
+    required this.enabled,
+    required this.obscureText,
+    required this.showSavedPlaceholder,
+    required this.savedPlaceholder,
+    required this.emptyHint,
+    required this.clearLabel,
+    required this.onChanged,
+    required this.onClear,
+  });
+
+  final String label;
+  final TextStyle? labelStyle;
+  final TextEditingController controller;
+  final bool enabled;
+  final bool obscureText;
+  final bool showSavedPlaceholder;
+  final String savedPlaceholder;
+  final String emptyHint;
+  final String clearLabel;
+  final ValueChanged<String> onChanged;
+  final VoidCallback onClear;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Expanded(child: Text(label, style: labelStyle)),
+            if (showSavedPlaceholder)
+              TextButton(
+                onPressed: enabled ? onClear : null,
+                child: Text(clearLabel),
+              ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        TextField(
+          controller: controller,
+          enabled: enabled,
+          obscureText: obscureText,
+          autocorrect: false,
+          enableSuggestions: false,
+          onTapOutside: (_) => FocusManager.instance.primaryFocus?.unfocus(),
+          onChanged: onChanged,
+          decoration: InputDecoration(
+            hintText: showSavedPlaceholder ? savedPlaceholder : emptyHint,
+          ),
+        ),
       ],
     );
   }

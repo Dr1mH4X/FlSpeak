@@ -27,7 +27,10 @@ async fn live_connect_chain() {
 
     let handle = SessionHandle::spawn_with_options(
         dir.join("preferences.json"),
-        SessionOptions { audio: false },
+        SessionOptions {
+            audio: false,
+            ..SessionOptions::default()
+        },
     )
     .expect("start the session");
     let mut events = handle.subscribe();

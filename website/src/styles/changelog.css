@@ -410,3 +410,15 @@
   font-size: 0.85rem;
   color: var(--m3-on-surface-variant);
 }
+
+.cl-empty-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px;
+  border-radius: 10px;
+  background: var(--m3-primary-container);
+  color: var(--m3-on-primary-container);
+  font-size: 0.82rem;
+  font-weight: 600;
+}

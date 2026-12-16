@@ -50,6 +50,7 @@ use crate::{
 
 use connect::{IdentityUpgradeFinish, ReconnectState, validate_port};
 use directory::{ClientFlagsPatch, DirectoryState};
+use messaging::DmTypingState;
 use open_protocol::*;
 use power::PowerSleepState;
 use streams::StreamCoordinatorState;
@@ -70,6 +71,10 @@ pub(crate) struct StreamJoinResponse {
     pub(super) outcome: Result<Option<streams::ViewerPeerHandle>, tsclient_rs::stream::StreamError>,
     pub(super) reply: oneshot::Sender<Result<(), SessionError>>,
 }
+
+pub(super) type KeyedAudioInputs = Vec<(AudioDeviceView, String)>;
+pub(super) type AudioDeviceEnumeration =
+    Result<(KeyedAudioInputs, Vec<AudioDeviceView>), SessionError>;
 
 #[derive(Debug)]
 pub(crate) enum SessionSignal {
@@ -96,6 +101,47 @@ pub(crate) enum SessionSignal {
     ChannelUnsubscribed {
         epoch: u64,
         channel_id: u64,
+    },
+    /// 服务端实时频道创建通知（`notifychannelcreated`）。
+    ChannelCreated {
+        epoch: u64,
+        event: Box<tsclient_rs::ChannelCreatedEvent>,
+    },
+    /// 服务端实时频道属性编辑通知（`notifychanneledited`）。
+    ChannelEdited {
+        epoch: u64,
+        event: Box<tsclient_rs::ChannelEditedEvent>,
+    },
+    /// 服务端实时频道移动/排序通知（`notifychannelmoved`）。
+    ChannelMoved {
+        epoch: u64,
+        event: tsclient_rs::ChannelMovedEvent,
+    },
+    /// 服务端实时频道删除通知（`notifychanneldeleted`）。
+    ChannelDeleted {
+        epoch: u64,
+        event: Box<tsclient_rs::ChannelDeletedEvent>,
+    },
+    /// 服务端频道描述变更通知（`notifychanneldescriptionchanged`）。
+    ChannelDescriptionChanged {
+        epoch: u64,
+        channel_id: u64,
+    },
+    /// 服务端频道密码状态变更通知（`notifychannelpasswordchanged`）。
+    ChannelPasswordChanged {
+        epoch: u64,
+        channel_id: u64,
+    },
+    /// 私聊对端正在输入通知（`notifyclientchatcomposing`）。
+    ClientChatComposing {
+        epoch: u64,
+        client_id: i32,
+        uid: String,
+    },
+    /// 私聊对端关闭私聊通知（`notifyclientchatclosed`）。
+    ClientChatClosed {
+        epoch: u64,
+        client_id: i32,
     },
     /// 成员属性差量或合并快照变更：经 Actor 统一处理头像三态补丁、自身权限组与语音标志。
     ClientUpdated {
@@ -202,6 +248,13 @@ pub(crate) enum SessionSignal {
         icon_id: u32,
         result: Result<Vec<u8>, SessionError>,
     },
+    /// 频道图标磁盘缓存异步读取完成。
+    ChannelIconDiskLoaded {
+        epoch: u64,
+        server_id: String,
+        icon_id: u32,
+        bytes: Option<Vec<u8>>,
+    },
     /// 当前连接的频道图标下载完成。
     ChannelIconFetched {
         epoch: u64,
@@ -209,6 +262,23 @@ pub(crate) enum SessionSignal {
         icon_id: u32,
         attempt: u8,
         result: Result<Vec<u8>, ImageFetchError>,
+    },
+    /// 启动阶段异步音频设备枚举完成。
+    StartupAudioDevicesLoaded {
+        keyed_inputs: Option<KeyedAudioInputs>,
+        outputs: Option<Vec<AudioDeviceView>>,
+    },
+    /// 前端请求音频设备列表的后台枚举完成。
+    AudioDevicesListed {
+        result: AudioDeviceEnumeration,
+        reply: oneshot::Sender<Result<AudioDevicesView, SessionError>>,
+    },
+    /// 后台刷新输入设备稳定指纹完成。
+    InputDeviceKeysRefreshed {
+        generation: u64,
+        keyed_inputs: Option<KeyedAudioInputs>,
+        clear_default_on_error: bool,
+        emit_voice_state: bool,
     },
     /// 频道图标瞬态失败退避到期，准备重新入队尝试。
     RetryChannelIcon {
@@ -230,6 +300,27 @@ pub(crate) enum SessionSignal {
         info: tsclient_rs::S3FileUploadInfo,
         password: Option<String>,
         etag: Option<String>,
+        abort: AbortSignal,
+    },
+    /// 单次 TCP 传输任务结束后，回交 Actor 清理服务端传输 ID 映射。
+    TransferFinishedCleanup {
+        id: u64,
+    },
+    /// 频道聊天图片磁盘缓存读取完成。
+    ChannelImageDiskLoaded {
+        epoch: u64,
+        server_id: String,
+        channel_id: u64,
+        remote_path: String,
+        bytes: Option<Vec<u8>>,
+    },
+    /// 频道聊天图片远端拉取完成。
+    ChannelImageDownloaded {
+        epoch: u64,
+        server_id: String,
+        channel_id: u64,
+        remote_path: String,
+        result: Result<Vec<u8>, SessionError>,
     },
     /// 开放协议延迟定时器触发（去抖尾随广播或失败单次重试）。
     OpenProtocolTimer {
@@ -296,6 +387,12 @@ pub(crate) struct Actor {
     mic_test_away_message: String,
     input_device: Option<String>,
     output_device: Option<String>,
+    mic_gains: Vec<crate::settings::schema::DeviceMicGain>,
+    known_input_keys: HashMap<String, String>,
+    default_input_stable_key: Option<String>,
+    active_input_stable_key: String,
+    input_keys_refresh_gen: u64,
+    mic_gain_dirty: bool,
     capture_active: bool,
     playback_active: bool,
     mic_permitted: bool,
@@ -303,7 +400,15 @@ pub(crate) struct Actor {
     audio_enabled: bool,
     voice_tx_gate: Rc<RefCell<VoiceTxGate>>,
     directory: DirectoryState,
+    fallback_sync_interval: Option<Duration>,
+    last_directory_sync: Option<Instant>,
+    dm_typing: DmTypingState,
     current_codec: i32,
+    current_codec_quality: Option<i32>,
+    last_priority_speakers: Vec<i32>,
+    adaptive_fec: crate::network::AdaptiveFecController,
+    last_connection_info_query: Option<Instant>,
+    connection_info_denied: bool,
     next_transfer_id: u64,
     connection_epoch: u64,
     epoch: Arc<AtomicU64>,
@@ -350,24 +455,36 @@ impl Actor {
             .map(|profile| profile.id.as_str())
             .collect();
         let media = MediaTransferState::new(&store_path, &active_server_ids);
-        let initial_audio = if store_path.as_os_str().is_empty() {
+        let mut initial_audio = if store_path.as_os_str().is_empty() {
             AudioSettings::default()
         } else {
             SettingsManager::with(|s| s.audio.clone()).unwrap_or_default()
         };
+        initial_audio.normalize_mic_gains();
         let initial_input_device = normalize_device_id(initial_audio.input_device_id.clone());
         let initial_output_device = normalize_device_id(initial_audio.output_device_id.clone());
+        let initial_active_input_key = match initial_input_device.as_deref() {
+            Some(id) => audio::recovery::stable_device_memory_key(id, id, None, None, None),
+            None => audio::recovery::DEFAULT_DEVICE_MEMORY_KEY.to_string(),
+        };
+        let initial_mic_gain_db = initial_audio.mic_gain_for(&initial_active_input_key);
+        let initial_mic_gains = initial_audio.mic_gains;
         let _ = voice.set_vad_config(
             initial_audio.vad_threshold,
             initial_audio.vad_hangover_frames,
         );
         let _ = voice.set_noise_suppression(initial_audio.noise_suppression);
+        let _ = voice.set_mic_gain_db(initial_mic_gain_db);
         let audio_sync_tx = commands.clone();
         SettingsManager::subscribe_audio(move |audio| {
             audio_sync_tx
                 .send(SessionCommand::SyncAudioSettings(audio.clone()))
                 .is_ok()
         });
+        let initial_voice_state = VoiceStateView {
+            mic_gain_db: initial_mic_gain_db,
+            ..VoiceStateView::default()
+        };
         Self {
             registry,
             store_path,
@@ -388,11 +505,17 @@ impl Actor {
             transfer_target: None,
             dns_resolver: proto::HickoryDnsResolver::new(),
             reconnect: ReconnectState::default(),
-            voice_state: VoiceStateView::default(),
+            voice_state: initial_voice_state,
             manual_away: false,
             mic_test_away_message: String::new(),
             input_device: initial_input_device,
             output_device: initial_output_device,
+            mic_gains: initial_mic_gains,
+            known_input_keys: HashMap::new(),
+            default_input_stable_key: None,
+            active_input_stable_key: initial_active_input_key,
+            input_keys_refresh_gen: 0,
+            mic_gain_dirty: false,
             capture_active: false,
             playback_active: false,
             mic_permitted: true,
@@ -400,7 +523,15 @@ impl Actor {
             audio_enabled,
             voice_tx_gate: Rc::new(RefCell::new(VoiceTxGate::default())),
             directory: DirectoryState::default(),
+            fallback_sync_interval: Some(crate::LIVE_VIEW_SNAPSHOT_INTERVAL),
+            last_directory_sync: None,
+            dm_typing: DmTypingState::default(),
             current_codec: VOICE_CODEC,
+            current_codec_quality: None,
+            last_priority_speakers: Vec::new(),
+            adaptive_fec: crate::network::AdaptiveFecController::new(),
+            last_connection_info_query: None,
+            connection_info_denied: false,
             next_transfer_id: 1,
             connection_epoch: 0,
             epoch: Arc::new(AtomicU64::new(0)),
@@ -423,26 +554,33 @@ impl Actor {
         }
     }
 
+    pub(crate) fn set_fallback_sync_interval(&mut self, interval: Option<Duration>) {
+        self.fallback_sync_interval = interval;
+    }
+
+    pub(crate) fn set_transfer_aborts(
+        &mut self,
+        aborts: Arc<std::sync::Mutex<HashMap<u64, AbortSignal>>>,
+    ) {
+        self.media.set_transfer_aborts(aborts);
+    }
+
     pub(crate) async fn run(&mut self, mut commands: mpsc::UnboundedReceiver<SessionCommand>) {
         let mut snapshots = tokio::time::interval(crate::SNAPSHOT_INTERVAL);
         snapshots.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         // interval 的第一次 tick 立即就绪；消费掉，避免刚启动就发空快照。
         snapshots.tick().await;
 
+        let mut fec_telemetry = tokio::time::interval(telemetry::FEC_TELEMETRY_INTERVAL);
+        fec_telemetry.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        fec_telemetry.tick().await;
+
+        let mut dm_typing_sweep = tokio::time::interval(messaging::DM_TYPING_SWEEP_INTERVAL);
+        dm_typing_sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        dm_typing_sweep.tick().await;
+
         self.sync_voice_gate();
-        if self.audio_enabled
-            && (self.input_device.is_some() || self.output_device.is_some())
-            && let (Ok(inputs), Ok(outputs)) = (
-                audio::device::input_devices(),
-                audio::device::output_devices(),
-            )
-        {
-            let inputs: Vec<AudioDeviceView> =
-                inputs.into_iter().map(AudioDeviceView::from).collect();
-            let outputs: Vec<AudioDeviceView> =
-                outputs.into_iter().map(AudioDeviceView::from).collect();
-            self.reconcile_audio_devices(&inputs, &outputs);
-        }
+        self.schedule_startup_audio_devices();
         let (_, dummy_rx) = mpsc::channel(1);
         let mut audio_rx = std::mem::replace(&mut self.audio_events, dummy_rx);
         let (stop_audio_tx, mut stop_audio_rx) = oneshot::channel::<()>();
@@ -487,7 +625,9 @@ impl Actor {
                         Some(command) => {
                             let is_image_request = matches!(
                                 command,
-                                SessionCommand::FetchAvatar { .. } | SessionCommand::FetchIcon { .. }
+                                SessionCommand::FetchAvatar { .. }
+                                    | SessionCommand::FetchIcon { .. }
+                                    | SessionCommand::FetchChannelImage { .. }
                             );
                             if !is_image_request {
                                 self.media.interrupt_active_image();
@@ -514,6 +654,12 @@ impl Actor {
                 _ = snapshots.tick() => {
                     self.handle_snapshot_tick().await;
                 }
+                _ = fec_telemetry.tick() => {
+                    self.handle_fec_telemetry_tick().await;
+                }
+                _ = dm_typing_sweep.tick() => {
+                    self.sweep_expired_dm_typing(Instant::now());
+                }
             }
         }
         let _ = stop_audio_tx.send(());
@@ -525,12 +671,30 @@ impl Actor {
         if !matches!(self.state, SessionState::Connected { .. }) {
             return;
         }
+        let Some(fallback_interval) = self.fallback_sync_interval else {
+            return;
+        };
         if self.power.is_sleeping() {
             self.power.mark_directory_poll_skipped();
             return;
         }
-        self.media.interrupt_active_image();
-        self.poll_snapshot().await;
+        let view_live = self
+            .client
+            .as_ref()
+            .is_some_and(|client| client.view_status() == tsclient_rs::ViewStatus::Live);
+        if view_live {
+            let now = Instant::now();
+            if let Some(last) = self.last_directory_sync
+                && now.saturating_duration_since(last) < fallback_interval
+            {
+                return;
+            }
+            self.media.interrupt_active_image();
+            self.poll_fallback_snapshot().await;
+        } else {
+            self.media.interrupt_active_image();
+            self.poll_snapshot().await;
+        }
     }
 
     pub(super) async fn handle(&mut self, command: SessionCommand) -> bool {
@@ -539,9 +703,10 @@ impl Actor {
             SessionCommand::RegisterServer {
                 label,
                 address,
+                options,
                 reply,
             } => {
-                let _ = reply.send(self.register(label, address).await);
+                let _ = reply.send(self.register(label, address, options).await);
             }
             SessionCommand::RemoveServer { id, reply } => {
                 let _ = reply.send(self.remove(id).await);
@@ -550,9 +715,13 @@ impl Actor {
                 id,
                 label,
                 address,
+                options,
                 reply,
             } => {
-                let _ = reply.send(self.update_server(id, label, address));
+                let _ = reply.send(self.update_server(id, label, address, options));
+            }
+            SessionCommand::ResetSecretStore { reply } => {
+                let _ = reply.send(self.reset_secret_store());
             }
             SessionCommand::ListServers { reply } => {
                 let _ = reply.send(self.registry.profiles().to_vec());
@@ -583,16 +752,23 @@ impl Actor {
             SessionCommand::Connect {
                 id,
                 nickname,
+                options,
                 reply,
             } => {
-                self.reconnect.begin_manual_connect();
-                let _ = reply.send(self.connect(&id, &nickname, false).await);
+                if self.client.is_none() {
+                    self.reconnect.begin_manual_connect(&id);
+                }
+                let _ = reply.send(self.connect(&id, &nickname, options, false).await);
+            }
+            SessionCommand::UsePrivilegeKey { token, reply } => {
+                let _ = reply.send(self.use_privilege_key(token).await);
             }
             SessionCommand::RetryConnect { generation } => {
                 if self.client.is_none()
                     && let Some(target) = self.reconnect.retry_target_for_generation(generation)
                 {
-                    let _ = self.connect(&target.id, &target.nickname, true).await;
+                    let auth = target.to_reconnect_auth();
+                    let _ = self.connect(&target.id, &target.nickname, auth, true).await;
                 }
             }
             SessionCommand::Disconnect { reply } => {
@@ -606,18 +782,18 @@ impl Actor {
             } => {
                 let _ = reply.send(self.send_text(target_mode, target_id, message).await);
             }
+            SessionCommand::SendChatComposing { client_id } => {
+                let _ = self.send_chat_composing(client_id).await;
+            }
+            SessionCommand::ClosePrivateChat { client_id } => {
+                let _ = self.close_private_chat(client_id).await;
+            }
             SessionCommand::Poke {
                 client_id,
                 message,
                 reply,
             } => {
-                let result = match self.connected() {
-                    Ok(client) => tsclient_rs::poke(&client, client_id, &message)
-                        .await
-                        .map_err(protocol_error),
-                    Err(err) => Err(err),
-                };
-                let _ = reply.send(result);
+                let _ = reply.send(self.poke_client(client_id, &message).await);
             }
             SessionCommand::Move {
                 client_id,
@@ -625,8 +801,13 @@ impl Actor {
                 password,
                 reply,
             } => {
+                let supplied_password = password.clone();
                 let result = self.move_to_channel(client_id, channel_id, password).await;
                 if result.is_ok() {
+                    if self.self_client_id == Some(client_id) {
+                        self.media
+                            .record_channel_password(channel_id, supplied_password.as_deref());
+                    }
                     if self.self_client_id == Some(client_id) && self.self_channel_id != channel_id
                     {
                         self.directory.reset_on_channel_change();
@@ -638,11 +819,15 @@ impl Actor {
                     if self.self_client_id == Some(client_id) && channel_id != 0 {
                         self.open_protocol_self_moved(channel_id);
                     }
+                } else if self.self_client_id == Some(client_id)
+                    && matches!(result, Err(SessionError::ChannelPasswordRequired))
+                {
+                    self.media.clear_channel_password(channel_id);
                 }
                 let _ = reply.send(result);
             }
             SessionCommand::ListChannels { reply } => {
-                let _ = reply.send(self.list_channels().await);
+                reply_logged("list_channels", reply, self.list_channels().await);
             }
             SessionCommand::ChannelDescription { channel_id, reply } => {
                 if self.client.is_some() {
@@ -658,14 +843,14 @@ impl Actor {
                     }
                     Err(err) => Err(err),
                 };
-                let _ = reply.send(result);
+                reply_logged("subscribe_channel", reply, result);
             }
             SessionCommand::ListClients { reply } => {
-                let _ = reply.send(self.list_clients().await);
+                reply_logged("list_clients", reply, self.list_clients().await);
             }
             SessionCommand::RequestSnapshot { reply } => {
                 self.directory.reset_permissions();
-                let _ = reply.send(self.refresh_snapshot(true).await);
+                reply_logged("request_snapshot", reply, self.refresh_snapshot(true).await);
             }
             SessionCommand::SampleNetwork { reply } => {
                 let _ = reply.send(self.sample_network().await);
@@ -680,7 +865,10 @@ impl Actor {
                                 access
                             })
                     }
-                    Err(error) => Err(error),
+                    Err(error) => {
+                        log_command_rejected("access", &error);
+                        Err(error)
+                    }
                 };
                 let _ = reply.send(result);
             }
@@ -694,6 +882,18 @@ impl Actor {
                 reply,
             } => {
                 let result = if connection_epoch != self.connection_epoch {
+                    // 只记目标与理由长度，绝不记录踢出理由原文。
+                    tracing::warn!(
+                        target: "session",
+                        op = "kick",
+                        code = "stale_epoch",
+                        target_clid = client_id,
+                        channel_id,
+                        reason_len = reason.len(),
+                        command_epoch = connection_epoch,
+                        current_epoch = self.connection_epoch,
+                        "session command rejected: connection changed"
+                    );
                     Err(SessionError::Protocol("connection changed".into()))
                 } else {
                     match self.connected() {
@@ -709,7 +909,10 @@ impl Actor {
                             )
                             .await
                         }
-                        Err(error) => Err(error),
+                        Err(error) => {
+                            log_command_rejected("kick", &error);
+                            Err(error)
+                        }
                     }
                 };
                 let _ = reply.send(result);
@@ -729,7 +932,10 @@ impl Actor {
                         )
                         .await
                     }
-                    Err(error) => Err(error),
+                    Err(error) => {
+                        log_command_rejected("member_groups", &error);
+                        Err(error)
+                    }
                 };
                 let _ = reply.send(result);
             }
@@ -755,7 +961,10 @@ impl Actor {
                         )
                         .await
                     }
-                    Err(error) => Err(error),
+                    Err(error) => {
+                        log_command_rejected("set_member_group", &error);
+                        Err(error)
+                    }
                 };
                 let _ = reply.send(result);
             }
@@ -768,16 +977,39 @@ impl Actor {
                 let result = match self.connected() {
                     Ok(client) => {
                         self.ensure_channel_subscribed(channel_id).await;
-                        crate::channel_tools::files(&client, channel_id, &path, &password).await
+                        let effective_password = self.media.resolved_channel_password(
+                            channel_id,
+                            (!password.is_empty()).then_some(password),
+                        );
+                        let listed = crate::channel_tools::files(
+                            &client,
+                            channel_id,
+                            &path,
+                            effective_password.as_deref().unwrap_or(""),
+                        )
+                        .await;
+                        match &listed {
+                            Ok(_) => self
+                                .media
+                                .record_channel_password(channel_id, effective_password.as_deref()),
+                            Err(SessionError::ChannelPasswordRequired) => {
+                                self.media.clear_channel_password(channel_id);
+                            }
+                            Err(_) => {}
+                        }
+                        listed
                     }
-                    Err(error) => Err(error),
+                    Err(error) => {
+                        log_command_rejected("list_files", &error);
+                        Err(error)
+                    }
                 };
                 let _ = reply.send(result);
             }
             SessionCommand::SetMuted { muted, reply } => {
                 let res = self.apply_muted(muted);
                 let ok = res.is_ok();
-                let _ = reply.send(res);
+                reply_logged("set_muted", reply, res);
                 if ok {
                     self.request_state_update().await;
                 }
@@ -785,7 +1017,7 @@ impl Actor {
             SessionCommand::SetDeafened { deafened, reply } => {
                 let res = self.apply_deafened(deafened);
                 let ok = res.is_ok();
-                let _ = reply.send(res);
+                reply_logged("set_deafened", reply, res);
                 if ok {
                     self.request_state_update().await;
                 }
@@ -806,15 +1038,13 @@ impl Actor {
                         self.request_state_update().await;
                     }
                 }
-                Err(err) => {
-                    let _ = reply.send(Err(err));
-                }
+                Err(err) => reply_logged("set_mic_test", reply, Err(err)),
             },
             SessionCommand::SetPttMode { enabled, reply } => {
-                let _ = reply.send(self.set_ptt_mode(enabled));
+                reply_logged("set_ptt_mode", reply, self.set_ptt_mode(enabled));
             }
             SessionCommand::SetPttActive { active, reply } => {
-                let _ = reply.send(self.set_ptt_active(active));
+                reply_logged("set_ptt_active", reply, self.set_ptt_active(active));
             }
             SessionCommand::CancelIdentityUpgrade { reply } => {
                 self.reconnect.cancel_identity_upgrade();
@@ -849,20 +1079,31 @@ impl Actor {
                 let _ = reply.send(Ok(()));
             }
             SessionCommand::ListAudioDevices { reply } => {
-                let _ = reply.send(self.list_audio_devices());
+                self.spawn_list_audio_devices(reply);
             }
             SessionCommand::SetAudioDevices {
                 input,
                 output,
                 reply,
             } => {
-                let _ = reply.send(self.set_audio_devices(input, output));
+                reply_logged(
+                    "set_audio_devices",
+                    reply,
+                    self.set_audio_devices(input, output),
+                );
+            }
+            SessionCommand::SetMicGain {
+                gain_db,
+                persist,
+                reply,
+            } => {
+                reply_logged("set_mic_gain", reply, self.set_mic_gain(gain_db, persist));
             }
             SessionCommand::SetMicPermitted { granted, reply } => {
                 let changed = self.mic_permitted != granted;
                 let res = self.set_mic_permitted(granted);
                 let ok = res.is_ok();
-                let _ = reply.send(res);
+                reply_logged("set_mic_permitted", reply, res);
                 if ok && changed && self.client.is_some() {
                     self.request_state_update().await;
                 }
@@ -903,6 +1144,82 @@ impl Actor {
                     self.download_file(remote_path, local_path, channel_id, password)
                         .await,
                 );
+            }
+            SessionCommand::CancelTransfer { id, reply } => {
+                let _ = reply.send(self.cancel_transfer(id).await);
+            }
+            SessionCommand::ChannelFileAccess { channel_id, reply } => {
+                let result = match self.connected() {
+                    Ok(client) => {
+                        crate::channel_tools::channel_file_access(
+                            &client,
+                            self.directory.channel_tools_mut(),
+                            channel_id,
+                        )
+                        .await
+                    }
+                    Err(error) => {
+                        log_command_rejected("channel_file_access", &error);
+                        Err(error)
+                    }
+                };
+                let _ = reply.send(result);
+            }
+            SessionCommand::CreateDirectory {
+                channel_id,
+                path,
+                password,
+                reply,
+            } => {
+                let _ = reply.send(self.create_directory(channel_id, path, password).await);
+            }
+            SessionCommand::InspectDirectory {
+                channel_id,
+                path,
+                password,
+                reply,
+            } => {
+                let _ = reply.send(self.inspect_directory(channel_id, path, password).await);
+            }
+            SessionCommand::RenameFile {
+                channel_id,
+                old_path,
+                new_path,
+                is_directory,
+                password,
+                reply,
+            } => {
+                let _ = reply.send(
+                    self.rename_file(channel_id, old_path, new_path, is_directory, password)
+                        .await,
+                );
+            }
+            SessionCommand::DeleteFile {
+                channel_id,
+                path,
+                is_directory,
+                password,
+                reply,
+            } => {
+                let _ = reply.send(
+                    self.delete_file(channel_id, path, is_directory, password)
+                        .await,
+                );
+            }
+            SessionCommand::UploadChannelImage {
+                channel_id,
+                bytes,
+                password,
+                reply,
+            } => {
+                let _ = reply.send(self.upload_channel_image(channel_id, bytes, password).await);
+            }
+            SessionCommand::FetchChannelImage {
+                channel_id,
+                remote_path,
+                reply,
+            } => {
+                self.fetch_channel_image(channel_id, remote_path, reply);
             }
             SessionCommand::JoinStream {
                 stream_id,
@@ -980,15 +1297,17 @@ impl Actor {
             }
             SessionCommand::SyncAudioSettings(mut audio) => {
                 if !self.store_path.as_os_str().is_empty()
-                    && let Ok((input, output)) = SettingsManager::with(|s| {
+                    && let Ok((input, output, mic_gains)) = SettingsManager::with(|s| {
                         (
                             s.audio.input_device_id.clone(),
                             s.audio.output_device_id.clone(),
+                            s.audio.mic_gains.clone(),
                         )
                     })
                 {
                     audio.input_device_id = input;
                     audio.output_device_id = output;
+                    audio.mic_gains = mic_gains;
                 }
                 self.apply_audio_settings(&audio);
             }
@@ -1014,6 +1333,9 @@ impl Actor {
                     return;
                 }
                 self.resolve_text_message_routing(&mut message);
+                if message.target_mode == 1 && !message.from_self && message.from_id > 0 {
+                    self.clear_dm_typing_peer(message.from_id);
+                }
                 message.seq = self.alloc_message_seq();
                 self.push_recent_message(message.clone());
                 if let Some(server_id) = self.active_server_id.clone() {
@@ -1087,6 +1409,7 @@ impl Actor {
                 self.directory.upsert_client(client.clone());
                 self.emit_ui_directory_event(SessionEvent::ClientJoined(client));
                 self.record_client_channel(client_id, client_channel_id);
+                self.sync_priority_speakers();
                 self.sync_streams_view();
             }
             SessionSignal::ClientMoved {
@@ -1108,12 +1431,15 @@ impl Actor {
                 if !snapshot_emitted {
                     self.emit_ui_directory_event(SessionEvent::ClientMoved(moved_client));
                 }
+                self.sync_priority_speakers();
             }
             SessionSignal::ClientLeft { epoch, id } => {
                 if epoch == self.connection_epoch {
                     self.directory.remove_client(id);
+                    self.clear_dm_typing_peer(id);
                     self.open_protocol_peer_left(id);
                     self.on_stream_peer_left(id);
+                    self.sync_priority_speakers();
                     self.emit_ui_directory_event(SessionEvent::ClientLeft { id });
                 }
             }
@@ -1245,6 +1571,7 @@ impl Actor {
                 monitor.apply_connection_info(params);
                 let telemetry = monitor.snapshot(now_millis());
                 self.emit_ui_network(telemetry);
+                self.update_adaptive_fec();
             }
             SessionSignal::ViewUpdated { epoch, revision } => {
                 if epoch == self.connection_epoch
@@ -1260,6 +1587,50 @@ impl Actor {
             SessionSignal::ChannelUnsubscribed { epoch, channel_id } => {
                 if epoch == self.connection_epoch {
                     self.directory.remove_subscribed_channel(channel_id);
+                }
+            }
+            SessionSignal::ChannelCreated { epoch, event } => {
+                if epoch == self.connection_epoch {
+                    self.handle_channel_created(*event);
+                }
+            }
+            SessionSignal::ChannelEdited { epoch, event } => {
+                if epoch == self.connection_epoch {
+                    self.handle_channel_edited(*event);
+                }
+            }
+            SessionSignal::ChannelMoved { epoch, event } => {
+                if epoch == self.connection_epoch {
+                    self.handle_channel_moved(event);
+                }
+            }
+            SessionSignal::ChannelDeleted { epoch, event } => {
+                if epoch == self.connection_epoch {
+                    self.handle_channel_deleted(*event);
+                }
+            }
+            SessionSignal::ChannelDescriptionChanged { epoch, channel_id } => {
+                if epoch == self.connection_epoch {
+                    self.handle_channel_description_changed(channel_id);
+                }
+            }
+            SessionSignal::ChannelPasswordChanged { epoch, channel_id } => {
+                if epoch == self.connection_epoch {
+                    self.handle_channel_password_changed(channel_id).await;
+                }
+            }
+            SessionSignal::ClientChatComposing {
+                epoch,
+                client_id,
+                uid,
+            } => {
+                if epoch == self.connection_epoch {
+                    self.handle_client_chat_composing(client_id, uid, Instant::now());
+                }
+            }
+            SessionSignal::ClientChatClosed { epoch, client_id } => {
+                if epoch == self.connection_epoch {
+                    self.clear_dm_typing_peer(client_id);
                 }
             }
             SessionSignal::ClientUpdated { epoch, event } => {
@@ -1385,6 +1756,7 @@ impl Actor {
                 }
                 self.enrich_client(&mut row);
                 self.directory.update_existing_client(row.clone());
+                self.sync_priority_speakers();
                 self.emit_ui_directory_event(SessionEvent::ClientUpdated(row));
             }
             SessionSignal::Disconnected {
@@ -1509,6 +1881,14 @@ impl Actor {
             } => {
                 self.handle_server_icon_fetched(epoch, server_id, icon_id, result);
             }
+            SessionSignal::ChannelIconDiskLoaded {
+                epoch,
+                server_id,
+                icon_id,
+                bytes,
+            } => {
+                self.handle_channel_icon_disk_loaded(epoch, server_id, icon_id, bytes);
+            }
             SessionSignal::ChannelIconFetched {
                 epoch,
                 server_id,
@@ -1517,6 +1897,28 @@ impl Actor {
                 result,
             } => {
                 self.handle_channel_icon_fetched(epoch, server_id, icon_id, attempt, result);
+            }
+            SessionSignal::StartupAudioDevicesLoaded {
+                keyed_inputs,
+                outputs,
+            } => {
+                self.reconcile_startup_audio_devices(keyed_inputs, outputs);
+            }
+            SessionSignal::AudioDevicesListed { result, reply } => {
+                self.handle_audio_devices_listed(result, reply);
+            }
+            SessionSignal::InputDeviceKeysRefreshed {
+                generation,
+                keyed_inputs,
+                clear_default_on_error,
+                emit_voice_state,
+            } => {
+                self.handle_input_device_keys_refreshed(
+                    generation,
+                    keyed_inputs,
+                    clear_default_on_error,
+                    emit_voice_state,
+                );
             }
             SessionSignal::RetryChannelIcon {
                 epoch,
@@ -1541,9 +1943,45 @@ impl Actor {
                 info,
                 password,
                 etag,
+                abort,
             } => {
-                self.handle_complete_s3_upload(epoch, id, info, password, etag)
+                self.handle_complete_s3_upload(epoch, id, info, password, etag, abort)
                     .await;
+            }
+            SessionSignal::TransferFinishedCleanup { id } => {
+                self.media.clear_tcp_transfer_id(id);
+            }
+            SessionSignal::ChannelImageDiskLoaded {
+                epoch,
+                server_id,
+                channel_id,
+                remote_path,
+                bytes,
+            } => {
+                self.handle_channel_image_disk_loaded(
+                    epoch,
+                    server_id,
+                    channel_id,
+                    remote_path,
+                    bytes,
+                )
+                .await;
+            }
+            SessionSignal::ChannelImageDownloaded {
+                epoch,
+                server_id,
+                channel_id,
+                remote_path,
+                result,
+            } => {
+                self.handle_channel_image_downloaded(
+                    epoch,
+                    server_id,
+                    channel_id,
+                    remote_path,
+                    result,
+                )
+                .await;
             }
             SessionSignal::OpenProtocolTimer { epoch, token } => {
                 if epoch != self.connection_epoch {
@@ -1639,6 +2077,7 @@ impl Actor {
             connection_epoch: self.connection_epoch,
             active_server_id: self.active_server_id.clone(),
             servers: self.registry.profiles().to_vec(),
+            secrets_locked: SettingsManager::is_secrets_locked(),
             server_icons: self.media.list_server_icons(),
             channels,
             clients,
@@ -1651,6 +2090,11 @@ impl Actor {
                 Vec::new()
             },
             self_speaking: self.power.latest_self_speaking() && self.voice_gate_open(),
+            typing_peers: if connected {
+                self.dm_typing.active_peers_at(Instant::now())
+            } else {
+                Vec::new()
+            },
             streams,
             watching_stream_id,
             network: if connected {
@@ -1724,6 +2168,60 @@ pub(super) fn protocol_error(err: tsclient_rs::Error) -> SessionError {
     crate::channel_tools::protocol_error(err)
 }
 
+/// 协议库错误的稳定日志错误码：服务器错误取其数字 id，其余按类别归并。
+pub(super) fn tsclient_error_code(err: &tsclient_rs::Error) -> String {
+    match err {
+        tsclient_rs::Error::ServerError { id, .. } => id.clone(),
+        tsclient_rs::Error::CommandTimeout { .. } => "timeout".into(),
+        tsclient_rs::Error::NotConnected => "not_connected".into(),
+        _ => "protocol".into(),
+    }
+}
+
+/// `SessionError` 的稳定日志错误码：已归一化的变体映射回服务器错误号，
+/// `Protocol` 文本中带有 `(id=NNNN)` 时提取服务器错误号。
+pub(super) fn command_error_code(err: &SessionError) -> String {
+    match err {
+        SessionError::ChannelPasswordRequired => "781".into(),
+        SessionError::ServerPasswordRequired => "1028".into(),
+        SessionError::PrivilegeKeyInvalid => "3840".into(),
+        SessionError::PrivilegeKeyPermissionDenied => "2568".into(),
+        SessionError::Timeout => "timeout".into(),
+        SessionError::NotConnected => "not_connected".into(),
+        SessionError::Closed => "closed".into(),
+        SessionError::Protocol(text) => text
+            .rsplit_once("(id=")
+            .and_then(|(_, rest)| rest.strip_suffix(')'))
+            .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+            .map_or_else(|| "protocol".into(), str::to_string),
+        _ => "error".into(),
+    }
+}
+
+/// 命令处理器向 FFI 回送失败前统一落一条 WARN；成功结果原样转发。
+fn reply_logged<T>(
+    op: &'static str,
+    reply: oneshot::Sender<Result<T, SessionError>>,
+    result: Result<T, SessionError>,
+) {
+    if let Err(err) = &result {
+        log_command_rejected(op, err);
+    }
+    let _ = reply.send(result);
+}
+
+/// 命令在分派层被拒绝（未连接、连接代次过期等）时落一条 WARN；
+/// 协议调用本身的失败由各处理器或 `channel_tools` 记录，避免重复。
+fn log_command_rejected(op: &'static str, err: &SessionError) {
+    tracing::warn!(
+        target: "session",
+        op,
+        code = command_error_code(err),
+        error = %err,
+        "session command failed"
+    );
+}
+
 pub(super) fn now_millis() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1732,6 +2230,10 @@ pub(super) fn now_millis() -> u64 {
 }
 
 pub(super) fn emit(events: &broadcast::Sender<SessionEvent>, event: SessionEvent) {
+    if let SessionEvent::Poked { message, .. } = &event {
+        // 戳一戳正文与发送者昵称不入日志，只记录正文长度。
+        tracing::info!(target: "session", message_len = message.len(), "received poke");
+    }
     if let SessionEvent::Log { level, message } = &event {
         match level.as_str() {
             "error" => tracing::error!(target: "session", "{message}"),

@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../hotkeys.dart';
+import '../logging/logger.dart';
 
 export '../hotkeys.dart'
     show
@@ -130,6 +131,14 @@ class GlobalHotkey {
     _channel.setMethodCallHandler((call) async {
       final action = _actionFromArguments(call.arguments);
       if (action == null) {
+        logWarn(
+          'Ignored global hotkey callback with unknown action id',
+          target: 'hotkey',
+          fields: <String, dynamic>{
+            'method': call.method,
+            'action_id': _rawActionId(call.arguments),
+          },
+        );
         return null;
       }
       switch (call.method) {
@@ -141,6 +150,9 @@ class GlobalHotkey {
       return null;
     });
   }
+
+  static Object? _rawActionId(Object? arguments) =>
+      arguments is Map ? arguments['id'] : null;
 
   static HotkeyAction? _actionFromArguments(Object? arguments) {
     if (arguments is! Map) {
@@ -179,7 +191,18 @@ class GlobalHotkey {
             reason: GlobalHotkeyReason.unsupportedPlatform,
           ),
       };
-    } on PlatformException {
+    } on PlatformException catch (e) {
+      logWarn(
+        'Global hotkey sync failed',
+        target: 'hotkey',
+        fields: <String, dynamic>{
+          'operation': 'syncBindings',
+          'code': e.code,
+          'message': e.message,
+          'actions': [for (final b in bindings) b.action.wireId].join(','),
+        },
+        error: e,
+      );
       return <HotkeyAction, GlobalHotkeyResult>{
         for (final binding in bindings)
           binding.action: const GlobalHotkeyResult(
@@ -212,8 +235,18 @@ class GlobalHotkey {
     }
     try {
       await _channel.invokeMethod<void>('unregisterAll');
-    } on PlatformException {
+    } on PlatformException catch (e) {
       // 平台不支持或未注册。
+      logWarn(
+        'Global hotkey unregister failed',
+        target: 'hotkey',
+        fields: <String, dynamic>{
+          'operation': 'unregisterAll',
+          'code': e.code,
+          'message': e.message,
+        },
+        error: e,
+      );
     } on MissingPluginException {
       // 同上。
     }
@@ -226,7 +259,17 @@ class GlobalHotkey {
     }
     try {
       return await _channel.invokeMethod<bool>('requestPermission') ?? false;
-    } on PlatformException {
+    } on PlatformException catch (e) {
+      logWarn(
+        'Global hotkey permission request failed',
+        target: 'hotkey',
+        fields: <String, dynamic>{
+          'operation': 'requestPermission',
+          'code': e.code,
+          'message': e.message,
+        },
+        error: e,
+      );
       return false;
     } on MissingPluginException {
       return false;
@@ -241,7 +284,17 @@ class GlobalHotkey {
     try {
       return await _channel.invokeMethod<bool>('openPermissionSettings') ??
           false;
-    } on PlatformException {
+    } on PlatformException catch (e) {
+      logWarn(
+        'Opening global hotkey permission settings failed',
+        target: 'hotkey',
+        fields: <String, dynamic>{
+          'operation': 'openPermissionSettings',
+          'code': e.code,
+          'message': e.message,
+        },
+        error: e,
+      );
       return false;
     } on MissingPluginException {
       return false;

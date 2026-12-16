@@ -2,6 +2,9 @@
 
 pub mod convert;
 pub mod format;
+pub mod gain;
+pub mod gate;
+pub mod hpf;
 pub mod level;
 pub mod logging;
 pub mod recovery;
@@ -12,6 +15,8 @@ pub mod vad;
 pub mod capture;
 #[cfg(feature = "audio")]
 pub mod codec;
+#[cfg(feature = "audio")]
+pub mod denoise;
 #[cfg(feature = "audio")]
 pub mod device;
 #[cfg(feature = "audio")]

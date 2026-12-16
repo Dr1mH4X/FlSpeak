@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "core/audio",
+    "core/df3-weights",
     "core/proto",
     "core/server",
     "core/session",
@@ -9,13 +10,14 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.20"
+version = "0.1.21"
 edition = "2024"
 license = "AGPL-3.0-only"
 repository = "https://github.com/Dr1mH4X/FlSpeak"
 
 [workspace.dependencies]
 async-trait = "0.1"
+futures-core = "0.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 semver = "1"
@@ -37,9 +39,12 @@ rand = "0.10"
 sha1 = "0.10"
 base64 = "0.22"
 pulldown-cmark = { version = "0.13", default-features = false }
+ring = "0.17"
 sysproxy = "0.3"
+zeroize = "1"
 
 audio = { path = "core/audio" }
+df3-weights = { path = "core/df3-weights" }
 proto = { path = "core/proto" }
 server = { path = "core/server" }
 session = { path = "core/session" }
@@ -58,6 +63,71 @@ opt-level = "z"
 lto = true
 codegen-units = 1
 panic = "unwind"
+
+# 实时音频 DSP、Opus 编解码与 DeepFilterNet3 推理链路单独开启速度优化，
+# 在保持其余 crate 体积优先的同时降低推理超时降级概率与移动端功耗。
+[profile.release.package.audio]
+opt-level = 3
+
+[profile.release.package.rusty-opus]
+opt-level = 3
+
+[profile.release.package.realfft]
+opt-level = 3
+
+[profile.release.package.rustfft]
+opt-level = 3
+
+[profile.release.package.transpose]
+opt-level = 3
+
+[profile.release.package.dasp_sample]
+opt-level = 3
+
+[profile.release.package.half]
+opt-level = 3
+
+[profile.release.package.num-complex]
+opt-level = 3
+
+[profile.release.package.ndarray]
+opt-level = 3
+
+[profile.release.package.matrixmultiply]
+opt-level = 3
+
+[profile.release.package.tract-core]
+opt-level = 3
+
+[profile.release.package.tract-data]
+opt-level = 3
+
+[profile.release.package.tract-extra]
+opt-level = 3
+
+[profile.release.package.tract-hir]
+opt-level = 3
+
+[profile.release.package.tract-linalg]
+opt-level = 3
+
+[profile.release.package.tract-nnef]
+opt-level = 3
+
+[profile.release.package.tract-onnx]
+opt-level = 3
+
+[profile.release.package.tract-onnx-opl]
+opt-level = 3
+
+[profile.release.package.tract-pulse]
+opt-level = 3
+
+[profile.release.package.tract-pulse-opl]
+opt-level = 3
+
+[profile.release.package.tract-transformers]
+opt-level = 3
 
 [workspace.lints.clippy]
 unwrap_used = "deny"

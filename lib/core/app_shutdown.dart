@@ -12,6 +12,11 @@ Future<void> shutdownAppPipelines(
   Future<void> Function()? shutdownSession,
   Future<void> Function()? shutdownRustLogging,
 }) async {
+  logInfo(
+    shutdownBackend ? 'App exit requested' : 'App view detached',
+    target: 'app',
+    fields: {'shutdown_backend': shutdownBackend},
+  );
   await store.flush();
   try {
     if (shutdownBackend) {

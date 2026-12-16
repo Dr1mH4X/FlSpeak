@@ -168,9 +168,10 @@ class _FakeMediaStream extends Fake implements MediaStream {
 }
 
 class _FakeVideoRenderer extends RTCVideoRenderer {
-  _FakeVideoRenderer({this.onInitialize});
+  _FakeVideoRenderer({this.onInitialize, this.initializeGate});
 
   final void Function()? onInitialize;
+  final Completer<void>? initializeGate;
   bool initialized = false;
   bool isDisposed = false;
   MediaStream? attachedStream;
@@ -199,6 +200,9 @@ class _FakeVideoRenderer extends RTCVideoRenderer {
 
   @override
   Future<void> initialize() async {
+    if (initializeGate != null) {
+      await initializeGate!.future;
+    }
     initialized = true;
     onInitialize?.call();
   }
@@ -230,6 +234,8 @@ class _FakePeerConnection extends Fake implements RTCPeerConnection {
   final List<_FakeTransceiver> addedTransceivers = [];
   final List<String> callOrder = [];
   final List<RTCIceCandidate> addedCandidates = [];
+  List<StatsReport> statsReports = const [];
+  int getStatsCalls = 0;
   RTCSessionDescription? remoteDescription;
   RTCSessionDescription? localDescription;
   bool closed = false;
@@ -298,6 +304,12 @@ class _FakePeerConnection extends Fake implements RTCPeerConnection {
   }
 
   @override
+  Future<List<StatsReport>> getStats([MediaStreamTrack? track]) async {
+    getStatsCalls++;
+    return statsReports;
+  }
+
+  @override
   Future<void> close() async {
     closed = true;
     callOrder.add('close');
@@ -320,6 +332,10 @@ class _FakeWebRtcBindings extends WebRtcBindings {
   final Completer<void>? remoteDescriptionGate;
   final String? answerSdp;
   final bool throwOnModifiedSetLocalDescription;
+  final List<Completer<void>> rendererInitializeGates = [];
+  final List<Completer<void>> createPeerGates = [];
+  Future<void> Function(double volume, MediaStreamTrack track)?
+  onSetTrackVolume;
   final List<_FakePeerConnection> createdPeers = [];
   final List<_FakeVideoRenderer> createdRenderers = [];
   final List<({double volume, String? trackId})> volumeUpdates = [];
@@ -336,6 +352,10 @@ class _FakeWebRtcBindings extends WebRtcBindings {
     Map<String, dynamic> constraints = const {},
   ]) async {
     lifecycleEvents.add('createPeer');
+    if (createPeerGates.isNotEmpty) {
+      final gate = createPeerGates.removeAt(0);
+      await gate.future;
+    }
     final peer = _FakePeerConnection(
       configuration: configuration,
       answerSdp: answerSdp ?? _sampleNonVp8FirstAnswerSdp,
@@ -348,8 +368,12 @@ class _FakeWebRtcBindings extends WebRtcBindings {
 
   @override
   RTCVideoRenderer createVideoRenderer() {
+    final gate = rendererInitializeGates.isNotEmpty
+        ? rendererInitializeGates.removeAt(0)
+        : null;
     final renderer = _FakeVideoRenderer(
       onInitialize: () => lifecycleEvents.add('rendererInitialize'),
+      initializeGate: gate,
     );
     createdRenderers.add(renderer);
     return renderer;
@@ -379,6 +403,7 @@ class _FakeWebRtcBindings extends WebRtcBindings {
   @override
   Future<void> setTrackVolume(double volume, MediaStreamTrack track) async {
     volumeUpdates.add((volume: volume, trackId: track.id));
+    await onSetTrackVolume?.call(volume, track);
   }
 }
 
@@ -2431,6 +2456,253 @@ void main() {
       expect(renderer.srcObjectAssignments, [
         (streamId: 'remote-sleep-stream', videoTracks: 1),
       ]);
+    });
+
+    test('concurrent re-offer and closeSession during renderer.initialize and createPeer dispose superseded resources without overwriting active session', () async {
+      final events = StreamController<CoreEvent>.broadcast();
+      final fakeSession = _FakeCoreSession(events);
+      final firstInitGate = Completer<void>();
+      final secondPeerGate = Completer<void>();
+      final fakeBindings = _FakeWebRtcBindings()
+        ..rendererInitializeGates.add(firstInitGate)
+        ..createPeerGates.add(secondPeerGate);
+
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(fakeSession),
+          webRtcBindingsProvider.overrideWithValue(fakeBindings),
+        ],
+      );
+      addTearDown(() async {
+        if (!firstInitGate.isCompleted) firstInitGate.complete();
+        if (!secondPeerGate.isCompleted) secondPeerGate.complete();
+        await events.close();
+        container.dispose();
+      });
+
+      final viewer = container.read(streamViewerProvider.notifier);
+
+      // Offer 1 pauses inside renderer.initialize().
+      final offer1 = viewer.handleOffer(
+        streamId: 'stream-1',
+        sourceClientId: 10,
+        sdp: _sampleOfferSdp,
+      );
+      await _pumpEventQueue();
+      expect(fakeBindings.createdRenderers, hasLength(1));
+
+      // Offer 2 supersedes Offer 1 and pauses inside createPeer().
+      final offer2 = viewer.handleOffer(
+        streamId: 'stream-2',
+        sourceClientId: 20,
+        sdp: _sampleOfferSdp,
+      );
+      await _pumpEventQueue();
+      expect(fakeBindings.createdRenderers, hasLength(2));
+
+      // Complete Offer 1's renderer.initialize(): superseded renderer must be disposed immediately.
+      firstInitGate.complete();
+      await offer1;
+      expect(fakeBindings.createdRenderers[0].isDisposed, isTrue);
+
+      // Close session while Offer 2 is awaiting createPeer(), then complete createPeer().
+      await viewer.closeSession();
+      secondPeerGate.complete();
+      await offer2;
+
+      expect(fakeBindings.createdRenderers[1].isDisposed, isTrue);
+      expect(fakeBindings.createdPeers, hasLength(1));
+      expect(fakeBindings.createdPeers.single.disposed, isTrue);
+      expect(fakeBindings.createdPeers.single.closed, isTrue);
+      expect(container.read(streamViewerProvider).isActive, isFalse);
+      expect(fakeSession.sentAnswers, isEmpty);
+    });
+
+    test('rapid volume slider drags serialize setTrackVolume and coalesce to the latest value without out-of-order write-back', () async {
+      final events = StreamController<CoreEvent>.broadcast();
+      final fakeSession = _FakeCoreSession(events);
+      final firstVolumeGate = Completer<void>();
+      var inFlightCount = 0;
+      var maxConcurrent = 0;
+      var gatedFirst = false;
+
+      final fakeBindings = _FakeWebRtcBindings();
+      fakeBindings.onSetTrackVolume = (volume, track) async {
+        inFlightCount++;
+        if (inFlightCount > maxConcurrent) {
+          maxConcurrent = inFlightCount;
+        }
+        try {
+          if (!gatedFirst && volume == 0.8) {
+            gatedFirst = true;
+            await firstVolumeGate.future;
+          }
+        } finally {
+          inFlightCount--;
+        }
+      };
+
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(fakeSession),
+          webRtcBindingsProvider.overrideWithValue(fakeBindings),
+        ],
+      );
+      addTearDown(() async {
+        if (!firstVolumeGate.isCompleted) firstVolumeGate.complete();
+        await events.close();
+        container.dispose();
+      });
+
+      final viewer = container.read(streamViewerProvider.notifier);
+      await viewer.handleOffer(
+        streamId: 'stream-vol',
+        sourceClientId: 30,
+        sdp: _sampleOfferSdp,
+      );
+      final audioTrack = _FakeMediaStreamTrack(
+        trackId: 'vol-audio-1',
+        trackKind: 'audio',
+      );
+      fakeBindings.createdPeers.single.onAddStream?.call(
+        _FakeMediaStream('remote-vol', audioTracks: [audioTrack]),
+      );
+      await _pumpEventQueue();
+      fakeBindings.volumeUpdates.clear();
+
+      final drag1 = viewer.setVolume(0.8);
+      final drag2 = viewer.setVolume(0.5);
+      final drag3 = viewer.setVolume(0.2);
+      await _pumpEventQueue();
+
+      // While 0.8 is in flight, no concurrent call ran for 0.5 or 0.2.
+      expect(maxConcurrent, 1);
+      expect(fakeBindings.volumeUpdates.map((u) => u.volume), [0.8]);
+
+      firstVolumeGate.complete();
+      await Future.wait([drag1, drag2, drag3]);
+
+      // Coalesced directly to latest 0.2, never applying stale 0.5 or re-applying 0.8.
+      expect(maxConcurrent, 1);
+      expect(fakeBindings.volumeUpdates.map((u) => u.volume), [0.8, 0.2]);
+      expect(container.read(streamViewerProvider).volume, 0.2);
+      expect(audioTrack.enabled, isTrue);
+    });
+
+    test('parseInboundVideoStats computes resolution, fps, bitrate, loss, and codec', () {
+      final codecReport = StatsReport('codec-1', 'codec', 1000.0, {
+        'mimeType': 'video/VP8',
+      });
+      final sample1 = StatsReport('inbound-1', 'inbound-rtp', 1000.0, {
+        'kind': 'video',
+        'frameWidth': 1920,
+        'frameHeight': 1080,
+        'framesPerSecond': 60,
+        'codecId': 'codec-1',
+        'bytesReceived': 100000,
+        'packetsReceived': 100,
+        'packetsLost': 1,
+      });
+
+      final first = parseInboundVideoStats([codecReport, sample1]);
+      expect(first.stats.width, 1920);
+      expect(first.stats.height, 1080);
+      expect(first.stats.fps, 60.0);
+      expect(first.stats.codec, 'VP8');
+      expect(first.stats.bitrateKbps, isNull);
+      expect(first.stats.packetLossPercent, closeTo(0.99, 0.05));
+
+      final sample2 = StatsReport('inbound-1', 'inbound-rtp', 2000.0, {
+        'kind': 'video',
+        'frameWidth': 1920,
+        'frameHeight': 1080,
+        'framesPerSecond': 59.5,
+        'codecId': 'codec-1',
+        'bytesReceived': 400000, // +300,000 bytes in 1s = 2400 kbps
+        'packetsReceived': 298, // +198 received
+        'packetsLost': 3, // +2 lost -> 1.0% delta loss
+      });
+      final second = parseInboundVideoStats([
+        codecReport,
+        sample2,
+      ], previous: first.sample);
+      expect(second.stats.bitrateKbps, closeTo(2400.0, 0.1));
+      expect(second.stats.packetLossPercent, closeTo(1.0, 0.05));
+      expect(second.stats.codec, 'VP8');
+    });
+
+    test('quality stats polling runs only while overlay is visible, active, and awake', () async {
+      final events = StreamController<CoreEvent>.broadcast();
+      final fakeSession = _FakeCoreSession(events);
+      final fakeBindings = _FakeWebRtcBindings();
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(fakeSession),
+          webRtcBindingsProvider.overrideWithValue(fakeBindings),
+        ],
+      );
+      addTearDown(() async {
+        await events.close();
+        container.dispose();
+      });
+
+      final viewer = container.read(streamViewerProvider.notifier);
+      await viewer.handleOffer(
+        streamId: 'stream-stats',
+        sourceClientId: 40,
+        sdp: _sampleOfferSdp,
+      );
+      final peer = fakeBindings.createdPeers.single;
+      peer.statsReports = [
+        StatsReport('c1', 'codec', 1000.0, {'mimeType': 'video/H264'}),
+        StatsReport('v1', 'inbound-rtp', 1000.0, {
+          'kind': 'video',
+          'frameWidth': 1280,
+          'frameHeight': 720,
+          'framesPerSecond': 30,
+          'codecId': 'c1',
+          'bytesReceived': 50000,
+          'packetsReceived': 50,
+          'packetsLost': 0,
+        }),
+      ];
+
+      // Hidden by default: never polls.
+      expect(viewer.isQualityStatsPollingActive, isFalse);
+      expect(peer.getStatsCalls, 0);
+
+      // Toggle on -> polls immediately and arms periodic timer.
+      viewer.toggleQualityOverlay();
+      await _pumpEventQueue();
+      expect(container.read(streamViewerProvider).showQualityOverlay, isTrue);
+      expect(viewer.isQualityStatsPollingActive, isTrue);
+      expect(peer.getStatsCalls, 1);
+      final stats = container.read(streamQualityStatsProvider);
+      expect(stats?.width, 1280);
+      expect(stats?.height, 720);
+      expect(stats?.codec, 'H264');
+
+      // Deep sleep pauses polling without clearing user preference.
+      viewer.setBackgroundVideoSuspended(true);
+      expect(viewer.isQualityStatsPollingActive, isFalse);
+
+      // Resuming from deep sleep resumes polling.
+      viewer.setBackgroundVideoSuspended(false);
+      await _pumpEventQueue();
+      expect(viewer.isQualityStatsPollingActive, isTrue);
+
+      // Toggle off stops timer and clears cached stats.
+      viewer.toggleQualityOverlay();
+      expect(viewer.isQualityStatsPollingActive, isFalse);
+      expect(container.read(streamQualityStatsProvider), isNull);
+
+      // Re-enable then close session -> resets showQualityOverlay to false.
+      viewer.setQualityOverlayVisible(true);
+      await _pumpEventQueue();
+      await viewer.closeSession();
+      expect(container.read(streamViewerProvider).showQualityOverlay, isFalse);
+      expect(viewer.isQualityStatsPollingActive, isFalse);
+      expect(container.read(streamQualityStatsProvider), isNull);
     });
   });
 }

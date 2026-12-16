@@ -55,8 +55,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get commonCopied => 'Copied';
 
   @override
-  String get loggingUnavailable =>
-      'File logging is unavailable; the app keeps running with console logs.';
+  String get loggingUnavailable => 'File logging is unavailable.';
 
   @override
   String get commonRetry => 'Retry';
@@ -329,10 +328,6 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String get chatWelcomeBody =>
-      'This is the start of the channel. Share text, images and videos.';
-
-  @override
   String chatComposerHintTo(String target) {
     return 'Message $target';
   }
@@ -374,14 +369,13 @@ class AppLocalizationsEn extends AppLocalizations {
   String get chatTs6Attachment => 'TS6 official attachment';
 
   @override
-  String get chatTs6AttachmentPolicy =>
-      'myTeamSpeak media is not used; showing file metadata only.';
+  String get chatTs6AttachmentPolicy => 'This attachment cannot be downloaded.';
 
   @override
   String get chatDirectTag => 'Direct';
 
   @override
-  String get mediaEmpty => 'No images or videos in this channel yet';
+  String get mediaEmpty => 'No images in this channel';
 
   @override
   String get mediaViewerTitle => 'Media viewer';
@@ -456,20 +450,17 @@ class AppLocalizationsEn extends AppLocalizations {
   String get settingsHotkeyToggleVoiceMode => 'Toggle voice mode';
 
   @override
-  String get settingsHotkeyRecordConflict =>
-      'That shortcut is already used by another action. Choose another.';
+  String get settingsHotkeyRecordConflict => 'Shortcut already in use.';
 
   @override
-  String get settingsHotkeyRecordModifierOnly =>
-      'Press a non-modifier key, alone or with modifiers.';
+  String get settingsHotkeyRecordModifierOnly => 'Include a non-modifier key.';
 
   @override
   String get settingsHotkeyRecordModifierNotAllowed =>
-      'Push to talk accepts a single key without modifiers.';
+      'Push to talk supports a single key only.';
 
   @override
-  String get settingsHotkeyRecordUnsupported =>
-      'That key is not supported. Choose another.';
+  String get settingsHotkeyRecordUnsupported => 'Key not supported.';
 
   @override
   String get settingsMicHotkey => 'Microphone hotkey';
@@ -502,6 +493,12 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsNoiseSuppression => 'Noise suppression';
+
+  @override
+  String get settingsMicGain => 'Microphone gain';
+
+  @override
+  String get settingsMicGainReset => 'Reset microphone gain';
 
   @override
   String get settingsMicTest => 'Test microphone';
@@ -579,10 +576,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get connectPromptHopIn => 'Ready to hop in?';
-
-  @override
-  String get serverEmptyBody =>
-      'Add a server address to join your people in a channel.';
 
   @override
   String get serverSearchLabel => 'Search servers';
@@ -742,7 +735,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get chatDestinationChanged =>
-      'The destination changed. Your draft was kept; confirm the recipient and retry.';
+      'Destination changed. Confirm and try again.';
 
   @override
   String get chatImageTooLarge => 'Images must be no larger than 20 MiB';
@@ -767,6 +760,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get chatRemoveImage => 'Remove image';
 
   @override
+  String get chatQuote => 'Quote';
+
+  @override
   String get chatSelectMessages => 'Select messages';
 
   @override
@@ -782,8 +778,7 @@ class AppLocalizationsEn extends AppLocalizations {
       'Configure an image host in Image uploads first';
 
   @override
-  String get imageHostStorageFailed =>
-      'Could not access secure storage for image uploads';
+  String get imageHostStorageFailed => 'Could not access image upload settings';
 
   @override
   String get imageHostUploadBase => 'HTTP PUT upload base URL';
@@ -990,7 +985,8 @@ class AppLocalizationsEn extends AppLocalizations {
   String get noticeSettingsLoadFailed => 'Could not load settings.';
 
   @override
-  String get noticeActorStartFailed => 'The session engine failed to start.';
+  String get noticeActorStartFailed =>
+      'Could not start the connection service.';
 
   @override
   String get noticeScreenShareAudioEchoWarning =>
@@ -1018,11 +1014,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get errorInternal => 'An internal error occurred.';
-
-  @override
-  String fileSizeBytes(int count) {
-    return '$count bytes';
-  }
 
   @override
   String get fileConnectionChanged =>
@@ -1064,8 +1055,7 @@ class AppLocalizationsEn extends AppLocalizations {
       'The member is offline or has changed channel. Select them again.';
 
   @override
-  String get kickConnectionChanged =>
-      'The connection changed. Close this dialog and try again.';
+  String get kickConnectionChanged => 'Connection changed. Try again.';
 
   @override
   String get channelDetails => 'Channel Details';
@@ -1110,7 +1100,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get updateDiscoverNewVersion => 'New version available';
 
   @override
-  String get updateUpToDate => 'You are already on the latest version';
+  String get updateUpToDate => 'Already up to date';
 
   @override
   String get updateGoDownload => 'Download';
@@ -1525,4 +1515,299 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get trayQuit => 'Quit';
+
+  @override
+  String get serverConnectionOptions => 'Connection options';
+
+  @override
+  String get serverPasswordLabel => 'Server password';
+
+  @override
+  String get serverPasswordHint => 'Optional';
+
+  @override
+  String get serverDefaultChannelLabel => 'Default channel';
+
+  @override
+  String get serverDefaultChannelHint => 'Channel name or path';
+
+  @override
+  String get serverUseCurrentChannel => 'Use current channel';
+
+  @override
+  String get serverDefaultChannelPasswordLabel => 'Default channel password';
+
+  @override
+  String get serverPrivilegeKeyLabel => 'Privilege key';
+
+  @override
+  String get serverPrivilegeKeyHint => 'Optional';
+
+  @override
+  String get serverSecretSavedPlaceholder => 'Saved';
+
+  @override
+  String get serverSecretClear => 'Clear';
+
+  @override
+  String get serverPasswordTitle => 'Server password';
+
+  @override
+  String get serverPasswordWrong => 'Server password is required or incorrect.';
+
+  @override
+  String get serverDefaultChannelPasswordTitle => 'Default channel password';
+
+  @override
+  String get serverPasswordSaveOption => 'Save password for this server';
+
+  @override
+  String get serverDefaultChannelPasswordSaveOption =>
+      'Save default channel password';
+
+  @override
+  String get serverSkipDefaultChannel => 'Skip default channel';
+
+  @override
+  String get serverConnectAction => 'Connect';
+
+  @override
+  String get privilegeKeyMenu => 'Use privilege key';
+
+  @override
+  String get privilegeKeyTitle => 'Use privilege key';
+
+  @override
+  String get privilegeKeyLabel => 'Privilege key';
+
+  @override
+  String get privilegeKeyRequired => 'Enter a privilege key.';
+
+  @override
+  String get privilegeKeyRedeem => 'Redeem';
+
+  @override
+  String get privilegeKeyInvalid => 'Invalid or already used privilege key.';
+
+  @override
+  String get privilegeKeyPermissionDenied =>
+      'You do not have permission to use a privilege key.';
+
+  @override
+  String get privilegeKeySuccess => 'Privilege key redeemed.';
+
+  @override
+  String get secretsLockedNotice =>
+      'Saved server credentials could not be unlocked.';
+
+  @override
+  String get secretsLockedHint =>
+      'Reset local credentials to save new passwords.';
+
+  @override
+  String get secretsResetAction => 'Reset credentials';
+
+  @override
+  String get secretsResetTitle => 'Reset local credentials';
+
+  @override
+  String get secretsResetWarning =>
+      'Saved server passwords and keys will be cleared.';
+
+  @override
+  String get secretsResetConfirm => 'Reset';
+
+  @override
+  String get secretsResetSuccess => 'Local credentials reset.';
+
+  @override
+  String get serverMenu => 'Server actions';
+
+  @override
+  String get memberStatusPrioritySpeaker => 'Priority speaker';
+
+  @override
+  String chatTyping(String name) {
+    return '$name is typing…';
+  }
+
+  @override
+  String get fileAlreadyExists =>
+      'A file or folder with this name already exists.';
+
+  @override
+  String get fileNotFound => 'The file or folder no longer exists.';
+
+  @override
+  String get filePermissionDenied =>
+      'You do not have permission for this file action.';
+
+  @override
+  String get fileQuotaExceeded => 'File transfer limit exceeded.';
+
+  @override
+  String get fileInvalidPath => 'Invalid file or folder name.';
+
+  @override
+  String get fileOperationUnsupported =>
+      'This server does not support this operation.';
+
+  @override
+  String get fileTransferCancelled => 'Transfer cancelled';
+
+  @override
+  String get fileUpload => 'Upload files';
+
+  @override
+  String get fileUploadSuccess => 'File uploaded';
+
+  @override
+  String get fileUploadFailed => 'Could not upload the file. Try again.';
+
+  @override
+  String get fileDropHint => 'Drop files to upload';
+
+  @override
+  String fileDropDirectoriesUnsupported(int count) {
+    return 'Folders cannot be uploaded; skipped $count.';
+  }
+
+  @override
+  String fileDropInvalidSkipped(int count) {
+    return 'Skipped $count unreadable items.';
+  }
+
+  @override
+  String get fileOverwriteTitle => 'Replace existing file?';
+
+  @override
+  String fileOverwriteBody(String name) {
+    return '“$name” already exists in this folder.';
+  }
+
+  @override
+  String get fileOverwriteConfirm => 'Replace';
+
+  @override
+  String get fileTransferCancel => 'Cancel transfer';
+
+  @override
+  String get fileNewFolder => 'New folder';
+
+  @override
+  String get fileNewFolderTitle => 'New folder';
+
+  @override
+  String get fileNewFolderHint => 'Folder name';
+
+  @override
+  String get fileNewFolderConfirm => 'Create';
+
+  @override
+  String get fileNewFolderUnsupported =>
+      'This server does not support creating folders.';
+
+  @override
+  String get fileRename => 'Rename';
+
+  @override
+  String get fileRenameTitle => 'Rename';
+
+  @override
+  String get fileRenameHint => 'New name';
+
+  @override
+  String get fileRenameConfirm => 'Rename';
+
+  @override
+  String get fileDelete => 'Delete';
+
+  @override
+  String fileDeleteTitle(String name) {
+    return 'Delete “$name”?';
+  }
+
+  @override
+  String get fileDeleteBody => 'This cannot be undone.';
+
+  @override
+  String fileDeleteDirBody(int count, String size) {
+    return 'Contains $count files ($size). This cannot be undone.';
+  }
+
+  @override
+  String get fileDeleteConfirm => 'Delete';
+
+  @override
+  String fileBatchPartialFailure(int succeeded, int failed) {
+    return 'Completed $succeeded, failed $failed.';
+  }
+
+  @override
+  String fileBatchCancelled(int succeeded) {
+    return 'Cancelled after $succeeded items.';
+  }
+
+  @override
+  String get fileMoreActions => 'More actions';
+
+  @override
+  String get imageUploadModeTsServer => 'Server files';
+
+  @override
+  String get imageUploadModeHttpPut => 'Custom image host';
+
+  @override
+  String get chatImageTsChannelOnly =>
+      'Only the current channel supports server file images. Switch to a custom image host.';
+
+  @override
+  String get chatImageChannelLocked =>
+      'Unlock this channel in Files to view images';
+
+  @override
+  String get chatImageChannelUnavailable =>
+      'Image is only available in its original channel';
+
+  @override
+  String get streamViewersTitle => 'Viewers';
+
+  @override
+  String get streamViewersEmpty => 'No viewers';
+
+  @override
+  String get streamViewerKick => 'Remove viewer';
+
+  @override
+  String get streamQualityStats => 'Stream stats';
+
+  @override
+  String get streamQualityStatsShow => 'Show stream stats';
+
+  @override
+  String get streamQualityStatsHide => 'Hide stream stats';
+
+  @override
+  String get streamQualityResolution => 'Resolution';
+
+  @override
+  String get streamQualityFps => 'FPS';
+
+  @override
+  String get streamQualityBitrate => 'Bitrate';
+
+  @override
+  String get streamQualityPacketLoss => 'Packet loss';
+
+  @override
+  String get streamQualityCodec => 'Codec';
+
+  @override
+  String get mediaSaveImage => 'Save image';
+
+  @override
+  String get mediaSaveSuccess => 'Image saved';
+
+  @override
+  String get mediaSaveFailed => 'Could not save the image. Try again.';
 }

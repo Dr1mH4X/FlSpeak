@@ -210,7 +210,11 @@ class _SwitchCore extends _Core {
   }
 
   @override
-  Future<void> connect({required String id, required String nickname}) {
+  Future<void> connect({
+    required String id,
+    required String nickname,
+    ConnectAuthOptionsView? options,
+  }) {
     calls.add('connect:$id');
     if (calls.length == 1) {
       return Future.error(
@@ -2644,7 +2648,11 @@ class _PermissionCore extends _Core {
   }
 
   @override
-  Future<void> connect({required String id, required String nickname}) async {
+  Future<void> connect({
+    required String id,
+    required String nickname,
+    ConnectAuthOptionsView? options,
+  }) async {
     calls.add('connect:$id');
   }
 

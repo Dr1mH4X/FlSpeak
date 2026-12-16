@@ -55,7 +55,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get commonCopied => '已复制';
 
   @override
-  String get loggingUnavailable => '文件日志不可用，应用将继续以控制台日志运行。';
+  String get loggingUnavailable => '文件日志不可用。';
 
   @override
   String get commonRetry => '重试';
@@ -220,7 +220,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get avatarUnavailable => '头像未能更新，请重试。';
 
   @override
-  String get avatarRequiresConnection => '连接到服务器后即可管理头像。';
+  String get avatarRequiresConnection => '连接服务器后可管理头像。';
 
   @override
   String get workspaceDropped => '连接丢失';
@@ -259,7 +259,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get voiceDeafen => '关闭声音';
 
   @override
-  String get voiceUndeafen => '取消闭麦';
+  String get voiceUndeafen => '打开扬声器';
 
   @override
   String get memberMicMuted => '麦克风已静音';
@@ -322,9 +322,6 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
-  String get chatWelcomeBody => '这是频道的起点，分享文字、图片和视频吧。';
-
-  @override
   String chatComposerHintTo(String target) {
     return '发送到 $target';
   }
@@ -366,13 +363,13 @@ class AppLocalizationsZh extends AppLocalizations {
   String get chatTs6Attachment => 'TS6 官方附件';
 
   @override
-  String get chatTs6AttachmentPolicy => '当前策略不连接 myTeamSpeak 媒体服务，仅显示文件信息。';
+  String get chatTs6AttachmentPolicy => '不支持下载此附件。';
 
   @override
   String get chatDirectTag => '私聊';
 
   @override
-  String get mediaEmpty => '这个频道还没有图片或视频';
+  String get mediaEmpty => '此频道暂无图片';
 
   @override
   String get mediaViewerTitle => '媒体浏览';
@@ -447,16 +444,16 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsHotkeyToggleVoiceMode => '切换发言模式';
 
   @override
-  String get settingsHotkeyRecordConflict => '该快捷键已被其他动作占用，请换一个。';
+  String get settingsHotkeyRecordConflict => '该快捷键已被占用。';
 
   @override
-  String get settingsHotkeyRecordModifierOnly => '仅支持单键或组合键，请按一个非修饰键。';
+  String get settingsHotkeyRecordModifierOnly => '请包含一个非修饰键。';
 
   @override
-  String get settingsHotkeyRecordModifierNotAllowed => '按住说话仅支持单键，请勿组合修饰键。';
+  String get settingsHotkeyRecordModifierNotAllowed => '按住说话仅支持单键。';
 
   @override
-  String get settingsHotkeyRecordUnsupported => '该按键不支持，请换一个。';
+  String get settingsHotkeyRecordUnsupported => '不支持该按键。';
 
   @override
   String get settingsMicHotkey => '开关麦克风快捷键';
@@ -487,6 +484,12 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get settingsNoiseSuppression => '降噪';
+
+  @override
+  String get settingsMicGain => '麦克风增益';
+
+  @override
+  String get settingsMicGainReset => '重置麦克风增益';
 
   @override
   String get settingsMicTest => '测试麦克风';
@@ -564,9 +567,6 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get connectPromptHopIn => '选个频道开麦？';
-
-  @override
-  String get serverEmptyBody => '添加服务器地址，和伙伴在同一个频道相聚。';
 
   @override
   String get serverSearchLabel => '搜索服务器';
@@ -723,7 +723,7 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
-  String get chatDestinationChanged => '发送目标已改变，草稿已保留，请确认后重试';
+  String get chatDestinationChanged => '发送目标已变更，请确认后重试';
 
   @override
   String get chatImageTooLarge => '图片不能超过 20 MiB';
@@ -746,6 +746,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get chatRemoveImage => '移除图片';
 
   @override
+  String get chatQuote => '引用';
+
+  @override
   String get chatSelectMessages => '多选';
 
   @override
@@ -760,7 +763,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get imageHostRequired => '请先在图片上传设置中配置图床';
 
   @override
-  String get imageHostStorageFailed => '无法访问图片上传的安全存储';
+  String get imageHostStorageFailed => '无法读取图片上传配置';
 
   @override
   String get imageHostUploadBase => 'HTTP PUT 上传地址';
@@ -960,7 +963,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get noticeSettingsLoadFailed => '无法加载设置。';
 
   @override
-  String get noticeActorStartFailed => '会话引擎启动失败。';
+  String get noticeActorStartFailed => '无法启动连接服务。';
 
   @override
   String get noticeScreenShareAudioEchoWarning => '系统声音可能包含频道语音并产生回声。';
@@ -985,11 +988,6 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get errorInternal => '发生内部错误。';
-
-  @override
-  String fileSizeBytes(int count) {
-    return '$count 字节';
-  }
 
   @override
   String get fileConnectionChanged => '连接已变化，请重新下载';
@@ -1028,7 +1026,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get kickTargetUnavailable => '成员已离线或更换频道，请重新选择';
 
   @override
-  String get kickConnectionChanged => '连接已变化，请关闭后重新操作';
+  String get kickConnectionChanged => '连接已变化，请重试。';
 
   @override
   String get channelDetails => '频道详情';
@@ -1052,7 +1050,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get aboutWebsite => '项目官网';
 
   @override
-  String get aboutWebsiteAction => '点击前往';
+  String get aboutWebsiteAction => '访问';
 
   @override
   String get aboutSourceCode => '开源代码';
@@ -1072,7 +1070,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get updateDiscoverNewVersion => '发现新版本';
 
   @override
-  String get updateUpToDate => '当前应用已经是最新版了';
+  String get updateUpToDate => '已是最新版本';
 
   @override
   String get updateGoDownload => '前往下载';
@@ -1353,11 +1351,11 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsReset => '重置';
 
   @override
-  String get settingsResetThemeColorsTip => '确定要重置默认主题色设置吗？';
+  String get settingsResetThemeColorsTip => '重置默认主题色？';
 
   @override
   String settingsDeleteColorTip(String color) {
-    return '确定要删除颜色 $color 吗？';
+    return '删除颜色 $color？';
   }
 
   @override
@@ -1429,7 +1427,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get sessionNotificationStatusMuted => '已静音';
 
   @override
-  String get sessionNotificationStatusDeafened => '已闭麦';
+  String get sessionNotificationStatusDeafened => '已关闭扬声器';
 
   @override
   String get sessionNotificationStatusSharingScreen => '正在共享屏幕';
@@ -1471,4 +1469,287 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get trayQuit => '退出';
+
+  @override
+  String get serverConnectionOptions => '连接选项';
+
+  @override
+  String get serverPasswordLabel => '服务器密码';
+
+  @override
+  String get serverPasswordHint => '选填';
+
+  @override
+  String get serverDefaultChannelLabel => '默认频道';
+
+  @override
+  String get serverDefaultChannelHint => '频道名称或路径';
+
+  @override
+  String get serverUseCurrentChannel => '使用当前频道';
+
+  @override
+  String get serverDefaultChannelPasswordLabel => '默认频道密码';
+
+  @override
+  String get serverPrivilegeKeyLabel => '权限密钥';
+
+  @override
+  String get serverPrivilegeKeyHint => '选填';
+
+  @override
+  String get serverSecretSavedPlaceholder => '已保存';
+
+  @override
+  String get serverSecretClear => '清除';
+
+  @override
+  String get serverPasswordTitle => '服务器密码';
+
+  @override
+  String get serverPasswordWrong => '需要服务器密码或密码错误';
+
+  @override
+  String get serverDefaultChannelPasswordTitle => '默认频道密码';
+
+  @override
+  String get serverPasswordSaveOption => '保存此服务器密码';
+
+  @override
+  String get serverDefaultChannelPasswordSaveOption => '保存默认频道密码';
+
+  @override
+  String get serverSkipDefaultChannel => '跳过默认频道';
+
+  @override
+  String get serverConnectAction => '连接';
+
+  @override
+  String get privilegeKeyMenu => '使用权限密钥';
+
+  @override
+  String get privilegeKeyTitle => '使用权限密钥';
+
+  @override
+  String get privilegeKeyLabel => '权限密钥';
+
+  @override
+  String get privilegeKeyRequired => '请输入权限密钥';
+
+  @override
+  String get privilegeKeyRedeem => '兑换';
+
+  @override
+  String get privilegeKeyInvalid => '权限密钥无效或已被使用';
+
+  @override
+  String get privilegeKeyPermissionDenied => '无权使用权限密钥';
+
+  @override
+  String get privilegeKeySuccess => '已兑换权限密钥';
+
+  @override
+  String get secretsLockedNotice => '无法解锁已保存的服务器凭据';
+
+  @override
+  String get secretsLockedHint => '重置本地凭据库后才能保存新密码';
+
+  @override
+  String get secretsResetAction => '重置凭据库';
+
+  @override
+  String get secretsResetTitle => '重置本地凭据库';
+
+  @override
+  String get secretsResetWarning => '将清空已保存的服务器密码与密钥。';
+
+  @override
+  String get secretsResetConfirm => '重置';
+
+  @override
+  String get secretsResetSuccess => '已重置本地凭据库';
+
+  @override
+  String get serverMenu => '服务器操作';
+
+  @override
+  String get memberStatusPrioritySpeaker => '优先发言人';
+
+  @override
+  String chatTyping(String name) {
+    return '$name 正在输入…';
+  }
+
+  @override
+  String get fileAlreadyExists => '同名文件或目录已存在。';
+
+  @override
+  String get fileNotFound => '文件或目录不存在。';
+
+  @override
+  String get filePermissionDenied => '没有执行该文件操作的权限。';
+
+  @override
+  String get fileQuotaExceeded => '文件传输超出配额限制。';
+
+  @override
+  String get fileInvalidPath => '文件或目录名称无效。';
+
+  @override
+  String get fileOperationUnsupported => '当前服务器不支持该操作。';
+
+  @override
+  String get fileTransferCancelled => '已取消传输';
+
+  @override
+  String get fileUpload => '上传文件';
+
+  @override
+  String get fileUploadSuccess => '文件已上传';
+
+  @override
+  String get fileUploadFailed => '文件上传失败，请重试。';
+
+  @override
+  String get fileDropHint => '松开上传文件';
+
+  @override
+  String fileDropDirectoriesUnsupported(int count) {
+    return '暂不支持拖拽目录，已跳过 $count 项。';
+  }
+
+  @override
+  String fileDropInvalidSkipped(int count) {
+    return '已跳过 $count 个无法读取的项目。';
+  }
+
+  @override
+  String get fileOverwriteTitle => '覆盖已有文件？';
+
+  @override
+  String fileOverwriteBody(String name) {
+    return '当前目录已存在“$name”。';
+  }
+
+  @override
+  String get fileOverwriteConfirm => '覆盖';
+
+  @override
+  String get fileTransferCancel => '取消传输';
+
+  @override
+  String get fileNewFolder => '新建目录';
+
+  @override
+  String get fileNewFolderTitle => '新建目录';
+
+  @override
+  String get fileNewFolderHint => '目录名称';
+
+  @override
+  String get fileNewFolderConfirm => '创建';
+
+  @override
+  String get fileNewFolderUnsupported => '当前服务器不支持新建目录。';
+
+  @override
+  String get fileRename => '重命名';
+
+  @override
+  String get fileRenameTitle => '重命名';
+
+  @override
+  String get fileRenameHint => '新名称';
+
+  @override
+  String get fileRenameConfirm => '重命名';
+
+  @override
+  String get fileDelete => '删除';
+
+  @override
+  String fileDeleteTitle(String name) {
+    return '删除“$name”？';
+  }
+
+  @override
+  String get fileDeleteBody => '删除后无法恢复。';
+
+  @override
+  String fileDeleteDirBody(int count, String size) {
+    return '包含 $count 个文件（共 $size），删除后无法恢复。';
+  }
+
+  @override
+  String get fileDeleteConfirm => '删除';
+
+  @override
+  String fileBatchPartialFailure(int succeeded, int failed) {
+    return '已完成 $succeeded 项，失败 $failed 项。';
+  }
+
+  @override
+  String fileBatchCancelled(int succeeded) {
+    return '已取消，已完成 $succeeded 项。';
+  }
+
+  @override
+  String get fileMoreActions => '更多操作';
+
+  @override
+  String get imageUploadModeTsServer => '服务器文件';
+
+  @override
+  String get imageUploadModeHttpPut => '自定义图床';
+
+  @override
+  String get chatImageTsChannelOnly => '仅当前频道支持服务器文件发图，请切换为自定义图床。';
+
+  @override
+  String get chatImageChannelLocked => '需先在频道文件中解锁以查看图片';
+
+  @override
+  String get chatImageChannelUnavailable => '图片仅可在原频道查看';
+
+  @override
+  String get streamViewersTitle => '观看成员';
+
+  @override
+  String get streamViewersEmpty => '暂无观看成员';
+
+  @override
+  String get streamViewerKick => '移出观看';
+
+  @override
+  String get streamQualityStats => '流质量信息';
+
+  @override
+  String get streamQualityStatsShow => '显示流质量信息';
+
+  @override
+  String get streamQualityStatsHide => '隐藏流质量信息';
+
+  @override
+  String get streamQualityResolution => '分辨率';
+
+  @override
+  String get streamQualityFps => '帧率';
+
+  @override
+  String get streamQualityBitrate => '码率';
+
+  @override
+  String get streamQualityPacketLoss => '丢包率';
+
+  @override
+  String get streamQualityCodec => '编码';
+
+  @override
+  String get mediaSaveImage => '保存图片';
+
+  @override
+  String get mediaSaveSuccess => '图片已保存';
+
+  @override
+  String get mediaSaveFailed => '图片保存失败，请重试。';
 }

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -7,8 +9,8 @@ import '../../../core/providers.dart';
 import '../../../theme/app_theme.dart';
 import '../../../widgets/signal_ribbon.dart';
 
-/// 测试麦克风期间的拾音电平：只消费 `mic` 分量，50Hz 读数只重建这块画布；
-/// 应用切入后台或祖先 `TickerMode` 关闭时停止监听，测试本身不受影响。
+/// 测试麦克风期间的拾音电平：只消费 `mic` 分量，50Hz 读数通过 `SignalRibbonController`
+/// 独立重绘而不重建 Widget 树；应用切入后台或祖先 `TickerMode` 关闭时停止监听。
 class MicTestMeter extends ConsumerStatefulWidget {
   const MicTestMeter({super.key});
 
@@ -19,13 +21,14 @@ class MicTestMeter extends ConsumerStatefulWidget {
 class _MicTestMeterState extends ConsumerState<MicTestMeter> {
   static const _historyLength = 16;
 
+  final SignalRibbonController _controller = SignalRibbonController(
+    length: _historyLength,
+  );
   bool _isForeground = true;
   bool _isTickerEnabled = true;
   ProviderSubscription<bool>? _foregroundSub;
-  ProviderSubscription<AsyncValue<VoiceLevels>>? _levelsSub;
-
-  /// 最近约 320ms 的拾音电平，每个新读数左移一格。
-  List<double> _history = List.filled(_historyLength, 0);
+  ProviderSubscription<Stream<VoiceLevels>>? _levelsProviderSub;
+  StreamSubscription<VoiceLevels>? _levelsStreamSub;
 
   @override
   void initState() {
@@ -50,50 +53,62 @@ class _MicTestMeterState extends ConsumerState<MicTestMeter> {
     _syncListening();
   }
 
+  void _attachLevelsStream(Stream<VoiceLevels> stream) {
+    final prev = _levelsStreamSub;
+    _levelsStreamSub = stream.listen((levels) {
+      if (!mounted) {
+        return;
+      }
+      _controller.push(levels.mic);
+    });
+    if (prev != null) {
+      unawaited(prev.cancel());
+    }
+  }
+
   void _syncListening() {
     if (_isForeground && _isTickerEnabled) {
-      _levelsSub ??= ref.listenManual<AsyncValue<VoiceLevels>>(
+      _levelsProviderSub ??= ref.listenManual<Stream<VoiceLevels>>(
         voiceLevelsProvider,
-        (_, next) {
-          final levels = next.value;
-          if (levels == null || !mounted) {
+        (_, nextStream) {
+          if (!mounted) {
             return;
           }
-          final sample = levels.mic.clamp(0.0, 1.0).toDouble();
-          if (sample == 0.0 && !_history.any((value) => value != 0.0)) {
-            return;
-          }
-          setState(() {
-            _history = [..._history.skip(1), sample];
-          });
+          _attachLevelsStream(nextStream);
         },
+        fireImmediately: true,
       );
       return;
     }
-    final hadSub = _levelsSub != null;
-    _levelsSub?.close();
-    _levelsSub = null;
-    if (_history.any((value) => value != 0.0)) {
-      _history = List.filled(_historyLength, 0);
-      if (hadSub && mounted) {
-        setState(() {});
-      }
+    _levelsProviderSub?.close();
+    _levelsProviderSub = null;
+    final pendingCancel = _levelsStreamSub?.cancel();
+    _levelsStreamSub = null;
+    if (pendingCancel != null) {
+      unawaited(pendingCancel);
     }
+    _controller.clear();
   }
 
   @override
   void dispose() {
     _foregroundSub?.close();
     _foregroundSub = null;
-    _levelsSub?.close();
-    _levelsSub = null;
+    _levelsProviderSub?.close();
+    _levelsProviderSub = null;
+    final pendingCancel = _levelsStreamSub?.cancel();
+    _levelsStreamSub = null;
+    if (pendingCancel != null) {
+      unawaited(pendingCancel);
+    }
+    _controller.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) => ExcludeSemantics(
     child: SignalRibbon(
-      values: _history,
+      controller: _controller,
       color: context.scheme.primary,
       verticalInset: 4,
     ),

@@ -73,6 +73,58 @@ void FlutterWindow::ClearMethodChannels() {
     screen_audio_channel_->SetMethodCallHandler(nullptr);
     screen_audio_channel_.reset();
   }
+  if (file_drop_channel_) {
+    file_drop_channel_->SetMethodCallHandler(nullptr);
+    file_drop_channel_.reset();
+  }
+}
+
+void FlutterWindow::RegisterFileDropTarget(HWND view) {
+  RevokeFileDropTarget();
+  if (view == nullptr) {
+    return;
+  }
+  auto* target = new flspeak::FileDropTarget(
+      view, [this](const flspeak::FileDropPayload& payload) {
+        EmitFileDropEvent(payload);
+      });
+  if (SUCCEEDED(::RegisterDragDrop(view, target))) {
+    file_drop_target_ = target;
+    file_drop_hwnd_ = view;
+  } else {
+    target->Release();
+  }
+}
+
+void FlutterWindow::RevokeFileDropTarget() {
+  if (file_drop_hwnd_ != nullptr) {
+    ::RevokeDragDrop(file_drop_hwnd_);
+    file_drop_hwnd_ = nullptr;
+  }
+  if (file_drop_target_ != nullptr) {
+    file_drop_target_->Release();
+    file_drop_target_ = nullptr;
+  }
+}
+
+void FlutterWindow::EmitFileDropEvent(
+    const flspeak::FileDropPayload& payload) {
+  if (!file_drop_channel_) {
+    return;
+  }
+  flutter::EncodableMap args;
+  args[flutter::EncodableValue("type")] =
+      flutter::EncodableValue(payload.type);
+  args[flutter::EncodableValue("x")] = flutter::EncodableValue(payload.x);
+  args[flutter::EncodableValue("y")] = flutter::EncodableValue(payload.y);
+  flutter::EncodableList paths;
+  paths.reserve(payload.paths.size());
+  for (const auto& path : payload.paths) {
+    paths.push_back(flutter::EncodableValue(path));
+  }
+  args[flutter::EncodableValue("paths")] = flutter::EncodableValue(paths);
+  file_drop_channel_->InvokeMethod(
+      "onDropEvent", std::make_unique<flutter::EncodableValue>(args));
 }
 
 bool FlutterWindow::OnCreate() {
@@ -117,6 +169,18 @@ bool FlutterWindow::OnCreate() {
         HandleScreenAudioCall(call, std::move(result));
       });
 
+  // flspeak/file_drop native OLE drag-and-drop channel.
+  file_drop_channel_ = CreateMethodChannel("flspeak/file_drop");
+  file_drop_channel_->SetMethodCallHandler(
+      [](const auto& call, auto result) {
+        if (call.method_name() == "releasePaths") {
+          result->Success();
+          return;
+        }
+        result->NotImplemented();
+      });
+  RegisterFileDropTarget(view);
+
   SetChildContent(view);
   window::AllowRelaunchMessagesThroughUipi(hwnd);
 
@@ -138,6 +202,7 @@ void FlutterWindow::OnDestroy() {
   headless_bridge_.Shutdown();
   tray_manager_.Destroy();
   keyboard_hook_.Stop();
+  RevokeFileDropTarget();
   ClearMethodChannels();
   window_controller_.SetView(nullptr);
   ClearChildContent();
@@ -386,6 +451,7 @@ void FlutterWindow::PerformEngineUnload() {
     return;
   }
 
+  RevokeFileDropTarget();
   ClearMethodChannels();
   window_controller_.SetView(nullptr);
   ClearChildContent();
@@ -436,6 +502,17 @@ bool FlutterWindow::RebuildFlutterEngine() {
       [this](const auto& call, auto result) {
         HandleScreenAudioCall(call, std::move(result));
       });
+
+  file_drop_channel_ = CreateMethodChannel("flspeak/file_drop");
+  file_drop_channel_->SetMethodCallHandler(
+      [](const auto& call, auto result) {
+        if (call.method_name() == "releasePaths") {
+          result->Success();
+          return;
+        }
+        result->NotImplemented();
+      });
+  RegisterFileDropTarget(view);
 
   SetChildContent(view);
   flutter_controller_->ForceRedraw();

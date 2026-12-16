@@ -115,18 +115,27 @@ class SessionView {
     this.selfSpeaking = false,
     this.pttMode = false,
     this.testingMic = false,
+    this.micGainDb = 0,
     this.identityUpgradeTarget,
     this.transfers = const {},
     this.activeFileDownloads = const {},
+    this.channelTransferIds = const {},
     this.hydratedActiveTransferCount = 0,
     this.streams = const <StreamView>[],
     this.watchingStreamId,
     this.network,
     this.networkPanelPinned = false,
+    this.secretsLocked = false,
+    this.typingPeers = const <TypingPeerView>[],
+    this.channelDescriptionRevisions = const <int, int>{},
+    this.pendingConnectPassword,
   });
 
   final Map<int, FileTransfer> transfers;
   final Map<(int, int), int?> activeFileDownloads;
+
+  /// 按 `(connectionEpoch, channelId)` 记录当前频道仍在进行中的文件传输 ID（含上传、下载与批量操作）。
+  final Map<(int, int), List<int>> channelTransferIds;
 
   /// 水合快照携带的进行中文件传输数量；在新传输事件抵达前继续阻止无头卸载。
   final int hydratedActiveTransferCount;
@@ -225,8 +234,24 @@ class SessionView {
   /// 是否正在测试麦克风；未连接时也据此放行电平。
   final bool testingMic;
 
+  /// 当前生效输入设备的麦克风增益（dB，范围 -20..=20）。
+  final int micGainDb;
+
   /// 非空表示正在提升身份等级，值为目标等级。
   final int? identityUpgradeTarget;
+
+  /// 本地加密凭据库锁定状态（读取或解密失败时阻断写入，需用户确认重置后恢复）。
+  final bool secretsLocked;
+
+  /// 私聊正在输入中的活跃对端列表（按 `clientId` 排序）。
+  final List<TypingPeerView> typingPeers;
+
+  /// 按频道 ID 记录的描述缓存失效版本号，收到编辑或删子树通知后仅使受影响频道重查。
+  final Map<int, int> channelDescriptionRevisions;
+
+  /// 自动重连触发建连密码弹窗的待处理请求；由根视图消费并清空。
+  final ({String serverId, ConnectPasswordKindView kind, int seq})?
+  pendingConnectPassword;
 
   bool get connected => state is CoreSessionState_Connected;
   bool get connecting => state is CoreSessionState_Connecting;
@@ -274,6 +299,24 @@ class SessionView {
       }
     }
     return null;
+  }
+
+  /// 生成当前频道在树中的 `/` 分隔路径（按 TeamSpeak 默认频道格式转义 `\` 与 `/`）。
+  String? channelPathOf(int channelId) {
+    final segments = <String>[];
+    final visited = <int>{};
+    var current = channelById(channelId);
+    while (current != null && visited.add(current.id)) {
+      segments.add(current.name.replaceAll(r'\', r'\\').replaceAll('/', r'\/'));
+      if (current.parentId == 0) {
+        break;
+      }
+      current = channelById(current.parentId);
+    }
+    if (segments.isEmpty) {
+      return null;
+    }
+    return segments.reversed.join('/');
   }
 
   /// 父频道指向不存在的频道时（例如被权限过滤掉）也算根，避免整棵子树消失。
@@ -372,6 +415,7 @@ class SessionView {
     Object? network = _unset,
     Map<int, FileTransfer>? transfers,
     Map<(int, int), int?>? activeFileDownloads,
+    Map<(int, int), List<int>>? channelTransferIds,
     int? hydratedActiveTransferCount,
     List<StreamView>? streams,
     Object? watchingStreamId = _unset,
@@ -400,15 +444,29 @@ class SessionView {
     bool? selfSpeaking,
     bool? pttMode,
     bool? testingMic,
+    int? micGainDb,
     Object? identityUpgradeTarget = _unset,
     bool? networkPanelPinned,
+    bool? secretsLocked,
+    List<TypingPeerView>? typingPeers,
+    Map<int, int>? channelDescriptionRevisions,
+    Object? pendingConnectPassword = _unset,
   }) => SessionView(
     network: identical(network, _unset)
         ? this.network
         : network as NetworkTelemetry?,
     networkPanelPinned: networkPanelPinned ?? this.networkPanelPinned,
+    secretsLocked: secretsLocked ?? this.secretsLocked,
+    typingPeers: typingPeers ?? this.typingPeers,
+    channelDescriptionRevisions:
+        channelDescriptionRevisions ?? this.channelDescriptionRevisions,
+    pendingConnectPassword: identical(pendingConnectPassword, _unset)
+        ? this.pendingConnectPassword
+        : pendingConnectPassword
+              as ({String serverId, ConnectPasswordKindView kind, int seq})?,
     transfers: transfers ?? this.transfers,
     activeFileDownloads: activeFileDownloads ?? this.activeFileDownloads,
+    channelTransferIds: channelTransferIds ?? this.channelTransferIds,
     hydratedActiveTransferCount:
         hydratedActiveTransferCount ?? this.hydratedActiveTransferCount,
     streams: streams ?? this.streams,
@@ -446,14 +504,18 @@ class SessionView {
     selfSpeaking: selfSpeaking ?? this.selfSpeaking,
     pttMode: pttMode ?? this.pttMode,
     testingMic: testingMic ?? this.testingMic,
+    micGainDb: micGainDb ?? this.micGainDb,
     identityUpgradeTarget: identical(identityUpgradeTarget, _unset)
         ? this.identityUpgradeTarget
         : identityUpgradeTarget as int?,
   );
 }
 
-/// 将以字节为单位的上限格式化为界面可读的短文本。
+/// 将字节数格式化为界面可读的短文本。
 String formatByteSize(int bytes) {
+  if (bytes >= 1024 * 1024 * 1024) {
+    return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(1)} GiB';
+  }
   if (bytes >= 1024 * 1024) {
     return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MiB';
   }
@@ -469,7 +531,12 @@ String describeCoreError(CoreError error, AppLocalizations l10n) =>
       CoreError_InvalidAddress() => l10n.errorInvalidAddress,
       CoreError_BlockedAddress() => l10n.errorBlockedAddress,
       CoreError_Connection() => l10n.errorConnectionFailed,
+      CoreError_ServerPasswordRequired() => l10n.serverPasswordWrong,
       CoreError_ChannelPasswordRequired() => l10n.channelPasswordWrong,
+      CoreError_PrivilegeKeyInvalid() => l10n.privilegeKeyInvalid,
+      CoreError_PrivilegeKeyPermissionDenied() =>
+        l10n.privilegeKeyPermissionDenied,
+      CoreError_SecretsLocked() => l10n.secretsLockedHint,
       CoreError_AvatarTooLarge(:final maxBytes) =>
         maxBytes == null
             ? l10n.avatarTooLarge
@@ -480,6 +547,13 @@ String describeCoreError(CoreError error, AppLocalizations l10n) =>
       CoreError_ImageTooLarge(:final maxBytes) =>
         l10n.chatImageTooLargeWithLimit(formatByteSize(maxBytes)),
       CoreError_ImageUnsupportedFormat() => l10n.chatImageUnsupportedFormat,
+      CoreError_FileAlreadyExists() => l10n.fileAlreadyExists,
+      CoreError_FileNotFound() => l10n.fileNotFound,
+      CoreError_FilePermissionDenied() => l10n.filePermissionDenied,
+      CoreError_FileQuotaExceeded() => l10n.fileQuotaExceeded,
+      CoreError_FileInvalidPath() => l10n.fileInvalidPath,
+      CoreError_OperationUnsupported() => l10n.fileOperationUnsupported,
+      CoreError_TransferCancelled() => l10n.fileTransferCancelled,
       CoreError_Internal() => l10n.errorInternal,
     };
 
@@ -506,6 +580,7 @@ String describeBackendNotice(String code, AppLocalizations l10n) =>
       'session.history_write_failed' => l10n.noticeHistoryWriteFailed,
       'session.history_compact_failed' => l10n.noticeHistoryCompactFailed,
       'session.settings_load_failed' => l10n.noticeSettingsLoadFailed,
+      'session.secrets_locked' => l10n.secretsLockedNotice,
       'session.actor_start_failed' => l10n.noticeActorStartFailed,
       _ => l10n.noticeUnknown,
     };
@@ -561,15 +636,43 @@ class FileTransfer {
   const FileTransfer({
     required this.remotePath,
     required this.total,
+    this.direction = CoreTransferDirection.download,
     this.transferred = 0,
     this.finished = false,
+    this.cancelled = false,
     this.error,
   });
+
+  final CoreTransferDirection direction;
   final String remotePath;
   final int total;
   final int transferred;
   final bool finished;
+  final bool cancelled;
   final String? error;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FileTransfer &&
+          direction == other.direction &&
+          remotePath == other.remotePath &&
+          total == other.total &&
+          transferred == other.transferred &&
+          finished == other.finished &&
+          cancelled == other.cancelled &&
+          error == other.error;
+
+  @override
+  int get hashCode => Object.hash(
+    direction,
+    remotePath,
+    total,
+    transferred,
+    finished,
+    cancelled,
+    error,
+  );
 }
 
 /// 两路音频的聚合电平，取值 0–1。

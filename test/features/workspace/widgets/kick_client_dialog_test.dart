@@ -277,7 +277,7 @@ void main() {
     await tester.pumpAndSettle();
     context.controller.reconnect();
     await tester.pumpAndSettle();
-    expect(find.text('连接已变化，请关闭后重新操作'), findsOneWidget);
+    expect(find.text('连接已变化，请重试。'), findsOneWidget);
     expect(
       tester
           .widget<FilledButton>(find.widgetWithText(FilledButton, '确认踢出'))

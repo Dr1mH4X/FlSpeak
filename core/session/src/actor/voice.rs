@@ -362,6 +362,7 @@ impl Actor {
             return Ok(());
         }
         self.mic_permitted = granted;
+        tracing::info!(target: "session", granted, "microphone permission changed");
         if !granted {
             if self.audio_enabled && self.capture_active {
                 let _ = self.voice.stop_capture();
@@ -371,6 +372,12 @@ impl Actor {
             self.sync_voice_gate();
             self.emit_voice_state();
         } else {
+            if self.audio_enabled
+                && (self.known_input_keys.is_empty() || self.default_input_stable_key.is_none())
+            {
+                self.schedule_refresh_known_input_keys(false, false);
+                self.sync_active_input_key_and_gain(false);
+            }
             self.voice_state.message = None;
             self.ensure_capture_started();
             self.emit_voice_state();
@@ -476,6 +483,12 @@ impl Actor {
             self.voice.set_loopback_test(enabled)?;
         }
         self.voice_state.testing_mic = enabled;
+        tracing::info!(
+            target: "session",
+            enabled,
+            connected = self.client.is_some(),
+            "microphone test toggled"
+        );
         self.audio_since = Instant::now();
         // 门控先于引擎关闭：开启前正在发言时，淡出尾帧与单个 EOS 仍经收尾段发出。
         self.sync_voice_gate();
@@ -776,6 +789,24 @@ impl Actor {
             self.output_device = prev_output;
             return Err(err);
         }
+        tracing::info!(
+            target: "session",
+            input_changed = self.input_device != prev_input,
+            output_changed = self.output_device != prev_output,
+            input = self.input_device.as_deref().unwrap_or("default"),
+            output = self.output_device.as_deref().unwrap_or("default"),
+            "audio devices switched"
+        );
+        if self.input_device != prev_input {
+            let needs_refresh = match self.input_device.as_deref() {
+                Some(id) => !self.known_input_keys.contains_key(id),
+                None => self.default_input_stable_key.is_none(),
+            };
+            if needs_refresh {
+                self.schedule_refresh_known_input_keys(false, true);
+            }
+            self.sync_active_input_key_and_gain(true);
+        }
         if self.audio_enabled && self.voice_engine_active() {
             if self.input_device != prev_input {
                 self.voice.set_input_device(self.input_device.clone())?;
@@ -785,6 +816,70 @@ impl Actor {
             }
         }
         Ok(())
+    }
+
+    pub(super) fn set_mic_gain(&mut self, gain_db: i32, persist: bool) -> Result<(), SessionError> {
+        let clamped = audio::gain::clamp_mic_gain_db(gain_db);
+        let prev_gains = self.mic_gains.clone();
+        let prev_dirty = self.mic_gain_dirty;
+        let prev_gain_db = self.voice_state.mic_gain_db;
+
+        AudioSettings::upsert_mic_gain(&mut self.mic_gains, &self.active_input_stable_key, clamped);
+        if persist {
+            if !self.store_path.as_os_str().is_empty()
+                && let Err(err) = SettingsManager::update_mic_gains(self.mic_gains.clone())
+                    .map_err(SessionError::Storage)
+            {
+                self.mic_gains = prev_gains;
+                self.mic_gain_dirty = prev_dirty;
+                return Err(err);
+            }
+            self.mic_gain_dirty = false;
+        } else {
+            self.mic_gain_dirty = true;
+        }
+
+        self.voice_state.mic_gain_db = clamped;
+        let _ = self.voice.set_mic_gain_db(clamped);
+        if prev_gain_db != clamped || persist {
+            self.emit_voice_state();
+        }
+        Ok(())
+    }
+
+    fn resolve_selected_input_stable_key(&self) -> String {
+        match self.input_device.as_deref() {
+            Some(id) => self.known_input_keys.get(id).cloned().unwrap_or_else(|| {
+                audio::recovery::stable_device_memory_key(id, id, None, None, None)
+            }),
+            None => self
+                .default_input_stable_key
+                .clone()
+                .unwrap_or_else(|| audio::recovery::DEFAULT_DEVICE_MEMORY_KEY.to_string()),
+        }
+    }
+
+    fn sync_active_input_key_and_gain(&mut self, emit_event: bool) {
+        let next_key = self.resolve_selected_input_stable_key();
+        self.apply_resolved_input_stable_key(next_key, emit_event);
+    }
+
+    fn apply_resolved_input_stable_key(&mut self, next_key: String, emit_event: bool) {
+        let normalized = AudioSettings::normalize_device_key(&next_key).to_string();
+        let next_gain = AudioSettings::lookup_mic_gain(&self.mic_gains, &normalized);
+        let gain_changed = self.voice_state.mic_gain_db != next_gain;
+        let key_changed = self.active_input_stable_key != normalized;
+        if key_changed {
+            self.active_input_stable_key = normalized;
+            self.mic_gain_dirty = false;
+        }
+        if gain_changed || key_changed {
+            self.voice_state.mic_gain_db = next_gain;
+            let _ = self.voice.set_mic_gain_db(next_gain);
+        }
+        if emit_event && gain_changed {
+            self.emit_voice_state();
+        }
     }
 
     fn persist_audio_devices(&self) -> Result<(), SessionError> {
@@ -800,14 +895,24 @@ impl Actor {
         inputs: &[AudioDeviceView],
         outputs: &[AudioDeviceView],
     ) {
-        let reset_input = self
-            .input_device
-            .as_ref()
-            .is_some_and(|id| !inputs.iter().any(|device| &device.id == id));
-        let reset_output = self
-            .output_device
-            .as_ref()
-            .is_some_and(|id| !outputs.iter().any(|device| &device.id == id));
+        self.reconcile_audio_device_options(Some(inputs), Some(outputs));
+    }
+
+    fn reconcile_audio_device_options(
+        &mut self,
+        inputs: Option<&[AudioDeviceView]>,
+        outputs: Option<&[AudioDeviceView]>,
+    ) {
+        let reset_input = inputs.is_some_and(|list| {
+            self.input_device
+                .as_ref()
+                .is_some_and(|id| !list.iter().any(|device| &device.id == id))
+        });
+        let reset_output = outputs.is_some_and(|list| {
+            self.output_device
+                .as_ref()
+                .is_some_and(|id| !list.iter().any(|device| &device.id == id))
+        });
         if !reset_input && !reset_output {
             return;
         }
@@ -837,12 +942,157 @@ impl Actor {
         });
     }
 
+    fn record_input_device_keys(
+        &mut self,
+        keyed_inputs: Vec<(AudioDeviceView, String)>,
+    ) -> Vec<AudioDeviceView> {
+        self.known_input_keys.clear();
+        let mut default_key: Option<String> = None;
+        let mut first_key: Option<String> = None;
+        let mut inputs = Vec::with_capacity(keyed_inputs.len());
+        for (view, key) in keyed_inputs {
+            let normalized_key = AudioSettings::normalize_device_key(&key).to_string();
+            if first_key.is_none() && normalized_key != audio::recovery::DEFAULT_DEVICE_MEMORY_KEY {
+                first_key = Some(normalized_key.clone());
+            }
+            if view.is_default && normalized_key != audio::recovery::DEFAULT_DEVICE_MEMORY_KEY {
+                default_key = Some(normalized_key.clone());
+            }
+            self.known_input_keys
+                .insert(view.id.clone(), normalized_key);
+            inputs.push(view);
+        }
+        self.default_input_stable_key = default_key.or(first_key);
+        inputs
+    }
+
+    pub(super) fn schedule_startup_audio_devices(&self) {
+        if !self.audio_enabled {
+            return;
+        }
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let include_outputs = self.output_device.is_some();
+        let signals = self.signals.clone();
+        handle.spawn_blocking(move || {
+            let keyed_inputs = audio::device::input_devices().ok().map(|entries| {
+                entries
+                    .into_iter()
+                    .map(|info| {
+                        let key = info.stable_key.clone();
+                        (AudioDeviceView::from(info), key)
+                    })
+                    .collect()
+            });
+            let outputs = if include_outputs {
+                audio::device::output_devices()
+                    .ok()
+                    .map(|entries| entries.into_iter().map(AudioDeviceView::from).collect())
+            } else {
+                None
+            };
+            let _ = signals.send(SessionSignal::StartupAudioDevicesLoaded {
+                keyed_inputs,
+                outputs,
+            });
+        });
+    }
+
+    pub(super) fn schedule_refresh_known_input_keys(
+        &mut self,
+        clear_default_on_error: bool,
+        emit_voice_state: bool,
+    ) {
+        if !self.audio_enabled {
+            return;
+        }
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        self.input_keys_refresh_gen = self.input_keys_refresh_gen.wrapping_add(1);
+        let generation = self.input_keys_refresh_gen;
+        let signals = self.signals.clone();
+        handle.spawn_blocking(move || {
+            let keyed_inputs = audio::device::input_devices().ok().map(|entries| {
+                entries
+                    .into_iter()
+                    .map(|info| {
+                        let key = info.stable_key.clone();
+                        (AudioDeviceView::from(info), key)
+                    })
+                    .collect()
+            });
+            let _ = signals.send(SessionSignal::InputDeviceKeysRefreshed {
+                generation,
+                keyed_inputs,
+                clear_default_on_error,
+                emit_voice_state,
+            });
+        });
+    }
+
+    pub(super) fn handle_input_device_keys_refreshed(
+        &mut self,
+        generation: u64,
+        keyed_inputs: Option<Vec<(AudioDeviceView, String)>>,
+        clear_default_on_error: bool,
+        emit_voice_state: bool,
+    ) {
+        if generation != self.input_keys_refresh_gen {
+            return;
+        }
+        match keyed_inputs {
+            Some(entries) => {
+                let _ = self.record_input_device_keys(entries);
+            }
+            None if clear_default_on_error && self.input_device.is_none() => {
+                self.default_input_stable_key = None;
+            }
+            None => {}
+        }
+        self.sync_active_input_key_and_gain(emit_voice_state);
+    }
+
+    /// 启动阶段统一记录输入设备稳定指纹、校验已保存设备是否存在，并同步当前激活设备的麦克风增益记忆。
+    pub(super) fn reconcile_startup_audio_devices(
+        &mut self,
+        keyed_inputs: Option<Vec<(AudioDeviceView, String)>>,
+        outputs: Option<Vec<AudioDeviceView>>,
+    ) {
+        let inputs = keyed_inputs.map(|entries| self.record_input_device_keys(entries));
+        self.reconcile_audio_device_options(inputs.as_deref(), outputs.as_deref());
+        if inputs.is_some() {
+            self.sync_active_input_key_and_gain(true);
+        }
+    }
+
+    #[cfg(test)]
     pub(super) fn finish_list_audio_devices(
         &mut self,
         inputs: Vec<AudioDeviceView>,
         outputs: Vec<AudioDeviceView>,
     ) -> AudioDevicesView {
+        let keyed_inputs: Vec<(AudioDeviceView, String)> = inputs
+            .into_iter()
+            .map(|view| {
+                let key = audio::recovery::stable_device_memory_key(
+                    &view.id, &view.name, None, None, None,
+                );
+                (view, key)
+            })
+            .collect();
+        self.finish_list_audio_devices_with_keys(keyed_inputs, outputs)
+    }
+
+    pub(super) fn finish_list_audio_devices_with_keys(
+        &mut self,
+        keyed_inputs: Vec<(AudioDeviceView, String)>,
+        outputs: Vec<AudioDeviceView>,
+    ) -> AudioDevicesView {
+        let inputs = self.record_input_device_keys(keyed_inputs);
         self.reconcile_audio_devices(&inputs, &outputs);
+        self.sync_active_input_key_and_gain(true);
         AudioDevicesView {
             inputs,
             outputs,
@@ -851,23 +1101,59 @@ impl Actor {
         }
     }
 
-    pub(super) fn list_audio_devices(&mut self) -> Result<AudioDevicesView, SessionError> {
-        let inputs: Vec<AudioDeviceView> = audio::device::input_devices()
-            .map_err(SessionError::Audio)?
-            .into_iter()
-            .map(AudioDeviceView::from)
-            .collect();
-        let outputs: Vec<AudioDeviceView> = audio::device::output_devices()
-            .map_err(SessionError::Audio)?
-            .into_iter()
-            .map(AudioDeviceView::from)
-            .collect();
-        Ok(self.finish_list_audio_devices(inputs, outputs))
+    pub(super) fn spawn_list_audio_devices(
+        &self,
+        reply: oneshot::Sender<Result<AudioDevicesView, SessionError>>,
+    ) {
+        let signals = self.signals.clone();
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            let _ = reply.send(Err(SessionError::Closed));
+            return;
+        };
+        handle.spawn_blocking(move || {
+            let result = (|| {
+                let keyed_inputs: Vec<(AudioDeviceView, String)> = audio::device::input_devices()
+                    .map_err(SessionError::Audio)?
+                    .into_iter()
+                    .map(|info| {
+                        let key = info.stable_key.clone();
+                        (AudioDeviceView::from(info), key)
+                    })
+                    .collect();
+                let outputs: Vec<AudioDeviceView> = audio::device::output_devices()
+                    .map_err(SessionError::Audio)?
+                    .into_iter()
+                    .map(AudioDeviceView::from)
+                    .collect();
+                Ok((keyed_inputs, outputs))
+            })();
+            let _ = signals.send(SessionSignal::AudioDevicesListed { result, reply });
+        });
     }
 
-    pub(super) fn apply_self_channel(&mut self, channel_id: u64, codec: Option<i32>) {
+    pub(super) fn handle_audio_devices_listed(
+        &mut self,
+        result: AudioDeviceEnumeration,
+        reply: oneshot::Sender<Result<AudioDevicesView, SessionError>>,
+    ) {
+        if let Err(err) = &result {
+            tracing::warn!(target: "session", error = %err, "failed to enumerate audio devices");
+        }
+        let view = result.map(|(keyed_inputs, outputs)| {
+            self.finish_list_audio_devices_with_keys(keyed_inputs, outputs)
+        });
+        let _ = reply.send(view);
+    }
+
+    pub(super) fn apply_self_channel(
+        &mut self,
+        channel_id: u64,
+        codec: Option<i32>,
+        codec_quality: Option<i32>,
+    ) {
         if self.self_channel_id == channel_id {
-            self.apply_channel_codec(codec);
+            self.apply_channel_codec(codec, codec_quality);
+            self.sync_priority_speakers();
             self.sync_streams_view();
             return;
         }
@@ -885,42 +1171,136 @@ impl Actor {
                 let _ = self.voice.stop_capture();
                 self.capture_active = false;
             }
+            self.current_codec_quality = None;
+            self.clear_priority_speakers();
             self.sync_voice_gate();
             self.on_stream_self_channel_changed(prev_channel, channel_id);
             return;
         }
-        self.apply_channel_codec(codec);
+        self.apply_channel_codec(codec, codec_quality);
+        self.sync_priority_speakers();
         self.on_stream_self_channel_changed(prev_channel, channel_id);
     }
 
-    pub(super) fn apply_channel_codec(&mut self, codec: Option<i32>) {
-        if !self.audio_enabled {
-            return;
-        }
+    pub(super) fn apply_channel_codec(&mut self, codec: Option<i32>, codec_quality: Option<i32>) {
         let Some(codec) = codec else {
-            crate::log_warn!("channel codec is unavailable");
-            self.stop_capture_with_message(crate::notices::VOICE_CODEC_UNAVAILABLE);
+            self.current_codec = 0;
+            self.current_codec_quality = None;
+            self.sync_voice_gate();
+            if self.audio_enabled {
+                crate::log_warn!("channel codec is unavailable");
+                self.stop_capture_with_message(crate::notices::VOICE_CODEC_UNAVAILABLE);
+            }
             return;
         };
         if !is_supported_codec(codec) {
-            crate::log_warn!(codec = codec; "unsupported channel codec");
-            self.stop_capture_with_message(crate::notices::VOICE_CODEC_UNSUPPORTED);
+            self.current_codec = codec;
+            self.current_codec_quality = None;
+            self.sync_voice_gate();
+            if self.audio_enabled {
+                crate::log_warn!(codec = codec; "unsupported channel codec");
+                self.stop_capture_with_message(crate::notices::VOICE_CODEC_UNSUPPORTED);
+            }
             return;
         }
-        if let Err(err) = self.voice.set_channel_codec(codec) {
+        let codec_changed = self.current_codec != codec;
+        let quality_changed = self.current_codec_quality != codec_quality;
+        if self.audio_enabled
+            && (codec_changed || quality_changed || !self.capture_active)
+            && let Err(err) = self.voice.set_channel_codec_config(codec, codec_quality)
+        {
             crate::log_warn!(error = err.to_string(); "failed to set channel codec");
             self.voice_state.message = Some(crate::notices::VOICE_CODEC_FAILED.into());
             self.emit_voice_state();
             return;
         }
-        if self.current_codec != codec {
+        self.current_codec_quality = codec_quality;
+        if codec_changed {
             self.current_codec = codec;
             self.audio_since = Instant::now();
             self.sync_voice_gate();
+            if codec != VOICE_CODEC {
+                self.reset_adaptive_fec();
+            } else {
+                self.update_adaptive_fec();
+            }
+        }
+        if !self.audio_enabled {
+            return;
         }
         self.voice_state.message = None;
         self.ensure_capture_started();
         self.emit_voice_state();
+    }
+
+    /// 同步当前频道内远端优先发言人清单到播放混音层，仅集合变化时下发。
+    pub(super) fn sync_priority_speakers(&mut self) {
+        let mut next: Vec<i32> = if self.client.is_some() && self.self_channel_id != 0 {
+            let (_, clients) = self.directory.snapshot_slices();
+            clients
+                .iter()
+                .filter(|client| {
+                    client.channel_id == self.self_channel_id
+                        && Some(client.id) != self.self_client_id
+                        && client.is_priority_speaker == Some(true)
+                })
+                .map(|client| client.id)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        next.sort_unstable();
+        next.dedup();
+        if next != self.last_priority_speakers {
+            self.last_priority_speakers = next.clone();
+            let _ = self.voice.set_priority_speakers(next);
+        }
+    }
+
+    pub(super) fn clear_priority_speakers(&mut self) {
+        if !self.last_priority_speakers.is_empty() {
+            self.last_priority_speakers.clear();
+            let _ = self.voice.set_priority_speakers(Vec::new());
+        }
+    }
+
+    pub(super) fn reset_adaptive_fec(&mut self) {
+        if let Some(perc) = self.adaptive_fec.reset() {
+            let _ = self.voice.set_packet_loss_perc(perc);
+        }
+    }
+
+    pub(super) fn update_adaptive_fec(&mut self) {
+        if self.current_codec != VOICE_CODEC {
+            self.reset_adaptive_fec();
+            return;
+        }
+        let Some(monitor) = &self.network_monitor else {
+            return;
+        };
+        let (server_outbound, local_keepalive, local_total) = monitor.fec_loss_inputs();
+        if let Some(next_perc) = self.adaptive_fec.observe(
+            server_outbound,
+            local_keepalive,
+            local_total,
+            self.connection_info_denied,
+        ) {
+            // 仅在档位变化时才会走到这里，不会逐周期刷屏。
+            tracing::debug!(
+                target: "session",
+                packet_loss_perc = next_perc,
+                server_denied = self.connection_info_denied,
+                "adaptive FEC tier changed"
+            );
+            if let Err(err) = self.voice.set_packet_loss_perc(next_perc) {
+                tracing::debug!(
+                    target: "session",
+                    packet_loss_perc = next_perc,
+                    error = %err,
+                    "failed to apply adaptive FEC tier"
+                );
+            }
+        }
     }
 
     /// 会话语音本身是否需要采集：已连接、在频道中且频道编码可用。
@@ -1008,6 +1388,28 @@ impl Actor {
                     false
                 }
             }
+            AudioEvent::CaptureDeviceChanged { stable_key } => {
+                match stable_key {
+                    Some(key) => {
+                        let normalized = AudioSettings::normalize_device_key(&key).to_string();
+                        if let Some(id) = self.input_device.as_ref() {
+                            self.known_input_keys.insert(id.clone(), normalized.clone());
+                        } else if normalized != audio::recovery::DEFAULT_DEVICE_MEMORY_KEY {
+                            self.default_input_stable_key = Some(normalized.clone());
+                        }
+                        self.apply_resolved_input_stable_key(normalized, true);
+                    }
+                    None => {
+                        if self.input_device.is_none() {
+                            if self.audio_enabled {
+                                self.schedule_refresh_known_input_keys(true, true);
+                            }
+                            self.sync_active_input_key_and_gain(true);
+                        }
+                    }
+                }
+                false
+            }
             AudioEvent::PlaybackState { ready } => {
                 let prev = self.voice_state.output_ready || self.playback_active;
                 self.voice_state.output_ready = ready;
@@ -1027,6 +1429,11 @@ impl Actor {
             AudioEvent::DeviceFallback { stage } => {
                 match stage {
                     AudioStage::Capture => {
+                        tracing::info!(
+                            target: "session",
+                            stage = "capture",
+                            "audio device unavailable; fell back to the system default"
+                        );
                         self.input_device = None;
                         if let Err(err) = self.persist_audio_devices() {
                             crate::log_warn!(
@@ -1034,12 +1441,21 @@ impl Actor {
                                 "failed to persist fallback input device"
                             );
                         }
+                        if self.audio_enabled {
+                            self.schedule_refresh_known_input_keys(true, true);
+                        }
+                        self.sync_active_input_key_and_gain(true);
                         self.emit(SessionEvent::AudioDevicesReset {
                             input: true,
                             output: false,
                         });
                     }
                     AudioStage::Playback => {
+                        tracing::info!(
+                            target: "session",
+                            stage = "playback",
+                            "audio device unavailable; fell back to the system default"
+                        );
                         self.output_device = None;
                         if let Err(err) = self.persist_audio_devices() {
                             crate::log_warn!(
@@ -1113,8 +1529,25 @@ impl Actor {
             .voice
             .set_vad_config(audio.vad_threshold, audio.vad_hangover_frames);
         let _ = self.voice.set_noise_suppression(audio.noise_suppression);
-        self.input_device = normalize_device_id(audio.input_device_id.clone());
+        let next_input = normalize_device_id(audio.input_device_id.clone());
+        let input_changed = self.input_device != next_input;
+        self.input_device = next_input;
         self.output_device = normalize_device_id(audio.output_device_id.clone());
+        if input_changed {
+            let needs_refresh = match self.input_device.as_deref() {
+                Some(id) => !self.known_input_keys.contains_key(id),
+                None => self.default_input_stable_key.is_none(),
+            };
+            if needs_refresh {
+                self.schedule_refresh_known_input_keys(false, true);
+            }
+        }
+        if !self.mic_gain_dirty {
+            let mut normalized = audio.clone();
+            normalized.normalize_mic_gains();
+            self.mic_gains = normalized.mic_gains;
+            self.sync_active_input_key_and_gain(true);
+        }
     }
 
     pub(super) fn sync_persisted_vad(&mut self) {
@@ -1178,6 +1611,12 @@ impl Actor {
             }
         };
         if changed {
+            let (toggle, enabled) = match which {
+                HeadlessVoiceToggle::Mic => ("mic_muted", self.voice_state.muted),
+                HeadlessVoiceToggle::Speaker => ("speaker_deafened", self.voice_state.deafened),
+                HeadlessVoiceToggle::Away => ("away", self.voice_state.away),
+            };
+            tracing::info!(target: "session", toggle, enabled, "headless voice flag toggled");
             self.request_state_update().await;
         }
     }
@@ -1193,10 +1632,17 @@ impl Actor {
                     if matches!(self.state, SessionState::Connected { .. })
                         && self.voice_state.ptt_mode
                     {
-                        let _ = self.set_ptt_active(true);
+                        // 按住说话每次发言都会触发，只记 DEBUG，失败记 WARN。
+                        tracing::debug!(target: "session", pressed, "headless push-to-talk");
+                        if let Err(err) = self.set_ptt_active(true) {
+                            tracing::warn!(target: "session", pressed, error = %err, "headless push-to-talk failed");
+                        }
                     }
                 } else {
-                    let _ = self.set_ptt_active(false);
+                    tracing::debug!(target: "session", pressed, "headless push-to-talk");
+                    if let Err(err) = self.set_ptt_active(false) {
+                        tracing::warn!(target: "session", pressed, error = %err, "headless push-to-talk failed");
+                    }
                 }
             }
             crate::HeadlessHotkeyAction::ToggleMic => {
@@ -1220,7 +1666,19 @@ impl Actor {
             crate::HeadlessHotkeyAction::ToggleVoiceMode => {
                 if pressed && matches!(self.state, SessionState::Connected { .. }) {
                     let target = !self.voice_state.ptt_mode;
-                    let _ = self.set_ptt_mode(target);
+                    match self.set_ptt_mode(target) {
+                        Ok(()) => tracing::info!(
+                            target: "session",
+                            ptt_mode = target,
+                            "headless voice mode toggled"
+                        ),
+                        Err(err) => tracing::warn!(
+                            target: "session",
+                            ptt_mode = target,
+                            error = %err,
+                            "headless voice mode toggle failed"
+                        ),
+                    }
                 }
             }
         }
@@ -1245,7 +1703,15 @@ impl Actor {
                     self.state,
                     SessionState::Connected { .. } | SessionState::Reconnecting { .. }
                 ) {
-                    let _ = self.disconnect().await;
+                    tracing::info!(target: "session", "headless tray requested disconnect");
+                    if let Err(err) = self.disconnect().await {
+                        tracing::warn!(
+                            target: "session",
+                            code = command_error_code(&err),
+                            error = %err,
+                            "headless tray disconnect failed"
+                        );
+                    }
                 }
             }
         }
@@ -2179,7 +2645,7 @@ mod tests {
             Instant::now(),
         ));
 
-        actor.apply_channel_codec(Some(MUSIC_CODEC));
+        actor.apply_channel_codec(Some(MUSIC_CODEC), Some(10));
         // 模拟伴随的状态/快照再次触发同步门控。
         actor.sync_voice_gate();
         actor.emit_voice_state();
@@ -2811,6 +3277,124 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn per_device_mic_gain_tracks_default_device_android_renumbering_and_persists_cleanly() {
+        let dir =
+            std::env::temp_dir().join(format!("flspeak-mic-gain-{:x}", rand::random::<u64>()));
+        let store_path = dir.join("preferences.json");
+        let _ = std::fs::create_dir_all(&dir);
+
+        SettingsManager::init(store_path.clone()).unwrap();
+
+        let make_actor = |path: PathBuf| {
+            let (events, _) = broadcast::channel(64);
+            let (commands, cmd_rx) = mpsc::unbounded_channel();
+            let (_audio_tx, audio_rx) = mpsc::channel(16);
+            let voice = VoiceEngine::spawn(|_| {}, |_| {}).unwrap();
+            let (levels, _, _) = crate::events::level_channel();
+            let actor = Actor::new(
+                path,
+                ServerRegistry::new(),
+                events,
+                commands,
+                SessionAudio {
+                    voice,
+                    events: audio_rx,
+                    levels,
+                    enabled: false,
+                },
+            );
+            (actor, cmd_rx)
+        };
+
+        let (mut actor, _rx1) = make_actor(store_path.clone());
+        // 1. 处于「系统默认」(None) 时，枚举到的默认物理麦克风为内置麦，拖动增益（persist=false）实时作用于引擎但不写盘。
+        actor.finish_list_audio_devices_with_keys(
+            vec![
+                (
+                    AudioDeviceView {
+                        id: "builtin-mic".into(),
+                        name: "Built-in Mic".into(),
+                        is_default: true,
+                    },
+                    "builtin-mic".into(),
+                ),
+                (
+                    AudioDeviceView {
+                        id: "usb-mic".into(),
+                        name: "USB Condenser".into(),
+                        is_default: false,
+                    },
+                    "usb-mic".into(),
+                ),
+            ],
+            Vec::new(),
+        );
+        actor.set_mic_gain(6, false).unwrap();
+        assert_eq!(actor.voice_state.mic_gain_db, 6);
+        assert_eq!(actor.voice.mic_gain_db().unwrap(), 6);
+        assert!(
+            SettingsManager::with(|s| s.audio.mic_gains.is_empty()).unwrap(),
+            "live drag with persist=false must not write to disk yet"
+        );
+
+        // 松手持久化（persist=true），随后前端经 update_audio_from_json 切换降噪开关不得覆盖增益表。
+        actor.set_mic_gain(8, true).unwrap();
+        SettingsManager::update_audio_from_json(r#"{"noiseSuppression":false}"#).unwrap();
+        assert_eq!(
+            SettingsManager::with(|s| s.audio.mic_gain_for("builtin-mic")).unwrap(),
+            8
+        );
+
+        // 2. 显式选中内置麦时复用同一物理设备记忆（+8 dB）；切到 USB 电容麦则自动回 0 dB 并可单独记为 -10 dB。
+        actor
+            .set_audio_devices(Some("builtin-mic".into()), None)
+            .unwrap();
+        assert_eq!(actor.voice_state.mic_gain_db, 8);
+
+        actor
+            .set_audio_devices(Some("usb-mic".into()), None)
+            .unwrap();
+        assert_eq!(actor.voice_state.mic_gain_db, 0);
+        assert_eq!(actor.voice.mic_gain_db().unwrap(), 0);
+        actor.set_mic_gain(-10, true).unwrap();
+        assert_eq!(actor.voice_state.mic_gain_db, -10);
+
+        // 3. USB 麦拔出触发 DeviceFallback 回退至系统默认（内置麦）：立即切回内置麦的 +8 dB，且保留 USB 麦记忆。
+        actor.handle_audio(AudioEvent::DeviceFallback {
+            stage: AudioStage::Capture,
+        });
+        assert_eq!(actor.input_device, None);
+        assert_eq!(actor.voice_state.mic_gain_db, 8);
+        assert_eq!(actor.voice.mic_gain_db().unwrap(), 8);
+
+        // 4. Android 蓝牙耳麦以 `aaudio:14` 接入并设 +14 dB，重连后变为 `aaudio:27` 但稳定指纹相同，记忆自动命中。
+        let bt_key = "android:bluetooth:headset:AA:BB:CC:AirPods".to_string();
+        actor.handle_audio(AudioEvent::CaptureDeviceChanged {
+            stable_key: Some(bt_key.clone()),
+        });
+        assert_eq!(actor.voice_state.mic_gain_db, 0);
+        actor.set_mic_gain(14, true).unwrap();
+        drop(actor);
+
+        let (mut restarted, _rx2) = make_actor(store_path);
+        restarted.finish_list_audio_devices_with_keys(
+            vec![(
+                AudioDeviceView {
+                    id: "aaudio:27".into(),
+                    name: "AirPods".into(),
+                    is_default: true,
+                },
+                bt_key,
+            )],
+            Vec::new(),
+        );
+        assert_eq!(restarted.voice_state.mic_gain_db, 14);
+        assert_eq!(restarted.voice.mic_gain_db().unwrap(), 14);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[tokio::test]
     async fn update_client_reports_local_mute_and_hardware_flags() {
         let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -3006,5 +3590,181 @@ mod tests {
             .await;
         assert!(matches!(actor.state, SessionState::Disconnected));
         assert!(actor.active_server_id.is_none());
+    }
+
+    #[test]
+    fn startup_reconciliation_matches_saved_mic_gain_for_default_and_android_devices() {
+        let _guard = crate::settings::manager::TEST_SETTINGS_LOCK.blocking_lock();
+        let dir = std::env::temp_dir().join(format!(
+            "flspeak-startup-mic-gain-{:x}",
+            rand::random::<u64>()
+        ));
+        let store_path = dir.join("preferences.json");
+        let _ = std::fs::create_dir_all(&dir);
+
+        SettingsManager::init(store_path.clone()).unwrap();
+        let usb_key = "coreaudio:usb-mic".to_string();
+        let bt_key = "android:bluetooth:headset:AA:BB:AirPods".to_string();
+        let builtin_key = "android:built_in:mic::Built-in Mic".to_string();
+        let mut gains = Vec::new();
+        AudioSettings::upsert_mic_gain(&mut gains, &usb_key, 7);
+        AudioSettings::upsert_mic_gain(&mut gains, &bt_key, 13);
+        AudioSettings::upsert_mic_gain(&mut gains, &builtin_key, -4);
+        SettingsManager::update_mic_gains(gains).unwrap();
+
+        let make_actor = |path: PathBuf| {
+            let (events, _) = broadcast::channel(64);
+            let (commands, cmd_rx) = mpsc::unbounded_channel();
+            let (_audio_tx, audio_rx) = mpsc::channel(16);
+            let voice = VoiceEngine::spawn(|_| {}, |_| {}).unwrap();
+            let (levels, _, _) = crate::events::level_channel();
+            let actor = Actor::new(
+                path,
+                ServerRegistry::new(),
+                events,
+                commands,
+                SessionAudio {
+                    voice,
+                    events: audio_rx,
+                    levels,
+                    enabled: false,
+                },
+            );
+            (actor, cmd_rx)
+        };
+
+        // Case 1: System Default (None) startup matches physical default device's saved gain.
+        SettingsManager::update_audio_devices(None, None).unwrap();
+        let (mut default_actor, _rx1) = make_actor(store_path.clone());
+        let mut default_events = default_actor.events.subscribe();
+        assert_eq!(default_actor.voice_state.mic_gain_db, 0);
+        default_actor.reconcile_startup_audio_devices(
+            Some(vec![(
+                AudioDeviceView {
+                    id: "coreaudio:usb-mic".into(),
+                    name: "USB Mic".into(),
+                    is_default: true,
+                },
+                usb_key.clone(),
+            )]),
+            None,
+        );
+        assert_eq!(default_actor.active_input_stable_key, usb_key);
+        assert_eq!(default_actor.voice_state.mic_gain_db, 7);
+        assert_eq!(default_actor.voice.mic_gain_db().unwrap(), 7);
+        assert!(matches!(
+            default_events.try_recv().unwrap(),
+            SessionEvent::Voice(view) if view.mic_gain_db == 7
+        ));
+        drop(default_actor);
+
+        // Case 2: Android explicit aaudio:14 present at startup resolves its real fingerprint key.
+        SettingsManager::update_audio_devices(Some("aaudio:14".into()), None).unwrap();
+        let (mut android_actor, _rx2) = make_actor(store_path.clone());
+        assert_eq!(android_actor.input_device.as_deref(), Some("aaudio:14"));
+        assert_eq!(android_actor.voice_state.mic_gain_db, 0);
+        android_actor.reconcile_startup_audio_devices(
+            Some(vec![
+                (
+                    AudioDeviceView {
+                        id: "aaudio:7".into(),
+                        name: "Built-in Mic".into(),
+                        is_default: true,
+                    },
+                    builtin_key.clone(),
+                ),
+                (
+                    AudioDeviceView {
+                        id: "aaudio:14".into(),
+                        name: "AirPods".into(),
+                        is_default: false,
+                    },
+                    bt_key.clone(),
+                ),
+            ]),
+            None,
+        );
+        assert_eq!(android_actor.input_device.as_deref(), Some("aaudio:14"));
+        assert_eq!(android_actor.active_input_stable_key, bt_key);
+        assert_eq!(android_actor.voice_state.mic_gain_db, 13);
+        assert_eq!(android_actor.voice.mic_gain_db().unwrap(), 13);
+        drop(android_actor);
+
+        // Case 3: Android explicit aaudio:14 vanished and renumbered to default aaudio:27 at startup.
+        let (mut renumbered_actor, _rx3) = make_actor(store_path);
+        let mut renumbered_events = renumbered_actor.events.subscribe();
+        renumbered_actor.reconcile_startup_audio_devices(
+            Some(vec![(
+                AudioDeviceView {
+                    id: "aaudio:27".into(),
+                    name: "AirPods".into(),
+                    is_default: true,
+                },
+                bt_key.clone(),
+            )]),
+            None,
+        );
+        assert_eq!(renumbered_actor.input_device, None);
+        assert_eq!(renumbered_actor.active_input_stable_key, bt_key);
+        assert_eq!(renumbered_actor.voice_state.mic_gain_db, 13);
+        assert_eq!(renumbered_actor.voice.mic_gain_db().unwrap(), 13);
+        let emitted: Vec<_> = std::iter::from_fn(|| renumbered_events.try_recv().ok()).collect();
+        assert!(emitted.iter().any(|ev| matches!(
+            ev,
+            SessionEvent::AudioDevicesReset {
+                input: true,
+                output: false
+            }
+        )));
+        assert!(
+            emitted
+                .iter()
+                .any(|ev| matches!(ev, SessionEvent::Voice(view) if view.mic_gain_db == 13))
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn async_input_device_key_refresh_ignores_stale_generations() {
+        let mut actor = audio_actor();
+        actor.input_keys_refresh_gen = 5;
+
+        // Stale generation (4 < 5) must be ignored without overwriting known keys.
+        actor.handle_input_device_keys_refreshed(
+            4,
+            Some(vec![(
+                AudioDeviceView {
+                    id: "old-mic".into(),
+                    name: "Old Mic".into(),
+                    is_default: true,
+                },
+                "key-old".into(),
+            )]),
+            false,
+            false,
+        );
+        assert!(actor.known_input_keys.is_empty());
+        assert_eq!(actor.default_input_stable_key, None);
+
+        // Matching generation applies cleanly.
+        actor.handle_input_device_keys_refreshed(
+            5,
+            Some(vec![(
+                AudioDeviceView {
+                    id: "new-mic".into(),
+                    name: "New Mic".into(),
+                    is_default: true,
+                },
+                "key-new".into(),
+            )]),
+            false,
+            false,
+        );
+        assert_eq!(
+            actor.known_input_keys.get("new-mic").map(String::as_str),
+            Some("key-new")
+        );
+        assert_eq!(actor.default_input_stable_key.as_deref(), Some("key-new"));
     }
 }

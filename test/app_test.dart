@@ -1017,7 +1017,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('文件日志不可用，应用将继续以控制台日志运行。'), findsOneWidget);
+    expect(find.text('文件日志不可用。'), findsOneWidget);
   });
 
   testWidgets(

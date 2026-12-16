@@ -188,7 +188,7 @@ abstract class AppLocalizations {
   /// No description provided for @loggingUnavailable.
   ///
   /// In en, this message translates to:
-  /// **'File logging is unavailable; the app keeps running with console logs.'**
+  /// **'File logging is unavailable.'**
   String get loggingUnavailable;
 
   /// No description provided for @commonRetry.
@@ -665,12 +665,6 @@ abstract class AppLocalizations {
   /// **'Welcome to {channel}'**
   String chatWelcomeTitle(String channel);
 
-  /// No description provided for @chatWelcomeBody.
-  ///
-  /// In en, this message translates to:
-  /// **'This is the start of the channel. Share text, images and videos.'**
-  String get chatWelcomeBody;
-
   /// No description provided for @chatComposerHintTo.
   ///
   /// In en, this message translates to:
@@ -752,7 +746,7 @@ abstract class AppLocalizations {
   /// No description provided for @chatTs6AttachmentPolicy.
   ///
   /// In en, this message translates to:
-  /// **'myTeamSpeak media is not used; showing file metadata only.'**
+  /// **'This attachment cannot be downloaded.'**
   String get chatTs6AttachmentPolicy;
 
   /// No description provided for @chatDirectTag.
@@ -764,7 +758,7 @@ abstract class AppLocalizations {
   /// No description provided for @mediaEmpty.
   ///
   /// In en, this message translates to:
-  /// **'No images or videos in this channel yet'**
+  /// **'No images in this channel'**
   String get mediaEmpty;
 
   /// No description provided for @mediaViewerTitle.
@@ -914,25 +908,25 @@ abstract class AppLocalizations {
   /// No description provided for @settingsHotkeyRecordConflict.
   ///
   /// In en, this message translates to:
-  /// **'That shortcut is already used by another action. Choose another.'**
+  /// **'Shortcut already in use.'**
   String get settingsHotkeyRecordConflict;
 
   /// No description provided for @settingsHotkeyRecordModifierOnly.
   ///
   /// In en, this message translates to:
-  /// **'Press a non-modifier key, alone or with modifiers.'**
+  /// **'Include a non-modifier key.'**
   String get settingsHotkeyRecordModifierOnly;
 
   /// No description provided for @settingsHotkeyRecordModifierNotAllowed.
   ///
   /// In en, this message translates to:
-  /// **'Push to talk accepts a single key without modifiers.'**
+  /// **'Push to talk supports a single key only.'**
   String get settingsHotkeyRecordModifierNotAllowed;
 
   /// No description provided for @settingsHotkeyRecordUnsupported.
   ///
   /// In en, this message translates to:
-  /// **'That key is not supported. Choose another.'**
+  /// **'Key not supported.'**
   String get settingsHotkeyRecordUnsupported;
 
   /// No description provided for @settingsMicHotkey.
@@ -994,6 +988,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Noise suppression'**
   String get settingsNoiseSuppression;
+
+  /// No description provided for @settingsMicGain.
+  ///
+  /// In en, this message translates to:
+  /// **'Microphone gain'**
+  String get settingsMicGain;
+
+  /// No description provided for @settingsMicGainReset.
+  ///
+  /// In en, this message translates to:
+  /// **'Reset microphone gain'**
+  String get settingsMicGainReset;
 
   /// No description provided for @settingsMicTest.
   ///
@@ -1132,12 +1138,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Ready to hop in?'**
   String get connectPromptHopIn;
-
-  /// No description provided for @serverEmptyBody.
-  ///
-  /// In en, this message translates to:
-  /// **'Add a server address to join your people in a channel.'**
-  String get serverEmptyBody;
 
   /// No description provided for @serverSearchLabel.
   ///
@@ -1430,7 +1430,7 @@ abstract class AppLocalizations {
   /// No description provided for @chatDestinationChanged.
   ///
   /// In en, this message translates to:
-  /// **'The destination changed. Your draft was kept; confirm the recipient and retry.'**
+  /// **'Destination changed. Confirm and try again.'**
   String get chatDestinationChanged;
 
   /// No description provided for @chatImageTooLarge.
@@ -1469,6 +1469,12 @@ abstract class AppLocalizations {
   /// **'Remove image'**
   String get chatRemoveImage;
 
+  /// No description provided for @chatQuote.
+  ///
+  /// In en, this message translates to:
+  /// **'Quote'**
+  String get chatQuote;
+
   /// No description provided for @chatSelectMessages.
   ///
   /// In en, this message translates to:
@@ -1496,7 +1502,7 @@ abstract class AppLocalizations {
   /// No description provided for @imageHostStorageFailed.
   ///
   /// In en, this message translates to:
-  /// **'Could not access secure storage for image uploads'**
+  /// **'Could not access image upload settings'**
   String get imageHostStorageFailed;
 
   /// No description provided for @imageHostUploadBase.
@@ -1868,7 +1874,7 @@ abstract class AppLocalizations {
   /// No description provided for @noticeActorStartFailed.
   ///
   /// In en, this message translates to:
-  /// **'The session engine failed to start.'**
+  /// **'Could not start the connection service.'**
   String get noticeActorStartFailed;
 
   /// No description provided for @noticeScreenShareAudioEchoWarning.
@@ -1918,12 +1924,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'An internal error occurred.'**
   String get errorInternal;
-
-  /// No description provided for @fileSizeBytes.
-  ///
-  /// In en, this message translates to:
-  /// **'{count} bytes'**
-  String fileSizeBytes(int count);
 
   /// No description provided for @fileConnectionChanged.
   ///
@@ -1988,7 +1988,7 @@ abstract class AppLocalizations {
   /// No description provided for @kickConnectionChanged.
   ///
   /// In en, this message translates to:
-  /// **'The connection changed. Close this dialog and try again.'**
+  /// **'Connection changed. Try again.'**
   String get kickConnectionChanged;
 
   /// No description provided for @channelDetails.
@@ -2072,7 +2072,7 @@ abstract class AppLocalizations {
   /// No description provided for @updateUpToDate.
   ///
   /// In en, this message translates to:
-  /// **'You are already on the latest version'**
+  /// **'Already up to date'**
   String get updateUpToDate;
 
   /// No description provided for @updateGoDownload.
@@ -2854,6 +2854,540 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Quit'**
   String get trayQuit;
+
+  /// No description provided for @serverConnectionOptions.
+  ///
+  /// In en, this message translates to:
+  /// **'Connection options'**
+  String get serverConnectionOptions;
+
+  /// No description provided for @serverPasswordLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Server password'**
+  String get serverPasswordLabel;
+
+  /// No description provided for @serverPasswordHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Optional'**
+  String get serverPasswordHint;
+
+  /// No description provided for @serverDefaultChannelLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Default channel'**
+  String get serverDefaultChannelLabel;
+
+  /// No description provided for @serverDefaultChannelHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Channel name or path'**
+  String get serverDefaultChannelHint;
+
+  /// No description provided for @serverUseCurrentChannel.
+  ///
+  /// In en, this message translates to:
+  /// **'Use current channel'**
+  String get serverUseCurrentChannel;
+
+  /// No description provided for @serverDefaultChannelPasswordLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Default channel password'**
+  String get serverDefaultChannelPasswordLabel;
+
+  /// No description provided for @serverPrivilegeKeyLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Privilege key'**
+  String get serverPrivilegeKeyLabel;
+
+  /// No description provided for @serverPrivilegeKeyHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Optional'**
+  String get serverPrivilegeKeyHint;
+
+  /// No description provided for @serverSecretSavedPlaceholder.
+  ///
+  /// In en, this message translates to:
+  /// **'Saved'**
+  String get serverSecretSavedPlaceholder;
+
+  /// No description provided for @serverSecretClear.
+  ///
+  /// In en, this message translates to:
+  /// **'Clear'**
+  String get serverSecretClear;
+
+  /// No description provided for @serverPasswordTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Server password'**
+  String get serverPasswordTitle;
+
+  /// No description provided for @serverPasswordWrong.
+  ///
+  /// In en, this message translates to:
+  /// **'Server password is required or incorrect.'**
+  String get serverPasswordWrong;
+
+  /// No description provided for @serverDefaultChannelPasswordTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Default channel password'**
+  String get serverDefaultChannelPasswordTitle;
+
+  /// No description provided for @serverPasswordSaveOption.
+  ///
+  /// In en, this message translates to:
+  /// **'Save password for this server'**
+  String get serverPasswordSaveOption;
+
+  /// No description provided for @serverDefaultChannelPasswordSaveOption.
+  ///
+  /// In en, this message translates to:
+  /// **'Save default channel password'**
+  String get serverDefaultChannelPasswordSaveOption;
+
+  /// No description provided for @serverSkipDefaultChannel.
+  ///
+  /// In en, this message translates to:
+  /// **'Skip default channel'**
+  String get serverSkipDefaultChannel;
+
+  /// No description provided for @serverConnectAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect'**
+  String get serverConnectAction;
+
+  /// No description provided for @privilegeKeyMenu.
+  ///
+  /// In en, this message translates to:
+  /// **'Use privilege key'**
+  String get privilegeKeyMenu;
+
+  /// No description provided for @privilegeKeyTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Use privilege key'**
+  String get privilegeKeyTitle;
+
+  /// No description provided for @privilegeKeyLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Privilege key'**
+  String get privilegeKeyLabel;
+
+  /// No description provided for @privilegeKeyRequired.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter a privilege key.'**
+  String get privilegeKeyRequired;
+
+  /// No description provided for @privilegeKeyRedeem.
+  ///
+  /// In en, this message translates to:
+  /// **'Redeem'**
+  String get privilegeKeyRedeem;
+
+  /// No description provided for @privilegeKeyInvalid.
+  ///
+  /// In en, this message translates to:
+  /// **'Invalid or already used privilege key.'**
+  String get privilegeKeyInvalid;
+
+  /// No description provided for @privilegeKeyPermissionDenied.
+  ///
+  /// In en, this message translates to:
+  /// **'You do not have permission to use a privilege key.'**
+  String get privilegeKeyPermissionDenied;
+
+  /// No description provided for @privilegeKeySuccess.
+  ///
+  /// In en, this message translates to:
+  /// **'Privilege key redeemed.'**
+  String get privilegeKeySuccess;
+
+  /// No description provided for @secretsLockedNotice.
+  ///
+  /// In en, this message translates to:
+  /// **'Saved server credentials could not be unlocked.'**
+  String get secretsLockedNotice;
+
+  /// No description provided for @secretsLockedHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Reset local credentials to save new passwords.'**
+  String get secretsLockedHint;
+
+  /// No description provided for @secretsResetAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Reset credentials'**
+  String get secretsResetAction;
+
+  /// No description provided for @secretsResetTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Reset local credentials'**
+  String get secretsResetTitle;
+
+  /// No description provided for @secretsResetWarning.
+  ///
+  /// In en, this message translates to:
+  /// **'Saved server passwords and keys will be cleared.'**
+  String get secretsResetWarning;
+
+  /// No description provided for @secretsResetConfirm.
+  ///
+  /// In en, this message translates to:
+  /// **'Reset'**
+  String get secretsResetConfirm;
+
+  /// No description provided for @secretsResetSuccess.
+  ///
+  /// In en, this message translates to:
+  /// **'Local credentials reset.'**
+  String get secretsResetSuccess;
+
+  /// No description provided for @serverMenu.
+  ///
+  /// In en, this message translates to:
+  /// **'Server actions'**
+  String get serverMenu;
+
+  /// No description provided for @memberStatusPrioritySpeaker.
+  ///
+  /// In en, this message translates to:
+  /// **'Priority speaker'**
+  String get memberStatusPrioritySpeaker;
+
+  /// No description provided for @chatTyping.
+  ///
+  /// In en, this message translates to:
+  /// **'{name} is typing…'**
+  String chatTyping(String name);
+
+  /// No description provided for @fileAlreadyExists.
+  ///
+  /// In en, this message translates to:
+  /// **'A file or folder with this name already exists.'**
+  String get fileAlreadyExists;
+
+  /// No description provided for @fileNotFound.
+  ///
+  /// In en, this message translates to:
+  /// **'The file or folder no longer exists.'**
+  String get fileNotFound;
+
+  /// No description provided for @filePermissionDenied.
+  ///
+  /// In en, this message translates to:
+  /// **'You do not have permission for this file action.'**
+  String get filePermissionDenied;
+
+  /// No description provided for @fileQuotaExceeded.
+  ///
+  /// In en, this message translates to:
+  /// **'File transfer limit exceeded.'**
+  String get fileQuotaExceeded;
+
+  /// No description provided for @fileInvalidPath.
+  ///
+  /// In en, this message translates to:
+  /// **'Invalid file or folder name.'**
+  String get fileInvalidPath;
+
+  /// No description provided for @fileOperationUnsupported.
+  ///
+  /// In en, this message translates to:
+  /// **'This server does not support this operation.'**
+  String get fileOperationUnsupported;
+
+  /// No description provided for @fileTransferCancelled.
+  ///
+  /// In en, this message translates to:
+  /// **'Transfer cancelled'**
+  String get fileTransferCancelled;
+
+  /// No description provided for @fileUpload.
+  ///
+  /// In en, this message translates to:
+  /// **'Upload files'**
+  String get fileUpload;
+
+  /// No description provided for @fileUploadSuccess.
+  ///
+  /// In en, this message translates to:
+  /// **'File uploaded'**
+  String get fileUploadSuccess;
+
+  /// No description provided for @fileUploadFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not upload the file. Try again.'**
+  String get fileUploadFailed;
+
+  /// No description provided for @fileDropHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Drop files to upload'**
+  String get fileDropHint;
+
+  /// No description provided for @fileDropDirectoriesUnsupported.
+  ///
+  /// In en, this message translates to:
+  /// **'Folders cannot be uploaded; skipped {count}.'**
+  String fileDropDirectoriesUnsupported(int count);
+
+  /// No description provided for @fileDropInvalidSkipped.
+  ///
+  /// In en, this message translates to:
+  /// **'Skipped {count} unreadable items.'**
+  String fileDropInvalidSkipped(int count);
+
+  /// No description provided for @fileOverwriteTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Replace existing file?'**
+  String get fileOverwriteTitle;
+
+  /// No description provided for @fileOverwriteBody.
+  ///
+  /// In en, this message translates to:
+  /// **'“{name}” already exists in this folder.'**
+  String fileOverwriteBody(String name);
+
+  /// No description provided for @fileOverwriteConfirm.
+  ///
+  /// In en, this message translates to:
+  /// **'Replace'**
+  String get fileOverwriteConfirm;
+
+  /// No description provided for @fileTransferCancel.
+  ///
+  /// In en, this message translates to:
+  /// **'Cancel transfer'**
+  String get fileTransferCancel;
+
+  /// No description provided for @fileNewFolder.
+  ///
+  /// In en, this message translates to:
+  /// **'New folder'**
+  String get fileNewFolder;
+
+  /// No description provided for @fileNewFolderTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'New folder'**
+  String get fileNewFolderTitle;
+
+  /// No description provided for @fileNewFolderHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Folder name'**
+  String get fileNewFolderHint;
+
+  /// No description provided for @fileNewFolderConfirm.
+  ///
+  /// In en, this message translates to:
+  /// **'Create'**
+  String get fileNewFolderConfirm;
+
+  /// No description provided for @fileNewFolderUnsupported.
+  ///
+  /// In en, this message translates to:
+  /// **'This server does not support creating folders.'**
+  String get fileNewFolderUnsupported;
+
+  /// No description provided for @fileRename.
+  ///
+  /// In en, this message translates to:
+  /// **'Rename'**
+  String get fileRename;
+
+  /// No description provided for @fileRenameTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Rename'**
+  String get fileRenameTitle;
+
+  /// No description provided for @fileRenameHint.
+  ///
+  /// In en, this message translates to:
+  /// **'New name'**
+  String get fileRenameHint;
+
+  /// No description provided for @fileRenameConfirm.
+  ///
+  /// In en, this message translates to:
+  /// **'Rename'**
+  String get fileRenameConfirm;
+
+  /// No description provided for @fileDelete.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete'**
+  String get fileDelete;
+
+  /// No description provided for @fileDeleteTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete “{name}”?'**
+  String fileDeleteTitle(String name);
+
+  /// No description provided for @fileDeleteBody.
+  ///
+  /// In en, this message translates to:
+  /// **'This cannot be undone.'**
+  String get fileDeleteBody;
+
+  /// No description provided for @fileDeleteDirBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Contains {count} files ({size}). This cannot be undone.'**
+  String fileDeleteDirBody(int count, String size);
+
+  /// No description provided for @fileDeleteConfirm.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete'**
+  String get fileDeleteConfirm;
+
+  /// No description provided for @fileBatchPartialFailure.
+  ///
+  /// In en, this message translates to:
+  /// **'Completed {succeeded}, failed {failed}.'**
+  String fileBatchPartialFailure(int succeeded, int failed);
+
+  /// No description provided for @fileBatchCancelled.
+  ///
+  /// In en, this message translates to:
+  /// **'Cancelled after {succeeded} items.'**
+  String fileBatchCancelled(int succeeded);
+
+  /// No description provided for @fileMoreActions.
+  ///
+  /// In en, this message translates to:
+  /// **'More actions'**
+  String get fileMoreActions;
+
+  /// No description provided for @imageUploadModeTsServer.
+  ///
+  /// In en, this message translates to:
+  /// **'Server files'**
+  String get imageUploadModeTsServer;
+
+  /// No description provided for @imageUploadModeHttpPut.
+  ///
+  /// In en, this message translates to:
+  /// **'Custom image host'**
+  String get imageUploadModeHttpPut;
+
+  /// No description provided for @chatImageTsChannelOnly.
+  ///
+  /// In en, this message translates to:
+  /// **'Only the current channel supports server file images. Switch to a custom image host.'**
+  String get chatImageTsChannelOnly;
+
+  /// No description provided for @chatImageChannelLocked.
+  ///
+  /// In en, this message translates to:
+  /// **'Unlock this channel in Files to view images'**
+  String get chatImageChannelLocked;
+
+  /// No description provided for @chatImageChannelUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Image is only available in its original channel'**
+  String get chatImageChannelUnavailable;
+
+  /// No description provided for @streamViewersTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Viewers'**
+  String get streamViewersTitle;
+
+  /// No description provided for @streamViewersEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'No viewers'**
+  String get streamViewersEmpty;
+
+  /// No description provided for @streamViewerKick.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove viewer'**
+  String get streamViewerKick;
+
+  /// No description provided for @streamQualityStats.
+  ///
+  /// In en, this message translates to:
+  /// **'Stream stats'**
+  String get streamQualityStats;
+
+  /// No description provided for @streamQualityStatsShow.
+  ///
+  /// In en, this message translates to:
+  /// **'Show stream stats'**
+  String get streamQualityStatsShow;
+
+  /// No description provided for @streamQualityStatsHide.
+  ///
+  /// In en, this message translates to:
+  /// **'Hide stream stats'**
+  String get streamQualityStatsHide;
+
+  /// No description provided for @streamQualityResolution.
+  ///
+  /// In en, this message translates to:
+  /// **'Resolution'**
+  String get streamQualityResolution;
+
+  /// No description provided for @streamQualityFps.
+  ///
+  /// In en, this message translates to:
+  /// **'FPS'**
+  String get streamQualityFps;
+
+  /// No description provided for @streamQualityBitrate.
+  ///
+  /// In en, this message translates to:
+  /// **'Bitrate'**
+  String get streamQualityBitrate;
+
+  /// No description provided for @streamQualityPacketLoss.
+  ///
+  /// In en, this message translates to:
+  /// **'Packet loss'**
+  String get streamQualityPacketLoss;
+
+  /// No description provided for @streamQualityCodec.
+  ///
+  /// In en, this message translates to:
+  /// **'Codec'**
+  String get streamQualityCodec;
+
+  /// No description provided for @mediaSaveImage.
+  ///
+  /// In en, this message translates to:
+  /// **'Save image'**
+  String get mediaSaveImage;
+
+  /// No description provided for @mediaSaveSuccess.
+  ///
+  /// In en, this message translates to:
+  /// **'Image saved'**
+  String get mediaSaveSuccess;
+
+  /// No description provided for @mediaSaveFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not save the image. Try again.'**
+  String get mediaSaveFailed;
 }
 
 class _AppLocalizationsDelegate

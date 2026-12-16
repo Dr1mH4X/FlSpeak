@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -10,6 +10,7 @@ import {
   classifyReleaseAsset,
   findRecommendedAsset,
   formatBytesToMb,
+  getExpectedAssetFilename,
   parseArchFromStrings,
   parseOsFromUserAgent,
 } from './detectDevice.ts';
@@ -172,9 +173,65 @@ test('classifyReleaseAsset and findRecommendedAsset classify setup.dart artifact
     'macos'
   );
   assert.equal(parseArchFromStrings('Linux aarch64'), 'arm64');
+  assert.equal(
+    getExpectedAssetFilename('macos', 'arm64', 'v0.1.20'),
+    'flspeak-0.1.20-macos-arm64.dmg'
+  );
+  assert.equal(
+    getExpectedAssetFilename('macos', 'x64', 'v0.1.20'),
+    'flspeak-0.1.20-macos-amd64.dmg'
+  );
+  assert.equal(
+    getExpectedAssetFilename('android', 'arm64', 'v0.1.20'),
+    'flspeak-0.1.20-android-arm64-v8a.apk'
+  );
 });
 
-test('bilingual translations and real synced CHANGELOG.md satisfy brand and zero-fabrication invariants', () => {
+const CURATED_MULTI_RELEASE_FIXTURE = `# Changelog
+
+## [v0.1.20](https://github.com/Dr1mH4X/FlSpeak/compare/v0.1.19...v0.1.20) (2026-12-10): 屏幕共享音频与桌面端托盘后台运行
+
+桌面端新增屏幕共享音频与无头托盘驻留能力。
+
+### 升级注意
+
+* 首次开启系统音频共享需重新授予屏幕录制权限。
+
+### 新增
+
+* 支持跨平台屏幕共享立体声音频。
+
+### 贡献者
+
+* @Dr1mH4X
+
+### Commits
+
+#### 新增
+
+* **stream:** add cross-platform screen-share audio passthrough ([3c9d3f5](https://github.com/Dr1mH4X/FlSpeak/commit/3c9d3f56f674011ef4faea16fd53da97773418e7))
+
+## [v0.1.0](https://github.com/Dr1mH4X/FlSpeak/releases/tag/v0.1.0) (2026-10-31): 首个正式版本发布
+
+FlSpeak 的首个正式版本，提供开源&跨平台的 TeamSpeak 客户端体验。
+
+### 新增
+
+* 支持 TeamSpeak 服务器连接与语音通话。
+
+### 贡献者
+
+* @Dr1mH4X
+* @ZeroBlock0
+
+### Commits
+
+#### 新增
+
+* **audio:** add dual-thread cpal engine ([13a2773](https://github.com/Dr1mH4X/FlSpeak/commit/13a27739988776655))
+`;
+
+test('bilingual translations and curated changelog satisfy brand and parsing invariants', () => {
   assert.equal(translations.zh.appTitle, 'FlSpeak');
   assert.equal(translations.en.appTitle, 'FlSpeak');
   assert.equal(
@@ -190,21 +247,38 @@ test('bilingual translations and real synced CHANGELOG.md satisfy brand and zero
     'Download for macOS'
   );
 
+  const parsedFixture = parseChangelogMarkdown(CURATED_MULTI_RELEASE_FIXTURE);
+  assert.equal(parsedFixture.length, 2);
+  assert.equal(parsedFixture[0].version, 'v0.1.20');
+  assert.equal(parsedFixture[0].sections[0].category, 'breaking');
+
+  const fixtureV010 = parsedFixture.find((v) => v.version === 'v0.1.0');
+  assert.ok(fixtureV010);
+  assert.equal(fixtureV010.year, '2026');
+  assert.equal(fixtureV010.title, '首个正式版本发布');
+  assert.ok(fixtureV010.summary?.includes('FlSpeak 的首个正式版本'));
+  assert.deepEqual(fixtureV010.contributors, ['@Dr1mH4X', '@ZeroBlock0']);
+  assert.ok(fixtureV010.rawSections && fixtureV010.rawSections.length > 0);
+
   const syncedChangelogPath = resolve(__dirname, '../../public/CHANGELOG.md');
-  const syncedMarkdown = readFileSync(syncedChangelogPath, 'utf8');
-  const parsedReal = parseChangelogMarkdown(syncedMarkdown);
-  assert.ok(
-    parsedReal.length >= 1,
-    `Expected at least 1 version release node, got ${parsedReal.length}`
-  );
-  assert.equal(parsedReal[0].year, '2026');
-  assert.equal(parsedReal[0].title, '首个正式版本发布');
-  assert.ok(parsedReal[0].summary?.includes('FlSpeak 的首个正式版本'));
-  assert.deepEqual(parsedReal[0].contributors, ['@Dr1mH4X', '@ZeroBlock0']);
-  assert.ok(
-    parsedReal[0].rawSections && parsedReal[0].rawSections.length > 0,
-    'Expected rawSections commits to be present'
-  );
+  if (existsSync(syncedChangelogPath)) {
+    const syncedMarkdown = readFileSync(syncedChangelogPath, 'utf8');
+    const parsedReal = parseChangelogMarkdown(syncedMarkdown);
+    assert.ok(
+      parsedReal.length >= 1,
+      `Expected at least 1 version release node, got ${parsedReal.length}`
+    );
+    const v010 = parsedReal.find((v) => v.version === 'v0.1.0');
+    assert.ok(v010, 'Expected v0.1.0 release node in synced CHANGELOG.md');
+    assert.equal(v010.year, '2026');
+    assert.equal(v010.title, '首个正式版本发布');
+    assert.ok(v010.summary?.includes('FlSpeak 的首个正式版本'));
+    assert.deepEqual(v010.contributors, ['@Dr1mH4X', '@ZeroBlock0']);
+    assert.ok(
+      v010.rawSections && v010.rawSections.length > 0,
+      'Expected rawSections commits to be present'
+    );
+  }
 });
 
 test('parseHashRoute accurately routes home, changelog, and deep version anchors', () => {
@@ -218,10 +292,15 @@ test('parseHashRoute accurately routes home, changelog, and deep version anchors
     targetVersion: null,
     anchor: null,
   });
-  assert.deepEqual(parseHashRoute('#download'), {
+  assert.deepEqual(parseHashRoute('#features'), {
     view: 'home',
     targetVersion: null,
-    anchor: 'download',
+    anchor: 'features',
+  });
+  assert.deepEqual(parseHashRoute('#main-content'), {
+    view: 'home',
+    targetVersion: null,
+    anchor: 'main-content',
   });
   assert.deepEqual(parseHashRoute('#/changelog'), {
     view: 'changelog',
@@ -256,14 +335,33 @@ test('parseHashRoute accurately routes home, changelog, and deep version anchors
 });
 
 test('filterChangelogVersions searches title, summary, and rawSections', () => {
-  const syncedChangelogPath = resolve(__dirname, '../../public/CHANGELOG.md');
-  const syncedMarkdown = readFileSync(syncedChangelogPath, 'utf8');
-  const versions = parseChangelogMarkdown(syncedMarkdown);
+  const versions = parseChangelogMarkdown(CURATED_MULTI_RELEASE_FIXTURE);
 
   const resTitle = filterChangelogVersions(versions, '首个正式版本');
   assert.equal(resTitle.matchedVersionsCount, 1);
   assert.equal(resTitle.versions[0].version, 'v0.1.0');
 
-  const resSummary = filterChangelogVersions(versions, '跨平台');
+  const resSummary = filterChangelogVersions(versions, '无头托盘驻留');
   assert.equal(resSummary.matchedVersionsCount, 1);
+  assert.equal(resSummary.versions[0].version, 'v0.1.20');
+
+  const resRawCommit = filterChangelogVersions(versions, 'cpal');
+  assert.equal(resRawCommit.matchedVersionsCount, 1);
+  assert.equal(resRawCommit.versions[0].version, 'v0.1.0');
+
+  const resCrossPlatform = filterChangelogVersions(versions, '跨平台');
+  assert.equal(resCrossPlatform.matchedVersionsCount, 2);
+
+  const syncedChangelogPath = resolve(__dirname, '../../public/CHANGELOG.md');
+  if (existsSync(syncedChangelogPath)) {
+    const syncedVersions = parseChangelogMarkdown(
+      readFileSync(syncedChangelogPath, 'utf8')
+    );
+    const syncedTitle = filterChangelogVersions(syncedVersions, '首个正式版本');
+    assert.ok(syncedTitle.versions.some((v) => v.version === 'v0.1.0'));
+
+    const syncedSummary = filterChangelogVersions(syncedVersions, '跨平台');
+    assert.ok(syncedSummary.matchedVersionsCount >= 1);
+    assert.ok(syncedSummary.versions.some((v) => v.version === 'v0.1.0'));
+  }
 });

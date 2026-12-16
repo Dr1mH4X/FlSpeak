@@ -31,6 +31,7 @@ const _original = ServerProfileView(
   label: 'Original',
   host: 'old.example.com',
   port: 9987,
+  explicitPort: true,
 );
 
 class _Core extends Fake implements CoreSession {
@@ -48,6 +49,7 @@ class _Core extends Fake implements CoreSession {
     required String id,
     required String label,
     required String address,
+    ServerProfileOptionsView? options,
   }) async {
     edits.add((id: id, label: label, address: address));
     if (fail) throw const CoreError.connection(message: 'refused');

@@ -13,7 +13,7 @@
 | `docs/architecture.md` | 分层边界、线程模型与「尚未接线」清单 |
 | `docs/` 主题文档 | 跨 crate 业务契约、安全边界与已知限制（不写单一文件内部实现） |
 | `docs/defensive-patterns/` | 改动面映射表与自动化无法判定的编码/审查/文案/性能准则 |
-| `docs/development.md` / `testing.md` / `ci-cd.md` | 平台环境细节、手动联调探针与发版简化说明 |
+| `docs/development.md` / `testing.md` / `ci-cd.md` | 平台环境细节、手动联调与发版简化说明 |
 | `docs/release/` | 面向终端用户的版本发布正文 |
 | `docs/THIRD-PARTY.md` | 第三方代码来源、提交与许可证 |
 | `.agents/notes/` | 代码与文档载不下的长期决策取舍（ADR） |

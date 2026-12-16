@@ -4,6 +4,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
+import '../logging/logger.dart';
+
 /// Native screen-share audio loopback capabilities reported by the current
 /// platform and OS version via the `flspeak/screen_audio` host MethodChannel.
 @immutable
@@ -188,8 +190,13 @@ class HostScreenAudioTrack extends MediaStreamTrack {
         'trackDispose',
         <String, dynamic>{'trackId': id},
       );
-    } catch (_) {
+    } catch (e) {
       // Track may already have been released by stopScreenAudioCapture.
+      logDebug(
+        'Ignored screen audio track dispose error',
+        target: 'stream',
+        error: e,
+      );
     }
   }
 
@@ -206,8 +213,13 @@ class HostScreenAudioTrack extends MediaStreamTrack {
           'peerConnectionId': 'local',
         },
       );
-    } catch (_) {
+    } catch (e) {
       // Ignore if native track has already been disposed.
+      logDebug(
+        'Ignored screen audio track enable error',
+        target: 'stream',
+        error: e,
+      );
     }
   }
 }
@@ -242,7 +254,17 @@ class ScreenAudioChannel {
       return ScreenAudioCapabilities.fromMap(map);
     } on MissingPluginException {
       return ScreenAudioCapabilities.unsupported;
-    } on PlatformException {
+    } on PlatformException catch (e) {
+      logWarn(
+        'Screen audio capabilities query failed',
+        target: 'stream',
+        fields: <String, dynamic>{
+          'operation': 'getScreenAudioCapabilities',
+          'code': e.code,
+          'message': e.message,
+        },
+        error: e,
+      );
       return ScreenAudioCapabilities.unsupported;
     }
   }
@@ -282,7 +304,18 @@ class ScreenAudioChannel {
       );
     } on MissingPluginException {
       return null;
-    } on PlatformException {
+    } on PlatformException catch (e) {
+      logWarn(
+        'Screen audio capture start failed',
+        target: 'stream',
+        fields: <String, dynamic>{
+          'operation': 'startScreenAudioCapture',
+          'code': e.code,
+          'message': e.message,
+          'source_type': sourceType.name,
+        },
+        error: e,
+      );
       return null;
     }
   }
@@ -298,8 +331,18 @@ class ScreenAudioChannel {
       );
     } on MissingPluginException {
       // Host platform does not register macOS screen audio capture.
-    } on PlatformException {
-      // Ignore cleanup errors during teardown.
+    } on PlatformException catch (e) {
+      // Cleanup errors during teardown do not change the outcome.
+      logWarn(
+        'Screen audio capture stop failed',
+        target: 'stream',
+        fields: <String, dynamic>{
+          'operation': 'stopScreenAudioCapture',
+          'code': e.code,
+          'message': e.message,
+        },
+        error: e,
+      );
     }
   }
 
@@ -318,6 +361,11 @@ class ScreenAudioChannel {
       final args = call.arguments;
       final trackId = args is Map ? args['trackId']?.toString() : null;
       if (trackId != null && trackId.isNotEmpty) {
+        logDebug(
+          'Native screen audio track ended notification',
+          target: 'stream',
+          fields: <String, dynamic>{'track_id': trackId},
+        );
         handler(trackId);
       }
     });

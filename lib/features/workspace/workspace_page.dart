@@ -187,12 +187,7 @@ class _WorkspacePageState extends ConsumerState<WorkspacePage> {
 
     final l10n = AppLocalizations.of(context);
     final reduceMotion = MediaQuery.disableAnimationsOf(context);
-    final tab = ref.watch(workspaceMainTabProvider);
     final channelId = ref.watch(activeChannelIdProvider);
-    final detailsTarget = ref.watch(activeDetailsTargetProvider);
-    final detailsGlyph = detailsTarget is MemberDetailsTarget
-        ? AppGlyphs.account
-        : AppGlyphs.info;
     final (
       :connected,
       :connecting,
@@ -217,116 +212,6 @@ class _WorkspacePageState extends ConsumerState<WorkspacePage> {
           channel: channelId == null ? null : view.channelById(channelId),
         ),
       ),
-    );
-
-    ref.listen(
-      sessionViewProvider.select(
-        (view) =>
-            (view.chatScope, view.directRecipientUid, view.directRecipientId),
-      ),
-      (previous, next) {
-        if (next.$1 != ChatScope.direct) return;
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted &&
-              ref.read(workspaceMainTabProvider) != WorkspaceMainTab.chat) {
-            _selectTab(WorkspaceMainTab.chat);
-          }
-        });
-      },
-    );
-
-    ref.listen(selectedMemberProvider, (previous, next) {
-      if (next != null) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted &&
-              !compact &&
-              ref.read(workspaceMainTabProvider) != WorkspaceMainTab.details) {
-            _selectTab(WorkspaceMainTab.details);
-          }
-        });
-      }
-    });
-
-    final mainPane = Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        if (identityUpgradeTarget != null)
-          WorkspaceIdentityBanner(
-            target: identityUpgradeTarget,
-            onCancel: ref
-                .read(sessionViewProvider.notifier)
-                .cancelIdentityUpgrade,
-          ),
-        const WorkspaceVoiceAlerts(),
-        const _WorkspaceStreamViewer(),
-        Expanded(
-          // 频道或连接变化时整块内容走 crossfade（M3 effects default），不做位移；
-          // 页签切换由内层 key 即时替换，指示器与图标动效由 GlyphSegmentedControl 承担。
-          child: RepaintBoundary(
-            child: WidthBuilder(
-              builder: (context, width) => Row(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Expanded(
-                    child: RepaintBoundary(
-                      child: AnimatedSwitcher(
-                        duration: reduceMotion
-                            ? Duration.zero
-                            : Motion.effectsDefault,
-                        switchInCurve: Motion.effectsDefaultCurve,
-                        switchOutCurve: Motion.effectsDefaultCurve.flipped,
-                        layoutBuilder: (current, previous) => Stack(
-                          alignment: Alignment.center,
-                          children: [
-                            for (final child in previous)
-                              ExcludeFocus(
-                                child: IgnorePointer(
-                                  child: ExcludeSemantics(child: child),
-                                ),
-                              ),
-                            ?current,
-                          ],
-                        ),
-                        child: KeyedSubtree(
-                          key: ValueKey((
-                            activeServerId,
-                            connectionEpoch,
-                            channelId,
-                            connected,
-                            connecting || reconnecting,
-                          )),
-                          child: KeyedSubtree(
-                            key: ValueKey((
-                              tab,
-                              tab == WorkspaceMainTab.details
-                                  ? detailsTarget
-                                  : null,
-                            )),
-                            child: _buildBody(
-                              context,
-                              l10n,
-                              tab: tab,
-                              connected: connected,
-                              connecting: connecting,
-                              reconnecting: reconnecting,
-                              reconnectAttempt: reconnectAttempt,
-                              connectionEpoch: connectionEpoch,
-                              channel: channel,
-                              detailsTarget: detailsTarget,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                  if (width >= 900 && channel != null && connected)
-                    MembersPane(channelId: channel.id),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ],
     );
 
     if (compact) {
@@ -446,6 +331,121 @@ class _WorkspacePageState extends ConsumerState<WorkspacePage> {
         ),
       );
     }
+
+    final tab = ref.watch(workspaceMainTabProvider);
+    final detailsTarget = ref.watch(activeDetailsTargetProvider);
+    final detailsGlyph = detailsTarget is MemberDetailsTarget
+        ? AppGlyphs.account
+        : AppGlyphs.info;
+
+    ref.listen(
+      sessionViewProvider.select(
+        (view) =>
+            (view.chatScope, view.directRecipientUid, view.directRecipientId),
+      ),
+      (previous, next) {
+        if (next.$1 != ChatScope.direct) return;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted &&
+              ref.read(workspaceMainTabProvider) != WorkspaceMainTab.chat) {
+            _selectTab(WorkspaceMainTab.chat);
+          }
+        });
+      },
+    );
+
+    ref.listen(selectedMemberProvider, (previous, next) {
+      if (next != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted &&
+              ref.read(workspaceMainTabProvider) != WorkspaceMainTab.details) {
+            _selectTab(WorkspaceMainTab.details);
+          }
+        });
+      }
+    });
+
+    final mainPane = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (identityUpgradeTarget != null)
+          WorkspaceIdentityBanner(
+            target: identityUpgradeTarget,
+            onCancel: ref
+                .read(sessionViewProvider.notifier)
+                .cancelIdentityUpgrade,
+          ),
+        const WorkspaceVoiceAlerts(),
+        const _WorkspaceStreamViewer(),
+        Expanded(
+          // 频道或连接变化时整块内容走 crossfade（M3 effects default），不做位移；
+          // 页签切换由内层 key 即时替换，指示器与图标动效由 GlyphSegmentedControl 承担。
+          child: RepaintBoundary(
+            child: WidthBuilder(
+              builder: (context, width) => Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Expanded(
+                    child: RepaintBoundary(
+                      child: AnimatedSwitcher(
+                        duration: reduceMotion
+                            ? Duration.zero
+                            : Motion.effectsDefault,
+                        switchInCurve: Motion.effectsDefaultCurve,
+                        switchOutCurve: Motion.effectsDefaultCurve.flipped,
+                        layoutBuilder: (current, previous) => Stack(
+                          alignment: Alignment.center,
+                          children: [
+                            for (final child in previous)
+                              ExcludeFocus(
+                                child: IgnorePointer(
+                                  child: ExcludeSemantics(child: child),
+                                ),
+                              ),
+                            ?current,
+                          ],
+                        ),
+                        child: KeyedSubtree(
+                          key: ValueKey((
+                            activeServerId,
+                            connectionEpoch,
+                            channelId,
+                            connected,
+                            connecting || reconnecting,
+                          )),
+                          child: KeyedSubtree(
+                            key: ValueKey((
+                              tab,
+                              tab == WorkspaceMainTab.details
+                                  ? detailsTarget
+                                  : null,
+                            )),
+                            child: _buildBody(
+                              context,
+                              l10n,
+                              tab: tab,
+                              connected: connected,
+                              connecting: connecting,
+                              reconnecting: reconnecting,
+                              reconnectAttempt: reconnectAttempt,
+                              connectionEpoch: connectionEpoch,
+                              channel: channel,
+                              detailsTarget: detailsTarget,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  if (width >= 900 && channel != null && connected)
+                    MembersPane(channelId: channel.id),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -706,8 +706,7 @@ class _WorkspaceStreamViewer extends ConsumerWidget {
     if (!hasStreamContext && !isPublishing && !isViewerActive) {
       return const SizedBox.shrink();
     }
-    final view = ref.watch(sessionViewProvider);
-    return RepaintBoundary(child: StreamViewerSection(view: view));
+    return const RepaintBoundary(child: StreamViewerSection());
   }
 }
 
@@ -752,13 +751,19 @@ class _ChannelMediaBody extends ConsumerWidget {
       directRecipientUid: directRecipientUid,
       directRecipientId: directRecipientId,
     );
-    final urls = imageUrlsInMessages(
+    final items = mediaItemsInMessages(
       scopedView.visibleMessages(channelId: channelId),
     );
+    final urls = items.map((item) => item.url).toList(growable: false);
     return MediaGrid(
       urls: urls,
-      onOpen: (index) =>
-          showMediaViewer(context, urls: urls, initialIndex: index),
+      items: items,
+      onOpen: (index) => showMediaViewer(
+        context,
+        urls: urls,
+        items: items,
+        initialIndex: index,
+      ),
     );
   }
 }
@@ -797,6 +802,7 @@ class _ChannelChatBodyState extends ConsumerState<_ChannelChatBody> {
       :directRecipientId,
       :unreadScopes,
       :unreadPeers,
+      :typingPeers,
     ) = ref.watch(
       sessionViewProvider.select(
         (view) => (
@@ -811,6 +817,9 @@ class _ChannelChatBodyState extends ConsumerState<_ChannelChatBody> {
           directRecipientId: view.directRecipientId,
           unreadScopes: view.unreadScopes,
           unreadPeers: view.unreadPeers,
+          typingPeers: view.chatScope == ChatScope.direct
+              ? view.typingPeers
+              : const <TypingPeerView>[],
         ),
       ),
     );
@@ -868,6 +877,7 @@ class _ChannelChatBodyState extends ConsumerState<_ChannelChatBody> {
           ? ServerBadge(id: activeServerId, size: AvatarSize.medium)
           : SessionMemberAvatar(uid: message.fromUid, nickname: message.from),
       key: ValueKey(channel.id),
+      channelId: channel.id,
       channelName: channelDisplayName(channel),
       messages: _cachedVisible,
       scope: chatScope,
@@ -893,6 +903,9 @@ class _ChannelChatBodyState extends ConsumerState<_ChannelChatBody> {
       recipientId: directRecipientId,
       unreadScopes: unreadScopes,
       unreadPeers: unreadPeers,
+      typingPeers: typingPeers,
+      onTypingComposing: controller.sendChatComposing,
+      onDirectChatClosed: controller.closePrivateChat,
       selfClientId: selfClientId,
       selfChannelId: selfChannelId,
       onRecipientChanged: controller.selectDirectRecipient,

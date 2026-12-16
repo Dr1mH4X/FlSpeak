@@ -20,8 +20,10 @@ import 'package:flspeak/core/providers.dart';
 import 'package:flspeak/features/workspace/widgets/channel_pane.dart';
 import 'package:flspeak/features/workspace/widgets/chat_pane.dart';
 import 'package:flspeak/features/workspace/widgets/members_pane.dart';
+import 'package:flspeak/features/workspace/widgets/stream_viewer_pane.dart';
 import 'package:flspeak/features/workspace/workspace_page.dart';
 import 'package:flspeak/features/workspace/workspace_shell.dart';
+import 'package:flspeak/features/workspace/workspace_state.dart';
 import 'package:flspeak/l10n/app_localizations.dart';
 import 'package:flspeak/localization.dart';
 import 'package:flspeak/theme/app_theme.dart';
@@ -277,13 +279,13 @@ void main() {
           boundary.debugSymmetricPaintCount +
           boundary.debugAsymmetricPaintCount;
 
-      // 1. 50Hz 语音电平帧只重绘 SignalRibbon 内部边界。
+      // 1. 50Hz 语音电平帧只重绘 SignalRibbon 内部边界，Widget 树零重建。
       final voiceStats = await measure(() async {
         levelController.add(const VoiceLevels(mic: 0.8, received: 0.4));
         await tester.pump();
         await tester.pump();
       });
-      expect(voiceStats.rebuilds, lessThanOrEqualTo(10));
+      expect(voiceStats.rebuilds, 0);
       expect(voiceStats.paintedBoundaries, lessThanOrEqualTo(2));
       expect(totalPaints(shellBoundary), 0);
       expect(totalPaints(channelBoundary), 0);
@@ -363,6 +365,201 @@ void main() {
         ),
         findsNothing,
       );
+    },
+  );
+
+  test('appLocalizationsProvider, activeChannelIdProvider, and activeDetailsTargetProvider ignore unrelated state changes', () async {
+    final fakeCore = _FakeCore();
+    addTearDown(fakeCore.close);
+    final levels = StreamController<VoiceLevels>.broadcast();
+    addTearDown(levels.close);
+    final initialView = _seedView(
+      channelCount: 5,
+      clientCount: 10,
+      messageCount: 5,
+    );
+    final session = _PerfSession(initialView, levels.stream);
+    final container = ProviderContainer(
+      overrides: [
+        coreSessionProvider.overrideWithValue(fakeCore),
+        preferencesStoreProvider.overrideWithValue(
+          PreferencesStore.inMemory(
+            preferences: const SessionPreferences(
+              nickname: 'Perf',
+              locale: 'zh',
+            ),
+          ),
+        ),
+        sessionViewProvider.overrideWith(() => session),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    var l10nChanges = 0;
+    var channelIdChanges = 0;
+    var detailsTargetChanges = 0;
+    container.listen(
+      appLocalizationsProvider,
+      (_, _) => l10nChanges++,
+      fireImmediately: false,
+    );
+    container.listen(
+      activeChannelIdProvider,
+      (_, _) => channelIdChanges++,
+      fireImmediately: false,
+    );
+    container.listen(
+      activeDetailsTargetProvider,
+      (_, _) => detailsTargetChanges++,
+      fireImmediately: false,
+    );
+
+    // Unrelated preference updates must NOT recompute appLocalizationsProvider.
+    final prefs = container.read(preferencesProvider.notifier);
+    prefs.setTheme(AppThemePreference.dark);
+    prefs.setNoiseSuppression(false);
+    prefs.setStreamViewerHeight(280);
+    await container.pump();
+    expect(l10nChanges, 0);
+
+    // Locale change triggers exactly 1 localization update.
+    prefs.setLocale('en');
+    await container.pump();
+    expect(l10nChanges, 1);
+
+    // High-frequency session telemetry/speaking/message updates must NOT recompute channel/details targets.
+    session.setView(
+      initialView.copyWith(
+        speaking: const {2, 3},
+        network: const NetworkTelemetry(
+          roundTripMs: 42,
+          jitterMs: 5,
+          recentFailurePercent: 0,
+          probesSent: 200,
+          probesFailed: 0,
+          connectedSeconds: 90,
+          lossInPercent: 0,
+          lossOutPercent: 0,
+          sampledAt: 2000,
+        ),
+        messages: [
+          ...initialView.messages,
+          ChatMessage(
+            from: 'User 2',
+            fromUid: 'uid-2',
+            fromId: 2,
+            text: 'hello',
+            at: DateTime(2026, 1, 1, 13, 0),
+            scope: ChatScope.channel,
+            targetId: 1,
+          ),
+        ],
+      ),
+    );
+    await container.pump();
+    expect(channelIdChanges, 0);
+    expect(detailsTargetChanges, 0);
+  });
+
+  testWidgets(
+    'StreamViewerSection ignores unrelated sessionView updates and compact WorkspacePage skips desktop mainPane/tabs',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final fakeCore = _FakeCore();
+      addTearDown(fakeCore.close);
+      final levels = StreamController<VoiceLevels>.broadcast();
+      addTearDown(levels.close);
+
+      final initialView =
+          _seedView(channelCount: 5, clientCount: 8, messageCount: 10).copyWith(
+            streams: const [
+              StreamView(
+                id: 'stream-1',
+                clientId: 2,
+                name: 'Demo Stream',
+                hasAudio: true,
+              ),
+            ],
+          );
+      final session = _PerfSession(initialView, levels.stream);
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(fakeCore),
+          storePathProvider.overrideWithValue('/tmp/perf/prefs.json'),
+          preferencesStoreProvider.overrideWithValue(
+            PreferencesStore.inMemory(
+              preferences: const SessionPreferences(
+                nickname: 'Perf',
+                locale: 'zh',
+              ),
+            ),
+          ),
+          sessionViewProvider.overrideWith(() => session),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: buildAppTheme(Brightness.dark),
+            locale: const Locale('zh'),
+            localizationsDelegates: appLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            builder: (context, child) =>
+                PrismRootScope(brightness: Brightness.dark, child: child!),
+            home: const WorkspacePage(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Compact mobile layout never mounts desktop MembersPane.
+      expect(find.byType(MembersPane), findsNothing);
+      expect(find.byType(StreamViewerSection), findsOneWidget);
+
+      var workspacePageRebuilds = 0;
+      var streamViewerRebuilds = 0;
+      final prevRebuild = debugOnRebuildDirtyWidget;
+      debugOnRebuildDirtyWidget = (element, _) {
+        if (element.widget is WorkspacePage) workspacePageRebuilds++;
+        if (element.widget is StreamViewerSection) streamViewerRebuilds++;
+      };
+      try {
+        // Switching desktop-only main tab must NOT rebuild compact WorkspacePage.
+        container
+            .read(workspaceMainTabProvider.notifier)
+            .select(WorkspaceMainTab.details);
+        await tester.pump();
+        expect(workspacePageRebuilds, 0);
+
+        // Unrelated network/speaking/chat changes must NOT rebuild StreamViewerSection.
+        session.setView(
+          initialView.copyWith(
+            speaking: const {3},
+            network: const NetworkTelemetry(
+              roundTripMs: 55,
+              jitterMs: 4,
+              recentFailurePercent: 0,
+              probesSent: 300,
+              probesFailed: 0,
+              connectedSeconds: 120,
+              lossInPercent: 0,
+              lossOutPercent: 0,
+              sampledAt: 3000,
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(streamViewerRebuilds, 0);
+      } finally {
+        debugOnRebuildDirtyWidget = prevRebuild;
+      }
     },
   );
 }
