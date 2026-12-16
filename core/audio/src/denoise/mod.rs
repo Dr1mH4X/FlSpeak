@@ -553,11 +553,13 @@ mod tests {
     fn rapid_toggle_discards_stale_generation_error_and_loads_latest() {
         let attempts = Arc::new(AtomicUsize::new(0));
         let (gate_tx, gate_rx) = crossbeam_channel::bounded::<()>(1);
+        let (started_tx, started_rx) = crossbeam_channel::bounded::<()>(1);
         let factory: Arc<BackendFactory> = {
             let attempts = Arc::clone(&attempts);
             Arc::new(Box::new(move || {
                 let n = attempts.fetch_add(1, Ordering::SeqCst);
                 if n == 0 {
+                    let _ = started_tx.send(());
                     // 第 1 代次慢速失败：等待主线程连点关/开后再返回错误，验证不会污染最新代次。
                     let _ = gate_rx.recv_timeout(Duration::from_secs(2));
                     Err(DenoiseError::InvalidConfig("stale gen 1 failure".into()))
@@ -576,6 +578,8 @@ mod tests {
 
         let mut slot = DenoiserSlot::with_factory(true, factory, OVERLOAD_BUDGET, 3);
         assert_eq!(slot.runtime_mode(), DenoiserRuntimeMode::Loading);
+        // 确保第 1 代次任务已进入工厂，避免调度抖动让最新代次抢到慢速失败分支。
+        assert!(started_rx.recv_timeout(Duration::from_secs(5)).is_ok());
 
         // 快速关 → 开连点：解绑旧代次任务并启动最新代次加载。
         slot.set_enabled(false);
