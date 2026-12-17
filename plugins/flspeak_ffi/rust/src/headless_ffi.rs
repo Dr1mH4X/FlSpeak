@@ -149,8 +149,6 @@ mod tests {
     use std::ffi::{CStr, CString};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use session::{SessionState, VoiceStateView};
-
     use super::*;
     use crate::api::session::{
         CorePowerMode, CoreSession, has_persistent_session, update_ui_settings_json,
@@ -180,6 +178,10 @@ mod tests {
             CoreSession::attach_or_init(store_path.to_string_lossy().into_owned(), Some(false))
                 .unwrap();
         let mut events = session.subscribe_for_test();
+        session
+            .register_server("Guild".into(), "ts.example.com:9987".into(), None)
+            .await
+            .unwrap();
 
         let callback_hits = Box::new(AtomicUsize::new(0));
         let callback_ptr = (&*callback_hits as *const AtomicUsize) as *mut c_void;
@@ -199,23 +201,7 @@ mod tests {
         .await
         .unwrap();
 
-        let mut mirror = persistent::HeadlessMirror {
-            connection_epoch: 99,
-            state: SessionState::Connected {
-                client_id: 2,
-                channel_id: 1,
-            },
-            active_server_id: Some("srv.example.com:9987".into()),
-            servers: Vec::new(),
-            channels: Vec::new(),
-            voice: VoiceStateView::default(),
-        };
-        mirror.voice.muted = true;
-        persistent::set_headless_mirror_for_test(mirror);
-        persistent::notify_tray_changed_if_headless();
         let hits_before_locale = callback_hits.load(Ordering::SeqCst);
-        assert!(hits_before_locale >= 1);
-
         // 验证 update_ui_settings_json 覆盖 locale 后立即触发无头托盘刷新并输出中文快照。
         update_ui_settings_json(r#"{"locale":"zh"}"#.into()).unwrap();
         assert!(callback_hits.load(Ordering::SeqCst) > hits_before_locale);
@@ -229,9 +215,24 @@ mod tests {
             .to_owned();
         flspeak_headless_free_string(raw_json);
         let parsed: serde_json::Value = serde_json::from_str(&json_str).unwrap();
-        assert_eq!(parsed["iconState"], "muted");
+        assert_eq!(parsed["tooltip"], "FlSpeak");
+        assert_eq!(parsed["iconState"], "disconnected");
         // language-check: allow external-data
         assert_eq!(parsed["items"][0]["label"], "显示 FlSpeak");
+        // language-check: allow external-data
+        assert_eq!(parsed["items"][2]["label"], "退出");
+
+        update_ui_settings_json(r#"{"locale":"en"}"#.into()).unwrap();
+        let raw_en = flspeak_headless_get_tray_snapshot_json(en_locale.as_ptr());
+        assert!(!raw_en.is_null());
+        let en_json = unsafe { CStr::from_ptr(raw_en) }
+            .to_str()
+            .unwrap()
+            .to_owned();
+        flspeak_headless_free_string(raw_en);
+        let parsed_en: serde_json::Value = serde_json::from_str(&en_json).unwrap();
+        assert_eq!(parsed_en["items"][0]["label"], "Show FlSpeak");
+        assert_eq!(parsed_en["items"][2]["label"], "Quit");
 
         let ptt = CString::new("pushToTalk").unwrap();
         let toggle_mic = CString::new("toggleMic").unwrap();

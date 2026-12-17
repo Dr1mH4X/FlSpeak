@@ -936,11 +936,6 @@ pub(crate) fn build_headless_tray_snapshot_json_with(
 pub(crate) static TEST_PERSISTENT_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[cfg(test)]
-pub(crate) fn set_headless_mirror_for_test(mirror: HeadlessMirror) {
-    *write_headless() = mirror;
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1117,7 +1112,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stale_headless_sleep_transition_cannot_overwrite_foreground_and_cancels_view_events() {
+    async fn overlapping_headless_and_foreground_lifecycle_cancels_stale_transitions_and_view_events()
+     {
+        use crate::api::session::{CorePowerMode, CoreSession};
+
         let _guard = TEST_PERSISTENT_LOCK.lock().await;
         shutdown_persistent_session_async().await;
         let dir =
@@ -1126,44 +1124,51 @@ mod tests {
         let store_path = dir.join("preferences.json");
         let _ = SettingsManager::init(store_path.clone());
 
-        let handle = attach_or_init(store_path.clone(), false).unwrap();
-        set_power_mode(&handle, session::PowerMode::Foreground)
+        let session =
+            CoreSession::attach_or_init(store_path.to_string_lossy().into_owned(), Some(false))
+                .unwrap();
+        session
+            .set_power_mode(CorePowerMode::Foreground)
             .await
             .unwrap();
 
-        // Register a mock persistent view event cancel channel and verify entering headless cancels it.
+        // Entering headless cancels any attached view event stream.
         let (view_tx, view_rx) = tokio::sync::watch::channel(false);
         register_view_events_cancel(view_tx);
-
         set_headless_active(true);
         assert!(*view_rx.borrow());
 
-        // Capture a stale epoch before immediately waking back to foreground.
-        let stale_epoch = lock_headless_transition().epoch;
         set_headless_active(false);
-        set_power_mode(&handle, session::PowerMode::Foreground)
+        session
+            .set_power_mode(CorePowerMode::Foreground)
             .await
             .unwrap();
 
-        // Run a delayed stale transition with the obsolete epoch directly: it must be a complete no-op.
-        let (_stale_cancel_tx, stale_cancel_rx) = oneshot::channel();
-        run_headless_sleep_transition(Arc::clone(&handle), stale_epoch, stale_cancel_rx).await;
-
-        let snapshot = handle.hydrate().await.unwrap();
-        assert_eq!(snapshot.power_mode, session::PowerMode::Foreground);
-
-        // Rapid hide/wake bursts followed by Foreground must deterministically land in Foreground.
-        for _ in 0..8 {
+        // Overlapping hide/wake bursts spawn transitions that may still be pending when
+        // foreground is requested again; stale tasks must not enqueue DeepSleep afterwards.
+        for _ in 0..16 {
             set_headless_active(true);
+            tokio::task::yield_now().await;
             set_headless_active(false);
+            set_headless_active(true);
+            session
+                .set_power_mode(CorePowerMode::Foreground)
+                .await
+                .unwrap();
         }
-        set_power_mode(&handle, session::PowerMode::Foreground)
+        set_headless_active(false);
+        session
+            .set_power_mode(CorePowerMode::Foreground)
             .await
             .unwrap();
-        tokio::task::yield_now().await;
-        let final_snapshot = handle.hydrate().await.unwrap();
-        assert_eq!(final_snapshot.power_mode, session::PowerMode::Foreground);
+        for _ in 0..32 {
+            tokio::task::yield_now().await;
+        }
 
+        let snapshot = session.hydrate().await.unwrap();
+        assert_eq!(snapshot.power_mode, CorePowerMode::Foreground);
+
+        session.detach_view();
         shutdown_persistent_session_async().await;
         let _ = std::fs::remove_dir_all(&dir);
     }

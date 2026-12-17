@@ -2436,7 +2436,9 @@ mod tests {
     fn image_errors_and_constants_map_to_dedicated_ffi_contracts() {
         assert!(matches!(
             CoreError::from(session::ImageError::TooLarge),
-            CoreError::ImageTooLarge { max_bytes } if max_bytes == max_chat_image_bytes()
+            CoreError::ImageTooLarge {
+                max_bytes: 20_971_520
+            }
         ));
         assert!(matches!(
             CoreError::from(session::ImageError::UnsupportedContent(
@@ -2444,17 +2446,24 @@ mod tests {
             )),
             CoreError::ImageUnsupportedFormat
         ));
-        assert_eq!(max_avatar_bytes(), session::MAX_AVATAR_BYTES as u64);
-        assert_eq!(max_chat_image_bytes(), session::MAX_IMAGE_BYTES as u64);
-        assert_eq!(history_limit(), session::HISTORY_LIMIT as u64);
-        assert_eq!(
-            default_max_stream_viewers(),
-            session::DEFAULT_MAX_STREAM_VIEWERS
-        );
+        assert_eq!(max_avatar_bytes(), 1_048_576);
+        assert_eq!(max_chat_image_bytes(), 20_971_520);
+        assert_eq!(history_limit(), 500);
+        assert_eq!(default_max_stream_viewers(), 0);
         assert_eq!(ts_escaped_len("a b\x07".into()), 5);
-        let budget = session::MAX_COMMAND_LINE_BYTES - session::STREAM_OFFER_COMMAND_OVERHEAD_BYTES;
-        assert!(stream_offer_fits_command("a".repeat(budget)));
-        assert!(!stream_offer_fits_command("a".repeat(budget + 1)));
+
+        // 9150-byte command line budget minus 160 bytes of fixed command overhead leaves
+        // 8990 escaped bytes for the SDP; CR/LF each expand from 1 to 2 bytes on the wire.
+        let max_escaped_fixture = format!("{}\r\n", "a".repeat(8_986));
+        assert_eq!(ts_escaped_len(max_escaped_fixture.clone()), 8_990);
+        assert!(stream_offer_fits_command(max_escaped_fixture));
+        let oversized_fixture = format!("{}\r\n", "a".repeat(8_987));
+        assert_eq!(ts_escaped_len(oversized_fixture.clone()), 8_991);
+        assert!(!stream_offer_fits_command(oversized_fixture));
+
+        // Spaces expand from 1 to 2 escaped bytes: 4496 spaces exceed the 8990-byte budget.
+        assert!(stream_offer_fits_command(" ".repeat(4_495)));
+        assert!(!stream_offer_fits_command(" ".repeat(4_496)));
     }
 
     fn unique_test_dir(prefix: &str) -> PathBuf {
