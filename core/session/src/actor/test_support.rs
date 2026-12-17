@@ -1,3 +1,5 @@
+use std::pin::Pin;
+
 use super::*;
 
 pub(super) type TestCommandHandler = Arc<

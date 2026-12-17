@@ -1,0 +1,711 @@
+//! Actor 内部信号与协议事件分发。
+
+use super::*;
+
+impl Actor {
+    pub(super) async fn handle_signal(&mut self, signal: SessionSignal) {
+        match signal {
+            SessionSignal::TextMessage { epoch, mut message } => {
+                if epoch != self.connection_epoch {
+                    return;
+                }
+                self.resolve_text_message_routing(&mut message);
+                if message.target_mode == 1 && !message.from_self && message.from_id > 0 {
+                    self.clear_dm_typing_peer(message.from_id);
+                }
+                message.seq = self.alloc_message_seq();
+                self.push_recent_message(message.clone());
+                if let Some(server_id) = self.active_server_id.clone() {
+                    let path = store::history_path(&self.store_path);
+                    if let Err(message) = store::append_history(&path, &server_id, &message).await {
+                        crate::log_warn!(error = message; "failed to write message history");
+                        self.emit(SessionEvent::Failed {
+                            message: crate::notices::SESSION_HISTORY_WRITE_FAILED.into(),
+                        });
+                    }
+                }
+                self.emit(SessionEvent::TextMessage(message));
+            }
+            SessionSignal::ClientJoined {
+                epoch,
+                mut client,
+                avatar_hash,
+            } => {
+                if epoch != self.connection_epoch {
+                    return;
+                }
+                if let Some(prev) = self.directory.known_client_row(client.id) {
+                    if client.nickname.is_empty() && !prev.nickname.is_empty() {
+                        client.nickname = prev.nickname;
+                    }
+                    if client.uid.is_empty() && !prev.uid.is_empty() {
+                        client.uid = prev.uid;
+                    }
+                    if client.channel_id == 0 && prev.channel_id != 0 {
+                        client.channel_id = prev.channel_id;
+                    }
+                    if client.talk_power == 0 && prev.talk_power != 0 {
+                        client.talk_power = prev.talk_power;
+                    }
+                    client.input_muted = client.input_muted.or(prev.input_muted);
+                    client.output_muted = client.output_muted.or(prev.output_muted);
+                    client.output_only_muted = client.output_only_muted.or(prev.output_only_muted);
+                    client.has_input_hardware =
+                        client.has_input_hardware.or(prev.has_input_hardware);
+                    client.has_output_hardware =
+                        client.has_output_hardware.or(prev.has_output_hardware);
+                    client.away = client.away.or(prev.away);
+                    if client.away != Some(false) {
+                        client.away_message = client.away_message.or(prev.away_message);
+                    }
+                    client.is_priority_speaker =
+                        client.is_priority_speaker.or(prev.is_priority_speaker);
+                    client.is_recording = client.is_recording.or(prev.is_recording);
+                    client.icon_id = client.icon_id.or(prev.icon_id);
+                    client.channel_group_id = client.channel_group_id.or(prev.channel_group_id);
+                    if client.server_groups.is_empty() && !prev.server_groups.is_empty() {
+                        client.server_groups = prev.server_groups;
+                    }
+                    client.country = client.country.or(prev.country);
+                    client.is_streaming = client.is_streaming || prev.is_streaming;
+                }
+                self.sync_avatar_hash_from_join(&client.uid, avatar_hash);
+                if Some(client.id) == self.self_client_id {
+                    if client.channel_id == 0 && self.self_channel_id != 0 {
+                        client.channel_id = self.self_channel_id;
+                    }
+                    if !client.uid.is_empty() {
+                        self.self_uid = Some(client.uid.clone());
+                    }
+                    self.apply_self_voice_flags_to_row(&mut client);
+                }
+                let client_id = client.id;
+                let client_channel_id = client.channel_id;
+                self.open_protocol_peer_joined(client.id, &client.uid);
+                self.enrich_client(&mut client);
+                self.directory.upsert_client(client.clone());
+                self.emit_ui_directory_event(SessionEvent::ClientJoined(client));
+                self.record_client_channel(client_id, client_channel_id);
+                self.sync_priority_speakers();
+                self.sync_streams_view();
+            }
+            SessionSignal::ClientMoved {
+                epoch,
+                id,
+                channel_id,
+            } => {
+                if epoch != self.connection_epoch {
+                    return;
+                }
+                let moved_client = self.build_moved_client_view(id, channel_id);
+                self.directory.upsert_client(moved_client.clone());
+                let snapshot_emitted = if self.self_client_id == Some(id) {
+                    self.on_self_moved(channel_id).await
+                } else {
+                    self.on_stream_peer_moved(id, channel_id);
+                    false
+                };
+                if !snapshot_emitted {
+                    self.emit_ui_directory_event(SessionEvent::ClientMoved(moved_client));
+                }
+                self.sync_priority_speakers();
+            }
+            SessionSignal::ClientLeft { epoch, id } => {
+                if epoch == self.connection_epoch {
+                    self.directory.remove_client(id);
+                    self.clear_dm_typing_peer(id);
+                    self.open_protocol_peer_left(id);
+                    self.on_stream_peer_left(id);
+                    self.sync_priority_speakers();
+                    self.emit_ui_directory_event(SessionEvent::ClientLeft { id });
+                }
+            }
+            SessionSignal::PluginCommand { epoch, event } => {
+                if epoch != self.connection_epoch {
+                    return;
+                }
+                self.handle_open_protocol_command(event);
+            }
+            SessionSignal::StreamsBusEvent { epoch, event } => {
+                if epoch == self.connection_epoch {
+                    self.handle_streams_bus_event(event);
+                }
+            }
+            SessionSignal::WatchResolved {
+                epoch,
+                stream_epoch,
+                watch_id,
+                stream_id,
+                outcome,
+            } => {
+                if epoch == self.connection_epoch && self.streams.matches_epoch(stream_epoch) {
+                    self.handle_watch_resolved(watch_id, stream_id, outcome);
+                } else if let Ok(view) = outcome
+                    && !view.closed()
+                {
+                    tokio::task::spawn_local(async move {
+                        let _ = view.leave().await;
+                    });
+                }
+            }
+            SessionSignal::ViewerPeerEvent {
+                epoch,
+                stream_epoch,
+                watch_id,
+                stream_id,
+                event,
+            } => {
+                if epoch == self.connection_epoch && self.streams.matches_epoch(stream_epoch) {
+                    self.handle_viewer_peer_event(watch_id, stream_id, event);
+                }
+            }
+            SessionSignal::PublishedStreamEvent {
+                epoch,
+                stream_epoch,
+                stream_id,
+                event,
+            } => {
+                if epoch == self.connection_epoch && self.streams.matches_epoch(stream_epoch) {
+                    self.handle_published_stream_event(stream_id, event);
+                }
+            }
+            SessionSignal::JoinRequestClosed {
+                epoch,
+                stream_epoch,
+                stream_id,
+                viewer_clid,
+                token,
+                cause,
+            } => {
+                if epoch == self.connection_epoch && self.streams.matches_epoch(stream_epoch) {
+                    self.handle_join_request_closed(stream_id, viewer_clid, token, cause);
+                }
+            }
+            SessionSignal::PublisherPeerEvent {
+                epoch,
+                stream_epoch,
+                stream_id,
+                viewer_clid,
+                token,
+                event,
+            } => {
+                if epoch == self.connection_epoch && self.streams.matches_epoch(stream_epoch) {
+                    self.handle_publisher_peer_event(stream_id, viewer_clid, token, event);
+                }
+            }
+            SessionSignal::StartScreenShareResolved {
+                epoch,
+                stream_epoch,
+                publish_token,
+                outcome,
+                reply,
+            } => {
+                self.handle_start_screen_share_resolved(
+                    epoch,
+                    stream_epoch,
+                    publish_token,
+                    outcome,
+                    reply,
+                );
+            }
+            SessionSignal::StreamJoinResponseResolved(response) => {
+                self.handle_stream_join_response_resolved(response);
+            }
+            SessionSignal::StreamCommandFinished {
+                epoch,
+                stream_epoch,
+                require_matching_epoch,
+                outcome,
+                reply,
+            } => {
+                self.handle_stream_command_finished(
+                    epoch,
+                    stream_epoch,
+                    require_matching_epoch,
+                    outcome,
+                    reply,
+                );
+            }
+            SessionSignal::ConnectionInfo { epoch, items } => {
+                if epoch != self.connection_epoch {
+                    return;
+                }
+                let Some(params) = items.iter().find(|item| match self.self_client_id {
+                    Some(id) => {
+                        item.get("clid").and_then(|value| value.parse::<i32>().ok()) == Some(id)
+                    }
+                    None => true,
+                }) else {
+                    return;
+                };
+                let round_trip = self.client.as_ref().and_then(|client| client.round_trip());
+                let packet_loss = self.client.as_ref().and_then(|client| client.packet_loss());
+                let Some(monitor) = &mut self.network_monitor else {
+                    return;
+                };
+                monitor.apply_round_trip(round_trip);
+                monitor.apply_packet_loss(packet_loss);
+                monitor.apply_connection_info(params);
+                let telemetry = monitor.snapshot(now_millis());
+                self.emit_ui_network(telemetry);
+                self.update_adaptive_fec();
+            }
+            SessionSignal::ViewUpdated { epoch, revision } => {
+                if epoch == self.connection_epoch
+                    && let Some(client) = self.client.clone()
+                    && client.view_status() == tsclient_rs::ViewStatus::Live
+                    && self
+                        .directory
+                        .advance_view_revision(revision.max(client.view_revision()))
+                {
+                    self.handle_view_snapshot(client.channels(), client.clients());
+                }
+            }
+            SessionSignal::ChannelUnsubscribed { epoch, channel_id } => {
+                if epoch == self.connection_epoch {
+                    self.directory.remove_subscribed_channel(channel_id);
+                }
+            }
+            SessionSignal::ChannelCreated { epoch, event } => {
+                if epoch == self.connection_epoch {
+                    self.handle_channel_created(*event);
+                }
+            }
+            SessionSignal::ChannelEdited { epoch, event } => {
+                if epoch == self.connection_epoch {
+                    self.handle_channel_edited(*event);
+                }
+            }
+            SessionSignal::ChannelMoved { epoch, event } => {
+                if epoch == self.connection_epoch {
+                    self.handle_channel_moved(event);
+                }
+            }
+            SessionSignal::ChannelDeleted { epoch, event } => {
+                if epoch == self.connection_epoch {
+                    self.handle_channel_deleted(*event);
+                }
+            }
+            SessionSignal::ChannelDescriptionChanged { epoch, channel_id } => {
+                if epoch == self.connection_epoch {
+                    self.handle_channel_description_changed(channel_id);
+                }
+            }
+            SessionSignal::ChannelPasswordChanged { epoch, channel_id } => {
+                if epoch == self.connection_epoch {
+                    self.handle_channel_password_changed(channel_id).await;
+                }
+            }
+            SessionSignal::ClientChatComposing {
+                epoch,
+                client_id,
+                uid,
+            } => {
+                if epoch == self.connection_epoch {
+                    self.handle_client_chat_composing(client_id, uid, Instant::now());
+                }
+            }
+            SessionSignal::ClientChatClosed { epoch, client_id } => {
+                if epoch == self.connection_epoch {
+                    self.clear_dm_typing_peer(client_id);
+                }
+            }
+            SessionSignal::ClientUpdated { epoch, event } => {
+                if epoch != self.connection_epoch {
+                    return;
+                }
+                let id = event.id;
+                let is_self = self.self_client_id == Some(id);
+                let resolved_uid = event
+                    .current
+                    .as_ref()
+                    .and_then(|c| c.uid.as_deref())
+                    .filter(|uid| !uid.is_empty())
+                    .or_else(|| {
+                        event
+                            .changes
+                            .uid
+                            .value()
+                            .map(String::as_str)
+                            .filter(|uid| !uid.is_empty())
+                    })
+                    .map(str::to_string)
+                    .or_else(|| self.directory.find_non_empty_client_uid(id))
+                    .unwrap_or_default();
+                match &event.changes.avatar_hash {
+                    tsclient_rs::Patch::Unchanged => {}
+                    tsclient_rs::Patch::Clear => {
+                        self.sync_avatar_hash_from_update(&resolved_uid, None);
+                    }
+                    tsclient_rs::Patch::Set(hash) => {
+                        self.sync_avatar_hash_from_update(&resolved_uid, Some(hash.clone()));
+                    }
+                }
+                if is_self {
+                    if !resolved_uid.is_empty() {
+                        self.self_uid = Some(resolved_uid.clone());
+                    }
+                    match &event.changes.server_groups {
+                        tsclient_rs::Patch::Set(groups) => {
+                            self.directory.sync_self_server_groups(groups);
+                        }
+                        tsclient_rs::Patch::Clear => {
+                            self.directory.sync_self_server_groups(&[]);
+                        }
+                        tsclient_rs::Patch::Unchanged => {
+                            if let Some(groups) = event
+                                .current
+                                .as_ref()
+                                .and_then(|c| c.server_groups.as_ref())
+                            {
+                                self.directory.sync_self_server_groups(groups);
+                            }
+                        }
+                    }
+                }
+                let existing = self.directory.known_client_row(id);
+                let mut row = match (event.current, existing) {
+                    (Some(current), Some(prev)) => snapshot::merge_client_from_current(
+                        ClientView::from(current),
+                        &prev,
+                        &event.changes,
+                        is_self,
+                    ),
+                    (Some(current), None) => ClientView::from(current),
+                    (None, Some(mut prev)) => {
+                        snapshot::apply_changes_to_client_view(&mut prev, &event.changes);
+                        prev
+                    }
+                    (None, None) if is_self => {
+                        let mut row = ClientView {
+                            id,
+                            nickname: self
+                                .reconnect
+                                .last_nickname()
+                                .map(str::to_string)
+                                .unwrap_or_default(),
+                            uid: resolved_uid,
+                            channel_id: self.self_channel_id,
+                            ..ClientView::default()
+                        };
+                        snapshot::apply_changes_to_client_view(&mut row, &event.changes);
+                        row
+                    }
+                    (None, None) => return,
+                };
+                if is_self {
+                    let local = self.local_voice_flags();
+                    let patch_input_muted = event.changes.input_muted.value().copied();
+                    let patch_output_muted = event.changes.output_muted.value().copied();
+                    let patch_away = event.changes.away.value().copied();
+                    let patch_away_message = match &event.changes.away_message {
+                        tsclient_rs::Patch::Set(msg) => Some(msg.as_str()),
+                        tsclient_rs::Patch::Clear => Some(""),
+                        tsclient_rs::Patch::Unchanged => None,
+                    };
+                    let resolved = self.voice_report.resolve_self_flags(
+                        &local,
+                        patch_input_muted,
+                        patch_output_muted,
+                        patch_away,
+                        patch_away_message,
+                    );
+                    row.input_muted = Some(resolved.input_muted);
+                    row.output_muted = Some(resolved.output_muted);
+                    row.has_input_hardware = Some(local.input_hardware);
+                    row.has_output_hardware = Some(local.output_hardware);
+                    row.away = Some(resolved.away);
+                    row.away_message = if patch_away.is_some() || patch_away_message.is_some() {
+                        // 自身离开文案以合并结果覆盖，清空时下发空串抹掉本地缓存的旧文案。
+                        Some(resolved.away_message.clone())
+                    } else {
+                        resolved.row_away_message()
+                    };
+                    if patch_away.is_some()
+                        && (self.voice_report.dirty_mask & DIRTY_AWAY) == 0
+                        && !self.voice_state.testing_mic
+                        && self.voice_state.away != resolved.away
+                    {
+                        self.manual_away = resolved.away;
+                        self.voice_state.away = resolved.away;
+                        self.emit_voice_state();
+                    }
+                }
+                self.enrich_client(&mut row);
+                self.directory.update_existing_client(row.clone());
+                self.sync_priority_speakers();
+                self.emit_ui_directory_event(SessionEvent::ClientUpdated(row));
+            }
+            SessionSignal::Disconnected {
+                epoch,
+                message,
+                removed,
+                banned_connect,
+                should_retry,
+            } => {
+                if epoch != self.connection_epoch {
+                    return;
+                }
+                if let Some(removed) = removed {
+                    if removed.reason_id == 5 || removed.reason_id == 6 {
+                        let kind = if removed.reason_id == 6 {
+                            crate::KickKind::Ban
+                        } else {
+                            crate::KickKind::Server
+                        };
+                        self.on_removed_from_server(
+                            kind,
+                            removed.invoker_name,
+                            removed.reason_msg,
+                            removed.ban_duration_ms,
+                            message,
+                        )
+                        .await;
+                    } else if !should_retry {
+                        self.reconnect.disable_auto_reconnect();
+                        self.on_connection_lost(crate::notices::SESSION_KICKED, message, false)
+                            .await;
+                    } else {
+                        self.on_connection_lost(
+                            crate::notices::SESSION_CONNECTION_LOST,
+                            message,
+                            true,
+                        )
+                        .await;
+                    }
+                } else if banned_connect {
+                    self.on_removed_from_server(
+                        crate::KickKind::Ban,
+                        String::new(),
+                        String::new(),
+                        None,
+                        message,
+                    )
+                    .await;
+                } else if !should_retry {
+                    self.reconnect.disable_auto_reconnect();
+                    self.on_connection_lost(crate::notices::SESSION_CONNECT_DENIED, message, false)
+                        .await;
+                } else {
+                    self.on_connection_lost(crate::notices::SESSION_CONNECTION_LOST, message, true)
+                        .await;
+                }
+            }
+            SessionSignal::Kicked { epoch, event } => {
+                if epoch != self.connection_epoch {
+                    return;
+                }
+                match event.reason_id {
+                    4 => {
+                        // 频道踢（reason_id=4）仍在服务器内，绝不销毁会话或关闭自动重连。
+                        crate::log_warn!(
+                            invoker = event.invoker_name,
+                            reason = event.reason_msg;
+                            "kicked from channel"
+                        );
+                        self.emit(SessionEvent::Kicked {
+                            kind: crate::KickKind::Channel,
+                            invoker_name: event.invoker_name,
+                            reason: event.reason_msg,
+                            ban_duration_ms: None,
+                        });
+                    }
+                    5 | 6 => {
+                        let kind = if event.reason_id == 6 {
+                            crate::KickKind::Ban
+                        } else {
+                            crate::KickKind::Server
+                        };
+                        let detail = format!(
+                            "removed by the server (reason {}): {}",
+                            event.reason_id, event.reason_msg
+                        );
+                        self.on_removed_from_server(
+                            kind,
+                            event.invoker_name,
+                            event.reason_msg,
+                            event.ban_duration_ms,
+                            detail,
+                        )
+                        .await;
+                    }
+                    other => {
+                        self.reconnect.disable_auto_reconnect();
+                        self.on_connection_lost(
+                            crate::notices::SESSION_KICKED,
+                            format!(
+                                "removed by the server (reason {other}): {}",
+                                event.reason_msg
+                            ),
+                            false,
+                        )
+                        .await;
+                    }
+                }
+            }
+            SessionSignal::ServerInfoUpdated { epoch, icon_id } => {
+                if epoch == self.connection_epoch
+                    && let Some(server_id) = self.active_server_id.clone()
+                {
+                    self.sync_server_icon(server_id, icon_id);
+                }
+            }
+            SessionSignal::ServerIconFetched {
+                epoch,
+                server_id,
+                icon_id,
+                result,
+            } => {
+                self.handle_server_icon_fetched(epoch, server_id, icon_id, result);
+            }
+            SessionSignal::ChannelIconDiskLoaded {
+                epoch,
+                server_id,
+                icon_id,
+                bytes,
+            } => {
+                self.handle_channel_icon_disk_loaded(epoch, server_id, icon_id, bytes);
+            }
+            SessionSignal::ChannelIconFetched {
+                epoch,
+                server_id,
+                icon_id,
+                attempt,
+                result,
+            } => {
+                self.handle_channel_icon_fetched(epoch, server_id, icon_id, attempt, result);
+            }
+            SessionSignal::StartupAudioDevicesLoaded {
+                keyed_inputs,
+                outputs,
+            } => {
+                self.reconcile_startup_audio_devices(keyed_inputs, outputs);
+            }
+            SessionSignal::AudioDevicesListed { result, reply } => {
+                self.handle_audio_devices_listed(result, reply);
+            }
+            SessionSignal::InputDeviceKeysRefreshed {
+                generation,
+                keyed_inputs,
+                clear_default_on_error,
+                emit_voice_state,
+            } => {
+                self.handle_input_device_keys_refreshed(
+                    generation,
+                    keyed_inputs,
+                    clear_default_on_error,
+                    emit_voice_state,
+                );
+            }
+            SessionSignal::RetryChannelIcon {
+                epoch,
+                server_id,
+                icon_id,
+                attempt,
+            } => {
+                self.handle_retry_channel_icon(epoch, server_id, icon_id, attempt);
+            }
+            SessionSignal::AvatarDiskLoaded(load) => {
+                self.handle_avatar_disk_loaded(load);
+            }
+            SessionSignal::AvatarFetched(outcome) => {
+                self.handle_avatar_fetched(outcome);
+            }
+            SessionSignal::RetryAvatarFetch(retry) => {
+                self.handle_retry_avatar_fetch(retry);
+            }
+            SessionSignal::CompleteS3Upload {
+                epoch,
+                id,
+                info,
+                password,
+                etag,
+                abort,
+            } => {
+                self.handle_complete_s3_upload(epoch, id, info, password, etag, abort)
+                    .await;
+            }
+            SessionSignal::TransferFinishedCleanup { id } => {
+                self.media.clear_tcp_transfer_id(id);
+            }
+            SessionSignal::ChannelImageDiskLoaded {
+                epoch,
+                server_id,
+                channel_id,
+                remote_path,
+                bytes,
+            } => {
+                self.handle_channel_image_disk_loaded(
+                    epoch,
+                    server_id,
+                    channel_id,
+                    remote_path,
+                    bytes,
+                )
+                .await;
+            }
+            SessionSignal::ChannelImageDownloaded {
+                epoch,
+                server_id,
+                channel_id,
+                remote_path,
+                result,
+            } => {
+                self.handle_channel_image_downloaded(
+                    epoch,
+                    server_id,
+                    channel_id,
+                    remote_path,
+                    result,
+                )
+                .await;
+            }
+            SessionSignal::OpenProtocolTimer { epoch, token } => {
+                if epoch != self.connection_epoch {
+                    return;
+                }
+                self.handle_open_protocol_timer(token);
+            }
+            SessionSignal::OpenProtocolSendResult {
+                epoch,
+                plugin,
+                target_id,
+                receipt,
+                outcome,
+                error,
+            } => {
+                if epoch != self.connection_epoch {
+                    return;
+                }
+                self.handle_open_protocol_send_result(plugin, target_id, receipt, outcome, error);
+            }
+            SessionSignal::ReportVoiceFlags { epoch, seq } => {
+                if epoch != self.connection_epoch {
+                    return;
+                }
+                self.report_voice_flags_step(VoiceReportMode::Timer { seq })
+                    .await;
+            }
+            SessionSignal::AccessChanged { epoch } => {
+                if epoch == self.connection_epoch {
+                    self.emit_ui_access_changed();
+                }
+            }
+            SessionSignal::WakeupDirectorySync { epoch } => {
+                if epoch == self.connection_epoch {
+                    if self.power.is_sleeping() {
+                        self.power.mark_directory_poll_skipped();
+                    } else {
+                        self.media.interrupt_active_image();
+                        self.poll_snapshot().await;
+                    }
+                }
+            }
+            SessionSignal::AudioControl(event) => {
+                if self.handle_audio(event) {
+                    self.request_state_update().await;
+                }
+            }
+        }
+    }
+}
