@@ -3,15 +3,17 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::future::Future;
+use std::pin::Pin;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tsclient_rs::AbortSignal;
 use tsclient_rs::stream::{
     IceCandidate, JoinRequest, JoinRequestCloseCause, JoinRequestEvent, JoinRequestState,
-    PeerEvent, PublishedStream, PublishedStreamEvent, StreamError, StreamInfo, StreamSubscription,
-    StreamTransport, StreamView as TsStreamView, Streams, StreamsEvent, StreamsOptions, ViewerPeer,
+    PeerEvent, PublishOptions, PublishedStream, PublishedStreamEvent, StreamError, StreamInfo,
+    StreamSubscription, StreamTransport, Streams, StreamsEvent, StreamsOptions, ViewerPeer,
     WatchOptions,
 };
 
@@ -29,226 +31,463 @@ impl Drop for PumpGuard {
     }
 }
 
-enum EventStream<E> {
-    Live(StreamSubscription<E>),
-    #[cfg(test)]
-    Test(mpsc::UnboundedReceiver<E>),
+trait StreamEventSource<E> {
+    fn recv(&mut self) -> Pin<Box<dyn Future<Output = Option<E>> + '_>>;
 }
 
-impl<E> EventStream<E> {
-    async fn recv(&mut self) -> Option<E> {
+struct TsEventSource<E>(StreamSubscription<E>);
+
+impl<E> StreamEventSource<E> for TsEventSource<E> {
+    fn recv(&mut self) -> Pin<Box<dyn Future<Output = Option<E>> + '_>> {
+        Box::pin(async move { self.0.recv().await })
+    }
+}
+
+trait StreamSessionBackend: Send + Sync {
+    fn supported(&self) -> bool;
+    fn list(&self) -> Vec<StreamInfo>;
+    fn get(&self, id: &str) -> Option<StreamInfo>;
+    fn refresh_client(&self, client_id: u16);
+    fn subscribe(&self) -> Box<dyn StreamEventSource<StreamsEvent>>;
+    fn publish<'a>(
+        &'a self,
+        options: PublishOptions,
+    ) -> Pin<Box<dyn Future<Output = Result<PublishedStreamHandle, StreamError>> + 'a>>;
+    fn watch<'a>(
+        &'a self,
+        target: String,
+        options: WatchOptions,
+    ) -> Pin<Box<dyn Future<Output = Result<StreamViewHandle, StreamError>> + 'a>>;
+    fn dispose(&self);
+}
+
+struct TsStreams(Streams);
+
+impl StreamSessionBackend for TsStreams {
+    fn supported(&self) -> bool {
+        self.0.supported()
+    }
+
+    fn list(&self) -> Vec<StreamInfo> {
+        self.0.list()
+    }
+
+    fn get(&self, id: &str) -> Option<StreamInfo> {
+        self.0.get(id)
+    }
+
+    fn refresh_client(&self, client_id: u16) {
+        self.0.refresh_client(client_id);
+    }
+
+    fn subscribe(&self) -> Box<dyn StreamEventSource<StreamsEvent>> {
+        Box::new(TsEventSource(self.0.subscribe()))
+    }
+
+    fn publish<'a>(
+        &'a self,
+        options: PublishOptions,
+    ) -> Pin<Box<dyn Future<Output = Result<PublishedStreamHandle, StreamError>> + 'a>> {
+        Box::pin(async move {
+            self.0
+                .publish(options)
+                .await
+                .map(|stream| PublishedStreamHandle::new(Arc::new(TsPublishedStream(stream))))
+        })
+    }
+
+    fn watch<'a>(
+        &'a self,
+        target: String,
+        options: WatchOptions,
+    ) -> Pin<Box<dyn Future<Output = Result<StreamViewHandle, StreamError>> + 'a>> {
+        Box::pin(async move {
+            self.0
+                .watch(target.as_str(), options)
+                .await
+                .map(|view| StreamViewHandle::new(Arc::new(TsWatchedStream(view))))
+        })
+    }
+
+    fn dispose(&self) {
+        self.0.dispose();
+    }
+}
+
+pub(crate) enum PublishedEvent {
+    Request(JoinRequestHandle),
+    Ended,
+}
+
+impl std::fmt::Debug for PublishedEvent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Live(sub) => sub.recv().await,
-            #[cfg(test)]
-            Self::Test(rx) => rx.recv().await,
+            Self::Request(request) => f.debug_tuple("Request").field(request).finish(),
+            Self::Ended => f.write_str("Ended"),
         }
     }
 }
 
-#[derive(Clone, Debug)]
-enum PublishedStreamHandle {
-    Live(PublishedStream),
-    #[cfg(test)]
-    Test {
-        id: String,
-    },
+trait PublishedStreamBackend: Send + Sync {
+    fn id(&self) -> &str;
+    fn subscribe(&self) -> Box<dyn StreamEventSource<PublishedEvent>>;
+    fn stop<'a>(
+        &'a self,
+        reason: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<(), StreamError>> + 'a>>;
+}
+
+struct TsPublishedStream(PublishedStream);
+
+struct TsPublishedSubscription(StreamSubscription<PublishedStreamEvent>);
+
+impl StreamEventSource<PublishedEvent> for TsPublishedSubscription {
+    fn recv(&mut self) -> Pin<Box<dyn Future<Output = Option<PublishedEvent>> + '_>> {
+        Box::pin(async move {
+            match self.0.recv().await? {
+                PublishedStreamEvent::Request(request) => Some(PublishedEvent::Request(
+                    JoinRequestHandle::new(Arc::new(TsJoinRequest(request))),
+                )),
+                PublishedStreamEvent::Ended(_) => Some(PublishedEvent::Ended),
+            }
+        })
+    }
+}
+
+impl PublishedStreamBackend for TsPublishedStream {
+    fn id(&self) -> &str {
+        self.0.id()
+    }
+
+    fn subscribe(&self) -> Box<dyn StreamEventSource<PublishedEvent>> {
+        Box::new(TsPublishedSubscription(self.0.subscribe()))
+    }
+
+    fn stop<'a>(
+        &'a self,
+        reason: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<(), StreamError>> + 'a>> {
+        Box::pin(async move { self.0.stop(reason).await })
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct PublishedStreamHandle(Arc<dyn PublishedStreamBackend>);
+
+impl std::fmt::Debug for PublishedStreamHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PublishedStreamHandle")
+            .field("id", &self.id())
+            .finish()
+    }
 }
 
 impl PublishedStreamHandle {
+    fn new(backend: Arc<dyn PublishedStreamBackend>) -> Self {
+        Self(backend)
+    }
+
     fn id(&self) -> &str {
-        match self {
-            Self::Live(stream) => stream.id(),
-            #[cfg(test)]
-            Self::Test { id } => id,
-        }
+        self.0.id()
+    }
+
+    fn subscribe(&self) -> Box<dyn StreamEventSource<PublishedEvent>> {
+        self.0.subscribe()
     }
 
     async fn stop(&self, reason: u32) -> Result<(), StreamError> {
-        match self {
-            Self::Live(stream) => stream.stop(reason).await,
-            #[cfg(test)]
-            Self::Test { .. } => Ok(()),
-        }
+        self.0.stop(reason).await
     }
 }
 
-#[cfg(test)]
-#[derive(Clone, Debug)]
-pub(crate) struct TestViewerPeer {
-    stream_id: String,
-    closed: Arc<std::sync::atomic::AtomicBool>,
-    events_rx: Arc<std::sync::Mutex<Option<mpsc::UnboundedReceiver<PeerEvent>>>>,
-    sent_candidates: Arc<std::sync::Mutex<Vec<IceCandidate>>>,
-    send_candidate_error: Arc<std::sync::Mutex<Option<StreamError>>>,
+trait ViewerPeerBackend: Send + Sync {
+    fn stream_id(&self) -> &str;
+    fn closed(&self) -> bool;
+    fn subscribe(&self) -> Box<dyn StreamEventSource<PeerEvent>>;
+    fn send_candidate<'a>(
+        &'a self,
+        candidate: &'a IceCandidate,
+    ) -> Pin<Box<dyn Future<Output = Result<(), StreamError>> + 'a>>;
+    fn close<'a>(&'a self) -> Pin<Box<dyn Future<Output = Result<(), StreamError>> + 'a>>;
+    fn kick<'a>(
+        &'a self,
+        reason: u16,
+    ) -> Pin<Box<dyn Future<Output = Result<(), StreamError>> + 'a>>;
 }
 
-#[derive(Clone, Debug)]
-pub(crate) enum ViewerPeerHandle {
-    Live(ViewerPeer),
-    #[cfg(test)]
-    Test(TestViewerPeer),
-}
+struct TsViewerPeer(ViewerPeer);
 
-impl ViewerPeerHandle {
+impl ViewerPeerBackend for TsViewerPeer {
     fn stream_id(&self) -> &str {
-        match self {
-            Self::Live(peer) => peer.stream_id(),
-            #[cfg(test)]
-            Self::Test(peer) => &peer.stream_id,
-        }
+        self.0.stream_id()
     }
 
     fn closed(&self) -> bool {
-        match self {
-            Self::Live(peer) => peer.closed(),
-            #[cfg(test)]
-            Self::Test(peer) => peer.closed.load(std::sync::atomic::Ordering::Acquire),
-        }
+        self.0.closed()
     }
 
-    fn subscribe(&self) -> EventStream<PeerEvent> {
-        match self {
-            Self::Live(peer) => EventStream::Live(peer.subscribe()),
-            #[cfg(test)]
-            Self::Test(peer) => EventStream::Test(
-                peer.events_rx
-                    .lock()
-                    .unwrap()
-                    .take()
-                    .expect("test peer already subscribed"),
-            ),
-        }
+    fn subscribe(&self) -> Box<dyn StreamEventSource<PeerEvent>> {
+        Box::new(TsEventSource(self.0.subscribe()))
+    }
+
+    fn send_candidate<'a>(
+        &'a self,
+        candidate: &'a IceCandidate,
+    ) -> Pin<Box<dyn Future<Output = Result<(), StreamError>> + 'a>> {
+        Box::pin(async move { self.0.send_candidate(candidate).await })
+    }
+
+    fn close<'a>(&'a self) -> Pin<Box<dyn Future<Output = Result<(), StreamError>> + 'a>> {
+        Box::pin(async move { self.0.close().await })
+    }
+
+    fn kick<'a>(
+        &'a self,
+        reason: u16,
+    ) -> Pin<Box<dyn Future<Output = Result<(), StreamError>> + 'a>> {
+        Box::pin(async move { self.0.kick(reason).await })
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct ViewerPeerHandle(Arc<dyn ViewerPeerBackend>);
+
+impl std::fmt::Debug for ViewerPeerHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ViewerPeerHandle")
+            .field("stream_id", &self.stream_id())
+            .field("closed", &self.closed())
+            .finish()
+    }
+}
+
+impl ViewerPeerHandle {
+    fn new(backend: Arc<dyn ViewerPeerBackend>) -> Self {
+        Self(backend)
+    }
+
+    fn stream_id(&self) -> &str {
+        self.0.stream_id()
+    }
+
+    pub(crate) fn closed(&self) -> bool {
+        self.0.closed()
+    }
+
+    fn subscribe(&self) -> Box<dyn StreamEventSource<PeerEvent>> {
+        self.0.subscribe()
     }
 
     async fn send_candidate(&self, candidate: &IceCandidate) -> Result<(), StreamError> {
-        match self {
-            Self::Live(peer) => peer.send_candidate(candidate).await,
-            #[cfg(test)]
-            Self::Test(peer) => {
-                if let Some(err) = peer.send_candidate_error.lock().unwrap().as_ref() {
-                    return Err(err.clone());
-                }
-                peer.sent_candidates.lock().unwrap().push(candidate.clone());
-                Ok(())
-            }
-        }
+        self.0.send_candidate(candidate).await
     }
 
     async fn close(&self) -> Result<(), StreamError> {
-        match self {
-            Self::Live(peer) => peer.close().await,
-            #[cfg(test)]
-            Self::Test(peer) => {
-                peer.closed
-                    .store(true, std::sync::atomic::Ordering::Release);
-                Ok(())
-            }
-        }
+        self.0.close().await
     }
 
     async fn kick(&self, reason: u16) -> Result<(), StreamError> {
-        match self {
-            Self::Live(peer) => peer.kick(reason).await,
-            #[cfg(test)]
-            Self::Test(peer) => {
-                peer.closed
-                    .store(true, std::sync::atomic::Ordering::Release);
-                Ok(())
-            }
-        }
+        self.0.kick(reason).await
     }
 }
 
-#[cfg(test)]
-#[derive(Clone, Debug)]
-struct TestJoinRequest {
-    viewer_clid: i32,
-    state: Arc<std::sync::Mutex<JoinRequestState>>,
-    events_rx: Arc<std::sync::Mutex<Option<mpsc::UnboundedReceiver<JoinRequestEvent>>>>,
-    accept_result: Arc<std::sync::Mutex<Option<Result<TestViewerPeer, StreamError>>>>,
-    deny_result: Arc<std::sync::Mutex<Option<Result<(), StreamError>>>>,
-    offers_seen: Arc<std::sync::Mutex<Vec<String>>>,
+trait JoinRequestBackend: Send + Sync {
+    fn viewer_client_id(&self) -> i32;
+    fn state(&self) -> JoinRequestState;
+    fn subscribe(&self) -> Box<dyn StreamEventSource<JoinRequestEvent>>;
+    fn accept<'a>(
+        &'a self,
+        offer: &'a str,
+        message: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<ViewerPeerHandle, StreamError>> + 'a>>;
+    fn deny<'a>(
+        &'a self,
+        reason: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<(), StreamError>> + 'a>>;
 }
 
-#[derive(Clone, Debug)]
-enum JoinRequestHandle {
-    Live(JoinRequest),
-    #[cfg(test)]
-    Test(TestJoinRequest),
-}
+struct TsJoinRequest(JoinRequest);
 
-impl JoinRequestHandle {
+impl JoinRequestBackend for TsJoinRequest {
     fn viewer_client_id(&self) -> i32 {
-        match self {
-            Self::Live(req) => req.viewer().client_id,
-            #[cfg(test)]
-            Self::Test(req) => req.viewer_clid,
-        }
+        self.0.viewer().client_id
     }
 
     fn state(&self) -> JoinRequestState {
-        match self {
-            Self::Live(req) => req.state(),
-            #[cfg(test)]
-            Self::Test(req) => *req.state.lock().unwrap(),
-        }
+        self.0.state()
     }
 
-    fn subscribe(&self) -> EventStream<JoinRequestEvent> {
-        match self {
-            Self::Live(req) => EventStream::Live(req.subscribe()),
-            #[cfg(test)]
-            Self::Test(req) => EventStream::Test(
-                req.events_rx
-                    .lock()
-                    .unwrap()
-                    .take()
-                    .expect("test request already subscribed"),
-            ),
-        }
+    fn subscribe(&self) -> Box<dyn StreamEventSource<JoinRequestEvent>> {
+        Box::new(TsEventSource(self.0.subscribe()))
     }
 
-    async fn accept(&self, offer: &str, message: &str) -> Result<ViewerPeerHandle, StreamError> {
-        match self {
-            Self::Live(req) => req.accept(offer, message).await.map(ViewerPeerHandle::Live),
-            #[cfg(test)]
-            Self::Test(req) => {
-                req.offers_seen.lock().unwrap().push(offer.to_string());
-                let res = req
-                    .accept_result
-                    .lock()
-                    .unwrap()
-                    .take()
-                    .expect("missing test accept_result");
-                match res {
-                    Ok(peer) => {
-                        *req.state.lock().unwrap() = JoinRequestState::Accepted;
-                        Ok(ViewerPeerHandle::Test(peer))
-                    }
-                    Err(err) => {
-                        *req.state.lock().unwrap() = JoinRequestState::Failed;
-                        Err(err)
-                    }
-                }
-            }
-        }
+    fn accept<'a>(
+        &'a self,
+        offer: &'a str,
+        message: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<ViewerPeerHandle, StreamError>> + 'a>> {
+        Box::pin(async move {
+            self.0
+                .accept(offer, message)
+                .await
+                .map(|peer| ViewerPeerHandle::new(Arc::new(TsViewerPeer(peer))))
+        })
     }
 
-    async fn deny(&self, reason: &str) -> Result<(), StreamError> {
-        match self {
-            Self::Live(req) => req.deny(reason).await,
-            #[cfg(test)]
-            Self::Test(req) => {
-                let res = req.deny_result.lock().unwrap().take().unwrap_or(Ok(()));
-                if res.is_ok() {
-                    *req.state.lock().unwrap() = JoinRequestState::Denied;
-                }
-                res
-            }
-        }
+    fn deny<'a>(
+        &'a self,
+        reason: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<(), StreamError>> + 'a>> {
+        Box::pin(async move { self.0.deny(reason).await })
     }
 }
 
+#[derive(Clone)]
+pub(crate) struct JoinRequestHandle(Arc<dyn JoinRequestBackend>);
+
+impl std::fmt::Debug for JoinRequestHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JoinRequestHandle")
+            .field("viewer_client_id", &self.viewer_client_id())
+            .field("state", &self.state())
+            .finish()
+    }
+}
+
+impl JoinRequestHandle {
+    fn new(backend: Arc<dyn JoinRequestBackend>) -> Self {
+        Self(backend)
+    }
+
+    fn viewer_client_id(&self) -> i32 {
+        self.0.viewer_client_id()
+    }
+
+    fn state(&self) -> JoinRequestState {
+        self.0.state()
+    }
+
+    fn subscribe(&self) -> Box<dyn StreamEventSource<JoinRequestEvent>> {
+        self.0.subscribe()
+    }
+
+    async fn accept(&self, offer: &str, message: &str) -> Result<ViewerPeerHandle, StreamError> {
+        self.0.accept(offer, message).await
+    }
+
+    async fn deny(&self, reason: &str) -> Result<(), StreamError> {
+        self.0.deny(reason).await
+    }
+}
+
+trait WatchedStreamBackend: Send + Sync {
+    fn stream_id(&self) -> &str;
+    fn client_id(&self) -> i32;
+    fn offer(&self) -> &str;
+    fn closed(&self) -> bool;
+    fn subscribe(&self) -> Box<dyn StreamEventSource<PeerEvent>>;
+    fn answer<'a>(
+        &'a self,
+        sdp: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<(), StreamError>> + 'a>>;
+    fn send_candidate<'a>(
+        &'a self,
+        candidate: &'a IceCandidate,
+    ) -> Pin<Box<dyn Future<Output = Result<(), StreamError>> + 'a>>;
+    fn leave<'a>(&'a self) -> Pin<Box<dyn Future<Output = Result<(), StreamError>> + 'a>>;
+}
+
+struct TsWatchedStream(tsclient_rs::stream::StreamView);
+
+impl WatchedStreamBackend for TsWatchedStream {
+    fn stream_id(&self) -> &str {
+        self.0.stream_id()
+    }
+
+    fn client_id(&self) -> i32 {
+        self.0.client_id()
+    }
+
+    fn offer(&self) -> &str {
+        self.0.offer()
+    }
+
+    fn closed(&self) -> bool {
+        self.0.closed()
+    }
+
+    fn subscribe(&self) -> Box<dyn StreamEventSource<PeerEvent>> {
+        Box::new(TsEventSource(self.0.subscribe()))
+    }
+
+    fn answer<'a>(
+        &'a self,
+        sdp: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<(), StreamError>> + 'a>> {
+        Box::pin(async move { self.0.answer(sdp).await })
+    }
+
+    fn send_candidate<'a>(
+        &'a self,
+        candidate: &'a IceCandidate,
+    ) -> Pin<Box<dyn Future<Output = Result<(), StreamError>> + 'a>> {
+        Box::pin(async move { self.0.send_candidate(candidate).await })
+    }
+
+    fn leave<'a>(&'a self) -> Pin<Box<dyn Future<Output = Result<(), StreamError>> + 'a>> {
+        Box::pin(async move { self.0.leave().await })
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct StreamViewHandle(Arc<dyn WatchedStreamBackend>);
+
+impl std::fmt::Debug for StreamViewHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StreamViewHandle")
+            .field("stream_id", &self.stream_id())
+            .field("client_id", &self.client_id())
+            .finish()
+    }
+}
+
+impl StreamViewHandle {
+    fn new(backend: Arc<dyn WatchedStreamBackend>) -> Self {
+        Self(backend)
+    }
+
+    fn stream_id(&self) -> &str {
+        self.0.stream_id()
+    }
+
+    fn client_id(&self) -> i32 {
+        self.0.client_id()
+    }
+
+    fn offer(&self) -> &str {
+        self.0.offer()
+    }
+
+    pub(crate) fn closed(&self) -> bool {
+        self.0.closed()
+    }
+
+    fn subscribe(&self) -> Box<dyn StreamEventSource<PeerEvent>> {
+        self.0.subscribe()
+    }
+
+    async fn answer(&self, sdp: &str) -> Result<(), StreamError> {
+        self.0.answer(sdp).await
+    }
+
+    async fn send_candidate(&self, candidate: &IceCandidate) -> Result<(), StreamError> {
+        self.0.send_candidate(candidate).await
+    }
+
+    pub(crate) async fn leave(&self) -> Result<(), StreamError> {
+        self.0.leave().await
+    }
+}
 fn candidate_summary(cand: &IceCandidate) -> String {
     let mid = cand.sdp_mid.as_deref().unwrap_or("-");
     let m_line = cand
@@ -268,10 +507,10 @@ enum WatchPhase {
     Joining {
         abort: AbortSignal,
         done: watch::Receiver<bool>,
-        settled_view: Rc<RefCell<Option<TsStreamView>>>,
+        settled_view: Rc<RefCell<Option<StreamViewHandle>>>,
     },
     Active {
-        view: TsStreamView,
+        view: StreamViewHandle,
         _task: PumpGuard,
     },
 }
@@ -304,26 +543,15 @@ struct ActivePublish {
     _task: PumpGuard,
 }
 
-#[cfg(test)]
-type TestWatchHook = Rc<
-    dyn Fn(String, AbortSignal) -> Pin<Box<dyn Future<Output = Result<TsStreamView, StreamError>>>>,
->;
-
 /// 单次连接生命周期内的屏幕共享会话状态。
 struct ActiveStreamSession {
-    streams: Streams,
+    streams: Arc<dyn StreamSessionBackend>,
     watch: Option<ActiveWatch>,
     starting_publish: Option<StartingPublish>,
     publish: Option<ActivePublish>,
     pending_watch_cleanups: HashMap<String, watch::Receiver<bool>>,
     unsupported_logged: bool,
     _bus_task: PumpGuard,
-    #[cfg(test)]
-    test_infos: std::collections::BTreeMap<String, StreamInfo>,
-    #[cfg(test)]
-    test_refreshed_clids: RefCell<Vec<u16>>,
-    #[cfg(test)]
-    test_watch_hook: Option<TestWatchHook>,
 }
 
 /// 屏幕共享会话、频道流投影缓存与成员频道映射状态。
@@ -544,41 +772,14 @@ impl StreamCoordinatorState {
 
 impl ActiveStreamSession {
     fn infos(&self) -> Vec<StreamInfo> {
-        #[cfg(not(test))]
-        {
-            self.streams.list()
-        }
-        #[cfg(test)]
-        {
-            let mut merged: std::collections::BTreeMap<String, StreamInfo> = self
-                .streams
-                .list()
-                .into_iter()
-                .map(|info| (info.id.clone(), info))
-                .collect();
-            for (id, info) in &self.test_infos {
-                merged.entry(id.clone()).or_insert_with(|| info.clone());
-            }
-            merged.into_values().collect()
-        }
+        self.streams.list()
     }
 
     fn get_info(&self, id: &str) -> Option<StreamInfo> {
-        #[cfg(not(test))]
-        {
-            self.streams.get(id)
-        }
-        #[cfg(test)]
-        {
-            self.streams
-                .get(id)
-                .or_else(|| self.test_infos.get(id).cloned())
-        }
+        self.streams.get(id)
     }
 
     fn refresh_client(&self, clid: u16) {
-        #[cfg(test)]
-        self.test_refreshed_clids.borrow_mut().push(clid);
         self.streams.refresh_client(clid);
     }
 
@@ -591,7 +792,7 @@ impl ActiveStreamSession {
 }
 
 fn spawn_best_effort_leave_notifying(
-    view: TsStreamView,
+    view: StreamViewHandle,
     events: broadcast::Sender<SessionEvent>,
 ) -> watch::Receiver<bool> {
     let (closed_tx, closed_rx) = watch::channel(false);
@@ -660,7 +861,7 @@ fn spawn_best_effort_stop(stream: PublishedStreamHandle, events: broadcast::Send
 fn cancel_joining_watch(
     abort: AbortSignal,
     done: watch::Receiver<bool>,
-    settled_view: Rc<RefCell<Option<TsStreamView>>>,
+    settled_view: Rc<RefCell<Option<StreamViewHandle>>>,
     events: broadcast::Sender<SessionEvent>,
 ) -> watch::Receiver<bool> {
     abort.abort();
@@ -679,6 +880,10 @@ impl Actor {
                 remember_denied: false,
             },
         );
+        self.install_stream_session(Arc::new(TsStreams(streams)));
+    }
+
+    fn install_stream_session(&mut self, streams: Arc<dyn StreamSessionBackend>) {
         let mut sub = streams.subscribe();
         let signals = self.signals.clone();
         let epoch = self.connection_epoch;
@@ -700,12 +905,6 @@ impl Actor {
             pending_watch_cleanups: HashMap::new(),
             unsupported_logged: false,
             _bus_task: PumpGuard(bus_task),
-            #[cfg(test)]
-            test_infos: std::collections::BTreeMap::new(),
-            #[cfg(test)]
-            test_refreshed_clids: RefCell::new(Vec::new()),
-            #[cfg(test)]
-            test_watch_hook: None,
         });
         self.sync_streams_view();
     }
@@ -912,17 +1111,15 @@ impl Actor {
         let stream_epoch = self.streams.stream_epoch();
         let target_stream_id = stream_id.clone();
         let (done_tx, done_rx) = watch::channel(false);
-        let settled_view: Rc<RefCell<Option<TsStreamView>>> = Rc::new(RefCell::new(None));
+        let settled_view: Rc<RefCell<Option<StreamViewHandle>>> = Rc::new(RefCell::new(None));
         let task_settled = Rc::clone(&settled_view);
         let events_for_leave = self.events.clone();
 
         let Some(session) = self.streams.session.as_mut() else {
             return Err(SessionError::NotConnected);
         };
-        let streams = session.streams.clone();
+        let streams = Arc::clone(&session.streams);
         let prev_cleanup = session.pending_watch_cleanups.remove(&stream_id);
-        #[cfg(test)]
-        let test_hook = session.test_watch_hook.clone();
 
         tokio::task::spawn_local(async move {
             if let Some(mut prev_done) = prev_cleanup {
@@ -939,10 +1136,9 @@ impl Actor {
                 });
                 return;
             }
-            #[cfg(not(test))]
             let outcome = streams
                 .watch(
-                    &target_stream_id,
+                    target_stream_id.clone(),
                     WatchOptions {
                         message: String::new(),
                         timeout_ms: None,
@@ -950,22 +1146,6 @@ impl Actor {
                     },
                 )
                 .await;
-            #[cfg(test)]
-            let outcome = match test_hook {
-                Some(hook) => hook(target_stream_id.clone(), task_abort.clone()).await,
-                None => {
-                    streams
-                        .watch(
-                            &target_stream_id,
-                            WatchOptions {
-                                message: String::new(),
-                                timeout_ms: None,
-                                abort: Some(task_abort.clone()),
-                            },
-                        )
-                        .await
-                }
-            };
             if task_abort.is_aborted() {
                 if let Ok(view) = outcome {
                     let mut closed_rx = spawn_best_effort_leave_notifying(view, events_for_leave);
@@ -1140,7 +1320,7 @@ impl Actor {
         &self,
         stream_id: &str,
         target_clid: i32,
-    ) -> Result<TsStreamView, SessionError> {
+    ) -> Result<StreamViewHandle, SessionError> {
         let watch = self
             .streams
             .session
@@ -1351,7 +1531,7 @@ impl Actor {
             abort,
             viewer_limit,
         });
-        let streams = session.streams.clone();
+        let streams = Arc::clone(&session.streams);
         let signals = self.signals.clone();
         let epoch = self.connection_epoch;
         let stream_epoch = self.streams.stream_epoch();
@@ -1372,12 +1552,12 @@ impl Actor {
         epoch: u64,
         stream_epoch: u64,
         publish_token: u64,
-        outcome: Result<PublishedStream, StreamError>,
+        outcome: Result<PublishedStreamHandle, StreamError>,
         reply: oneshot::Sender<Result<(), SessionError>>,
     ) {
         if epoch != self.connection_epoch || !self.streams.matches_epoch(stream_epoch) {
             if let Ok(published) = outcome {
-                spawn_best_effort_stop(PublishedStreamHandle::Live(published), self.events.clone());
+                spawn_best_effort_stop(published, self.events.clone());
             }
             let err = if epoch != self.connection_epoch {
                 SessionError::NotConnected
@@ -1389,7 +1569,7 @@ impl Actor {
         }
         let Some(session) = self.streams.session.as_mut() else {
             if let Ok(published) = outcome {
-                spawn_best_effort_stop(PublishedStreamHandle::Live(published), self.events.clone());
+                spawn_best_effort_stop(published, self.events.clone());
             }
             reply_stream_err("start_screen_share", "", reply, SessionError::NotConnected);
             return;
@@ -1401,7 +1581,7 @@ impl Actor {
             .map(|starting| starting.viewer_limit);
         let Some(viewer_limit) = starting_limit.filter(|_| session.publish.is_none()) else {
             if let Ok(published) = outcome {
-                spawn_best_effort_stop(PublishedStreamHandle::Live(published), self.events.clone());
+                spawn_best_effort_stop(published, self.events.clone());
             }
             reply_stream_err(
                 "start_screen_share",
@@ -1434,7 +1614,7 @@ impl Actor {
                     }
                 });
                 session.publish = Some(ActivePublish {
-                    stream: PublishedStreamHandle::Live(published),
+                    stream: published,
                     viewer_limit,
                     requests: HashMap::new(),
                     viewers: HashMap::new(),
@@ -2185,7 +2365,7 @@ impl Actor {
         &mut self,
         watch_id: u64,
         stream_id: String,
-        outcome: Result<TsStreamView, StreamError>,
+        outcome: Result<StreamViewHandle, StreamError>,
     ) {
         let is_current = self
             .streams
@@ -2339,13 +2519,13 @@ impl Actor {
     pub(super) fn handle_published_stream_event(
         &mut self,
         stream_id: String,
-        event: PublishedStreamEvent,
+        event: PublishedEvent,
     ) {
         match event {
-            PublishedStreamEvent::Request(request) => {
-                self.handle_published_stream_request(stream_id, JoinRequestHandle::Live(request));
+            PublishedEvent::Request(request) => {
+                self.handle_published_stream_request(stream_id, request);
             }
-            PublishedStreamEvent::Ended(_) => {
+            PublishedEvent::Ended => {
                 let is_current = self
                     .streams
                     .session
@@ -2550,29 +2730,15 @@ impl Actor {
 }
 
 #[cfg(test)]
-impl Actor {
-    pub(super) fn push_test_stream_event(&mut self, event: StreamsEvent) {
-        if let Some(session) = &mut self.streams.session {
-            match &event {
-                StreamsEvent::Started(info) | StreamsEvent::Updated(info) => {
-                    session.test_infos.insert(info.id.clone(), info.clone());
-                }
-                StreamsEvent::Stopped(stopped) => {
-                    session.test_infos.remove(&stopped.info.id);
-                }
-                _ => {}
-            }
-        }
-        self.handle_streams_bus_event(event);
-    }
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
     use crate::actor::test_support::*;
-    use std::future::Future;
-    use tsclient_rs::stream::{StreamAccessibility, StreamSource, StreamsUnsupportedError};
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use tsclient_rs::stream::{
+        StreamAccessibility, StreamEndCause, StreamSource, StreamStoppedEvent, StreamViewerEvent,
+        StreamsUnsupportedError,
+    };
     use tsclient_rs::{ClientInfo, ClientOptions};
 
     async fn run_local<F: Future>(fut: F) -> F::Output {
@@ -2603,6 +2769,662 @@ mod tests {
         }
     }
 
+    struct ChannelSource<E> {
+        rx: mpsc::UnboundedReceiver<E>,
+    }
+
+    impl<E> StreamEventSource<E> for ChannelSource<E> {
+        fn recv(&mut self) -> Pin<Box<dyn Future<Output = Option<E>> + '_>> {
+            Box::pin(async move { self.rx.recv().await })
+        }
+    }
+
+    struct FakeStreamViewShared {
+        closed: AtomicBool,
+        answers: Mutex<Vec<String>>,
+        candidates: Mutex<Vec<IceCandidate>>,
+        leave_calls: AtomicUsize,
+    }
+
+    #[derive(Clone)]
+    struct FakeStreamViewControl {
+        shared: Arc<FakeStreamViewShared>,
+        tx: mpsc::UnboundedSender<PeerEvent>,
+    }
+
+    impl FakeStreamViewControl {
+        fn emit(&self, event: PeerEvent) {
+            let _ = self.tx.send(event);
+        }
+
+        fn answers(&self) -> Vec<String> {
+            self.shared.answers.lock().unwrap().clone()
+        }
+
+        fn candidates(&self) -> Vec<IceCandidate> {
+            self.shared.candidates.lock().unwrap().clone()
+        }
+
+        fn leave_calls(&self) -> usize {
+            self.shared.leave_calls.load(Ordering::Acquire)
+        }
+    }
+
+    struct FakeWatchedStream {
+        stream_id: String,
+        client_id: i32,
+        offer: String,
+        shared: Arc<FakeStreamViewShared>,
+        rx: Mutex<Option<mpsc::UnboundedReceiver<PeerEvent>>>,
+    }
+
+    impl WatchedStreamBackend for FakeWatchedStream {
+        fn stream_id(&self) -> &str {
+            &self.stream_id
+        }
+
+        fn client_id(&self) -> i32 {
+            self.client_id
+        }
+
+        fn offer(&self) -> &str {
+            &self.offer
+        }
+
+        fn closed(&self) -> bool {
+            self.shared.closed.load(Ordering::Acquire)
+        }
+
+        fn subscribe(&self) -> Box<dyn StreamEventSource<PeerEvent>> {
+            let rx = self
+                .rx
+                .lock()
+                .unwrap()
+                .take()
+                .expect("stream already subscribed");
+            Box::new(ChannelSource { rx })
+        }
+
+        fn answer<'a>(
+            &'a self,
+            sdp: &'a str,
+        ) -> Pin<Box<dyn Future<Output = Result<(), StreamError>> + 'a>> {
+            let sdp = sdp.to_string();
+            let shared = Arc::clone(&self.shared);
+            Box::pin(async move {
+                shared.answers.lock().unwrap().push(sdp);
+                Ok(())
+            })
+        }
+
+        fn send_candidate<'a>(
+            &'a self,
+            candidate: &'a IceCandidate,
+        ) -> Pin<Box<dyn Future<Output = Result<(), StreamError>> + 'a>> {
+            let candidate = candidate.clone();
+            let shared = Arc::clone(&self.shared);
+            Box::pin(async move {
+                shared.candidates.lock().unwrap().push(candidate);
+                Ok(())
+            })
+        }
+
+        fn leave<'a>(&'a self) -> Pin<Box<dyn Future<Output = Result<(), StreamError>> + 'a>> {
+            let shared = Arc::clone(&self.shared);
+            Box::pin(async move {
+                shared.leave_calls.fetch_add(1, Ordering::AcqRel);
+                shared.closed.store(true, Ordering::Release);
+                Ok(())
+            })
+        }
+    }
+
+    fn fake_watched_stream(
+        id: &str,
+        client_id: i32,
+        offer: &str,
+    ) -> (StreamViewHandle, FakeStreamViewControl) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let shared = Arc::new(FakeStreamViewShared {
+            closed: AtomicBool::new(false),
+            answers: Mutex::new(Vec::new()),
+            candidates: Mutex::new(Vec::new()),
+            leave_calls: AtomicUsize::new(0),
+        });
+        let backend = FakeWatchedStream {
+            stream_id: id.to_string(),
+            client_id,
+            offer: offer.to_string(),
+            shared: Arc::clone(&shared),
+            rx: Mutex::new(Some(rx)),
+        };
+        (
+            StreamViewHandle::new(Arc::new(backend)),
+            FakeStreamViewControl { shared, tx },
+        )
+    }
+
+    struct FakeViewerPeerShared {
+        closed: AtomicBool,
+        candidates: Mutex<Vec<IceCandidate>>,
+        send_error: Mutex<Option<StreamError>>,
+        kicks: Mutex<Vec<u16>>,
+    }
+
+    #[derive(Clone)]
+    struct FakeViewerPeerControl {
+        shared: Arc<FakeViewerPeerShared>,
+        tx: mpsc::UnboundedSender<PeerEvent>,
+    }
+
+    impl FakeViewerPeerControl {
+        fn emit(&self, event: PeerEvent) {
+            let _ = self.tx.send(event);
+        }
+
+        fn closed(&self) -> bool {
+            self.shared.closed.load(Ordering::Acquire)
+        }
+
+        fn candidates(&self) -> Vec<IceCandidate> {
+            self.shared.candidates.lock().unwrap().clone()
+        }
+
+        fn set_send_error(&self, error: Option<StreamError>) {
+            *self.shared.send_error.lock().unwrap() = error;
+        }
+
+        fn kicks(&self) -> Vec<u16> {
+            self.shared.kicks.lock().unwrap().clone()
+        }
+    }
+
+    struct FakeViewerPeerBackend {
+        stream_id: String,
+        shared: Arc<FakeViewerPeerShared>,
+        rx: Mutex<Option<mpsc::UnboundedReceiver<PeerEvent>>>,
+    }
+
+    impl ViewerPeerBackend for FakeViewerPeerBackend {
+        fn stream_id(&self) -> &str {
+            &self.stream_id
+        }
+
+        fn closed(&self) -> bool {
+            self.shared.closed.load(Ordering::Acquire)
+        }
+
+        fn subscribe(&self) -> Box<dyn StreamEventSource<PeerEvent>> {
+            let rx = self
+                .rx
+                .lock()
+                .unwrap()
+                .take()
+                .expect("peer already subscribed");
+            Box::new(ChannelSource { rx })
+        }
+
+        fn send_candidate<'a>(
+            &'a self,
+            candidate: &'a IceCandidate,
+        ) -> Pin<Box<dyn Future<Output = Result<(), StreamError>> + 'a>> {
+            let candidate = candidate.clone();
+            let shared = Arc::clone(&self.shared);
+            Box::pin(async move {
+                if let Some(err) = shared.send_error.lock().unwrap().clone() {
+                    return Err(err);
+                }
+                shared.candidates.lock().unwrap().push(candidate);
+                Ok(())
+            })
+        }
+
+        fn close<'a>(&'a self) -> Pin<Box<dyn Future<Output = Result<(), StreamError>> + 'a>> {
+            let shared = Arc::clone(&self.shared);
+            Box::pin(async move {
+                shared.closed.store(true, Ordering::Release);
+                Ok(())
+            })
+        }
+
+        fn kick<'a>(
+            &'a self,
+            reason: u16,
+        ) -> Pin<Box<dyn Future<Output = Result<(), StreamError>> + 'a>> {
+            let shared = Arc::clone(&self.shared);
+            Box::pin(async move {
+                shared.kicks.lock().unwrap().push(reason);
+                shared.closed.store(true, Ordering::Release);
+                Ok(())
+            })
+        }
+    }
+
+    fn fake_viewer_peer(stream_id: &str) -> (ViewerPeerHandle, FakeViewerPeerControl) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let shared = Arc::new(FakeViewerPeerShared {
+            closed: AtomicBool::new(false),
+            candidates: Mutex::new(Vec::new()),
+            send_error: Mutex::new(None),
+            kicks: Mutex::new(Vec::new()),
+        });
+        let backend = FakeViewerPeerBackend {
+            stream_id: stream_id.to_string(),
+            shared: Arc::clone(&shared),
+            rx: Mutex::new(Some(rx)),
+        };
+        (
+            ViewerPeerHandle::new(Arc::new(backend)),
+            FakeViewerPeerControl { shared, tx },
+        )
+    }
+
+    #[derive(Clone)]
+    struct FakeJoinRequestControl {
+        state: Arc<Mutex<JoinRequestState>>,
+        offers_seen: Arc<Mutex<Vec<String>>>,
+        tx: mpsc::UnboundedSender<JoinRequestEvent>,
+    }
+
+    impl FakeJoinRequestControl {
+        fn state(&self) -> JoinRequestState {
+            *self.state.lock().unwrap()
+        }
+
+        fn offers_seen(&self) -> Vec<String> {
+            self.offers_seen.lock().unwrap().clone()
+        }
+
+        fn close(&self, cause: JoinRequestCloseCause) {
+            let _ = self.tx.send(JoinRequestEvent::Closed { cause });
+        }
+    }
+
+    struct FakeJoinRequestBackend {
+        viewer_clid: i32,
+        state: Arc<Mutex<JoinRequestState>>,
+        offers_seen: Arc<Mutex<Vec<String>>>,
+        accept_result: Mutex<Option<Result<ViewerPeerHandle, StreamError>>>,
+        deny_result: Mutex<Option<Result<(), StreamError>>>,
+        rx: Mutex<Option<mpsc::UnboundedReceiver<JoinRequestEvent>>>,
+    }
+
+    impl JoinRequestBackend for FakeJoinRequestBackend {
+        fn viewer_client_id(&self) -> i32 {
+            self.viewer_clid
+        }
+
+        fn state(&self) -> JoinRequestState {
+            *self.state.lock().unwrap()
+        }
+
+        fn subscribe(&self) -> Box<dyn StreamEventSource<JoinRequestEvent>> {
+            let rx = self
+                .rx
+                .lock()
+                .unwrap()
+                .take()
+                .expect("request already subscribed");
+            Box::new(ChannelSource { rx })
+        }
+
+        fn accept<'a>(
+            &'a self,
+            offer: &'a str,
+            _message: &'a str,
+        ) -> Pin<Box<dyn Future<Output = Result<ViewerPeerHandle, StreamError>> + 'a>> {
+            let offer = offer.to_string();
+            Box::pin(async move {
+                self.offers_seen.lock().unwrap().push(offer);
+                let result = self
+                    .accept_result
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .expect("missing fake accept_result");
+                match result {
+                    Ok(peer) => {
+                        *self.state.lock().unwrap() = JoinRequestState::Accepted;
+                        Ok(peer)
+                    }
+                    Err(err) => {
+                        *self.state.lock().unwrap() = JoinRequestState::Failed;
+                        Err(err)
+                    }
+                }
+            })
+        }
+
+        fn deny<'a>(
+            &'a self,
+            _reason: &'a str,
+        ) -> Pin<Box<dyn Future<Output = Result<(), StreamError>> + 'a>> {
+            Box::pin(async move {
+                let result = self.deny_result.lock().unwrap().take().unwrap_or(Ok(()));
+                if result.is_ok() {
+                    *self.state.lock().unwrap() = JoinRequestState::Denied;
+                }
+                result
+            })
+        }
+    }
+
+    fn fake_join_request(
+        viewer_clid: i32,
+        accept_result: Result<ViewerPeerHandle, StreamError>,
+    ) -> (JoinRequestHandle, FakeJoinRequestControl) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let state = Arc::new(Mutex::new(JoinRequestState::Pending));
+        let offers_seen = Arc::new(Mutex::new(Vec::new()));
+        let backend = FakeJoinRequestBackend {
+            viewer_clid,
+            state: Arc::clone(&state),
+            offers_seen: Arc::clone(&offers_seen),
+            accept_result: Mutex::new(Some(accept_result)),
+            deny_result: Mutex::new(Some(Ok(()))),
+            rx: Mutex::new(Some(rx)),
+        };
+        (
+            JoinRequestHandle::new(Arc::new(backend)),
+            FakeJoinRequestControl {
+                state,
+                offers_seen,
+                tx,
+            },
+        )
+    }
+
+    struct FakePublishedShared {
+        stop_reasons: Mutex<Vec<u32>>,
+    }
+
+    #[derive(Clone)]
+    struct FakePublishedControl {
+        id: String,
+        shared: Arc<FakePublishedShared>,
+        tx: mpsc::UnboundedSender<PublishedEvent>,
+    }
+
+    impl FakePublishedControl {
+        fn emit_request(&self, request: JoinRequestHandle) {
+            let _ = self.tx.send(PublishedEvent::Request(request));
+        }
+
+        fn stop_reasons(&self) -> Vec<u32> {
+            self.shared.stop_reasons.lock().unwrap().clone()
+        }
+    }
+
+    struct FakePublishedBackend {
+        id: String,
+        shared: Arc<FakePublishedShared>,
+        rx: Mutex<Option<mpsc::UnboundedReceiver<PublishedEvent>>>,
+    }
+
+    impl PublishedStreamBackend for FakePublishedBackend {
+        fn id(&self) -> &str {
+            &self.id
+        }
+
+        fn subscribe(&self) -> Box<dyn StreamEventSource<PublishedEvent>> {
+            let rx = self
+                .rx
+                .lock()
+                .unwrap()
+                .take()
+                .expect("published already subscribed");
+            Box::new(ChannelSource { rx })
+        }
+
+        fn stop<'a>(
+            &'a self,
+            reason: u32,
+        ) -> Pin<Box<dyn Future<Output = Result<(), StreamError>> + 'a>> {
+            Box::pin(async move {
+                self.shared.stop_reasons.lock().unwrap().push(reason);
+                Ok(())
+            })
+        }
+    }
+
+    fn fake_published_stream(id: &str) -> (PublishedStreamHandle, FakePublishedControl) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let shared = Arc::new(FakePublishedShared {
+            stop_reasons: Mutex::new(Vec::new()),
+        });
+        let backend = FakePublishedBackend {
+            id: id.to_string(),
+            shared: Arc::clone(&shared),
+            rx: Mutex::new(Some(rx)),
+        };
+        (
+            PublishedStreamHandle::new(Arc::new(backend)),
+            FakePublishedControl {
+                id: id.to_string(),
+                shared,
+                tx,
+            },
+        )
+    }
+
+    type WatchHook = Box<
+        dyn FnMut(
+                String,
+                WatchOptions,
+            )
+                -> Pin<Box<dyn Future<Output = Result<StreamViewHandle, StreamError>>>>
+            + Send
+            + Sync,
+    >;
+
+    struct FakeStreamsState {
+        supported: bool,
+        infos: std::collections::BTreeMap<String, StreamInfo>,
+        bus_tx: Option<mpsc::UnboundedSender<StreamsEvent>>,
+        refreshed: Vec<u16>,
+        watch_calls: Vec<String>,
+        watch_hook: Option<WatchHook>,
+        publish_pending: bool,
+        publish_options: Vec<PublishOptions>,
+        published: Vec<FakePublishedControl>,
+        next_publish_id: u64,
+        disposed: bool,
+    }
+
+    #[derive(Clone)]
+    struct FakeStreams {
+        state: Arc<Mutex<FakeStreamsState>>,
+    }
+
+    impl FakeStreams {
+        fn new() -> Self {
+            Self {
+                state: Arc::new(Mutex::new(FakeStreamsState {
+                    supported: true,
+                    infos: std::collections::BTreeMap::new(),
+                    bus_tx: None,
+                    refreshed: Vec::new(),
+                    watch_calls: Vec::new(),
+                    watch_hook: None,
+                    publish_pending: false,
+                    publish_options: Vec::new(),
+                    published: Vec::new(),
+                    next_publish_id: 1,
+                    disposed: false,
+                })),
+            }
+        }
+
+        fn install(&self, actor: &mut Actor) {
+            actor.install_stream_session(Arc::new(self.clone()));
+        }
+
+        fn set_supported(&self, supported: bool) {
+            self.state.lock().unwrap().supported = supported;
+        }
+
+        fn set_watch_hook(&self, hook: WatchHook) {
+            self.state.lock().unwrap().watch_hook = Some(hook);
+        }
+
+        fn set_publish_pending(&self, pending: bool) {
+            self.state.lock().unwrap().publish_pending = pending;
+        }
+
+        fn emit_stream_event(&self, event: StreamsEvent) {
+            let tx = {
+                let mut state = self.state.lock().unwrap();
+                match &event {
+                    StreamsEvent::Started(info) | StreamsEvent::Updated(info) => {
+                        state.infos.insert(info.id.clone(), info.clone());
+                    }
+                    StreamsEvent::Stopped(stopped) => {
+                        state.infos.remove(&stopped.info.id);
+                    }
+                    _ => {}
+                }
+                state.bus_tx.clone()
+            };
+            if let Some(tx) = tx {
+                let _ = tx.send(event);
+            }
+        }
+
+        fn emit_started(&self, info: StreamInfo) {
+            self.emit_stream_event(StreamsEvent::Started(info));
+        }
+
+        fn refreshed(&self) -> Vec<u16> {
+            self.state.lock().unwrap().refreshed.clone()
+        }
+
+        fn publish_options(&self) -> Vec<PublishOptions> {
+            self.state.lock().unwrap().publish_options.clone()
+        }
+
+        fn last_published(&self) -> FakePublishedControl {
+            self.state
+                .lock()
+                .unwrap()
+                .published
+                .last()
+                .cloned()
+                .expect("no published stream recorded")
+        }
+
+        fn published_count(&self) -> usize {
+            self.state.lock().unwrap().published.len()
+        }
+
+        fn is_disposed(&self) -> bool {
+            self.state.lock().unwrap().disposed
+        }
+    }
+
+    impl StreamSessionBackend for FakeStreams {
+        fn supported(&self) -> bool {
+            self.state.lock().unwrap().supported
+        }
+
+        fn list(&self) -> Vec<StreamInfo> {
+            self.state.lock().unwrap().infos.values().cloned().collect()
+        }
+
+        fn get(&self, id: &str) -> Option<StreamInfo> {
+            self.state.lock().unwrap().infos.get(id).cloned()
+        }
+
+        fn refresh_client(&self, client_id: u16) {
+            self.state.lock().unwrap().refreshed.push(client_id);
+        }
+
+        fn subscribe(&self) -> Box<dyn StreamEventSource<StreamsEvent>> {
+            let (tx, rx) = mpsc::unbounded_channel();
+            self.state.lock().unwrap().bus_tx = Some(tx);
+            Box::new(ChannelSource { rx })
+        }
+
+        fn publish<'a>(
+            &'a self,
+            options: PublishOptions,
+        ) -> Pin<Box<dyn Future<Output = Result<PublishedStreamHandle, StreamError>> + 'a>>
+        {
+            let pending = {
+                let mut state = self.state.lock().unwrap();
+                let pending = state.publish_pending;
+                state.publish_options.push(options.clone());
+                if pending {
+                    true
+                } else {
+                    let id = format!("pub-{}", state.next_publish_id);
+                    state.next_publish_id += 1;
+                    let (handle, control) = fake_published_stream(&id);
+                    state.published.push(control);
+                    return Box::pin(async move { Ok(handle) });
+                }
+            };
+            if pending {
+                let abort = options.abort;
+                Box::pin(async move {
+                    if let Some(abort) = abort {
+                        abort.wait_for_abort().await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                    Err(StreamError::Aborted)
+                })
+            } else {
+                unreachable!()
+            }
+        }
+
+        fn watch<'a>(
+            &'a self,
+            target: String,
+            options: WatchOptions,
+        ) -> Pin<Box<dyn Future<Output = Result<StreamViewHandle, StreamError>> + 'a>> {
+            let abort = options.abort.clone();
+            let mut state = self.state.lock().unwrap();
+            state.watch_calls.push(target.clone());
+            if let Some(hook) = state.watch_hook.as_mut() {
+                hook(target, options)
+            } else {
+                Box::pin(async move {
+                    if let Some(abort) = abort {
+                        abort.wait_for_abort().await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                    Err(StreamError::Aborted)
+                })
+            }
+        }
+
+        fn dispose(&self) {
+            self.state.lock().unwrap().disposed = true;
+        }
+    }
+
+    fn actor_with_streams(streams: &FakeStreams) -> Actor {
+        let mut actor = audio_actor();
+        let client = make_client();
+        client.mark_connected();
+        actor.client = Some(Arc::clone(&client));
+        actor.self_client_id = Some(1);
+        actor.self_channel_id = 5;
+        streams.install(&mut actor);
+        actor
+    }
+
+    async fn pump_actor_signals(actor: &mut Actor) {
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+            while let Ok(sig) = actor.signal_rx.try_recv() {
+                actor.handle_signal(sig).await;
+            }
+        }
+    }
+
     fn drain_stream_events(
         rx: &mut broadcast::Receiver<SessionEvent>,
     ) -> Vec<(Vec<StreamView>, Option<String>)> {
@@ -2615,18 +3437,108 @@ mod tests {
         out
     }
 
+    fn drain_all_events(rx: &mut broadcast::Receiver<SessionEvent>) -> Vec<SessionEvent> {
+        std::iter::from_fn(|| rx.try_recv().ok()).collect()
+    }
+
+    async fn join_stream_command(
+        actor: &mut Actor,
+        stream_id: &str,
+        source_clid: i32,
+    ) -> Result<(), SessionError> {
+        let (tx, rx) = oneshot::channel();
+        actor
+            .handle(SessionCommand::JoinStream {
+                stream_id: stream_id.into(),
+                source_clid,
+                reply: tx,
+            })
+            .await;
+        rx.await.expect("join reply")
+    }
+
+    async fn respond_join_command(
+        actor: &mut Actor,
+        viewer_clid: i32,
+        accept: bool,
+        offer_sdp: &str,
+    ) -> Result<(), SessionError> {
+        let (tx, rx) = oneshot::channel();
+        actor
+            .handle(SessionCommand::RespondStreamJoinRequest {
+                viewer_clid,
+                accept,
+                offer_sdp: offer_sdp.into(),
+                reply: tx,
+            })
+            .await;
+        pump_actor_signals(actor).await;
+        rx.await.expect("join response reply")
+    }
+
+    async fn start_share_command(
+        actor: &mut Actor,
+        name: &str,
+        viewer_limit: u32,
+    ) -> Result<(), SessionError> {
+        let (tx, rx) = oneshot::channel();
+        actor
+            .handle(SessionCommand::StartScreenShare {
+                name: name.into(),
+                audio: true,
+                bitrate: 2_500_000,
+                viewer_limit,
+                reply: tx,
+            })
+            .await;
+        pump_actor_signals(actor).await;
+        rx.await.expect("start share reply")
+    }
+
+    async fn stop_share_command(actor: &mut Actor) -> Result<(), SessionError> {
+        let (tx, rx) = oneshot::channel();
+        actor
+            .handle(SessionCommand::StopScreenShare { reply: tx })
+            .await;
+        pump_actor_signals(actor).await;
+        rx.await.expect("stop share reply")
+    }
+
+    async fn publisher_ice_command(
+        actor: &mut Actor,
+        viewer_clid: i32,
+        sdp: &str,
+        mid: Option<&str>,
+        m_line: Option<i32>,
+    ) -> Result<(), SessionError> {
+        let (tx, rx) = oneshot::channel();
+        actor
+            .handle(SessionCommand::SendPublisherIceCandidate {
+                viewer_clid,
+                sdp: sdp.into(),
+                mid: mid.map(str::to_string),
+                m_line,
+                reply: tx,
+            })
+            .await;
+        pump_actor_signals(actor).await;
+        rx.await.expect("publisher ice reply")
+    }
+
+    async fn set_power_mode_command(actor: &mut Actor, mode: PowerMode) {
+        let (tx, rx) = oneshot::channel();
+        actor
+            .handle(SessionCommand::SetPowerMode { mode, reply: tx })
+            .await;
+        rx.await.expect("power mode reply").expect("power mode ok");
+    }
+
     #[tokio::test]
     async fn pre_join_streamer_visible_when_snapshot_arrives_after_500ms_early_stream_first() {
         run_local(async {
-            let mut actor = audio_actor();
-            let client = make_client();
-            client.mark_connected();
-            actor.client = Some(Arc::clone(&client));
-            actor.self_client_id = Some(1);
-            actor.self_channel_id = 5;
-            actor.init_stream_session(&client);
+            let streams = FakeStreams::new();
+            let mut actor = actor_with_streams(&streams);
 
-            // 模拟建连 500ms 超时时仅先提交了不完整的空快照，不能锁死后续补查。
             actor.commit_snapshot(
                 vec![],
                 vec![ClientView::from(client_info(1, 5, "Self"))],
@@ -2635,10 +3547,11 @@ mod tests {
             let mut events = actor.events.subscribe();
 
             // 此时对方已在开播，Streams 在频道映射尚未到达前即缓存该流（不得丢弃）。
-            actor.push_test_stream_event(StreamsEvent::Started(stream_info("s1", 2, "Screen")));
+            streams.emit_started(stream_info("s1", 2, "Screen"));
+            pump_actor_signals(&mut actor).await;
             assert!(drain_stream_events(&mut events).is_empty());
 
-            // 晚于 500ms 才到齐的 channellistfinished 目录快照补齐了开播者频道与标志。
+            // 晚于 500ms 才到齐的目录快照补齐了开播者频道与标志。
             actor.handle_view_snapshot(
                 Vec::new(),
                 vec![
@@ -2649,6 +3562,7 @@ mod tests {
                     },
                 ],
             );
+            pump_actor_signals(&mut actor).await;
 
             let mut saw_snapshot_flag = false;
             let mut stream_updates = Vec::new();
@@ -2680,13 +3594,8 @@ mod tests {
     #[tokio::test]
     async fn pre_join_streamer_visible_when_snapshot_arrives_after_500ms_snapshot_first() {
         run_local(async {
-            let mut actor = audio_actor();
-            let client = make_client();
-            client.mark_connected();
-            actor.client = Some(Arc::clone(&client));
-            actor.self_client_id = Some(1);
-            actor.self_channel_id = 5;
-            actor.init_stream_session(&client);
+            let streams = FakeStreams::new();
+            let mut actor = actor_with_streams(&streams);
 
             actor.commit_snapshot(
                 vec![],
@@ -2695,7 +3604,6 @@ mod tests {
             );
             let mut events = actor.events.subscribe();
 
-            // 晚于 500ms 的目录快照先到达，随后 requeststreaminfo 返回 StreamsEvent::Started。
             actor.handle_view_snapshot(
                 Vec::new(),
                 vec![
@@ -2706,9 +3614,11 @@ mod tests {
                     },
                 ],
             );
+            pump_actor_signals(&mut actor).await;
             assert!(drain_stream_events(&mut events).is_empty());
 
-            actor.push_test_stream_event(StreamsEvent::Started(stream_info("s1", 2, "Screen")));
+            streams.emit_started(stream_info("s1", 2, "Screen"));
+            pump_actor_signals(&mut actor).await;
             let stream_updates = drain_stream_events(&mut events);
             assert_eq!(
                 stream_updates,
@@ -2724,14 +3634,10 @@ mod tests {
     #[tokio::test]
     async fn switching_into_channel_with_existing_streamer_projects_cached_streams() {
         run_local(async {
-            let mut actor = audio_actor();
-            let client = make_client();
-            client.mark_connected();
-            actor.client = Some(Arc::clone(&client));
-            actor.self_client_id = Some(1);
-            actor.self_channel_id = 5;
+            let streams = FakeStreams::new();
+            let mut actor = actor_with_streams(&streams);
             actor.directory.set_subscribed_all_channels(true);
-            actor.init_stream_session(&client);
+            let epoch = actor.connection_epoch;
 
             actor.handle_view_snapshot(
                 Vec::new(),
@@ -2745,37 +3651,38 @@ mod tests {
                         is_streaming: Some(true),
                         ..client_info(12, 9, "Ch9Streamer")
                     },
+                    ClientInfo {
+                        is_streaming: Some(true),
+                        ..client_info(50, 5, "Ch5Streamer")
+                    },
                 ],
             );
-            actor.push_test_stream_event(StreamsEvent::Started(stream_info("s-ch8", 9, "Ch8")));
-            actor.push_test_stream_event(StreamsEvent::Started(stream_info("s-ch9", 12, "Ch9")));
+            let mut events = actor.events.subscribe();
+            streams.emit_started(stream_info("s-ch5", 50, "Ch5"));
+            streams.emit_started(stream_info("s-ch8", 9, "Ch8"));
+            streams.emit_started(stream_info("s-ch9", 12, "Ch9"));
+            pump_actor_signals(&mut actor).await;
 
-            // 当前在频道 5，不应看到频道 8 / 频道 9 的流。
-            assert!(actor.streams.last_streams_state.0.is_empty());
+            let initial = drain_stream_events(&mut events);
+            let latest_initial = initial.last().expect("initial projection").0.clone();
+            assert!(latest_initial.iter().any(|s| s.id == "s-ch5"));
+            assert!(!latest_initial.iter().any(|s| s.id == "s-ch8"));
+            assert!(!latest_initial.iter().any(|s| s.id == "s-ch9"));
 
-            // 在频道 5 注册一个正在等待中的观看以验证切频道时会发 SelfMoved。
-            if let Some(session) = &mut actor.streams.session {
-                let (_tx, done) = watch::channel(false);
-                session.watch = Some(ActiveWatch {
-                    id: 77,
-                    stream_id: "s-ch5".into(),
-                    source_clid: 50,
-                    phase: WatchPhase::Joining {
-                        abort: AbortSignal::new(),
-                        done,
-                        settled_view: Rc::new(RefCell::new(None)),
-                    },
-                });
-            }
+            join_stream_command(&mut actor, "s-ch5", 50)
+                .await
+                .expect("join s-ch5");
+            pump_actor_signals(&mut actor).await;
 
             let mut events = actor.events.subscribe();
             actor
                 .handle_signal(SessionSignal::ClientMoved {
-                    epoch: actor.connection_epoch,
+                    epoch,
                     id: 1,
                     channel_id: 8,
                 })
                 .await;
+            pump_actor_signals(&mut actor).await;
 
             let mut ended = None;
             let mut projected = Vec::new();
@@ -2799,8 +3706,14 @@ mod tests {
                 ))
             );
 
-            // 验证经 refresh_snapshot -> apply_self_channel 率先切换频道时的投影。
-            actor.apply_self_channel(9, Some(4), Some(6));
+            actor
+                .handle_signal(SessionSignal::ClientMoved {
+                    epoch,
+                    id: 1,
+                    channel_id: 9,
+                })
+                .await;
+            pump_actor_signals(&mut actor).await;
             let next = drain_stream_events(&mut events);
             assert_eq!(
                 next.last(),
@@ -2818,28 +3731,23 @@ mod tests {
     #[tokio::test]
     async fn switching_channel_after_subscribe_all_failure_handles_enter_and_stream_either_order() {
         run_local(async {
-            let mut actor = audio_actor();
-            let client = make_client();
-            client.mark_connected();
-            actor.client = Some(Arc::clone(&client));
-            actor.self_client_id = Some(1);
-            actor.self_channel_id = 5;
+            let streams = FakeStreams::new();
+            let mut actor = actor_with_streams(&streams);
             actor.directory.set_subscribed_all_channels(false);
-            actor.init_stream_session(&client);
+            let epoch = actor.connection_epoch;
 
             actor
                 .handle_signal(SessionSignal::ClientMoved {
-                    epoch: actor.connection_epoch,
+                    epoch,
                     id: 1,
                     channel_id: 8,
                 })
                 .await;
 
             let mut events = actor.events.subscribe();
-            // 顺序一：notifycliententerview (ClientJoined) 先于 notifystreaminfo 到达。
             actor
                 .handle_signal(SessionSignal::ClientJoined {
-                    epoch: actor.connection_epoch,
+                    epoch,
                     client: ClientView::from(ClientInfo {
                         is_streaming: Some(true),
                         ..client_info(9, 8, "Peer9")
@@ -2847,11 +3755,8 @@ mod tests {
                     avatar_hash: None,
                 })
                 .await;
-            actor.push_test_stream_event(StreamsEvent::Started(stream_info(
-                "s-unsub-1",
-                9,
-                "Peer9Share",
-            )));
+            streams.emit_started(stream_info("s-unsub-1", 9, "Peer9Share"));
+            pump_actor_signals(&mut actor).await;
             assert_eq!(
                 drain_stream_events(&mut events).last(),
                 Some(&(
@@ -2864,17 +3769,13 @@ mod tests {
                 ))
             );
 
-            // 顺序二：notifystreaminfo 先于 notifycliententerview (ClientJoined) 到达。
-            actor.push_test_stream_event(StreamsEvent::Started(stream_info(
-                "s-unsub-2",
-                10,
-                "Peer10Share",
-            )));
+            streams.emit_started(stream_info("s-unsub-2", 10, "Peer10Share"));
+            pump_actor_signals(&mut actor).await;
             assert!(drain_stream_events(&mut events).is_empty());
 
             actor
                 .handle_signal(SessionSignal::ClientJoined {
-                    epoch: actor.connection_epoch,
+                    epoch,
                     client: ClientView::from(ClientInfo {
                         is_streaming: Some(true),
                         ..client_info(10, 8, "Peer10")
@@ -2899,20 +3800,17 @@ mod tests {
     #[tokio::test]
     async fn peer_move_leave_unsupported_and_reset_cleanup() {
         run_local(async {
-            let mut actor = audio_actor();
-            let client = make_client();
-            client.mark_connected();
-            actor.client = Some(Arc::clone(&client));
-            actor.self_client_id = Some(1);
-            actor.self_channel_id = 5;
-            actor.init_stream_session(&client);
+            let streams = FakeStreams::new();
+            streams.set_supported(false);
+            let mut actor = actor_with_streams(&streams);
+            let epoch = actor.connection_epoch;
 
-            // 真实 Client 未携带 STREAM_P2P 时，join_stream 应直接拒绝。
-            let err = actor
-                .join_stream("missing".into(), 2)
+            let err = join_stream_command(&mut actor, "missing", 2)
+                .await
                 .expect_err("unsupported server should reject join_stream");
             assert!(matches!(err, SessionError::Stream(_)));
 
+            streams.set_supported(true);
             actor.handle_view_snapshot(
                 Vec::new(),
                 vec![
@@ -2923,62 +3821,47 @@ mod tests {
                     },
                 ],
             );
-            actor.push_test_stream_event(StreamsEvent::Started(stream_info("s1", 2, "Screen")));
-            assert_eq!(actor.streams.last_streams_state.0.len(), 1);
-
             let mut events = actor.events.subscribe();
-            // Unsupported 错误只记录一次 info 日志，不刷屏。
+            streams.emit_started(stream_info("s1", 2, "Screen"));
+            pump_actor_signals(&mut actor).await;
+            assert_eq!(
+                drain_stream_events(&mut events)
+                    .last()
+                    .map(|(s, _)| s.len()),
+                Some(1)
+            );
+
             for _ in 0..2 {
-                actor.handle_streams_bus_event(StreamsEvent::Error(StreamError::Unsupported(
+                streams.emit_stream_event(StreamsEvent::Error(StreamError::Unsupported(
                     StreamsUnsupportedError {
                         version: "3.13.7".into(),
                         extensions: Vec::new(),
                     },
                 )));
+                pump_actor_signals(&mut actor).await;
             }
             let unsupported_logs = std::iter::from_fn(|| events.try_recv().ok())
-                .filter(|event| matches!(event, SessionEvent::Log { level, message } if level == "info" && message.contains("TS6")))
+                .filter(|event| {
+                    matches!(event, SessionEvent::Log { level, message }
+                        if level == "info" && message.contains("TS6"))
+                })
                 .count();
             assert_eq!(unsupported_logs, 1);
 
-            // 对端切走频道后，当前频道流目录立即清空。
-            actor
-                .handle_signal(SessionSignal::ClientMoved {
-                    epoch: actor.connection_epoch,
-                    id: 2,
-                    channel_id: 99,
-                })
-                .await;
-            assert!(actor.streams.last_streams_state.0.is_empty());
-
-            // 验证 WatchResolved(JoinDenied) 会映射为 StreamEndReason::Rejected。
-            if let Some(session) = &mut actor.streams.session {
-                let (_tx, done) = watch::channel(false);
-                session.watch = Some(ActiveWatch {
-                    id: 88,
-                    stream_id: "s-denied".into(),
-                    source_clid: 2,
-                    phase: WatchPhase::Joining {
-                        abort: AbortSignal::new(),
-                        done,
-                        settled_view: Rc::new(RefCell::new(None)),
-                    },
-                });
-            }
-            actor
-                .handle_signal(SessionSignal::WatchResolved {
-                    epoch: actor.connection_epoch,
-                    stream_epoch: actor.streams.stream_epoch(),
-                    watch_id: 88,
-                    stream_id: "s-denied".into(),
-                    outcome: Err(StreamError::JoinDenied(
+            streams.set_watch_hook(Box::new(|_stream_id, _options| {
+                Box::pin(async move {
+                    Err(StreamError::JoinDenied(
                         tsclient_rs::stream::StreamJoinDeniedError {
-                            stream_id: "s-denied".into(),
+                            stream_id: "s1".into(),
                             server_message: "busy".into(),
                         },
-                    )),
+                    ))
                 })
-                .await;
+            }));
+            join_stream_command(&mut actor, "s1", 2)
+                .await
+                .expect("join accepted locally");
+            pump_actor_signals(&mut actor).await;
             let ended_reasons: Vec<_> = std::iter::from_fn(|| events.try_recv().ok())
                 .filter_map(|event| match event {
                     SessionEvent::StreamEnded { reason, .. } => Some(reason),
@@ -2987,12 +3870,87 @@ mod tests {
                 .collect();
             assert_eq!(ended_reasons, vec![StreamEndReason::Rejected]);
 
-            // disconnect/reset_on_disconnect 释放 Streams 会话并清空状态。
             actor
-                .streams
-                .reset_on_disconnect(StreamEndReason::Disconnected, &actor.events);
-            assert!(actor.streams.session.is_none());
-            assert!(actor.streams.client_channels.is_empty());
+                .handle_signal(SessionSignal::ClientMoved {
+                    epoch,
+                    id: 2,
+                    channel_id: 99,
+                })
+                .await;
+            assert_eq!(
+                drain_stream_events(&mut events)
+                    .last()
+                    .map(|(s, _)| s.len()),
+                Some(0)
+            );
+
+            actor
+                .handle_signal(SessionSignal::ClientMoved {
+                    epoch,
+                    id: 2,
+                    channel_id: 5,
+                })
+                .await;
+            streams.set_watch_hook(Box::new(|_stream_id, options| {
+                Box::pin(async move {
+                    if let Some(abort) = options.abort {
+                        abort.wait_for_abort().await;
+                    }
+                    Err(StreamError::Aborted)
+                })
+            }));
+            join_stream_command(&mut actor, "s1", 2)
+                .await
+                .expect("join while connected");
+            pump_actor_signals(&mut actor).await;
+            while events.try_recv().is_ok() {}
+
+            actor
+                .handle_signal(SessionSignal::Disconnected {
+                    epoch,
+                    message: "gone".into(),
+                    removed: None,
+                    banned_connect: false,
+                    should_retry: false,
+                })
+                .await;
+            pump_actor_signals(&mut actor).await;
+            let disconnect_events = drain_all_events(&mut events);
+            assert!(disconnect_events.iter().any(|event| matches!(
+                event,
+                SessionEvent::StreamEnded {
+                    stream_id,
+                    reason: StreamEndReason::Disconnected
+                } if stream_id == "s1"
+            )));
+            assert_eq!(
+                disconnect_events
+                    .iter()
+                    .filter(|event| matches!(
+                        event,
+                        SessionEvent::Streams { streams, watching }
+                            if streams.is_empty() && watching.is_none()
+                    ))
+                    .count(),
+                1
+            );
+            assert!(streams.is_disposed());
+
+            actor
+                .handle_signal(SessionSignal::Disconnected {
+                    epoch,
+                    message: "gone".into(),
+                    removed: None,
+                    banned_connect: false,
+                    should_retry: false,
+                })
+                .await;
+            pump_actor_signals(&mut actor).await;
+            assert!(
+                !drain_all_events(&mut events)
+                    .iter()
+                    .any(|event| matches!(event, SessionEvent::Streams { .. }))
+            );
         })
         .await;
     }
@@ -3000,13 +3958,8 @@ mod tests {
     #[tokio::test]
     async fn joining_cancel_awaits_graceful_cleanup_and_allows_immediate_rewatch() {
         run_local(async {
-            let mut actor = audio_actor();
-            let client = make_client();
-            client.mark_connected();
-            actor.client = Some(Arc::clone(&client));
-            actor.self_client_id = Some(1);
-            actor.self_channel_id = 5;
-            actor.init_stream_session(&client);
+            let streams = FakeStreams::new();
+            let mut actor = actor_with_streams(&streams);
             actor.handle_view_snapshot(
                 Vec::new(),
                 vec![
@@ -3017,69 +3970,67 @@ mod tests {
                     },
                 ],
             );
-            if let Some(session) = &mut actor.streams.session {
-                session
-                    .test_infos
-                    .insert("s1".into(), stream_info("s1", 2, "Screen"));
-            }
+            streams.emit_started(stream_info("s1", 2, "Screen"));
+            pump_actor_signals(&mut actor).await;
 
-            let attempts = Rc::new(std::cell::Cell::new(0usize));
-            let first_abort_observed = Rc::new(std::cell::Cell::new(false));
-            let first_cleanup_finished = Rc::new(std::cell::Cell::new(false));
-            let second_abort_observed = Rc::new(std::cell::Cell::new(false));
-            let dropped_unexpectedly = Rc::new(std::cell::Cell::new(false));
+            let attempts = Arc::new(AtomicUsize::new(0));
+            let first_abort_observed = Arc::new(AtomicBool::new(false));
+            let first_cleanup_finished = Arc::new(AtomicBool::new(false));
+            let second_abort_observed = Arc::new(AtomicBool::new(false));
+            let dropped_unexpectedly = Arc::new(AtomicBool::new(false));
             let (release_tx, release_rx) = oneshot::channel::<()>();
-            let release_rx = Rc::new(RefCell::new(Some(release_rx)));
+            let release_rx = Arc::new(Mutex::new(Some(release_rx)));
 
-            struct CancelDropGuard(Rc<std::cell::Cell<bool>>, bool);
+            struct CancelDropGuard(Arc<AtomicBool>, bool);
             impl Drop for CancelDropGuard {
                 fn drop(&mut self) {
                     if !self.1 {
-                        self.0.set(true);
+                        self.0.store(true, Ordering::Release);
                     }
                 }
             }
 
-            if let Some(session) = &mut actor.streams.session {
-                let attempts = Rc::clone(&attempts);
-                let first_abort_observed = Rc::clone(&first_abort_observed);
-                let first_cleanup_finished = Rc::clone(&first_cleanup_finished);
-                let second_abort_observed = Rc::clone(&second_abort_observed);
-                let dropped_unexpectedly = Rc::clone(&dropped_unexpectedly);
-                let release_rx = Rc::clone(&release_rx);
-                session.test_watch_hook = Some(Rc::new(move |_stream_id, abort| {
-                    let attempt = attempts.get() + 1;
-                    attempts.set(attempt);
-                    let first_abort_observed = Rc::clone(&first_abort_observed);
-                    let first_cleanup_finished = Rc::clone(&first_cleanup_finished);
-                    let second_abort_observed = Rc::clone(&second_abort_observed);
-                    let dropped_unexpectedly = Rc::clone(&dropped_unexpectedly);
-                    let release_rx = Rc::clone(&release_rx);
+            streams.set_watch_hook(Box::new({
+                let attempts = Arc::clone(&attempts);
+                let first_abort_observed = Arc::clone(&first_abort_observed);
+                let first_cleanup_finished = Arc::clone(&first_cleanup_finished);
+                let second_abort_observed = Arc::clone(&second_abort_observed);
+                let dropped_unexpectedly = Arc::clone(&dropped_unexpectedly);
+                let release_rx = Arc::clone(&release_rx);
+                move |_stream_id, options| {
+                    let attempt = attempts.fetch_add(1, Ordering::AcqRel) + 1;
+                    let first_abort_observed = Arc::clone(&first_abort_observed);
+                    let first_cleanup_finished = Arc::clone(&first_cleanup_finished);
+                    let second_abort_observed = Arc::clone(&second_abort_observed);
+                    let dropped_unexpectedly = Arc::clone(&dropped_unexpectedly);
+                    let release_rx = Arc::clone(&release_rx);
+                    let abort = options.abort.expect("watch abort signal");
                     Box::pin(async move {
                         let mut guard = CancelDropGuard(dropped_unexpectedly, false);
                         abort.wait_for_abort().await;
                         if attempt == 1 {
-                            first_abort_observed.set(true);
-                            let rx = release_rx.borrow_mut().take();
+                            first_abort_observed.store(true, Ordering::Release);
+                            let rx = release_rx.lock().unwrap().take();
                             if let Some(rx) = rx {
                                 let _ = rx.await;
                             }
-                            first_cleanup_finished.set(true);
+                            first_cleanup_finished.store(true, Ordering::Release);
                         } else {
-                            second_abort_observed.set(true);
+                            second_abort_observed.store(true, Ordering::Release);
                         }
                         guard.1 = true;
                         Err(StreamError::Aborted)
                     })
-                }));
-            }
+                }
+            }));
 
-            // 第一次发起 watch 进入 Joining 阶段。
-            actor.join_stream("s1".into(), 2).expect("first join");
+            join_stream_command(&mut actor, "s1", 2)
+                .await
+                .expect("first join");
             tokio::task::yield_now().await;
-            assert_eq!(attempts.get(), 1);
+            assert_eq!(attempts.load(Ordering::Acquire), 1);
 
-            // 通过 LeaveStream 取消 Joining：Actor 立即返回不阻塞，且只触发 abort.abort() 而不强杀 Future。
+            let mut events = actor.events.subscribe();
             let (leave_tx, mut leave_rx) = oneshot::channel();
             actor
                 .handle(SessionCommand::LeaveStream {
@@ -3087,45 +4038,42 @@ mod tests {
                     reply: leave_tx,
                 })
                 .await;
-            assert!(
-                actor
-                    .streams
-                    .session
-                    .as_ref()
-                    .is_some_and(|session| session.watch.is_none())
-            );
+            assert!(drain_all_events(&mut events).iter().any(|ev| matches!(
+                ev,
+                SessionEvent::StreamEnded {
+                    stream_id,
+                    reason: StreamEndReason::Left
+                } if stream_id == "s1"
+            )));
             tokio::task::yield_now().await;
-            assert!(first_abort_observed.get());
-            assert!(!first_cleanup_finished.get());
-            assert!(!dropped_unexpectedly.get());
+            assert!(first_abort_observed.load(Ordering::Acquire));
+            assert!(!first_cleanup_finished.load(Ordering::Acquire));
+            assert!(!dropped_unexpectedly.load(Ordering::Acquire));
             assert!(leave_rx.try_recv().is_err());
 
-            // 前一次 watch 仍在收尾时立即重看同一流：能立刻受理并排队等待前次清理完成。
-            actor
-                .join_stream("s1".into(), 2)
+            join_stream_command(&mut actor, "s1", 2)
+                .await
                 .expect("immediate rewatch should not hit already-watching");
             tokio::task::yield_now().await;
-            assert_eq!(attempts.get(), 1);
+            assert_eq!(attempts.load(Ordering::Acquire), 1);
 
-            // 放行第一次 watch 的 is_remove=1 清理收尾后，第二次 watch 自动继续执行且 LeaveStream 回执完成。
             let _ = release_tx.send(());
-            for _ in 0..6 {
-                tokio::task::yield_now().await;
-            }
-            while let Ok(sig) = actor.signal_rx.try_recv() {
-                actor.handle_signal(sig).await;
-            }
+            pump_actor_signals(&mut actor).await;
             assert!(leave_rx.await.expect("leave reply").is_ok());
-            assert!(first_cleanup_finished.get());
-            assert_eq!(attempts.get(), 2);
+            assert!(first_cleanup_finished.load(Ordering::Acquire));
+            assert_eq!(attempts.load(Ordering::Acquire), 2);
 
-            // 切频道触发 end_active_watch_best_effort 时同样优雅取消 Joining。
-            actor.on_stream_self_channel_changed(5, 9);
-            for _ in 0..4 {
-                tokio::task::yield_now().await;
-            }
-            assert!(second_abort_observed.get());
-            assert!(!dropped_unexpectedly.get());
+            let epoch = actor.connection_epoch;
+            actor
+                .handle_signal(SessionSignal::ClientMoved {
+                    epoch,
+                    id: 1,
+                    channel_id: 9,
+                })
+                .await;
+            pump_actor_signals(&mut actor).await;
+            assert!(second_abort_observed.load(Ordering::Acquire));
+            assert!(!dropped_unexpectedly.load(Ordering::Acquire));
         })
         .await;
     }
@@ -3133,22 +4081,21 @@ mod tests {
     #[tokio::test]
     async fn peer_moved_and_client_updated_refresh_missing_streams() {
         run_local(async {
-            let mut actor = audio_actor();
-            let client = make_client();
-            client.mark_connected();
-            actor.client = Some(Arc::clone(&client));
-            actor.self_client_id = Some(1);
-            actor.self_channel_id = 5;
-            actor.init_stream_session(&client);
-            if let Some(session) = &mut actor.streams.session {
-                session
-                    .test_infos
-                    .insert("s3".into(), stream_info("s3", 3, "Existing"));
-            }
+            let streams = FakeStreams::new();
+            let mut actor = actor_with_streams(&streams);
+            actor.handle_view_snapshot(
+                Vec::new(),
+                vec![
+                    client_info(1, 5, "Self"),
+                    client_info(2, 9, "Peer2"),
+                    client_info(3, 5, "Peer3"),
+                ],
+            );
             let mut events = actor.events.subscribe();
+            streams.emit_started(stream_info("s3", 3, "Existing"));
+            pump_actor_signals(&mut actor).await;
             let epoch = actor.connection_epoch;
 
-            // 客户端 2 移入当前频道且 Streams 尚无其流信息时，补查 requeststreaminfo。
             actor
                 .handle_signal(SessionSignal::ClientMoved {
                     epoch,
@@ -3156,7 +4103,6 @@ mod tests {
                     channel_id: 5,
                 })
                 .await;
-            // 客户端 3 已有缓存流 "s3"，切入当前频道不应重复补查，且投影到当前频道流列表。
             actor
                 .handle_signal(SessionSignal::ClientMoved {
                     epoch,
@@ -3164,7 +4110,6 @@ mod tests {
                     channel_id: 5,
                 })
                 .await;
-            // 客户端 2 移入其他频道不应补查。
             actor
                 .handle_signal(SessionSignal::ClientMoved {
                     epoch,
@@ -3173,21 +4118,12 @@ mod tests {
                 })
                 .await;
 
-            assert_eq!(
-                actor
-                    .streams
-                    .session
-                    .as_ref()
-                    .unwrap()
-                    .test_refreshed_clids
-                    .borrow()
-                    .as_slice(),
-                &[2]
-            );
-            assert_eq!(actor.streams.last_streams_state.0.len(), 1);
-            assert_eq!(actor.streams.last_streams_state.0[0].id, "s3");
+            assert_eq!(streams.refreshed(), vec![2]);
+            let updates = drain_stream_events(&mut events);
+            let last = updates.last().expect("stream projection update").0.clone();
+            assert_eq!(last.len(), 1);
+            assert_eq!(last[0].id, "s3");
 
-            // ClientUpdated 不再篡改流频道归属或重复触发补查；频道变动由 ClientMoved 独占驱动。
             actor
                 .handle_signal(SessionSignal::ClientUpdated {
                     epoch,
@@ -3207,20 +4143,8 @@ mod tests {
                     }),
                 })
                 .await;
-            assert_eq!(actor.streams.client_channels.get(&2), Some(&9));
-            assert_eq!(
-                actor
-                    .streams
-                    .session
-                    .as_ref()
-                    .unwrap()
-                    .test_refreshed_clids
-                    .borrow()
-                    .as_slice(),
-                &[2]
-            );
+            assert_eq!(streams.refreshed(), vec![2]);
 
-            // 客户端 3 移出当前频道后流列表清空。
             actor
                 .handle_signal(SessionSignal::ClientMoved {
                     epoch,
@@ -3228,9 +4152,8 @@ mod tests {
                     channel_id: 8,
                 })
                 .await;
-            assert_eq!(actor.streams.client_channels.get(&3), Some(&8));
-            assert!(actor.streams.last_streams_state.0.is_empty());
-            assert!(drain_stream_events(&mut events).len() >= 2);
+            let updates = drain_stream_events(&mut events);
+            assert_eq!(updates.last().map(|(s, _)| s.len()), Some(0));
         })
         .await;
     }
@@ -3238,15 +4161,11 @@ mod tests {
     #[tokio::test]
     async fn stream_commands_do_not_block_actor_and_reject_stale_epochs() {
         run_local(async {
-            let mut actor = audio_actor();
-            let client = make_client();
-            client.mark_connected();
-            actor.client = Some(Arc::clone(&client));
-            actor.self_client_id = Some(1);
-            actor.self_channel_id = 5;
-            actor.init_stream_session(&client);
+            let streams = FakeStreams::new();
+            streams.set_publish_pending(true);
+            let mut actor = actor_with_streams(&streams);
+            let epoch = actor.connection_epoch;
 
-            // StartScreenShare 同步返回，不阻塞 Actor 处理后续命令与事件。
             let (share_tx, share_rx) = oneshot::channel();
             actor
                 .handle(SessionCommand::StartScreenShare {
@@ -3257,29 +4176,18 @@ mod tests {
                     reply: share_tx,
                 })
                 .await;
-            assert!(
-                actor
-                    .streams
-                    .session
-                    .as_ref()
-                    .is_some_and(|s| s.starting_publish.is_some())
-            );
+            tokio::task::yield_now().await;
+            assert_eq!(streams.publish_options().len(), 1);
+            assert_eq!(streams.publish_options()[0].name, "Screen");
 
-            let old_stream_epoch = actor.streams.stream_epoch();
-            let epoch = actor.connection_epoch;
+            actor
+                .handle_signal(SessionSignal::ClientMoved {
+                    epoch,
+                    id: 1,
+                    channel_id: 9,
+                })
+                .await;
 
-            // 在开播结果回投前切频道：应立即推进 stream_epoch 并取消 starting_publish。
-            actor.on_stream_self_channel_changed(5, 9);
-            assert!(actor.streams.stream_epoch() != old_stream_epoch);
-            assert!(
-                actor
-                    .streams
-                    .session
-                    .as_ref()
-                    .is_some_and(|s| s.starting_publish.is_none())
-            );
-
-            // 即使在异步命令等待期间，其他控制命令也可即时执行。
             let (mute_tx, mute_rx) = oneshot::channel();
             actor
                 .handle(SessionCommand::SetMuted {
@@ -3289,12 +4197,11 @@ mod tests {
                 .await;
             assert!(mute_rx.await.expect("mute reply").is_ok());
 
-            // 过期 stream_epoch 的异步回投不得污染新会话，并给调用方返回错误。
             let (cmd_tx, cmd_rx) = oneshot::channel();
             actor
                 .handle_signal(SessionSignal::StreamCommandFinished {
                     epoch,
-                    stream_epoch: old_stream_epoch,
+                    stream_epoch: 0,
                     require_matching_epoch: true,
                     outcome: Ok(()),
                     reply: cmd_tx,
@@ -3307,7 +4214,7 @@ mod tests {
                 .handle_signal(SessionSignal::StreamJoinResponseResolved(
                     StreamJoinResponse {
                         epoch,
-                        stream_epoch: old_stream_epoch,
+                        stream_epoch: 0,
                         stream_id: "s1".into(),
                         viewer_clid: 2,
                         request_token: 1,
@@ -3319,28 +4226,19 @@ mod tests {
                 .await;
             assert!(resp_rx.await.expect("join response reply").is_err());
 
-            // `require_matching_epoch: false` 的尽力收尾命令在同连接 epoch 下正常返回 Ok。
-            let (leave_fin_tx, leave_fin_rx) = oneshot::channel();
+            let (fin_tx, fin_rx) = oneshot::channel();
             actor
                 .handle_signal(SessionSignal::StreamCommandFinished {
                     epoch,
-                    stream_epoch: old_stream_epoch,
+                    stream_epoch: 0,
                     require_matching_epoch: false,
                     outcome: Ok(()),
-                    reply: leave_fin_tx,
+                    reply: fin_tx,
                 })
                 .await;
-            assert!(leave_fin_rx.await.expect("leave finish reply").is_ok());
+            assert!(fin_rx.await.expect("leave finish reply").is_ok());
 
-            // 消化 StartScreenShareResolved 信号后，原调用应收到明确失败而非永久挂起。
-            for _ in 0..4 {
-                tokio::task::yield_now().await;
-            }
-            while let Ok(sig) = actor.signal_rx.try_recv() {
-                if let SessionSignal::StartScreenShareResolved { .. } = sig {
-                    actor.handle_signal(sig).await;
-                }
-            }
+            pump_actor_signals(&mut actor).await;
             assert!(share_rx.await.expect("share reply").is_err());
         })
         .await;
@@ -3349,13 +4247,8 @@ mod tests {
     #[tokio::test]
     async fn client_joined_preserves_is_streaming() {
         run_local(async {
-            let mut actor = audio_actor();
-            let client = make_client();
-            client.mark_connected();
-            actor.client = Some(Arc::clone(&client));
-            actor.self_client_id = Some(1);
-            actor.self_channel_id = 5;
-            actor.init_stream_session(&client);
+            let streams = FakeStreams::new();
+            let mut actor = actor_with_streams(&streams);
 
             let mut events = actor.events.subscribe();
             let mut joined = ClientView::from(client_info(7, 5, "Streamer"));
@@ -3368,7 +4261,6 @@ mod tests {
                 })
                 .await;
 
-            assert_eq!(actor.streams.client_channels.get(&7), Some(&5));
             let emitted = std::iter::from_fn(|| events.try_recv().ok())
                 .find_map(|event| match event {
                     SessionEvent::ClientJoined(view) => Some(view),
@@ -3381,125 +4273,50 @@ mod tests {
         .await;
     }
 
-    fn make_test_peer(stream_id: &str) -> (TestViewerPeer, mpsc::UnboundedSender<PeerEvent>) {
-        let (tx, rx) = mpsc::unbounded_channel();
-        let peer = TestViewerPeer {
-            stream_id: stream_id.to_string(),
-            closed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            events_rx: Arc::new(std::sync::Mutex::new(Some(rx))),
-            sent_candidates: Arc::new(std::sync::Mutex::new(Vec::new())),
-            send_candidate_error: Arc::new(std::sync::Mutex::new(None)),
-        };
-        (peer, tx)
-    }
-
-    fn make_test_request(
-        viewer_clid: i32,
-        accept_result: Result<TestViewerPeer, StreamError>,
-    ) -> (JoinRequestHandle, TestJoinRequest) {
-        let (_tx, rx) = mpsc::unbounded_channel();
-        let req = TestJoinRequest {
-            viewer_clid,
-            state: Arc::new(std::sync::Mutex::new(JoinRequestState::Pending)),
-            events_rx: Arc::new(std::sync::Mutex::new(Some(rx))),
-            accept_result: Arc::new(std::sync::Mutex::new(Some(accept_result))),
-            deny_result: Arc::new(std::sync::Mutex::new(Some(Ok(())))),
-            offers_seen: Arc::new(std::sync::Mutex::new(Vec::new())),
-        };
-        (JoinRequestHandle::Test(req.clone()), req)
-    }
-
-    async fn pump_actor_signals(actor: &mut Actor) {
-        for _ in 0..6 {
-            tokio::task::yield_now().await;
-            while let Ok(sig) = actor.signal_rx.try_recv() {
-                actor.handle_signal(sig).await;
-            }
-        }
-    }
-
-    fn drain_all_events(rx: &mut broadcast::Receiver<SessionEvent>) -> Vec<SessionEvent> {
-        std::iter::from_fn(|| rx.try_recv().ok()).collect()
-    }
-
     #[tokio::test]
     async fn rejoining_accepted_viewer_without_left_cleans_old_viewer_and_ignores_late_closed() {
         run_local(async {
-            let mut actor = audio_actor();
-            let client = make_client();
-            client.mark_connected();
-            actor.client = Some(Arc::clone(&client));
-            actor.self_client_id = Some(1);
-            actor.self_channel_id = 5;
-            actor.init_stream_session(&client);
+            let streams = FakeStreams::new();
+            let mut actor = actor_with_streams(&streams);
+            start_share_command(&mut actor, "pub-reconn", 0)
+                .await
+                .expect("start share");
+            let published = streams.last_published();
+            let stream_id = published.id.clone();
 
-            let (_pub_tx, pub_rx) = mpsc::unbounded_channel::<PublishedStreamEvent>();
-            let pub_task = tokio::task::spawn_local(async move {
-                let mut rx = pub_rx;
-                let _ = rx.recv().await;
-            });
-            actor.streams.session.as_mut().unwrap().publish = Some(ActivePublish {
-                stream: PublishedStreamHandle::Test {
-                    id: "pub-reconn".into(),
-                },
-                viewer_limit: crate::DEFAULT_MAX_STREAM_VIEWERS,
-                requests: HashMap::new(),
-                viewers: HashMap::new(),
-                _task: PumpGuard(pub_task),
-            });
-
-            // 1. 观众 42 首次请求并被接受，成为已接受观众（进入 publish.viewers）。
-            let (peer1, peer1_tx) = make_test_peer("pub-reconn");
-            let (req1, _req1_handle) = make_test_request(42, Ok(peer1.clone()));
-            actor.handle_published_stream_request("pub-reconn".into(), req1);
-
-            let (reply_tx1, reply_rx1) = oneshot::channel();
-            actor.respond_stream_join_request(
-                42,
-                true,
-                "v=0\r\nm=video 9\r\na=ice-ufrag:offer1".into(),
-                reply_tx1,
-            );
+            let (peer1_handle, peer1) = fake_viewer_peer(&stream_id);
+            let (req1, req1_ctrl) = fake_join_request(42, Ok(peer1_handle));
+            published.emit_request(req1);
             pump_actor_signals(&mut actor).await;
-            assert!(reply_rx1.await.unwrap().is_ok());
-
-            let old_peer_token = actor
-                .streams
-                .session
-                .as_ref()
-                .and_then(|s| s.publish.as_ref())
-                .and_then(|p| p.viewers.get(&42))
-                .expect("accepted viewer 1")
-                .token;
+            assert!(
+                respond_join_command(
+                    &mut actor,
+                    42,
+                    true,
+                    "v=0\r\nm=video 9\r\na=ice-ufrag:offer1"
+                )
+                .await
+                .is_ok()
+            );
+            assert_eq!(
+                req1_ctrl.offers_seen(),
+                vec!["v=0\r\nm=video 9\r\na=ice-ufrag:offer1"]
+            );
 
             let mut events = actor.events.subscribe();
+            let (peer2_handle, peer2) = fake_viewer_peer(&stream_id);
+            let (req2, req2_ctrl) = fake_join_request(42, Ok(peer2_handle));
+            published.emit_request(req2);
+            pump_actor_signals(&mut actor).await;
 
-            // 2. 模拟旧 PeerEvent::Closed 还在队列里尚未处理时，同 viewer_clid 直接重新发起 JoinRequest。
-            let (peer2, peer2_tx) = make_test_peer("pub-reconn");
-            let (req2, req2_handle) = make_test_request(42, Ok(peer2.clone()));
-            actor.handle_published_stream_request("pub-reconn".into(), req2);
-
-            // 旧 AcceptedViewer 必须已被移除，新请求已注册。
-            {
-                let publish = actor
-                    .streams
-                    .session
-                    .as_ref()
-                    .and_then(|s| s.publish.as_ref())
-                    .unwrap();
-                assert!(!publish.viewers.contains_key(&42));
-                assert!(publish.requests.contains_key(&42));
-            }
-
-            // 验证事件顺序：先 StreamViewerLeft 清理旧会话，再 StreamViewerJoinRequested 重建新连接。
             let immediate_events = drain_all_events(&mut events);
             let left_pos = immediate_events
                 .iter()
                 .position(|ev| {
                     matches!(
                         ev,
-                        SessionEvent::StreamViewerLeft { stream_id, viewer_clid: 42 }
-                            if stream_id == "pub-reconn"
+                        SessionEvent::StreamViewerLeft { stream_id: sid, viewer_clid: 42 }
+                            if *sid == stream_id
                     )
                 })
                 .expect("expected StreamViewerLeft before StreamViewerJoinRequested");
@@ -3508,165 +4325,84 @@ mod tests {
                 .position(|ev| {
                     matches!(
                         ev,
-                        SessionEvent::StreamViewerJoinRequested { stream_id, viewer_clid: 42 }
-                            if stream_id == "pub-reconn"
+                        SessionEvent::StreamViewerJoinRequested { stream_id: sid, viewer_clid: 42 }
+                            if *sid == stream_id
                     )
                 })
                 .expect("expected StreamViewerJoinRequested");
             assert!(left_pos < req_pos);
-            assert!(immediate_events.iter().any(|ev| {
-                matches!(
-                    ev,
-                    SessionEvent::Log { level, message }
-                        if level == "info"
-                            && message.contains("notifyjoinstreamrequest")
-                            && message.contains("viewer_clid=42")
-                )
-            }));
 
-            // 3. 随后旧 PeerEvent::Closed（无论来自通道还是直接进入队列）到达：不得误删新请求。
-            let _ = peer1_tx.send(PeerEvent::Closed(tsclient_rs::stream::PeerClosed {
+            // 迟到的旧 PeerEvent::Closed 与迟到的总线 ViewerLeft 不得误删新请求。
+            peer1.emit(PeerEvent::Closed(tsclient_rs::stream::PeerClosed {
                 cause: tsclient_rs::stream::PeerCloseCause::Left,
                 reason: None,
             }));
-            actor
-                .handle_signal(SessionSignal::PublisherPeerEvent {
-                    epoch: actor.connection_epoch,
-                    stream_epoch: actor.streams.stream_epoch(),
-                    stream_id: "pub-reconn".into(),
-                    viewer_clid: 42,
-                    token: old_peer_token,
-                    event: PeerEvent::Closed(tsclient_rs::stream::PeerClosed {
-                        cause: tsclient_rs::stream::PeerCloseCause::Left,
-                        reason: None,
-                    }),
-                })
-                .await;
+            streams.emit_stream_event(StreamsEvent::ViewerLeft(StreamViewerEvent {
+                info: stream_info(&stream_id, 1, "Screen"),
+                client_id: 42,
+            }));
             pump_actor_signals(&mut actor).await;
-
-            assert!(
-                actor
-                    .streams
-                    .session
-                    .as_ref()
-                    .and_then(|s| s.publish.as_ref())
-                    .is_some_and(|p| p.requests.contains_key(&42))
-            );
             assert!(
                 !drain_all_events(&mut events)
                     .iter()
                     .any(|ev| matches!(ev, SessionEvent::StreamViewerLeft { .. }))
             );
 
-            // 4. 接受新请求，生成新的 AcceptedViewer。
-            let (reply_tx2, reply_rx2) = oneshot::channel();
-            actor.respond_stream_join_request(
-                42,
-                true,
-                "v=0\r\nm=video 9\r\na=ice-ufrag:offer2".into(),
-                reply_tx2,
+            assert!(
+                respond_join_command(
+                    &mut actor,
+                    42,
+                    true,
+                    "v=0\r\nm=video 9\r\na=ice-ufrag:offer2"
+                )
+                .await
+                .is_ok()
             );
-            pump_actor_signals(&mut actor).await;
-            assert!(reply_rx2.await.unwrap().is_ok());
             assert_eq!(
-                req2_handle.offers_seen.lock().unwrap().as_slice(),
-                &["v=0\r\nm=video 9\r\na=ice-ufrag:offer2"]
+                req2_ctrl.offers_seen(),
+                vec!["v=0\r\nm=video 9\r\na=ice-ufrag:offer2"]
             );
 
-            let new_peer_token = actor
-                .streams
-                .session
-                .as_ref()
-                .and_then(|s| s.publish.as_ref())
-                .and_then(|p| p.viewers.get(&42))
-                .expect("accepted viewer 2")
-                .token;
-            assert_ne!(new_peer_token, old_peer_token);
-
-            // 5. 迟到的旧 PeerEvent::Closed 与迟到的总线 ViewerLeft 不得误删新 AcceptedViewer。
-            actor
-                .handle_signal(SessionSignal::PublisherPeerEvent {
-                    epoch: actor.connection_epoch,
-                    stream_epoch: actor.streams.stream_epoch(),
-                    stream_id: "pub-reconn".into(),
-                    viewer_clid: 42,
-                    token: old_peer_token,
-                    event: PeerEvent::Closed(tsclient_rs::stream::PeerClosed {
-                        cause: tsclient_rs::stream::PeerCloseCause::Left,
-                        reason: None,
-                    }),
-                })
-                .await;
-            actor.handle_streams_bus_event(StreamsEvent::ViewerLeft(
-                tsclient_rs::stream::StreamViewerEvent {
-                    info: stream_info("pub-reconn", 1, "Screen"),
-                    client_id: 42,
-                },
+            peer2.emit(PeerEvent::Answer(
+                "v=0\r\nm=video 9\r\na=ice-ufrag:answer2".into(),
             ));
-            let late_events = drain_all_events(&mut events);
-            assert!(
-                !late_events
-                    .iter()
-                    .any(|ev| matches!(ev, SessionEvent::StreamViewerLeft { .. }))
-            );
-            assert!(
-                actor
-                    .streams
-                    .session
-                    .as_ref()
-                    .and_then(|s| s.publish.as_ref())
-                    .is_some_and(|p| p.viewers.contains_key(&42))
-            );
-
-            // 6. 新会话的 Answer / ICE 双向信令正常流转到新 Peer。
-            peer2_tx
-                .send(PeerEvent::Answer(
-                    "v=0\r\nm=video 9\r\na=ice-ufrag:answer2".into(),
-                ))
-                .unwrap();
-            peer2_tx
-                .send(PeerEvent::Candidate(IceCandidate {
-                    candidate: "candidate:1 1 udp 2122260223 192.0.2.2 50000 typ host".into(),
-                    sdp_mid: Some("0".into()),
-                    sdp_m_line_index: Some(0),
-                }))
-                .unwrap();
+            peer2.emit(PeerEvent::Candidate(IceCandidate {
+                candidate: "candidate:1 1 udp 2122260223 192.0.2.2 50000 typ host".into(),
+                sdp_mid: Some("0".into()),
+                sdp_m_line_index: Some(0),
+            }));
             pump_actor_signals(&mut actor).await;
 
-            let (ice_tx, ice_rx) = oneshot::channel();
-            actor.send_publisher_ice_candidate(
-                42,
-                "candidate:2 1 udp 2122260223 198.51.100.3 50001 typ srflx".into(),
-                Some("0".into()),
-                Some(0),
-                ice_tx,
+            assert!(
+                publisher_ice_command(
+                    &mut actor,
+                    42,
+                    "candidate:2 1 udp 2122260223 198.51.100.3 50001 typ srflx",
+                    Some("0"),
+                    Some(0),
+                )
+                .await
+                .is_ok()
             );
-            pump_actor_signals(&mut actor).await;
-            assert!(ice_rx.await.unwrap().is_ok());
-
             let signal_events = drain_all_events(&mut events);
-            assert!(signal_events.iter().any(|ev| {
-                matches!(
-                    ev,
-                    SessionEvent::PublisherSignalReceived {
-                        viewer_clid: 42,
-                        signal: PublisherSignal::Answer { .. },
-                        ..
-                    }
-                )
-            }));
-            assert!(signal_events.iter().any(|ev| {
-                matches!(
-                    ev,
-                    SessionEvent::PublisherSignalReceived {
-                        viewer_clid: 42,
-                        signal: PublisherSignal::IceCandidate { .. },
-                        ..
-                    }
-                )
-            }));
-            assert!(peer1.sent_candidates.lock().unwrap().is_empty());
-            assert_eq!(peer2.sent_candidates.lock().unwrap().len(), 1);
+            assert!(signal_events.iter().any(|ev| matches!(
+                ev,
+                SessionEvent::PublisherSignalReceived {
+                    viewer_clid: 42,
+                    signal: PublisherSignal::Answer { .. },
+                    ..
+                }
+            )));
+            assert!(signal_events.iter().any(|ev| matches!(
+                ev,
+                SessionEvent::PublisherSignalReceived {
+                    viewer_clid: 42,
+                    signal: PublisherSignal::IceCandidate { .. },
+                    ..
+                }
+            )));
+            assert!(peer1.candidates().is_empty());
+            assert_eq!(peer2.candidates().len(), 1);
         })
         .await;
     }
@@ -3674,28 +4410,13 @@ mod tests {
     #[tokio::test]
     async fn publisher_signaling_logs_info_and_warn_without_full_sdp() {
         run_local(async {
-            let mut actor = audio_actor();
-            let client = make_client();
-            client.mark_connected();
-            actor.client = Some(Arc::clone(&client));
-            actor.self_client_id = Some(1);
-            actor.self_channel_id = 5;
-            actor.init_stream_session(&client);
-
-            let (_pub_tx, pub_rx) = mpsc::unbounded_channel::<PublishedStreamEvent>();
-            let pub_task = tokio::task::spawn_local(async move {
-                let mut rx = pub_rx;
-                let _ = rx.recv().await;
-            });
-            actor.streams.session.as_mut().unwrap().publish = Some(ActivePublish {
-                stream: PublishedStreamHandle::Test {
-                    id: "pub-logs".into(),
-                },
-                viewer_limit: crate::DEFAULT_MAX_STREAM_VIEWERS,
-                requests: HashMap::new(),
-                viewers: HashMap::new(),
-                _task: PumpGuard(pub_task),
-            });
+            let streams = FakeStreams::new();
+            let mut actor = actor_with_streams(&streams);
+            start_share_command(&mut actor, "pub-logs", 0)
+                .await
+                .expect("start share");
+            let published = streams.last_published();
+            let stream_id = published.id.clone();
 
             let mut events = actor.events.subscribe();
             let mut logs: Vec<(String, String)> = Vec::new();
@@ -3708,80 +4429,86 @@ mod tests {
                 }
             };
 
-            // 1. notifyjoinstreamrequest + respondjoinstreamrequest 成功路径
-            let (peer_ok, peer_ok_tx) = make_test_peer("pub-logs");
-            let (req_ok, _req_ok_handle) = make_test_request(77, Ok(peer_ok.clone()));
-            actor.handle_published_stream_request("pub-logs".into(), req_ok);
+            let (peer_ok_handle, peer_ok) = fake_viewer_peer(&stream_id);
+            let (req_ok, _req_ok_ctrl) = fake_join_request(77, Ok(peer_ok_handle));
+            published.emit_request(req_ok);
+            pump_actor_signals(&mut actor).await;
             collect_logs(&mut events, &mut logs);
 
             let offer_sdp = "v=0\r\nm=video 9\r\na=ice-ufrag:secret-offer-ufrag";
-            let (resp_tx, resp_rx) = oneshot::channel();
-            actor.respond_stream_join_request(77, true, offer_sdp.into(), resp_tx);
-            pump_actor_signals(&mut actor).await;
-            assert!(resp_rx.await.unwrap().is_ok());
+            assert!(
+                respond_join_command(&mut actor, 77, true, offer_sdp)
+                    .await
+                    .is_ok()
+            );
             collect_logs(&mut events, &mut logs);
 
-            // 2. 收到 Answer 与 iceCandidate + 发送 iceCandidate 成功与失败
             let answer_sdp = "v=0\r\nm=video 9\r\na=ice-ufrag:secret-answer-ufrag";
-            peer_ok_tx
-                .send(PeerEvent::Answer(answer_sdp.into()))
-                .unwrap();
-            peer_ok_tx
-                .send(PeerEvent::Candidate(IceCandidate {
-                    candidate: "candidate:recv 1 udp 1 192.0.2.1 5000 typ host".into(),
-                    sdp_mid: Some("0".into()),
-                    sdp_m_line_index: Some(0),
-                }))
-                .unwrap();
+            peer_ok.emit(PeerEvent::Answer(answer_sdp.into()));
+            peer_ok.emit(PeerEvent::Candidate(IceCandidate {
+                candidate: "candidate:recv 1 udp 1 192.0.2.1 5000 typ host".into(),
+                sdp_mid: Some("0".into()),
+                sdp_m_line_index: Some(0),
+            }));
             pump_actor_signals(&mut actor).await;
             collect_logs(&mut events, &mut logs);
 
-            let (ice_ok_tx, ice_ok_rx) = oneshot::channel();
-            actor.send_publisher_ice_candidate(
-                77,
-                "candidate:send-ok 1 udp 1 192.0.2.2 5001 typ host".into(),
-                Some("0".into()),
-                Some(0),
-                ice_ok_tx,
+            assert!(
+                publisher_ice_command(
+                    &mut actor,
+                    77,
+                    "candidate:send-ok 1 udp 1 192.0.2.2 5001 typ host",
+                    Some("0"),
+                    Some(0),
+                )
+                .await
+                .is_ok()
             );
-            pump_actor_signals(&mut actor).await;
-            assert!(ice_ok_rx.await.unwrap().is_ok());
             collect_logs(&mut events, &mut logs);
 
-            *peer_ok.send_candidate_error.lock().unwrap() = Some(StreamError::NotConnected);
-            let (ice_err_tx, ice_err_rx) = oneshot::channel();
-            actor.send_publisher_ice_candidate(
-                77,
-                "candidate:send-err 1 udp 1 192.0.2.3 5002 typ host".into(),
-                Some("0".into()),
-                Some(0),
-                ice_err_tx,
+            peer_ok.set_send_error(Some(StreamError::NotConnected));
+            assert!(
+                publisher_ice_command(
+                    &mut actor,
+                    77,
+                    "candidate:send-err 1 udp 1 192.0.2.3 5002 typ host",
+                    Some("0"),
+                    Some(0),
+                )
+                .await
+                .is_err()
             );
+            collect_logs(&mut events, &mut logs);
+
+            assert!(
+                respond_join_command(&mut actor, 99, true, "v=0\r\n")
+                    .await
+                    .is_err()
+            );
+            collect_logs(&mut events, &mut logs);
+
+            let (req_fail, _) = fake_join_request(88, Err(StreamError::NotConnected));
+            published.emit_request(req_fail);
             pump_actor_signals(&mut actor).await;
-            assert!(ice_err_rx.await.unwrap().is_err());
+            assert!(
+                respond_join_command(&mut actor, 88, true, offer_sdp)
+                    .await
+                    .is_err()
+            );
             collect_logs(&mut events, &mut logs);
 
-            // 3. respondjoinstreamrequest 失败路径（预校验失败 + 异步命令失败）
-            let (missing_tx, missing_rx) = oneshot::channel();
-            actor.respond_stream_join_request(99, true, "v=0\r\n".into(), missing_tx);
-            assert!(missing_rx.await.unwrap().is_err());
+            let (ans_tx, ans_rx) = oneshot::channel();
+            actor
+                .handle(SessionCommand::SendStreamAnswer {
+                    stream_id: "missing-stream".into(),
+                    target_clid: 55,
+                    sdp: answer_sdp.into(),
+                    reply: ans_tx,
+                })
+                .await;
+            assert!(ans_rx.await.expect("answer reply").is_err());
             collect_logs(&mut events, &mut logs);
 
-            let (req_fail, _) = make_test_request(88, Err(StreamError::NotConnected));
-            actor.handle_published_stream_request("pub-logs".into(), req_fail);
-            let (fail_tx, fail_rx) = oneshot::channel();
-            actor.respond_stream_join_request(88, true, offer_sdp.into(), fail_tx);
-            pump_actor_signals(&mut actor).await;
-            assert!(fail_rx.await.unwrap().is_err());
-            collect_logs(&mut events, &mut logs);
-
-            // 4. 观看端 Answer 发送失败也记录 warn 日志且不打印完整 SDP
-            let (view_ans_tx, view_ans_rx) = oneshot::channel();
-            actor.send_stream_answer("missing-stream".into(), 55, answer_sdp.into(), view_ans_tx);
-            assert!(view_ans_rx.await.unwrap().is_err());
-            collect_logs(&mut events, &mut logs);
-
-            // 任何日志都不得打印完整 SDP
             for (_, msg) in &logs {
                 assert!(
                     !msg.contains("secret-offer-ufrag") && !msg.contains("secret-answer-ufrag"),
@@ -3828,262 +4555,198 @@ mod tests {
     #[tokio::test]
     async fn respond_stream_join_request_enforces_viewer_limit_and_denies_excess_viewer() {
         run_local(async {
-            let mut actor = audio_actor();
-            let client = make_client();
-            client.mark_connected();
-            actor.client = Some(Arc::clone(&client));
-            actor.self_client_id = Some(1);
-            actor.self_channel_id = 5;
-            actor.init_stream_session(&client);
+            let streams = FakeStreams::new();
+            let mut actor = actor_with_streams(&streams);
+            start_share_command(&mut actor, "pub-limit", 2)
+                .await
+                .expect("start share");
+            let published = streams.last_published();
+            let stream_id = published.id.clone();
 
-            let (_pub_tx, pub_rx) = mpsc::unbounded_channel::<PublishedStreamEvent>();
-            let pub_task = tokio::task::spawn_local(async move {
-                let mut rx = pub_rx;
-                let _ = rx.recv().await;
-            });
-            actor.streams.session.as_mut().unwrap().publish = Some(ActivePublish {
-                stream: PublishedStreamHandle::Test {
-                    id: "pub-limit".into(),
-                },
-                viewer_limit: 2,
-                requests: HashMap::new(),
-                viewers: HashMap::new(),
-                _task: PumpGuard(pub_task),
-            });
-
-            // 1. Accept viewers up to viewer_limit = 2.
             for clid in [101, 102] {
-                let (peer, _peer_tx) = make_test_peer("pub-limit");
-                let (req, _req_handle) = make_test_request(clid, Ok(peer));
-                actor.handle_published_stream_request("pub-limit".into(), req);
-                let (reply_tx, reply_rx) = oneshot::channel();
-                actor.respond_stream_join_request(
-                    clid,
-                    true,
-                    "v=0\r\nm=video 9\r\n".into(),
-                    reply_tx,
-                );
+                let (peer_handle, _peer) = fake_viewer_peer(&stream_id);
+                let (req, _req_ctrl) = fake_join_request(clid, Ok(peer_handle));
+                published.emit_request(req);
                 pump_actor_signals(&mut actor).await;
-                assert!(reply_rx.await.unwrap().is_ok());
+                assert!(
+                    respond_join_command(&mut actor, clid, true, "v=0\r\nm=video 9\r\n")
+                        .await
+                        .is_ok()
+                );
             }
 
-            // 2. 3rd viewer exceeds viewer_limit -> authoritatively rejected and denied.
-            let (peer3, _peer3_tx) = make_test_peer("pub-limit");
-            let (req3, req3_handle) = make_test_request(103, Ok(peer3));
-            actor.handle_published_stream_request("pub-limit".into(), req3);
-            let (reply_tx3, reply_rx3) = oneshot::channel();
-            actor.respond_stream_join_request(103, true, "v=0\r\nm=video 9\r\n".into(), reply_tx3);
+            let (peer3_handle, _peer3) = fake_viewer_peer(&stream_id);
+            let (req3, req3_ctrl) = fake_join_request(103, Ok(peer3_handle));
+            published.emit_request(req3);
             pump_actor_signals(&mut actor).await;
-            let err = reply_rx3.await.unwrap().expect_err("3rd viewer must fail");
+            let err = respond_join_command(&mut actor, 103, true, "v=0\r\nm=video 9\r\n")
+                .await
+                .expect_err("3rd viewer must fail");
             assert!(
                 matches!(err, SessionError::Stream(ref msg) if msg.contains("viewer limit")),
                 "unexpected error: {err:?}"
             );
-            assert_eq!(*req3_handle.state.lock().unwrap(), JoinRequestState::Denied);
-            let publish = actor
-                .streams
-                .session
-                .as_ref()
-                .and_then(|s| s.publish.as_ref())
-                .unwrap();
-            assert_eq!(publish.viewers.len(), 2);
-            assert!(!publish.requests.contains_key(&103));
-
-            // 3. Default viewer_limit = 0 allows unlimited viewers without interception.
-            actor.streams.session.as_mut().unwrap().publish = Some(ActivePublish {
-                stream: PublishedStreamHandle::Test {
-                    id: "pub-unlimited".into(),
-                },
-                viewer_limit: crate::DEFAULT_MAX_STREAM_VIEWERS,
-                requests: HashMap::new(),
-                viewers: HashMap::new(),
-                _task: PumpGuard(tokio::task::spawn_local(async {})),
-            });
-            for clid in 201..=206 {
-                let (peer, _peer_tx) = make_test_peer("pub-unlimited");
-                let (req, _req_handle) = make_test_request(clid, Ok(peer));
-                actor.handle_published_stream_request("pub-unlimited".into(), req);
-                let (reply_tx, reply_rx) = oneshot::channel();
-                actor.respond_stream_join_request(
-                    clid,
-                    true,
-                    "v=0\r\nm=video 9\r\n".into(),
-                    reply_tx,
-                );
-                pump_actor_signals(&mut actor).await;
-                assert!(reply_rx.await.unwrap().is_ok());
-            }
-            assert_eq!(
-                actor
-                    .streams
-                    .session
-                    .as_ref()
-                    .and_then(|s| s.publish.as_ref())
-                    .unwrap()
-                    .viewers
-                    .len(),
-                6
+            assert_eq!(req3_ctrl.state(), JoinRequestState::Denied);
+            assert!(
+                respond_join_command(&mut actor, 103, true, "v=0\r\nm=video 9\r\n")
+                    .await
+                    .is_err()
             );
+
+            assert!(stop_share_command(&mut actor).await.is_ok());
+            assert_eq!(published.stop_reasons(), vec![0]);
+
+            start_share_command(&mut actor, "pub-unlimited", 0)
+                .await
+                .expect("start unlimited share");
+            let published_unlimited = streams.last_published();
+            let stream_id = published_unlimited.id.clone();
+            let mut peers = Vec::new();
+            for clid in 201..=206 {
+                let (peer_handle, peer) = fake_viewer_peer(&stream_id);
+                let (req, _req_ctrl) = fake_join_request(clid, Ok(peer_handle));
+                published_unlimited.emit_request(req);
+                pump_actor_signals(&mut actor).await;
+                assert!(
+                    respond_join_command(&mut actor, clid, true, "v=0\r\nm=video 9\r\n")
+                        .await
+                        .is_ok()
+                );
+                peers.push(peer);
+            }
+            assert!(peers.iter().all(|peer| !peer.closed()));
+            assert_eq!(streams.published_count(), 2);
         })
         .await;
     }
 
-    #[test]
-    fn stream_coordinator_state_reset_and_token_semantics() {
-        let mut state = StreamCoordinatorState::default();
-        assert_eq!(state.next_watch_id(), 1);
-        assert_eq!(state.next_watch_id(), 2);
+    #[tokio::test]
+    async fn kick_stream_viewer_and_pending_request_closure_emit_events() {
+        run_local(async {
+            let streams = FakeStreams::new();
+            let mut actor = actor_with_streams(&streams);
+            start_share_command(&mut actor, "pub-kick", 0)
+                .await
+                .expect("start share");
+            let published = streams.last_published();
+            let stream_id = published.id.clone();
 
-        state.next_stream_token = u64::MAX - 1;
-        assert_eq!(state.next_stream_token(), u64::MAX);
-        assert_eq!(state.next_stream_token(), 1);
+            let (peer_handle, peer) = fake_viewer_peer(&stream_id);
+            let (req, _req_ctrl) = fake_join_request(42, Ok(peer_handle));
+            published.emit_request(req);
+            pump_actor_signals(&mut actor).await;
+            assert!(
+                respond_join_command(&mut actor, 42, true, "v=0\r\nm=video 9\r\n")
+                    .await
+                    .is_ok()
+            );
+            let mut events = actor.events.subscribe();
 
-        state.record_client_channel(10, 5);
-        assert_eq!(state.cached_client_channel(10), Some(5));
-        state.record_client_channel(10, 0);
-        assert_eq!(state.cached_client_channel(10), None);
+            let (kick_tx, kick_rx) = oneshot::channel();
+            actor
+                .handle(SessionCommand::KickStreamViewer {
+                    viewer_clid: 42,
+                    reply: kick_tx,
+                })
+                .await;
+            pump_actor_signals(&mut actor).await;
+            assert!(kick_rx.await.expect("kick reply").is_ok());
+            assert_eq!(peer.kicks(), vec![1]);
+            assert!(peer.closed());
+            let kicked_events = drain_all_events(&mut events);
+            assert!(kicked_events.iter().any(|ev| matches!(
+                ev,
+                SessionEvent::StreamViewerLeft { stream_id: sid, viewer_clid: 42 }
+                    if *sid == stream_id
+            )));
 
-        state.sync_client_channels(&[
-            ClientView::from(client_info(1, 0, "Zero")),
-            ClientView::from(client_info(2, 7, "Seven")),
-        ]);
-        assert_eq!(state.cached_client_channel(1), None);
-        assert_eq!(state.cached_client_channel(2), Some(7));
+            let (peer_pending_handle, _peer_pending) = fake_viewer_peer(&stream_id);
+            let (req_pending, req_pending_ctrl) = fake_join_request(43, Ok(peer_pending_handle));
+            published.emit_request(req_pending);
+            pump_actor_signals(&mut actor).await;
+            while events.try_recv().is_ok() {}
 
-        let view = crate::streams::stream_view(&stream_info("s1", 2, "Screen"));
-        assert!(
-            state
-                .update_streams_view((vec![view.clone()], Some("s1".into())))
-                .is_some()
-        );
-        assert!(
-            state
-                .update_streams_view((vec![view], Some("s1".into())))
-                .is_none()
-        );
+            req_pending_ctrl.close(JoinRequestCloseCause::Withdrawn);
+            pump_actor_signals(&mut actor).await;
+            let closed_events = drain_all_events(&mut events);
+            assert!(closed_events.iter().any(|ev| matches!(
+                ev,
+                SessionEvent::StreamViewerLeft { stream_id: sid, viewer_clid: 43 }
+                    if *sid == stream_id
+            )));
 
-        let (events, mut rx) = broadcast::channel(8);
-        let epoch_before = state.stream_epoch();
-        state.reset_on_channel_change(0, 7, Some(1), &events);
-        assert_eq!(state.cached_client_channel(1), Some(7));
-        assert_eq!(state.stream_epoch(), epoch_before);
-
-        state.reset_on_channel_change(7, 7, Some(1), &events);
-        assert_eq!(state.stream_epoch(), epoch_before);
-
-        state.reset_on_channel_change(7, 9, Some(1), &events);
-        assert_eq!(state.cached_client_channel(1), Some(9));
-        assert_eq!(state.stream_epoch(), epoch_before + 1);
-        assert!(state.client_channels.capacity() > 0);
-
-        state.reset_on_disconnect(StreamEndReason::Disconnected, &events);
-        assert_eq!(state.stream_epoch(), epoch_before + 2);
-        assert!(state.client_channels.is_empty());
-        assert_eq!(state.client_channels.capacity(), 0);
-        assert_eq!(state.last_streams_state, (Vec::new(), None));
-        assert!(matches!(
-            rx.try_recv(),
-            Ok(SessionEvent::Streams { streams, watching }) if streams.is_empty() && watching.is_none()
-        ));
-
-        // 再次重置为空时不再重复广播。
-        state.reset_on_disconnect(StreamEndReason::Disconnected, &events);
-        assert_eq!(state.stream_epoch(), epoch_before + 3);
-        assert!(rx.try_recv().is_err());
+            let (unknown_tx, unknown_rx) = oneshot::channel();
+            actor
+                .handle(SessionCommand::KickStreamViewer {
+                    viewer_clid: 999,
+                    reply: unknown_tx,
+                })
+                .await;
+            assert!(unknown_rx.await.expect("unknown kick reply").is_err());
+        })
+        .await;
     }
 
     #[tokio::test]
     async fn deep_sleep_coalesces_idle_streams_view_and_keeps_publisher_live() {
         run_local(async {
-            let mut actor = audio_actor();
-            let client = make_client();
-            client.mark_connected();
-            actor.client = Some(Arc::clone(&client));
-            actor.self_client_id = Some(1);
-            actor.self_channel_id = 5;
-            actor.init_stream_session(&client);
-            let mut rx = actor.events.subscribe();
-            actor.record_client_channel(2, 5);
-            actor.set_power_mode(PowerMode::DeepSleep);
+            let streams = FakeStreams::new();
+            let mut actor = actor_with_streams(&streams);
+            actor.handle_view_snapshot(
+                Vec::new(),
+                vec![
+                    client_info(1, 5, "Self"),
+                    client_info(2, 5, "Peer2"),
+                    client_info(3, 5, "Peer3"),
+                ],
+            );
+            let mut events = actor.events.subscribe();
+            set_power_mode_command(&mut actor, PowerMode::DeepSleep).await;
 
-            // 未观看也未推流时，深休眠合并频道流列表变化，唤醒时补发最新视图。
-            actor
-                .streams
-                .session
-                .as_mut()
-                .unwrap()
-                .test_infos
-                .insert("remote-1".into(), stream_info("remote-1", 2, "Game"));
-            actor.sync_streams_view();
-            assert!(rx.try_recv().is_err());
-
-            actor.set_power_mode(PowerMode::Foreground);
-            let mut saw_remote_stream = false;
-            while let Ok(event) = rx.try_recv() {
-                if let SessionEvent::Streams { streams, watching } = event {
-                    assert!(watching.is_none());
-                    if streams.iter().any(|s| s.id == "remote-1") {
-                        saw_remote_stream = true;
-                    }
-                }
-            }
-            assert!(saw_remote_stream);
-
-            // 本机处于推流态时，深休眠绝不抑制推流视图与观众信令。
-            actor.streams.session.as_mut().unwrap().publish = Some(ActivePublish {
-                stream: PublishedStreamHandle::Test {
-                    id: "pub-live".into(),
-                },
-                viewer_limit: crate::DEFAULT_MAX_STREAM_VIEWERS,
-                requests: HashMap::new(),
-                viewers: HashMap::new(),
-                _task: PumpGuard(tokio::task::spawn_local(async {})),
-            });
-            actor.set_power_mode(PowerMode::DeepSleep);
-            while rx.try_recv().is_ok() {}
-
-            let (peer, _peer_tx) = make_test_peer("pub-live");
-            let (req, _req_handle) = make_test_request(88, Ok(peer));
-            actor.handle_published_stream_request("pub-live".into(), req);
-            let mut saw_join_request = false;
-            while let Ok(event) = rx.try_recv() {
-                if matches!(
-                    event,
-                    SessionEvent::StreamViewerJoinRequested {
-                        ref stream_id,
-                        viewer_clid: 88,
-                    } if stream_id == "pub-live"
-                ) {
-                    saw_join_request = true;
-                }
-            }
-            assert!(saw_join_request);
-
-            let (reply_tx, reply_rx) = oneshot::channel();
-            actor.respond_stream_join_request(88, true, "v=0\r\nm=video 9\r\n".into(), reply_tx);
+            streams.emit_started(stream_info("remote-1", 2, "Game"));
             pump_actor_signals(&mut actor).await;
-            assert!(reply_rx.await.unwrap().is_ok());
+            assert!(drain_stream_events(&mut events).is_empty());
 
-            actor.record_client_channel(3, 5);
-            actor
-                .streams
-                .session
-                .as_mut()
-                .unwrap()
-                .test_infos
-                .insert("remote-2".into(), stream_info("remote-2", 3, "Co-streamer"));
-            actor.sync_streams_view();
-            let mut saw_pub_stream = false;
-            while let Ok(event) = rx.try_recv() {
-                if matches!(
-                    event,
-                    SessionEvent::Streams { ref streams, .. }
-                        if streams.iter().any(|s| s.id == "remote-2")
-                ) {
-                    saw_pub_stream = true;
-                }
-            }
-            assert!(saw_pub_stream);
+            set_power_mode_command(&mut actor, PowerMode::Foreground).await;
+            let foreground_updates = drain_stream_events(&mut events);
+            assert!(foreground_updates.iter().any(|(streams, watching)| {
+                watching.is_none() && streams.iter().any(|s| s.id == "remote-1")
+            }));
+
+            start_share_command(&mut actor, "pub-live", 0)
+                .await
+                .expect("start share");
+            let published = streams.last_published();
+            let stream_id = published.id.clone();
+            set_power_mode_command(&mut actor, PowerMode::DeepSleep).await;
+            while events.try_recv().is_ok() {}
+
+            let (peer_handle, _peer) = fake_viewer_peer(&stream_id);
+            let (req, _req_ctrl) = fake_join_request(88, Ok(peer_handle));
+            published.emit_request(req);
+            pump_actor_signals(&mut actor).await;
+            let join_requested = drain_all_events(&mut events);
+            assert!(join_requested.iter().any(|ev| matches!(
+                ev,
+                SessionEvent::StreamViewerJoinRequested {
+                    stream_id: sid,
+                    viewer_clid: 88
+                } if *sid == stream_id
+            )));
+            assert!(
+                respond_join_command(&mut actor, 88, true, "v=0\r\nm=video 9\r\n")
+                    .await
+                    .is_ok()
+            );
+
+            streams.emit_started(stream_info("remote-2", 3, "Co-streamer"));
+            pump_actor_signals(&mut actor).await;
+            let updates = drain_stream_events(&mut events);
+            assert!(
+                updates
+                    .iter()
+                    .any(|(streams, _)| { streams.iter().any(|s| s.id == "remote-2") })
+            );
         })
         .await;
     }
@@ -4091,93 +4754,106 @@ mod tests {
     #[tokio::test]
     async fn deep_sleep_keeps_active_watch_live_and_emits_watch_end_cleanly() {
         run_local(async {
-            let mut actor = audio_actor();
-            let client = make_client();
-            client.mark_connected();
-            actor.client = Some(Arc::clone(&client));
-            actor.self_client_id = Some(1);
-            actor.self_channel_id = 5;
-            actor.init_stream_session(&client);
-            let mut rx = actor.events.subscribe();
-            actor.record_client_channel(2, 5);
-            actor.record_client_channel(3, 5);
+            let streams = FakeStreams::new();
+            let mut actor = actor_with_streams(&streams);
+            actor.handle_view_snapshot(
+                Vec::new(),
+                vec![
+                    client_info(1, 5, "Self"),
+                    client_info(2, 5, "Streamer"),
+                    client_info(3, 5, "Peer3"),
+                ],
+            );
+            streams.emit_started(stream_info("watch-live", 2, "Movie"));
+            pump_actor_signals(&mut actor).await;
 
-            let (_done_tx, done_rx) = watch::channel(false);
-            {
-                let session = actor.streams.session.as_mut().unwrap();
-                session
-                    .test_infos
-                    .insert("watch-live".into(), stream_info("watch-live", 2, "Movie"));
-                session.watch = Some(ActiveWatch {
-                    id: 1,
+            let (view_handle, view_ctrl) =
+                fake_watched_stream("watch-live", 2, "v=0\r\nm=video 9\r\n");
+            streams.set_watch_hook(Box::new(move |_stream_id, _options| {
+                let view = view_handle.clone();
+                Box::pin(async move { Ok(view) })
+            }));
+            let mut events = actor.events.subscribe();
+            join_stream_command(&mut actor, "watch-live", 2)
+                .await
+                .expect("join watch-live");
+            pump_actor_signals(&mut actor).await;
+            let join_events = drain_all_events(&mut events);
+            assert!(join_events.iter().any(|ev| matches!(
+                ev,
+                SessionEvent::StreamOffer { stream_id, .. } if stream_id == "watch-live"
+            )));
+
+            view_ctrl.emit(PeerEvent::Candidate(IceCandidate {
+                candidate: "candidate:watch 1 udp 1 192.0.2.9 5000 typ host".into(),
+                sdp_mid: Some("0".into()),
+                sdp_m_line_index: Some(0),
+            }));
+            pump_actor_signals(&mut actor).await;
+            let (answer_tx, answer_rx) = oneshot::channel();
+            actor
+                .handle(SessionCommand::SendStreamAnswer {
                     stream_id: "watch-live".into(),
-                    source_clid: 2,
-                    phase: WatchPhase::Joining {
-                        abort: AbortSignal::new(),
-                        done: done_rx,
-                        settled_view: Rc::new(RefCell::new(None)),
-                    },
-                });
-            }
-            actor.sync_streams_view();
-            while rx.try_recv().is_ok() {}
-
-            actor.set_power_mode(PowerMode::DeepSleep);
-
-            // 观看态在深休眠期间继续实时派发流列表变更，不折叠隐藏。
+                    target_clid: 2,
+                    sdp: "v=0 answer".into(),
+                    reply: answer_tx,
+                })
+                .await;
+            pump_actor_signals(&mut actor).await;
+            assert!(answer_rx.await.expect("answer reply").is_ok());
+            let (cand_tx, cand_rx) = oneshot::channel();
             actor
-                .streams
-                .session
-                .as_mut()
-                .unwrap()
-                .test_infos
-                .insert("peer-2".into(), stream_info("peer-2", 3, "Extra"));
-            actor.sync_streams_view();
-            let mut saw_live_watch_streams = false;
-            while let Ok(event) = rx.try_recv() {
-                if matches!(
-                    event,
-                    SessionEvent::Streams {
-                        ref streams,
-                        watching: Some(ref id),
-                    } if id == "watch-live" && streams.iter().any(|s| s.id == "peer-2")
-                ) {
-                    saw_live_watch_streams = true;
-                }
-            }
-            assert!(saw_live_watch_streams);
+                .handle(SessionCommand::SendStreamIceCandidate {
+                    stream_id: "watch-live".into(),
+                    target_clid: 2,
+                    sdp: "candidate:watcher 1 udp 1 192.0.2.10 5001 typ host".into(),
+                    mid: Some("0".into()),
+                    m_line: Some(0),
+                    reply: cand_tx,
+                })
+                .await;
+            pump_actor_signals(&mut actor).await;
+            assert!(cand_rx.await.expect("candidate reply").is_ok());
+            let signaling_events = drain_all_events(&mut events);
+            assert!(signaling_events.iter().any(|ev| matches!(
+                ev,
+                SessionEvent::StreamIceCandidate { stream_id, mid, .. }
+                    if stream_id == "watch-live" && mid.as_deref() == Some("0")
+            )));
+            assert_eq!(view_ctrl.answers(), vec!["v=0 answer"]);
+            assert_eq!(view_ctrl.candidates().len(), 1);
 
-            // 深休眠期间被观看流结束时，同步直通 StreamEnded 与退看后的 Streams 视图。
-            actor
-                .streams
-                .session
-                .as_mut()
-                .unwrap()
-                .test_infos
-                .remove("watch-live");
-            actor
-                .streams
-                .end_active_watch_best_effort(StreamEndReason::SourceStopped, &actor.events);
-            actor.sync_streams_view();
-            let mut saw_ended = false;
-            let mut saw_cleared_watch = false;
-            while let Ok(event) = rx.try_recv() {
-                match event {
-                    SessionEvent::StreamEnded {
-                        stream_id,
-                        reason: StreamEndReason::SourceStopped,
-                    } if stream_id == "watch-live" => saw_ended = true,
-                    SessionEvent::Streams {
-                        streams,
-                        watching: None,
-                    } if !streams.iter().any(|s| s.id == "watch-live") => {
-                        saw_cleared_watch = true;
-                    }
-                    _ => {}
-                }
-            }
-            assert!(saw_ended);
-            assert!(saw_cleared_watch);
+            set_power_mode_command(&mut actor, PowerMode::DeepSleep).await;
+            while events.try_recv().is_ok() {}
+
+            streams.emit_started(stream_info("peer-2", 3, "Extra"));
+            pump_actor_signals(&mut actor).await;
+            let live_updates = drain_stream_events(&mut events);
+            assert!(live_updates.iter().any(|(streams, watching)| {
+                watching.as_deref() == Some("watch-live")
+                    && streams.iter().any(|s| s.id == "peer-2")
+            }));
+
+            streams.emit_stream_event(StreamsEvent::Stopped(StreamStoppedEvent {
+                info: stream_info("watch-live", 2, "Movie"),
+                cause: StreamEndCause::Stopped,
+                reason: 0,
+            }));
+            pump_actor_signals(&mut actor).await;
+            let end_events = drain_all_events(&mut events);
+            assert!(end_events.iter().any(|ev| matches!(
+                ev,
+                SessionEvent::StreamEnded {
+                    stream_id,
+                    reason: StreamEndReason::SourceStopped
+                } if stream_id == "watch-live"
+            )));
+            assert!(end_events.iter().any(|ev| matches!(
+                ev,
+                SessionEvent::Streams { streams, watching }
+                    if watching.is_none() && !streams.iter().any(|s| s.id == "watch-live")
+            )));
+            assert_eq!(view_ctrl.leave_calls(), 1);
         })
         .await;
     }

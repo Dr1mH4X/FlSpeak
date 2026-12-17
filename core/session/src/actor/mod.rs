@@ -178,7 +178,7 @@ pub(crate) enum SessionSignal {
         stream_epoch: u64,
         watch_id: u64,
         stream_id: String,
-        outcome: Result<tsclient_rs::stream::StreamView, tsclient_rs::stream::StreamError>,
+        outcome: Result<streams::StreamViewHandle, tsclient_rs::stream::StreamError>,
     },
     /// 观看端对端句柄（`tsclient_rs::stream::StreamView`）收到的信令或关闭事件。
     ViewerPeerEvent {
@@ -193,7 +193,7 @@ pub(crate) enum SessionSignal {
         epoch: u64,
         stream_epoch: u64,
         stream_id: String,
-        event: tsclient_rs::stream::PublishedStreamEvent,
+        event: streams::PublishedEvent,
     },
     /// 远端观众撤回等待中的加入请求，或发布流因结束而关闭请求。
     JoinRequestClosed {
@@ -218,7 +218,7 @@ pub(crate) enum SessionSignal {
         epoch: u64,
         stream_epoch: u64,
         publish_token: u64,
-        outcome: Result<tsclient_rs::stream::PublishedStream, tsclient_rs::stream::StreamError>,
+        outcome: Result<streams::PublishedStreamHandle, tsclient_rs::stream::StreamError>,
         reply: oneshot::Sender<Result<(), SessionError>>,
     },
     /// `JoinRequest::accept` / `deny` 异步响应完成。

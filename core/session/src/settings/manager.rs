@@ -678,12 +678,16 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[test]
-    fn update_ui_preserves_servers_and_network_state() {
+    #[tokio::test]
+    async fn update_ui_preserves_servers_and_network_state() {
+        use crate::settings::secrets::{InMemoryKeychain, KeychainProvider};
+        use std::sync::Arc;
+
+        let _guard = TEST_SETTINGS_LOCK.lock().await;
         let dir =
             std::env::temp_dir().join(format!("flspeak-settings-ui-{:x}", rand::random::<u64>()));
-        let path = dir.join("settings.json");
-        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("preferences.json");
+        std::fs::create_dir_all(&dir).unwrap();
 
         let mut initial = AppSettings::default();
         initial.network.servers.push(server::ServerProfile {
@@ -695,21 +699,26 @@ mod tests {
         });
         SettingsManager::save_atomic(&path, &initial).unwrap();
 
-        // 模拟单独更新 UI
-        let manager = SettingsManager {
-            path: RwLock::new(path.clone()),
-            secrets: RwLock::new(SecretStore::open(
-                dir.clone(),
-                SecretDriver::for_current_platform(),
-            )),
-            inner: RwLock::new(initial),
-        };
-        {
-            let mut guard = manager.inner.write().unwrap();
-            guard.ui.nickname = "NewNickname".into();
-            let manager_path = manager.path.read().unwrap();
-            SettingsManager::save_atomic(&manager_path, &guard).unwrap();
-        }
+        let keychain = Arc::new(InMemoryKeychain::default());
+        SettingsManager::init_with_driver(
+            path.clone(),
+            SecretDriver::Keychain {
+                provider: keychain as Arc<dyn KeychainProvider>,
+                cached_key: None,
+            },
+        )
+        .unwrap();
+        SettingsManager::update_ui(|ui| ui.nickname = "NewNickname".into()).unwrap();
+
+        let in_memory = SettingsManager::get().unwrap();
+        assert_eq!(in_memory.ui.nickname, "NewNickname");
+        assert_eq!(in_memory.network.servers.len(), 1);
+        assert_eq!(in_memory.network.servers[0].id, "ts.example.com:9987");
+
+        let public_json: serde_json::Value =
+            serde_json::from_str(&SettingsManager::get_json().unwrap()).unwrap();
+        assert_eq!(public_json["ui"]["nickname"], "NewNickname");
+        assert!(public_json.get("network").is_none());
 
         let reloaded = SettingsManager::load_and_migrate(&path).unwrap();
         assert_eq!(reloaded.ui.nickname, "NewNickname");
@@ -719,48 +728,54 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[test]
-    fn nickname_normalization_and_fallback() {
+    #[tokio::test]
+    async fn nickname_normalization_and_fallback() {
+        use crate::settings::secrets::{InMemoryKeychain, KeychainProvider};
+        use std::sync::Arc;
+
+        let _guard = TEST_SETTINGS_LOCK.lock().await;
         let dir =
             std::env::temp_dir().join(format!("flspeak-settings-nick-{:x}", rand::random::<u64>()));
-        let path = dir.join("settings.json");
-        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("preferences.json");
+        std::fs::create_dir_all(&dir).unwrap();
+        SettingsManager::save_atomic(&path, &AppSettings::default()).unwrap();
 
-        let initial = AppSettings::default();
-        SettingsManager::save_atomic(&path, &initial).unwrap();
+        let keychain = Arc::new(InMemoryKeychain::default());
+        SettingsManager::init_with_driver(
+            path.clone(),
+            SecretDriver::Keychain {
+                provider: keychain as Arc<dyn KeychainProvider>,
+                cached_key: None,
+            },
+        )
+        .unwrap();
 
-        let manager = SettingsManager {
-            path: RwLock::new(path.clone()),
-            secrets: RwLock::new(SecretStore::open(
-                dir.clone(),
-                SecretDriver::for_current_platform(),
-            )),
-            inner: RwLock::new(initial),
-        };
+        // 1. 测试 update_ui 闭包内设为空白，出口处自动规范化为默认昵称。
+        SettingsManager::update_ui(|ui| ui.nickname = "   ".into()).unwrap();
+        assert_eq!(
+            SettingsManager::get().unwrap().ui.nickname,
+            UiSettings::DEFAULT_NICKNAME
+        );
+        assert_eq!(
+            SettingsManager::load_and_migrate(&path)
+                .unwrap()
+                .ui
+                .nickname,
+            "FlSpeakUser"
+        );
 
-        // 1. 测试 update_ui 闭包内设为空，出口处自动规范化为默认昵称
-        {
-            let mut guard = manager.inner.write().unwrap();
-            guard.ui.nickname = "   ".into();
-            guard.ui.normalize_nickname();
-            let manager_path = manager.path.read().unwrap();
-            SettingsManager::save_atomic(&manager_path, &guard).unwrap();
-        }
-        let reloaded = SettingsManager::load_and_migrate(&path).unwrap();
-        assert_eq!(reloaded.ui.nickname, UiSettings::DEFAULT_NICKNAME);
+        // 2. 测试经 update_ui_from_json 提交带前后空白的昵称自动 trim 并落盘。
+        SettingsManager::update_ui_from_json(r#"{"nickname":"  Bob  "}"#).unwrap();
+        assert_eq!(SettingsManager::get().unwrap().ui.nickname, "Bob");
+        assert_eq!(
+            SettingsManager::load_and_migrate(&path)
+                .unwrap()
+                .ui
+                .nickname,
+            "Bob"
+        );
 
-        // 2. 测试带前后空白的昵称自动 trim
-        {
-            let mut guard = manager.inner.write().unwrap();
-            guard.ui.nickname = "  Bob  ".into();
-            guard.ui.normalize_nickname();
-            let manager_path = manager.path.read().unwrap();
-            SettingsManager::save_atomic(&manager_path, &guard).unwrap();
-        }
-        let reloaded = SettingsManager::load_and_migrate(&path).unwrap();
-        assert_eq!(reloaded.ui.nickname, "Bob");
-
-        // 3. 测试 load_and_migrate 加载空昵称时回退
+        // 3. 测试 load_and_migrate 加载空昵称时回退。
         let empty_nick_json = r#"{
             "schemaVersion": 4,
             "network": { "servers": [] },
