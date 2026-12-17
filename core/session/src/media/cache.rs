@@ -76,57 +76,12 @@ pub(super) fn write_atomic(
     sync_all: bool,
     label: &str,
 ) -> Result<(), String> {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(parent)
-            .map_err(|err| format!("failed to create the {label} directory: {err}"))?;
-    }
-    let file_name = path
-        .file_name()
-        .ok_or_else(|| format!("the {label} path is missing a file name"))?;
-    let nanos = SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let mut temp_name = file_name.to_os_string();
-    temp_name.push(format!(".{nanos}.{:016x}.tmp", rand::random::<u64>()));
-    let temp = path.with_file_name(temp_name);
-
-    let write_outcome = (|| -> Result<(), String> {
-        use std::io::Write;
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)
-            .map_err(|err| format!("failed to create a temporary {label} file: {err}"))?;
-        file.write_all(bytes)
-            .map_err(|err| format!("failed to write the {label} cache: {err}"))?;
-        if sync_all {
-            file.sync_all()
-                .map_err(|err| format!("failed to sync the {label} cache: {err}"))?;
-        }
-        drop(file);
-        std::fs::rename(&temp, path)
-            .map_err(|err| format!("failed to replace the {label} cache: {err}"))?;
-        Ok(())
-    })();
-
-    if let Err(err) = write_outcome {
-        if let Err(cleanup) = std::fs::remove_file(&temp)
-            && cleanup.kind() != std::io::ErrorKind::NotFound
-        {
-            tracing::warn!(
-                target: "session",
-                label,
-                error = %cleanup,
-                "failed to remove the temporary cache file after a failed write"
-            );
-        }
-        return Err(err);
-    }
-
-    Ok(())
+    crate::atomic_fs::write_atomic(
+        path,
+        bytes,
+        crate::atomic_fs::AtomicWriteOptions::cache(sync_all),
+    )
+    .map_err(|err| format!("failed to persist the {label} cache: {err}"))
 }
 
 pub(super) fn save_atomic(

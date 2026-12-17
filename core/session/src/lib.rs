@@ -2,6 +2,7 @@
 //! 编码后的语音包由音频线程回送，仍由 actor 串行调用 `Client::send_voice`。
 
 mod actor;
+mod atomic_fs;
 mod downloads;
 mod events;
 pub mod logging;

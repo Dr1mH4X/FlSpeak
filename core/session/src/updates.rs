@@ -375,22 +375,12 @@ fn write_cache(path: &Path, cache: &CachedRelease) {
             return;
         }
     };
-    let Some(parent) = path.parent() else {
-        crate::log_warn!("update cache path has no parent directory");
-        return;
-    };
-    if let Err(error) = std::fs::create_dir_all(parent) {
-        crate::log_warn!(error = error.to_string(); "failed to create the update cache directory");
-        return;
-    }
-    let temporary = path.with_extension("json.tmp");
-    if let Err(error) = std::fs::write(&temporary, serialized) {
-        crate::log_warn!(error = error.to_string(); "failed to write the update cache");
-        return;
-    }
-    if let Err(error) = std::fs::rename(&temporary, path) {
-        let _ = std::fs::remove_file(&temporary);
-        crate::log_warn!(error = error.to_string(); "failed to replace the update cache");
+    if let Err(error) = crate::atomic_fs::write_atomic(
+        path,
+        &serialized,
+        crate::atomic_fs::AtomicWriteOptions::cache(false),
+    ) {
+        crate::log_warn!(error = error.to_string(); "failed to persist the update cache");
     }
 }
 

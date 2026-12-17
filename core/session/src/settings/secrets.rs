@@ -906,63 +906,16 @@ fn read_and_decode(
 }
 
 pub(crate) fn write_atomic_0600(path: &Path, bytes: &[u8]) -> Result<(), SecretStoreError> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|err| {
+    crate::atomic_fs::write_atomic(path, bytes, crate::atomic_fs::AtomicWriteOptions::SENSITIVE)
+        .map_err(|err| {
             tracing::warn!(
                 target: "session",
                 error = %err,
-                dir = %parent.display(),
-                "failed to create directory for protected file"
+                path = %path.display(),
+                "atomic 0600 write failed"
             );
-            SecretStoreError::Io(format!("create directory: {err}"))
-        })?;
-    }
-    let file_name = path
-        .file_name()
-        .ok_or_else(|| SecretStoreError::Io("target path is missing a file name".to_string()))?;
-    let mut temp_name = file_name.to_os_string();
-    temp_name.push(format!(".{:032x}.tmp", rand::random::<u128>()));
-    let temp = path.with_file_name(temp_name);
-
-    let write_result = (|| -> std::io::Result<()> {
-        use std::io::Write;
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(&temp)?;
-        file.write_all(bytes)?;
-        file.sync_all()
-    })();
-
-    let outcome = match write_result {
-        Ok(()) => std::fs::rename(&temp, path),
-        Err(err) => Err(err),
-    };
-    if let Err(err) = outcome {
-        tracing::warn!(
-            target: "session",
-            error = %err,
-            path = %path.display(),
-            "atomic 0600 write failed"
-        );
-        if let Err(cleanup) = std::fs::remove_file(&temp) {
-            tracing::warn!(
-                target: "session",
-                error = %cleanup,
-                temp = %temp.display(),
-                "failed to remove temporary file after failed write"
-            );
-        }
-        return Err(SecretStoreError::Io(format!(
-            "atomic write to {} failed: {err}",
-            path.display()
-        )));
-    }
-    Ok(())
+            SecretStoreError::Io(format!("atomic write to {} failed: {err}", path.display()))
+        })
 }
 
 // ── 平台原语实现 ────────────────────────────────────────────────────────────
