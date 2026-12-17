@@ -38,6 +38,15 @@ void demo() {
       );
       expect(rules, contains('dart-no-timing-hacks'));
       expect(rules, contains('dart-session-controller-no-logging'));
+
+      final partViolations = scanDartFile(
+        'lib/core/providers/session_events.dart',
+        "void f() { logWarn('oops'); }",
+      );
+      expect(
+        partViolations.map((v) => v.rule),
+        contains('dart-session-controller-no-logging'),
+      );
     });
 
     test('handles Dart raw strings ending in backslash without desynchronizing quotes', () {

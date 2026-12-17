@@ -400,7 +400,8 @@ List<RuleViolation> scanDartFile(String rawRel, String source) {
     'do not rely on Future.delayed, microtasks, or Priority.idle for ordering',
   );
 
-  if (rel == 'lib/core/providers.dart') {
+  if (rel == 'lib/core/providers.dart' ||
+      rel.startsWith('lib/core/providers/')) {
     checkPattern(
       RegExp(r'\b(?:logDebug|logInfo|logWarn|logError)\s*\('),
       'dart-session-controller-no-logging',
