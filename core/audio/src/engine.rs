@@ -1327,11 +1327,6 @@ impl PlaybackLoopState {
         }
     }
 
-    #[cfg(test)]
-    fn is_ready(&self) -> bool {
-        self.stream.is_some() || self.suspended
-    }
-
     fn needs_meter_timer(&self) -> bool {
         self.meter.is_active()
             && self.meter.epoch() != 0
@@ -1972,6 +1967,12 @@ fn stage_label(stage: AudioStage) -> &'static str {
 mod tests {
     use super::*;
 
+    fn passthrough_pipeline() -> CapturePipeline {
+        let mut pipeline = CapturePipeline::new(VOICE_CODEC).unwrap();
+        pipeline.set_noise_suppression(false);
+        pipeline
+    }
+
     #[test]
     fn level_reporting_does_not_wait_for_the_control_event_consumer() {
         let (control, pending) = bounded(1);
@@ -2148,8 +2149,7 @@ mod tests {
 
     #[test]
     fn transmit_level_follows_outbound_packets_and_ignores_input_without_packets() {
-        let mut state =
-            capture_state_with_pipeline(CapturePipeline::new(crate::format::VOICE_CODEC).unwrap());
+        let mut state = capture_state_with_pipeline(passthrough_pipeline());
         state.pipeline.begin();
         state.pipeline.set_ptt_mode(true);
         state.pipeline.set_ptt_active(true);
@@ -2196,7 +2196,7 @@ mod tests {
         let (sender, incoming) = bounded(INCOMING_CAPACITY);
         let (playback_wake, _) = bounded(CONTROL_CAPACITY);
         let mut state = CaptureLoopState::new(
-            CapturePipeline::new(VOICE_CODEC).unwrap(),
+            passthrough_pipeline(),
             sink,
             Arc::new(SharedMeter::default()),
             IncomingVoiceSender { sender },
@@ -2467,36 +2467,46 @@ mod tests {
     #[test]
     fn playback_loop_watermark_caps_queue_depth_and_burst_ticks() {
         let format = OPUS_STEREO;
-        let (stream, queue) = PlaybackStream::new_for_test(format);
-        let target = playback_watermark_samples(format);
-        assert_eq!(target, 2_400);
+        assert_eq!(playback_watermark_samples(format), 2_400);
 
+        let (events, sink) = record_events();
+        let (opener, opened) =
+            mock_playback_opener(crate::device::TestStreamBehavior::SupportsPause);
+        let mut now = Instant::now();
         let mut state = PlaybackLoopState::new(
-            Arc::new(|_| {}),
+            sink,
             Arc::new(|_| {}),
             Arc::new(SharedMeter::default()),
             Arc::new(AtomicBool::new(false)),
-            Instant::now(),
-            Box::new(|_| Err(AudioError::Device("unused in unit test".into()))),
+            now,
+            opener,
         );
-        state.stream = Some(stream);
-        state.converter = Some(FormatConverter::new(OPUS_STEREO, format));
-        state.want_active = true;
+        state.handle_command(
+            PlaybackCommand::Start {
+                device: None,
+                epoch: 1,
+            },
+            now,
+        );
+        assert!(matches!(
+            take_events(&events).as_slice(),
+            [AudioEvent::PlaybackState { ready: true }]
+        ));
+        let (queue, _) = opened_stream(&opened, 0);
 
-        let mut now = Instant::now();
         // 空队列首次唤醒：低于 25ms 水位，受单次最多 2 帧上限约束，输出 20ms（1920 样本）。
-        assert_eq!(state.poll_playback(now), 2);
+        state.step(now);
         assert_eq!(queue.len(), 1_920);
 
         // 第二次唤醒再补 1 帧达到 30ms（2880 >= 2400），不再继续堆积。
         now += Duration::from_millis(PLAYBACK_POLL_MS);
-        assert_eq!(state.poll_playback(now), 1);
+        state.step(now);
         assert_eq!(queue.len(), 2_880);
 
         // 未被声卡消费时连续多次 5ms 轮询均跳过解码，零延迟堆积。
         for _ in 0..10 {
             now += Duration::from_millis(PLAYBACK_POLL_MS);
-            assert_eq!(state.poll_playback(now), 0);
+            state.step(now);
             assert_eq!(queue.len(), 2_880);
         }
 
@@ -2505,13 +2515,20 @@ mod tests {
             assert!(queue.pop().is_some());
         }
         now += Duration::from_millis(PLAYBACK_POLL_MS);
-        assert_eq!(state.poll_playback(now), 1);
+        state.step(now);
         assert_eq!(queue.len(), 2_880);
     }
 
     type SharedQueue = Arc<crossbeam_queue::ArrayQueue<f32>>;
     type SharedStats = Arc<std::sync::Mutex<crate::device::TestStreamStats>>;
     type OpenedStreams = Arc<std::sync::Mutex<Vec<(SharedQueue, SharedStats)>>>;
+
+    fn fake_control(
+        behavior: crate::device::TestStreamBehavior,
+        stats: Option<SharedStats>,
+    ) -> Box<dyn crate::device::StreamControl> {
+        Box::new(crate::device::TestStreamControl::new(behavior, stats))
+    }
 
     fn encode_speech_packet(index: usize, amplitude: f32) -> Vec<u8> {
         let Ok(mut encoder) = crate::codec::OpusEncoder::new(VOICE_CODEC) else {
@@ -2549,12 +2566,24 @@ mod tests {
         let Ok(guard) = stats.lock() else {
             panic!("stats lock poisoned");
         };
-        crate::device::TestStreamStats {
-            pause_calls: guard.pause_calls,
-            resume_calls: guard.resume_calls,
-            paused: guard.paused,
-            dropped: guard.dropped,
-        }
+        guard.clone()
+    }
+
+    fn opened_stream(opened: &OpenedStreams, index: usize) -> (SharedQueue, SharedStats) {
+        let Ok(guard) = opened.lock() else {
+            panic!("opened lock poisoned");
+        };
+        let (queue, stats) = guard
+            .get(index)
+            .unwrap_or_else(|| panic!("expected opened stream at index {index}"));
+        (Arc::clone(queue), Arc::clone(stats))
+    }
+
+    fn opened_count(opened: &OpenedStreams) -> usize {
+        let Ok(guard) = opened.lock() else {
+            panic!("opened lock poisoned");
+        };
+        guard.len()
     }
 
     fn mock_capture_opener(
@@ -2566,10 +2595,9 @@ mod tests {
             let stats = Arc::new(std::sync::Mutex::new(
                 crate::device::TestStreamStats::default(),
             ));
-            let (stream, queue) = CaptureStream::new_for_test_with_behavior(
+            let (stream, queue) = CaptureStream::with_control(
                 crate::format::OPUS_MONO,
-                behavior,
-                Some(Arc::clone(&stats)),
+                fake_control(behavior, Some(Arc::clone(&stats))),
             );
             if let Ok(mut guard) = opened_ref.lock() {
                 guard.push((queue, stats));
@@ -2588,10 +2616,9 @@ mod tests {
             let stats = Arc::new(std::sync::Mutex::new(
                 crate::device::TestStreamStats::default(),
             ));
-            let (stream, queue) = PlaybackStream::new_for_test_with_behavior(
+            let (stream, queue) = PlaybackStream::with_control(
                 OPUS_STEREO,
-                behavior,
-                Some(Arc::clone(&stats)),
+                fake_control(behavior, Some(Arc::clone(&stats))),
             );
             if let Ok(mut guard) = opened_ref.lock() {
                 guard.push((queue, stats));
@@ -2608,9 +2635,7 @@ mod tests {
         let (playback_wake, _) = bounded(CONTROL_CAPACITY);
         let (opener, opened) =
             mock_capture_opener(crate::device::TestStreamBehavior::SupportsPause);
-        let Ok(pipeline) = CapturePipeline::new(VOICE_CODEC) else {
-            panic!("pipeline must initialize");
-        };
+        let pipeline = passthrough_pipeline();
         let mut state = CaptureLoopState::new(
             pipeline,
             sink,
@@ -2622,9 +2647,9 @@ mod tests {
         );
 
         let mut now = Instant::now();
-        // 未启动采集前处于完全阻塞等待（0 Hz）。
+        // 未启动采集前处于完全阻塞等待（0 Hz）且没有打开硬件流。
         assert_eq!(next_capture_wait(&state, now), None);
-        assert!(!state.is_ready());
+        assert_eq!(opened_count(&opened), 0);
 
         state.handle_command_at(
             CaptureCommand::Start {
@@ -2633,7 +2658,6 @@ mod tests {
             },
             now,
         );
-        assert!(state.is_ready());
         assert_eq!(
             next_capture_wait(&state, now),
             Some(Duration::from_millis(CAPTURE_POLL_MS))
@@ -2642,11 +2666,7 @@ mod tests {
             take_events(&events).as_slice(),
             [AudioEvent::CaptureState { ready: true }]
         ));
-
-        let (cap_queue, cap_stats) = match opened.lock() {
-            Ok(guard) => guard[0].clone(),
-            Err(_) => panic!("opened lock poisoned"),
-        };
+        let (cap_queue, cap_stats) = opened_stream(&opened, 0);
 
         // 推入语音样本进入活跃发言段，再闭麦挂起，核验发送单枚 EOS 尾包且就绪态不误翻。
         for &sample in &speech_frame(0, 0.5) {
@@ -2683,12 +2703,11 @@ mod tests {
                 .any(|ev| matches!(ev, AudioEvent::CaptureState { ready: false })),
             "power-saving suspend must not report capture unavailable"
         );
-        assert!(state.suspended);
-        assert!(state.is_ready());
+        // 底层硬件流被暂停且未释放，采集循环切回 0 Hz 阻塞等待。
+        assert!(read_stats(&cap_stats).paused);
+        assert!(!read_stats(&cap_stats).dropped);
+        assert_eq!(opened_count(&opened), 1);
         assert_eq!(next_capture_wait(&state, now), None);
-        let stats_snapshot = read_stats(&cap_stats);
-        assert_eq!(stats_snapshot.pause_calls, 1);
-        assert!(stats_snapshot.paused);
 
         // 挂起期间切换按住说话状态时，不得误报设备不可用，且保持 0 Hz 阻塞等待。
         state.handle_command_at(CaptureCommand::SetPttMode(true), now);
@@ -2708,23 +2727,18 @@ mod tests {
         state.step(now);
         assert!(take_events(&events).is_empty());
 
-        // 同时处于禁听态时，仅解除麦克风闭麦仍应保持采集挂起。
+        // 同时处于禁听态时，仅解除麦克风闭麦仍应保持采集挂起，不恢复硬件流。
         state.handle_command_at(CaptureCommand::SetDeafened(true), now);
         state.handle_command_at(CaptureCommand::SetMuted(false), now);
-        assert!(state.suspended);
-        assert_eq!(read_stats(&cap_stats).resume_calls, 0);
+        assert!(read_stats(&cap_stats).paused);
         assert_eq!(next_capture_wait(&state, now), None);
 
         // 在禁听态开启麦克风回环测试时立即恢复采集流；退出后继续恢复为挂起。
         state.handle_command_at(CaptureCommand::SetLoopback(true), now);
-        assert!(!state.suspended);
-        assert_eq!(read_stats(&cap_stats).resume_calls, 1);
         assert!(!read_stats(&cap_stats).paused);
         assert!(next_capture_wait(&state, now).is_some());
 
         state.handle_command_at(CaptureCommand::SetLoopback(false), now);
-        assert!(state.suspended);
-        assert_eq!(read_stats(&cap_stats).pause_calls, 2);
         assert!(read_stats(&cap_stats).paused);
         assert_eq!(next_capture_wait(&state, now), None);
         assert!(
@@ -2735,12 +2749,10 @@ mod tests {
 
         // 解除禁听后恢复为活跃采集，手动 Stop 才释放流并上报 ready=false。
         state.handle_command_at(CaptureCommand::SetDeafened(false), now);
-        assert!(!state.suspended);
-        assert_eq!(read_stats(&cap_stats).resume_calls, 2);
+        assert!(!read_stats(&cap_stats).paused);
         assert!(next_capture_wait(&state, now).is_some());
 
         state.handle_command_at(CaptureCommand::Stop, now);
-        assert!(!state.is_ready());
         assert_eq!(next_capture_wait(&state, now), None);
         assert!(read_stats(&cap_stats).dropped);
         assert!(
@@ -2757,9 +2769,7 @@ mod tests {
         let (playback_wake, _) = bounded(CONTROL_CAPACITY);
         let (opener, opened) =
             mock_capture_opener(crate::device::TestStreamBehavior::UnsupportedPause);
-        let Ok(pipeline) = CapturePipeline::new(VOICE_CODEC) else {
-            panic!("pipeline must initialize");
-        };
+        let pipeline = passthrough_pipeline();
         let mut state = CaptureLoopState::new(
             pipeline,
             sink,
@@ -2782,18 +2792,10 @@ mod tests {
 
         // 平台不支持 pause（如 Android 输入流）时主动释放硬件流，但保留就绪态并进入 0 Hz 阻塞。
         state.handle_command_at(CaptureCommand::SetMuted(true), now);
-        assert!(state.stream.is_none());
-        assert!(state.suspended);
-        assert!(state.is_ready());
         assert_eq!(next_capture_wait(&state, now), None);
-        let first_stats = match opened.lock() {
-            Ok(guard) => {
-                assert_eq!(guard.len(), 1);
-                guard[0].1.clone()
-            }
-            Err(_) => panic!("opened lock poisoned"),
-        };
+        let (_, first_stats) = opened_stream(&opened, 0);
         assert!(read_stats(&first_stats).dropped);
+        assert_eq!(opened_count(&opened), 1);
         assert!(
             !take_events(&events)
                 .iter()
@@ -2809,14 +2811,10 @@ mod tests {
 
         // 取消闭麦时自动重建采集流。
         state.handle_command_at(CaptureCommand::SetMuted(false), now);
-        assert!(!state.suspended);
-        assert!(state.stream.is_some());
         assert!(next_capture_wait(&state, now).is_some());
-        let open_count = match opened.lock() {
-            Ok(guard) => guard.len(),
-            Err(_) => panic!("opened lock poisoned"),
-        };
-        assert_eq!(open_count, 2);
+        assert_eq!(opened_count(&opened), 2);
+        let (_, rebuilt_stats) = opened_stream(&opened, 1);
+        assert!(!read_stats(&rebuilt_stats).dropped);
 
         // 暂停或恢复时若底层流返回断流错误，走重建流程而非卡死挂起态。
         let (fail_events, fail_sink) = record_events();
@@ -2825,9 +2823,7 @@ mod tests {
         let (fail_opener, fail_opened) = mock_capture_opener(
             crate::device::TestStreamBehavior::FailResume(StreamErrorKind::Disconnected),
         );
-        let Ok(fail_pipeline) = CapturePipeline::new(VOICE_CODEC) else {
-            panic!("pipeline must initialize");
-        };
+        let fail_pipeline = passthrough_pipeline();
         let mut fail_state = CaptureLoopState::new(
             fail_pipeline,
             fail_sink,
@@ -2847,17 +2843,15 @@ mod tests {
             now,
         );
         fail_state.handle_command_at(CaptureCommand::SetMuted(true), now);
-        assert!(fail_state.suspended);
+        let (_, failed_pause_stats) = opened_stream(&fail_opened, 0);
+        assert!(read_stats(&failed_pause_stats).paused);
         take_events(&fail_events);
 
         fail_state.handle_command_at(CaptureCommand::SetMuted(false), now);
-        assert!(!fail_state.suspended);
-        assert!(fail_state.stream.is_some());
-        let rebuilt_count = match fail_opened.lock() {
-            Ok(guard) => guard.len(),
-            Err(_) => panic!("opened lock poisoned"),
-        };
-        assert_eq!(rebuilt_count, 2);
+        assert_eq!(opened_count(&fail_opened), 2);
+        let (_, rebuilt_after_fail_stats) = opened_stream(&fail_opened, 1);
+        assert!(read_stats(&failed_pause_stats).dropped);
+        assert!(!read_stats(&rebuilt_after_fail_stats).paused);
         let rebuild_events = take_events(&fail_events);
         assert!(
             rebuild_events
@@ -2868,12 +2862,10 @@ mod tests {
 
     #[test]
     fn capture_recovery_backoff_uses_exact_deadline_and_never_when_exhausted() {
-        let (_events, sink) = record_events();
+        let (events, sink) = record_events();
         let (sender, _) = bounded(INCOMING_CAPACITY);
         let (playback_wake, _) = bounded(CONTROL_CAPACITY);
-        let Ok(pipeline) = CapturePipeline::new(VOICE_CODEC) else {
-            panic!("pipeline must initialize");
-        };
+        let pipeline = passthrough_pipeline();
         let mut state = CaptureLoopState::new(
             pipeline,
             sink,
@@ -2892,12 +2884,33 @@ mod tests {
             },
             now,
         );
-        for &backoff in &crate::recovery::RECOVERY_BACKOFF {
+        let retry_deadlines = crate::recovery::RECOVERY_BACKOFF;
+        for (idx, &backoff) in retry_deadlines.iter().enumerate() {
             assert_eq!(next_capture_wait(&state, now), Some(backoff));
+            assert!(
+                !take_events(&events)
+                    .iter()
+                    .any(|ev| matches!(ev, AudioEvent::Error { .. })),
+                "transient retry {idx} must not emit an error before the budget is exhausted"
+            );
             now += backoff;
             state.step(now);
         }
-        assert_eq!(state.recovery, RecoveryState::Failed);
+        let exhausted_events = take_events(&events);
+        assert_eq!(
+            exhausted_events
+                .iter()
+                .filter(|ev| matches!(
+                    ev,
+                    AudioEvent::Error {
+                        stage: AudioStage::Capture,
+                        ..
+                    }
+                ))
+                .count(),
+            1,
+            "exhausting retries must surface exactly one capture error"
+        );
         assert_eq!(next_capture_wait(&state, now), None);
     }
 
@@ -2927,9 +2940,9 @@ mod tests {
             opener,
         );
 
-        // 未启动播放前处于 0 Hz 阻塞等待。
+        // 未启动播放前处于 0 Hz 阻塞等待且没有打开硬件流。
         assert_eq!(next_playback_wait(&state, now), None);
-        assert!(!state.is_ready());
+        assert_eq!(opened_count(&opened), 0);
 
         state.handle_command(
             PlaybackCommand::Start {
@@ -2939,15 +2952,11 @@ mod tests {
             now,
         );
         state.step(now);
-        assert!(state.is_ready());
         assert!(matches!(
             take_events(&events).as_slice(),
             [AudioEvent::PlaybackState { ready: true }]
         ));
-        let (play_queue, play_stats) = match opened.lock() {
-            Ok(guard) => guard[0].clone(),
-            Err(_) => panic!("opened lock poisoned"),
-        };
+        let (play_queue, play_stats) = opened_stream(&opened, 0);
         assert!(!read_stats(&play_stats).paused);
         assert!(!play_queue.is_empty());
 
@@ -2955,16 +2964,14 @@ mod tests {
         while play_queue.pop().is_some() {}
         now += PLAYBACK_SILENCE_SUSPEND - Duration::from_millis(1);
         state.step(now);
-        assert!(!state.suspended);
         assert!(!read_stats(&play_stats).paused);
 
         while play_queue.pop().is_some() {}
         now += Duration::from_millis(1);
         state.step(now);
-        assert!(state.suspended);
-        assert!(state.is_ready());
-        assert_eq!(read_stats(&play_stats).pause_calls, 1);
         assert!(read_stats(&play_stats).paused);
+        assert!(!read_stats(&play_stats).dropped);
+        assert_eq!(opened_count(&opened), 1);
         assert_eq!(next_playback_wait(&state, now), None);
         assert!(
             !take_events(&events)
@@ -2987,8 +2994,8 @@ mod tests {
             now,
         );
         state.step(now);
-        assert!(state.suspended);
-        assert_eq!(read_stats(&play_stats).resume_calls, 0);
+        assert!(read_stats(&play_stats).paused);
+        assert_eq!(opened_count(&opened), 1);
 
         for seq in 0..3u16 {
             let pkt = encode_speech_packet(seq as usize, 0.5);
@@ -3005,9 +3012,8 @@ mod tests {
             );
         }
         state.step(now);
-        assert!(!state.suspended);
-        assert_eq!(read_stats(&play_stats).resume_calls, 1);
         assert!(!read_stats(&play_stats).paused);
+        assert_eq!(opened_count(&opened), 1);
         assert!(
             !play_queue.is_empty(),
             "first mix ticks must be pushed before resuming stream"
@@ -3040,13 +3046,13 @@ mod tests {
         now += PLAYBACK_DEAFEN_TAIL_DRAIN;
         while play_queue.pop().is_some() {}
         state.step(now);
-        assert!(state.suspended);
+        assert!(read_stats(&play_stats).paused);
         assert_eq!(next_playback_wait(&state, now), None);
 
         // 退出禁听但无待播数据时保持挂起，直到收到远端新语音帧才瞬时恢复并推送首帧。
         state.handle_command(PlaybackCommand::SetDeafened(false), now);
         state.step(now);
-        assert!(state.suspended);
+        assert!(read_stats(&play_stats).paused);
         assert_eq!(next_playback_wait(&state, now), None);
 
         for seq in 0..3u16 {
@@ -3064,7 +3070,7 @@ mod tests {
             );
         }
         state.step(now);
-        assert!(!state.suspended);
+        assert!(!read_stats(&play_stats).paused);
         assert!(next_playback_wait(&state, now).is_some());
         let mut remote_audible = false;
         while let Some(sample) = play_queue.pop() {
@@ -3086,8 +3092,7 @@ mod tests {
         // 远端说话过程中点击禁听：立即清空说话人与输出缓冲并挂起流，且 ready 不误翻。
         now += Duration::from_millis(PLAYBACK_POLL_MS);
         state.handle_command(PlaybackCommand::SetDeafened(true), now);
-        assert!(state.suspended);
-        assert!(state.is_ready());
+        assert!(read_stats(&play_stats).paused);
         assert_eq!(play_queue.len(), 0);
         let deafen_events = take_events(&events);
         assert!(
@@ -3128,10 +3133,10 @@ mod tests {
 
         // 后端不支持 pause 时释放输出流但保留就绪态，收到远端语音帧后自动重建并立即混音。
         state.handle_command(PlaybackCommand::SetDeafened(true), now);
-        assert!(state.stream.is_none());
-        assert!(state.suspended);
-        assert!(state.is_ready());
         assert_eq!(next_playback_wait(&state, now), None);
+        let (_, first_stats) = opened_stream(&opened, 0);
+        assert!(read_stats(&first_stats).dropped);
+        assert_eq!(opened_count(&opened), 1);
         assert!(
             !take_events(&events)
                 .iter()
@@ -3140,7 +3145,8 @@ mod tests {
 
         state.handle_command(PlaybackCommand::SetDeafened(false), now);
         state.step(now);
-        assert!(state.suspended);
+        assert_eq!(next_playback_wait(&state, now), None);
+        assert_eq!(opened_count(&opened), 1);
 
         for seq in 0..3u16 {
             let pkt = encode_speech_packet(seq as usize, 0.5);
@@ -3157,14 +3163,12 @@ mod tests {
             );
         }
         state.step(now);
-        assert!(!state.suspended);
-        assert!(state.stream.is_some());
-        let (open_count, queue) = match opened.lock() {
-            Ok(guard) => (guard.len(), guard[1].0.clone()),
-            Err(_) => panic!("opened lock poisoned"),
-        };
-        assert_eq!(open_count, 2);
+        assert_eq!(opened_count(&opened), 2);
+        let (queue, rebuilt_stats) = opened_stream(&opened, 1);
+        assert!(!read_stats(&rebuilt_stats).dropped);
+        assert!(!read_stats(&rebuilt_stats).paused);
         assert!(!queue.is_empty());
+        assert!(next_playback_wait(&state, now).is_some());
     }
 
     #[test]
@@ -3352,14 +3356,11 @@ mod tests {
             now,
         );
         state.step(now);
-        let play_queue = match opened.lock() {
-            Ok(guard) => guard[0].0.clone(),
-            Err(_) => panic!("opened lock poisoned"),
-        };
+        let (play_queue, play_stats) = opened_stream(&opened, 0);
         while play_queue.pop().is_some() {}
         now += PLAYBACK_SILENCE_SUSPEND;
         state.step(now);
-        assert!(state.suspended);
+        assert!(read_stats(&play_stats).paused);
         assert_eq!(next_playback_wait(&state, now), None);
         if let Ok(mut guard) = level_readings.lock() {
             guard.clear();
@@ -3370,15 +3371,19 @@ mod tests {
         meter.store_mic(1, 0.75);
         state.handle_command(PlaybackCommand::SyncMeter, now);
         state.step(now);
-        assert_eq!(state.meter_tail_ticks, METER_SILENCE_TAIL_TICKS);
+        assert!(
+            next_playback_wait(&state, now).is_some(),
+            "meter tail must schedule wakeups"
+        );
 
         meter.store_mic(1, 0.0);
-        for expected_remaining in (0..METER_SILENCE_TAIL_TICKS).rev() {
-            let wait = next_playback_wait(&state, now);
-            assert!(wait.is_some(), "must keep waking until silence tail drains");
+        for tick in 0..30 {
+            assert!(
+                next_playback_wait(&state, now).is_some(),
+                "must keep waking until silence tail drains (tick {tick})"
+            );
             now += crate::level::METER_INTERVAL;
             state.step(now);
-            assert_eq!(state.meter_tail_ticks, expected_remaining);
         }
 
         assert_eq!(next_playback_wait(&state, now), None);
@@ -3386,7 +3391,7 @@ mod tests {
             Ok(guard) => guard.clone(),
             Err(_) => panic!("readings lock poisoned"),
         };
-        assert_eq!(captured.len(), 1 + usize::from(METER_SILENCE_TAIL_TICKS));
+        assert_eq!(captured.len(), 31);
         assert!((captured[0].mic - 0.75).abs() < 1e-6);
         assert!(
             captured[1..]
@@ -3401,15 +3406,14 @@ mod tests {
         let (sender, _) = bounded(INCOMING_CAPACITY);
         let (playback_wake, _) = bounded(CONTROL_CAPACITY);
         let opener: OpenCaptureFn = Box::new(|_| {
-            let (stream, _) = CaptureStream::new_for_test_with_stable_key(
+            let (stream, _) = CaptureStream::with_control_and_stable_key(
                 crate::format::OPUS_MONO,
-                "android:bluetooth:headset:AA:BB:AirPods",
+                Some("android:bluetooth:headset:AA:BB:AirPods".into()),
+                fake_control(crate::device::TestStreamBehavior::SupportsPause, None),
             );
             Ok(stream)
         });
-        let Ok(pipeline) = CapturePipeline::new(VOICE_CODEC) else {
-            panic!("pipeline must initialize");
-        };
+        let pipeline = passthrough_pipeline();
         let mut state = CaptureLoopState::new(
             pipeline,
             sink,

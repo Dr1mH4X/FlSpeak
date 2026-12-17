@@ -92,16 +92,6 @@ pub(crate) fn shared_test_df3_plans() -> std::sync::Arc<engine::Df3Plans> {
 }
 
 #[cfg(test)]
-pub(crate) fn new_test_df3_slot(enabled: bool) -> DenoiserSlot {
-    use std::sync::Arc;
-    let factory: Arc<slot::BackendFactory> = Arc::new(Box::new(|| {
-        Df3Engine::new(shared_test_df3_plans())
-            .map(|engine| Box::new(engine) as Box<dyn slot::DenoiseBackend>)
-    }));
-    DenoiserSlot::with_factory(enabled, factory, OVERLOAD_BUDGET, OVERLOAD_STRIKE_LIMIT)
-}
-
-#[cfg(test)]
 pub(crate) fn synthetic_speech_stream(num_subframes: usize, amplitude: f32) -> Vec<f32> {
     tests::synthetic_speech_stream(num_subframes, amplitude)
 }

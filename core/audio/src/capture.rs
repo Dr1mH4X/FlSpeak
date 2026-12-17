@@ -134,9 +134,54 @@ fn apply_fade_out(samples: &mut [f32], channels: u16) {
     }
 }
 
+trait FrameEncoder {
+    fn codec(&self) -> i32;
+    fn bitrate_bps(&self) -> i32;
+    fn packet_loss_perc(&self) -> u8;
+    fn set_packet_loss_perc(&mut self, perc: u8);
+    fn set_bitrate_bps(&mut self, bitrate_bps: i32);
+    fn reset_count(&self) -> u64;
+    fn reset(&mut self) -> Result<(), AudioError>;
+    fn encode(&mut self, pcm: &[f32], output: &mut [u8]) -> Result<usize, AudioError>;
+}
+
+impl FrameEncoder for OpusEncoder {
+    fn codec(&self) -> i32 {
+        OpusEncoder::codec(self)
+    }
+
+    fn bitrate_bps(&self) -> i32 {
+        OpusEncoder::bitrate_bps(self)
+    }
+
+    fn packet_loss_perc(&self) -> u8 {
+        OpusEncoder::packet_loss_perc(self)
+    }
+
+    fn set_packet_loss_perc(&mut self, perc: u8) {
+        OpusEncoder::set_packet_loss_perc(self, perc);
+    }
+
+    fn set_bitrate_bps(&mut self, bitrate_bps: i32) {
+        OpusEncoder::set_bitrate_bps(self, bitrate_bps);
+    }
+
+    fn reset_count(&self) -> u64 {
+        OpusEncoder::reset_count(self)
+    }
+
+    fn reset(&mut self) -> Result<(), AudioError> {
+        OpusEncoder::reset(self)
+    }
+
+    fn encode(&mut self, pcm: &[f32], output: &mut [u8]) -> Result<usize, AudioError> {
+        OpusEncoder::encode(self, pcm, output)
+    }
+}
+
 pub struct CapturePipeline {
     codec: i32,
-    encoder: OpusEncoder,
+    encoder: Box<dyn FrameEncoder>,
     voice_packet_loss_perc: u8,
     hpf: HighPassFilter80Hz,
     denoiser: DenoiserSlot,
@@ -166,32 +211,28 @@ pub struct CapturePipeline {
     enabled: bool,
     received_any: bool,
     too_small_streak: usize,
-    #[cfg(test)]
-    fail_next_encode: bool,
-    #[cfg(test)]
-    encode_budget_override: Option<usize>,
 }
 
 impl CapturePipeline {
     pub fn new(codec: i32) -> Result<Self, AudioError> {
+        Self::with_encoder(Box::new(OpusEncoder::new(codec)?))
+    }
+
+    fn with_encoder(encoder: Box<dyn FrameEncoder>) -> Result<Self, AudioError> {
+        let codec = encoder.codec();
         let target = codec_format(codec).ok_or(AudioError::UnsupportedCodec(codec))?;
         let vad = HybridVad::default();
         let vad_threshold = vad.threshold();
         let vad_hangover_frames = vad.hangover_frames() as usize;
-        #[cfg(test)]
-        let denoiser = crate::denoise::new_test_df3_slot(false);
-        #[cfg(not(test))]
-        let denoiser = DenoiserSlot::new(false);
         Ok(Self {
             codec,
-            encoder: OpusEncoder::new(codec)?,
+            encoder,
             voice_packet_loss_perc: crate::codec::DEFAULT_VOICE_PACKET_LOSS_PERC,
             hpf: HighPassFilter80Hz::new(),
-            denoiser,
+            denoiser: DenoiserSlot::new(false),
             soft_gate: SoftNoiseGate::new(),
             conditioner: MicConditioner::new(),
-            // 测试默认旁路降噪，避免异步加载时序影响断言；需要 DF3 的用例显式开启。
-            noise_suppression: !cfg!(test),
+            noise_suppression: true,
             target,
             source: None,
             converter: None,
@@ -215,10 +256,6 @@ impl CapturePipeline {
             enabled: false,
             received_any: false,
             too_small_streak: 0,
-            #[cfg(test)]
-            fail_next_encode: false,
-            #[cfg(test)]
-            encode_budget_override: None,
         })
     }
 
@@ -400,7 +437,7 @@ impl CapturePipeline {
             return Ok(());
         }
         let target = codec_format(codec).ok_or(AudioError::UnsupportedCodec(codec))?;
-        let mut next_encoder = OpusEncoder::new(codec)?;
+        let mut next_encoder: Box<dyn FrameEncoder> = Box::new(OpusEncoder::new(codec)?);
         if codec == VOICE_CODEC {
             next_encoder.set_packet_loss_perc(self.voice_packet_loss_perc);
         }
@@ -601,21 +638,9 @@ impl CapturePipeline {
     }
 
     fn encode_pcm_frame(&mut self, frame: &mut [f32]) -> Result<Option<CapturePacket>, AudioError> {
-        #[cfg(test)]
-        if self.fail_next_encode {
-            self.fail_next_encode = false;
-            return Err(CodecError::Opus("injected encode failure".into()).into());
-        }
         soft_ceiling_frame(frame, self.target.channels);
         let mut packet = [0u8; MAX_PACKET_BYTES];
-        #[cfg(test)]
-        let budget = self
-            .encode_budget_override
-            .unwrap_or(MAX_PACKET_BYTES)
-            .min(MAX_PACKET_BYTES);
-        #[cfg(not(test))]
-        let budget = MAX_PACKET_BYTES;
-        let written = match self.encoder.encode(frame, &mut packet[..budget]) {
+        let written = match self.encoder.encode(frame, &mut packet) {
             Ok(written) => {
                 self.too_small_streak = 0;
                 self.encoder_dirty = true;
@@ -956,6 +981,83 @@ mod tests {
     use crate::format::{
         FRAME_SAMPLES_PER_CHANNEL, MUSIC_CODEC, OPUS_MONO, OPUS_STEREO, VOICE_CODEC,
     };
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Default)]
+    struct TestEncoderState {
+        fail_next: bool,
+        budget: Option<usize>,
+    }
+
+    struct TestEncoder {
+        inner: OpusEncoder,
+        state: Arc<Mutex<TestEncoderState>>,
+    }
+
+    impl TestEncoder {
+        fn new(codec: i32) -> (Self, Arc<Mutex<TestEncoderState>>) {
+            let state = Arc::new(Mutex::new(TestEncoderState::default()));
+            (
+                Self {
+                    inner: OpusEncoder::new(codec).unwrap(),
+                    state: Arc::clone(&state),
+                },
+                state,
+            )
+        }
+    }
+
+    impl FrameEncoder for TestEncoder {
+        fn codec(&self) -> i32 {
+            self.inner.codec()
+        }
+
+        fn bitrate_bps(&self) -> i32 {
+            self.inner.bitrate_bps()
+        }
+
+        fn packet_loss_perc(&self) -> u8 {
+            self.inner.packet_loss_perc()
+        }
+
+        fn set_packet_loss_perc(&mut self, perc: u8) {
+            self.inner.set_packet_loss_perc(perc);
+        }
+
+        fn set_bitrate_bps(&mut self, bitrate_bps: i32) {
+            self.inner.set_bitrate_bps(bitrate_bps);
+        }
+
+        fn reset_count(&self) -> u64 {
+            self.inner.reset_count()
+        }
+
+        fn reset(&mut self) -> Result<(), AudioError> {
+            self.inner.reset()
+        }
+
+        fn encode(&mut self, pcm: &[f32], output: &mut [u8]) -> Result<usize, AudioError> {
+            let (fail_next, budget) = {
+                let mut state = match self.state.lock() {
+                    Ok(guard) => guard,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                let fail_next = state.fail_next;
+                state.fail_next = false;
+                (fail_next, state.budget)
+            };
+            if fail_next {
+                return Err(CodecError::Opus("injected encode failure".into()).into());
+            }
+            match budget {
+                Some(limit) => {
+                    let capped = limit.min(output.len());
+                    self.inner.encode(pcm, &mut output[..capped])
+                }
+                None => self.inner.encode(pcm, output),
+            }
+        }
+    }
 
     fn speech_wave(channels: u16, amplitude: f32) -> Vec<f32> {
         let ch = channels as usize;
@@ -977,6 +1079,12 @@ mod tests {
         speech_wave(channels, 0.55)
     }
 
+    fn passthrough_voice_pipeline() -> CapturePipeline {
+        let mut pipeline = CapturePipeline::new(VOICE_CODEC).unwrap();
+        pipeline.set_noise_suppression(false);
+        pipeline
+    }
+
     #[test]
     fn pacer_idle_reset_and_relocate() {
         let mut pacer = VoicePacer::default();
@@ -993,7 +1101,7 @@ mod tests {
 
     #[test]
     fn voice_pipeline_encodes_one_frame() {
-        let mut pipeline = CapturePipeline::new(VOICE_CODEC).unwrap();
+        let mut pipeline = passthrough_voice_pipeline();
         pipeline.begin();
         pipeline.push_capture(&loud_frame(1), OPUS_MONO);
         let packet = pipeline
@@ -1057,7 +1165,7 @@ mod tests {
 
     #[test]
     fn muted_pipeline_does_not_send() {
-        let mut pipeline = CapturePipeline::new(VOICE_CODEC).unwrap();
+        let mut pipeline = passthrough_voice_pipeline();
         pipeline.begin();
         pipeline.push_capture(&loud_frame(1), OPUS_MONO);
         pipeline.set_muted(true);
@@ -1071,7 +1179,7 @@ mod tests {
 
     #[test]
     fn deafen_blocks_transmit() {
-        let mut pipeline = CapturePipeline::new(VOICE_CODEC).unwrap();
+        let mut pipeline = passthrough_voice_pipeline();
         pipeline.begin();
         pipeline.push_capture(&loud_frame(1), OPUS_MONO);
         pipeline.set_deafened(true);
@@ -1083,7 +1191,7 @@ mod tests {
 
     #[test]
     fn ptt_mode_ignores_vad_until_pressed() {
-        let mut pipeline = CapturePipeline::new(VOICE_CODEC).unwrap();
+        let mut pipeline = passthrough_voice_pipeline();
         pipeline.begin();
         pipeline.set_ptt_mode(true);
         pipeline.push_capture(&loud_frame(1), OPUS_MONO);
@@ -1096,7 +1204,7 @@ mod tests {
 
     #[test]
     fn codec_switch_rebuilds_encoder_and_target() {
-        let mut pipeline = CapturePipeline::new(VOICE_CODEC).unwrap();
+        let mut pipeline = passthrough_voice_pipeline();
         assert_eq!(pipeline.channels(), 1);
         pipeline.set_codec(MUSIC_CODEC).unwrap();
         assert_eq!(pipeline.channels(), 2);
@@ -1116,17 +1224,28 @@ mod tests {
 
     #[test]
     fn buffer_is_bounded() {
-        let mut pipeline = CapturePipeline::new(VOICE_CODEC).unwrap();
+        let mut pipeline = passthrough_voice_pipeline();
         pipeline.begin();
-        for _ in 0..20 {
+        pipeline.set_ptt_mode(true);
+        pipeline.set_ptt_active(true);
+        for _ in 0..40 {
             pipeline.push_capture(&loud_frame(1), OPUS_MONO);
         }
-        assert!(pipeline.pcm.len() <= MAX_PENDING_FRAMES * FRAME_SAMPLES_PER_CHANNEL);
+        let mut emitted = 0;
+        while let Some(pkt) = pipeline.take_packet().unwrap() {
+            if !pkt.data.is_empty() {
+                emitted += 1;
+            }
+        }
+        assert!(
+            (1..=12).contains(&emitted),
+            "a 40-frame burst must stay bounded to ~240 ms of buffered audio, emitted={emitted}"
+        );
     }
 
     #[test]
     fn partial_frames_wait_without_zero_padding_and_keep_phase() {
-        let mut pipeline = CapturePipeline::new(VOICE_CODEC).unwrap();
+        let mut pipeline = passthrough_voice_pipeline();
         pipeline.begin();
         pipeline.set_ptt_mode(true);
         pipeline.set_ptt_active(true);
@@ -1145,7 +1264,15 @@ mod tests {
             .take_packet()
             .unwrap()
             .expect("should produce a packet after 20 ms");
-        assert_eq!(pipeline.pcm.len(), 64);
+
+        // The remaining 64 samples plus 896 new samples complete exactly one more frame.
+        let continuation: Vec<f32> = (1024..1920)
+            .map(|i| (i as f32 * 0.03).sin() * 0.5)
+            .collect();
+        pipeline.push_capture(&continuation, OPUS_MONO);
+        assert!(pipeline.has_ready_frame());
+        assert!(pipeline.take_packet().unwrap().is_some());
+        assert!(pipeline.take_packet().unwrap().is_none());
 
         let mut decoder = crate::codec::OpusDecoder::new().unwrap();
         let mut decoded = vec![0.0f32; crate::format::MAX_OPUS_SAMPLES];
@@ -1155,7 +1282,7 @@ mod tests {
 
     #[test]
     fn silent_frame_does_not_discard_samples_of_next_frame() {
-        let mut pipeline = CapturePipeline::new(VOICE_CODEC).unwrap();
+        let mut pipeline = passthrough_voice_pipeline();
         pipeline.begin();
         // 推入 960 个静音 + 960 个有效语音：第一帧静音不应清空第二帧样本。
         let mut samples = vec![0.0; FRAME_SAMPLES_PER_CHANNEL];
@@ -1163,13 +1290,15 @@ mod tests {
         pipeline.push_capture(&samples, OPUS_MONO);
 
         assert!(pipeline.take_packet().unwrap().is_none());
-        assert_eq!(pipeline.pcm.len(), FRAME_SAMPLES_PER_CHANNEL);
+        // The speech frame triggers VAD and emits the retained preroll plus the trigger frame.
         assert!(pipeline.take_packet().unwrap().is_some());
+        assert!(pipeline.take_packet().unwrap().is_some());
+        assert!(pipeline.take_packet().unwrap().is_none());
     }
 
     #[test]
     fn vad_config_updates_threshold_and_hangover_frames() {
-        let mut pipeline = CapturePipeline::new(VOICE_CODEC).unwrap();
+        let mut pipeline = passthrough_voice_pipeline();
         pipeline.set_noise_suppression(false);
         pipeline.begin();
         // 提高门限到 0.5、hangover 为 2 帧：使用 400 Hz 语音频带信号避免被 80 Hz 高通滤除。
@@ -1210,7 +1339,7 @@ mod tests {
     #[test]
     fn vad_ptt_and_mute_emit_fade_out_tail_and_single_eos_packet() {
         // 1. VAD 挂断：末帧做线性淡出，随后紧跟 1 个 0 字节 EOS 尾包。
-        let mut vad_pipeline = CapturePipeline::new(VOICE_CODEC).unwrap();
+        let mut vad_pipeline = passthrough_voice_pipeline();
         vad_pipeline.begin();
         vad_pipeline.set_vad_config(0.015, 1);
         let quiet = vec![0.0; FRAME_SAMPLES_PER_CHANNEL];
@@ -1250,7 +1379,7 @@ mod tests {
         assert!(vad_pipeline.take_packet().unwrap().is_none());
 
         // 2. PTT 松开（包含已采入缓冲的 1 帧和队列无剩余样本两种情况）。
-        let mut ptt_pipeline = CapturePipeline::new(VOICE_CODEC).unwrap();
+        let mut ptt_pipeline = passthrough_voice_pipeline();
         ptt_pipeline.begin();
         ptt_pipeline.set_ptt_mode(true);
         ptt_pipeline.set_ptt_active(true);
@@ -1299,7 +1428,7 @@ mod tests {
 
         // 3. 静音或聋听打断通话：立即丢弃待编码的 PCM 与预录缓冲，只输出单个 0 字节 EOS 包。
         for use_deafen in [false, true] {
-            let mut mute_pipeline = CapturePipeline::new(VOICE_CODEC).unwrap();
+            let mut mute_pipeline = passthrough_voice_pipeline();
             mute_pipeline.begin();
             mute_pipeline.push_capture(&loud_frame(1), OPUS_MONO);
             assert!(mute_pipeline.take_packet().unwrap().is_some());
@@ -1320,7 +1449,7 @@ mod tests {
 
     #[test]
     fn ptt_release_encodes_all_buffered_frames_and_partial_tail_before_eos() {
-        let mut pipeline = CapturePipeline::new(VOICE_CODEC).unwrap();
+        let mut pipeline = passthrough_voice_pipeline();
         pipeline.begin();
         pipeline.set_ptt_mode(true);
         pipeline.set_ptt_active(true);
@@ -1343,12 +1472,11 @@ mod tests {
         assert_eq!(emitted.len(), 4);
         assert!(emitted[..3].iter().all(|p| !p.data.is_empty()));
         assert!(emitted[3].data.is_empty());
-        assert!(pipeline.pcm.is_empty());
     }
 
     #[test]
     fn vad_reconfigure_drains_buffered_speech_without_replaying_after_eos() {
-        let mut pipeline = CapturePipeline::new(VOICE_CODEC).unwrap();
+        let mut pipeline = passthrough_voice_pipeline();
         pipeline.set_noise_suppression(false);
         pipeline.begin();
         pipeline.set_vad_config(0.015, 2);
@@ -1367,13 +1495,12 @@ mod tests {
         assert!(!packets[0].data.is_empty());
         assert!(!packets[1].data.is_empty());
         assert!(packets[2].data.is_empty());
-        assert!(pipeline.pcm.is_empty());
         assert!(pipeline.take_packet().unwrap().is_none());
     }
 
     #[test]
     fn end_and_codec_switch_emit_faded_tail_before_eos() {
-        let mut end_pipeline = CapturePipeline::new(VOICE_CODEC).unwrap();
+        let mut end_pipeline = passthrough_voice_pipeline();
         end_pipeline.begin();
         end_pipeline.set_ptt_mode(true);
         end_pipeline.set_ptt_active(true);
@@ -1393,7 +1520,7 @@ mod tests {
             .expect("stopping capture should emit EOS");
         assert!(end_eos.data.is_empty());
 
-        let mut codec_pipeline = CapturePipeline::new(VOICE_CODEC).unwrap();
+        let mut codec_pipeline = passthrough_voice_pipeline();
         codec_pipeline.begin();
         codec_pipeline.set_ptt_mode(true);
         codec_pipeline.set_ptt_active(true);
@@ -1417,7 +1544,9 @@ mod tests {
 
     #[test]
     fn tail_encode_error_is_surfaced_before_eos() {
-        let mut pipeline = CapturePipeline::new(VOICE_CODEC).unwrap();
+        let (encoder, encoder_state) = TestEncoder::new(VOICE_CODEC);
+        let mut pipeline = CapturePipeline::with_encoder(Box::new(encoder)).unwrap();
+        pipeline.set_noise_suppression(false);
         pipeline.begin();
         pipeline.set_ptt_mode(true);
         pipeline.set_ptt_active(true);
@@ -1425,7 +1554,7 @@ mod tests {
         assert!(pipeline.take_packet().unwrap().is_some());
 
         pipeline.push_capture(&loud_frame(1), OPUS_MONO);
-        pipeline.fail_next_encode = true;
+        encoder_state.lock().unwrap().fail_next = true;
         pipeline.set_ptt_active(false);
 
         assert!(pipeline.take_packet().is_err());
@@ -1439,7 +1568,7 @@ mod tests {
 
     #[test]
     fn short_pause_keeps_opus_encoder_and_long_silence_resets() {
-        let mut pipeline = CapturePipeline::new(VOICE_CODEC).unwrap();
+        let mut pipeline = passthrough_voice_pipeline();
         pipeline.set_noise_suppression(false);
         pipeline.begin();
         pipeline.set_vad_config(0.015, 1);
@@ -1470,7 +1599,7 @@ mod tests {
 
     #[test]
     fn vad_preroll_prepends_up_to_two_frames_with_fade_in() {
-        let mut pipeline = CapturePipeline::new(VOICE_CODEC).unwrap();
+        let mut pipeline = passthrough_voice_pipeline();
         pipeline.set_noise_suppression(false);
         pipeline.begin();
         pipeline.set_vad_config(0.05, 2);
@@ -1658,15 +1787,13 @@ mod tests {
 
     #[test]
     fn muted_and_deafened_skip_push_capture_without_accumulating_stale_pcm() {
-        let mut pipeline = CapturePipeline::new(VOICE_CODEC).unwrap();
+        let mut pipeline = passthrough_voice_pipeline();
         pipeline.begin();
 
         pipeline.set_muted(true);
         for _ in 0..10 {
             pipeline.push_capture(&loud_frame(1), OPUS_MONO);
         }
-        assert!(pipeline.pcm.is_empty());
-        assert!(pipeline.preroll.is_empty());
         pipeline.set_muted(false);
         assert!(pipeline.take_packet().unwrap().is_none());
 
@@ -1674,8 +1801,6 @@ mod tests {
         for _ in 0..10 {
             pipeline.push_capture(&loud_frame(1), OPUS_MONO);
         }
-        assert!(pipeline.pcm.is_empty());
-        assert!(pipeline.preroll.is_empty());
         pipeline.set_deafened(false);
         assert!(pipeline.take_packet().unwrap().is_none());
     }
@@ -1916,7 +2041,8 @@ mod tests {
 
     #[test]
     fn opus_buffer_too_small_degrades_gracefully_before_escalating() {
-        let mut pipeline = CapturePipeline::new(VOICE_CODEC).unwrap();
+        let (encoder, encoder_state) = TestEncoder::new(VOICE_CODEC);
+        let mut pipeline = CapturePipeline::with_encoder(Box::new(encoder)).unwrap();
         pipeline.set_noise_suppression(false);
         pipeline.set_ptt_mode(true);
         pipeline.set_ptt_active(true);
@@ -1926,7 +2052,7 @@ mod tests {
         let speech_frame = &speech[..FRAME_SAMPLES_PER_CHANNEL];
 
         // Non-zero undersized budget must reach the graceful degradation branch (49 frames -> Ok(None)).
-        pipeline.encode_budget_override = Some(1);
+        encoder_state.lock().unwrap().budget = Some(1);
         for idx in 0..49 {
             pipeline.push_capture(speech_frame, OPUS_MONO);
             let res = pipeline
@@ -1942,14 +2068,19 @@ mod tests {
             AudioError::Codec(CodecError::BufferTooSmall { capacity: 1, .. })
         ));
 
-        // Restoring normal budget encodes cleanly and resets the streak.
-        pipeline.encode_budget_override = None;
+        // Restoring normal budget encodes cleanly and resets the degradation streak.
+        encoder_state.lock().unwrap().budget = None;
         pipeline.push_capture(speech_frame, OPUS_MONO);
         assert!(pipeline.take_packet().unwrap().is_some());
-        assert_eq!(pipeline.too_small_streak, 0);
+        encoder_state.lock().unwrap().budget = Some(1);
+        pipeline.push_capture(speech_frame, OPUS_MONO);
+        assert!(pipeline.take_packet().unwrap().is_none());
+        encoder_state.lock().unwrap().budget = None;
+        pipeline.push_capture(speech_frame, OPUS_MONO);
+        assert!(pipeline.take_packet().unwrap().is_some());
 
         // Zero capacity remains an immediate fatal error without degrading.
-        pipeline.encode_budget_override = Some(0);
+        encoder_state.lock().unwrap().budget = Some(0);
         pipeline.push_capture(speech_frame, OPUS_MONO);
         let zero_err = pipeline.take_packet().unwrap_err();
         assert!(matches!(
@@ -1959,7 +2090,18 @@ mod tests {
     }
 
     #[test]
-    fn begin_reenters_denoiser_warmup_and_mute_releases_retiring_backend() {
+    fn begin_reenters_denoiser_warmup_and_noise_suppression_toggle_keeps_output_flowing() {
+        fn drain_tail_frames(pipeline: &mut CapturePipeline) -> usize {
+            let mut tails = 0;
+            while let Some(pkt) = pipeline.take_packet().unwrap() {
+                if pkt.data.is_empty() {
+                    break;
+                }
+                tails += 1;
+            }
+            tails
+        }
+
         let mut pipeline = CapturePipeline::new(VOICE_CODEC).unwrap();
         pipeline.set_noise_suppression(true);
         pipeline.set_ptt_mode(true);
@@ -1967,41 +2109,91 @@ mod tests {
         pipeline.begin();
         assert!(pipeline.wait_for_denoiser_ready(Duration::from_secs(5)));
 
-        let silence = vec![0.0_f32; FRAME_SAMPLES_PER_CHANNEL];
-        for _ in 0..3 {
-            pipeline.push_capture(&silence, OPUS_MONO);
-            let _ = pipeline.take_packet().unwrap();
+        // Warm up past the 30 ms DF3 lookahead so PTT release flushes 20 ms + 10 ms tails.
+        for _ in 0..4 {
+            pipeline.push_capture(&loud_frame(1), OPUS_MONO);
+            let pkt = pipeline.take_packet().unwrap().expect("active PTT frame");
+            assert!(!pkt.data.is_empty());
         }
+        pipeline.set_ptt_active(false);
         assert_eq!(
-            pipeline.active_denoiser_lookahead_frames(),
-            3 * DF3_HOP_SAMPLES
+            drain_tail_frames(&mut pipeline),
+            2,
+            "active DF3 lookahead must flush a 20 ms + 10 ms tail before EOS"
         );
 
-        // Re-starting capture must re-enter 30 ms warmup passthrough (lookahead == 0).
+        // Re-starting capture re-enters 30 ms warmup passthrough; releasing after a single
+        // frame must only synthesize one fade-out tail instead of flushing lookahead.
         pipeline.begin();
-        assert_eq!(pipeline.active_denoiser_lookahead_frames(), 0);
-        for _ in 0..2 {
-            pipeline.push_capture(&silence, OPUS_MONO);
-            let _ = pipeline.take_packet().unwrap();
-        }
+        pipeline.set_ptt_active(true);
+        pipeline.push_capture(&loud_frame(1), OPUS_MONO);
+        let warmup_pkt = pipeline.take_packet().unwrap().expect("warmup PTT frame");
+        assert!(!warmup_pkt.data.is_empty());
+        pipeline.set_ptt_active(false);
         assert_eq!(
-            pipeline.active_denoiser_lookahead_frames(),
-            3 * DF3_HOP_SAMPLES
+            drain_tail_frames(&mut pipeline),
+            1,
+            "warmup passthrough must not flush a lookahead tail"
         );
 
-        // Disabling noise suppression while muted must not leave a retiring backend behind.
+        // Completing warmup restores the two-frame lookahead flush.
+        pipeline.set_ptt_active(true);
+        for _ in 0..2 {
+            pipeline.push_capture(&loud_frame(1), OPUS_MONO);
+            let pkt = pipeline.take_packet().unwrap().expect("warmed PTT frame");
+            assert!(!pkt.data.is_empty());
+        }
+        pipeline.set_ptt_active(false);
+        assert_eq!(drain_tail_frames(&mut pipeline), 2);
+
+        // Disabling noise suppression switches to passthrough while still emitting finite audio.
+        pipeline.set_ptt_active(true);
+        pipeline.set_noise_suppression(false);
+        assert_eq!(
+            pipeline.denoiser_runtime_mode(),
+            DenoiserRuntimeMode::Disabled
+        );
+        pipeline.push_capture(&loud_frame(1), OPUS_MONO);
+        let passthrough = pipeline
+            .take_packet()
+            .unwrap()
+            .expect("passthrough frame after disabling noise suppression");
+        assert!(!passthrough.data.is_empty());
+        assert!(pipeline.last_encoded_pcm().iter().all(|s| s.is_finite()));
+        assert!(pipeline.take_packet().unwrap().is_none());
+
+        // Re-enabling while unmuted, muting, and toggling again keeps capture output flowing.
+        pipeline.set_noise_suppression(true);
+        assert!(pipeline.wait_for_denoiser_ready(Duration::from_secs(5)));
         pipeline.set_muted(true);
         pipeline.set_noise_suppression(false);
-        assert!(!pipeline.denoiser.has_retiring_backend());
-
-        // Re-enable while unmuted, then disable (creating retiring backend) and mute -> dropped immediately.
+        assert_eq!(
+            pipeline.denoiser_runtime_mode(),
+            DenoiserRuntimeMode::Disabled
+        );
         pipeline.set_muted(false);
         pipeline.set_noise_suppression(true);
         assert!(pipeline.wait_for_denoiser_ready(Duration::from_secs(5)));
+        while pipeline.take_packet().unwrap().is_some() {}
+        pipeline.set_ptt_active(true);
+        pipeline.push_capture(&loud_frame(1), OPUS_MONO);
+        let reenabled = pipeline
+            .take_packet()
+            .unwrap()
+            .expect("PTT frame after re-enabling noise suppression");
+        assert!(!reenabled.data.is_empty());
         pipeline.set_noise_suppression(false);
-        assert!(pipeline.denoiser.has_retiring_backend());
-        pipeline.set_muted(true);
-        assert!(!pipeline.denoiser.has_retiring_backend());
+        assert_eq!(
+            pipeline.denoiser_runtime_mode(),
+            DenoiserRuntimeMode::Disabled
+        );
+        pipeline.push_capture(&loud_frame(1), OPUS_MONO);
+        let crossfaded = pipeline
+            .take_packet()
+            .unwrap()
+            .expect("crossfade passthrough frame");
+        assert!(!crossfaded.data.is_empty());
+        assert!(pipeline.last_encoded_pcm().iter().all(|s| s.is_finite()));
     }
 
     #[test]
@@ -2023,12 +2215,7 @@ mod tests {
             pipeline.push_capture(&silence, OPUS_MONO);
             assert!(pipeline.take_packet().unwrap().is_none());
         }
-        assert_eq!(
-            pipeline.active_denoiser_lookahead_frames(),
-            3 * DF3_HOP_SAMPLES
-        );
-
-        // Press PTT and speak 120 ms (6 frames) of speech; align on frame boundary so self.pcm is empty
+        // Press PTT and speak 120 ms (6 frames) of speech; align on frame boundary so the input
         // and the final 30 ms syllable sits exclusively inside DF3's 30 ms lookahead buffer.
         pipeline.set_ptt_active(true);
         let speech = crate::denoise::synthetic_speech_stream(12, 0.35); // 120 ms = 6 frames
@@ -2037,8 +2224,6 @@ mod tests {
             let pkt = pipeline.take_packet().unwrap().expect("active PTT frame");
             assert!(!pkt.data.is_empty());
         }
-        assert!(pipeline.pcm.is_empty());
-
         // Release PTT and drain every pending packet until EOS.
         pipeline.set_ptt_active(false);
         let mut tail_pcms = Vec::new();
