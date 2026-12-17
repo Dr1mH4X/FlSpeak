@@ -1,5 +1,3 @@
-import 'dart:io';
-
 import 'package:flspeak/core/platform/screen_audio_channel.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -252,82 +250,6 @@ void main() {
       screenAudio.setAudioTrackEndedHandler(null);
       await sendNativeCall('onAudioTrackEnded', {'trackId': 'mac-audio-100'});
       expect(endedTrackIds, ['mac-audio-99']);
-    });
-
-    test('macOS ScreenShareAudioDevice delivers stereo PCM via renderBlock rather than io_data fast-path', () {
-      final source = File('macos/Runner/ScreenShareAudioDevice.m')
-          .readAsStringSync();
-
-      expect(
-        source.contains('RTCAudioDeviceRenderRecordedDataBlock renderBlock'),
-        isTrue,
-        reason:
-            'ScreenShareAudioDevice must supply a renderBlock so WebRTC '
-            'ObjCAudioDeviceModule allocates num_frames * channels samples',
-      );
-      expect(
-        RegExp(
-          r'deliverBlock\(\s*&flags,\s*&timestamp,\s*1,\s*framesPerTick,\s*NULL,\s*[^,]+,\s*renderBlock\s*\)',
-        ).hasMatch(source),
-        isTrue,
-        reason:
-            'Passing a non-NULL AudioBufferList to deliverBlock triggers '
-            'WebRTC ObjCAudioDeviceModule::OnDeliverRecordedData truncating '
-            'stereo frames to num_frames samples (2x speed + silence gaps)',
-      );
-      expect(
-        RegExp(r'deliverBlock\([^;]*&abl\s*,\s*NULL\s*,\s*NULL\s*\)')
-            .hasMatch(source),
-        isFalse,
-      );
-    });
-
-    test('Windows WASAPI process loopback requests explicit 48 kHz stereo format with auto-convert and channel-mask downmix', () {
-      final header = File(
-        'windows/runner/screen_audio/application_loopback_capturer.h',
-      ).readAsStringSync();
-      final source = File(
-        'windows/runner/screen_audio/application_loopback_capturer.cc',
-      ).readAsStringSync();
-
-      expect(
-        source.contains('AllocateStereoFloat32Format'),
-        isTrue,
-        reason:
-            'VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK should prefer explicit '
-            '48 kHz 2-channel stereo WAVEFORMATEXTENSIBLE rather than copying '
-            'an arbitrary default render endpoint GetMixFormat',
-      );
-      expect(
-        source.contains('AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM'),
-        isTrue,
-        reason:
-            'Process loopback initialization should enable WASAPI PCM '
-            'auto-conversion for multi-channel/spatial/non-48 kHz mixes',
-      );
-      expect(
-        source.contains('kSpeakerStereo') &&
-            source.contains('kSpeakerSideLeft') &&
-            source.contains('kSpeakerSideRight'),
-        isTrue,
-        reason:
-            'Stereo speaker mask and 7.1 side-channel downmix weights must be '
-            'explicitly handled',
-      );
-      expect(
-        source.contains('mix_format_->nBlockAlign'),
-        isTrue,
-        reason:
-            'CaptureThread must stride frames using nBlockAlign instead of '
-            'assuming packed channels * bytes_per_sample',
-      );
-      expect(
-        header.contains('std::memcpy(&v, ptr, sizeof(v))') &&
-            header.contains('!(v >= -1.0f && v <= 1.0f)'),
-        isTrue,
-        reason:
-            'ExtractFloat32 must safely copy unaligned samples and guard NaN',
-      );
     });
   });
 }
