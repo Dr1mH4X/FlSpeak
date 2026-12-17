@@ -443,7 +443,6 @@ void main() {
     (tester) async {
       final core = _Core()..requirePassword = false;
       addTearDown(core.eventsController.close);
-      var rowBuilds = 0;
 
       final container = ProviderContainer(
         overrides: [
@@ -459,16 +458,11 @@ void main() {
       await tester.pumpWidget(
         UncontrolledProviderScope(
           container: container,
-          child: MaterialApp(
-            locale: const Locale('en'),
+          child: const MaterialApp(
+            locale: Locale('en'),
             localizationsDelegates: appLocalizationsDelegates,
             supportedLocales: AppLocalizations.supportedLocales,
-            home: Scaffold(
-              body: ChannelFilesPane(
-                channelId: 5,
-                onFileRowBuild: () => rowBuilds++,
-              ),
-            ),
+            home: Scaffold(body: ChannelFilesPane(channelId: 5)),
           ),
         ),
       );
@@ -486,15 +480,25 @@ void main() {
       expect(core.uploads.single.overwrite, isTrue);
       expect(find.byIcon(Icons.close_rounded), findsOneWidget);
 
-      // Stream 15 progress ticks -> must NOT rebuild any file list row.
-      final buildsBeforeProgress = rowBuilds;
+      // Stream 15 progress ticks -> file list row widgets stay identical and their
+      // render objects are never recreated by isolated progress updates.
+      final fixtureRow = find.ancestor(
+        of: find.text('fixture.txt'),
+        matching: find.byType(ListRow),
+      );
+      final rowElement = tester.element(fixtureRow);
+      final rowWidget = rowElement.widget;
+      final rowRenderObject = rowElement.renderObject;
       for (var i = 1; i <= 15; i++) {
         core.eventsController.add(
           CoreEvent.transferProgress(id: 10, transferred: i * 5, total: 100),
         );
         await tester.pump();
+        final currentElement = tester.element(fixtureRow);
+        expect(currentElement, same(rowElement));
+        expect(currentElement.widget, same(rowWidget));
+        expect(currentElement.renderObject, same(rowRenderObject));
       }
-      expect(rowBuilds, buildsBeforeProgress);
       expect(find.text('75 B / 100 B'), findsOneWidget);
 
       // Cancel active upload.

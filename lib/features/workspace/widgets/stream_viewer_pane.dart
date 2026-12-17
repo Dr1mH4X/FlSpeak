@@ -33,17 +33,9 @@ import 'member_avatar.dart';
 /// Top workspace section displaying active channel screen shares, the active
 /// publisher status banner, and the embedded WebRTC video viewer when watching.
 class StreamViewerSection extends ConsumerWidget {
-  const StreamViewerSection({
-    this.view,
-    @visibleForTesting this.onVideoCanvasBuild,
-    super.key,
-  });
+  const StreamViewerSection({this.view, super.key});
 
   final SessionView? view;
-
-  /// 测试探针：记录视频画布重建次数，验证 1 Hz 质量统计刷新不引起视频区域重建。
-  @visibleForTesting
-  final VoidCallback? onVideoCanvasBuild;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -185,7 +177,6 @@ class StreamViewerSection extends ConsumerWidget {
             viewer: viewer,
             isWatching: true,
             stageHeight: currentStageHeight,
-            onVideoCanvasBuild: onVideoCanvasBuild,
           ),
         );
       }
@@ -200,7 +191,6 @@ class StreamViewerSection extends ConsumerWidget {
             viewer: viewer,
             isWatching: isWatching,
             stageHeight: currentStageHeight,
-            onVideoCanvasBuild: onVideoCanvasBuild,
           ),
         );
       }
@@ -459,7 +449,6 @@ class _RemoteStreamBanner extends ConsumerStatefulWidget {
     required this.viewer,
     required this.isWatching,
     this.stageHeight,
-    this.onVideoCanvasBuild,
   });
 
   final SessionView? view;
@@ -467,7 +456,6 @@ class _RemoteStreamBanner extends ConsumerStatefulWidget {
   final StreamViewerState viewer;
   final bool isWatching;
   final double? stageHeight;
-  final VoidCallback? onVideoCanvasBuild;
 
   @override
   ConsumerState<_RemoteStreamBanner> createState() =>
@@ -615,7 +603,6 @@ class _RemoteStreamBannerState extends ConsumerState<_RemoteStreamBanner> {
               viewer: viewer,
               connectingLabel: l10n.streamConnecting,
               onToggleQualityOverlay: viewerController.toggleQualityOverlay,
-              onBuildProbe: widget.onVideoCanvasBuild,
             )
           : null,
     );
@@ -636,7 +623,6 @@ class _RemoteStreamBannerState extends ConsumerState<_RemoteStreamBanner> {
         onCloseStream: () => unawaited(
           sessionController.leaveStream(viewer.streamId ?? stream.id),
         ),
-        onVideoCanvasBuild: widget.onVideoCanvasBuild,
       ),
       child: banner,
     );
@@ -895,18 +881,15 @@ class _StreamVideoCanvas extends StatelessWidget {
     required this.viewer,
     required this.connectingLabel,
     required this.onToggleQualityOverlay,
-    this.onBuildProbe,
   });
 
   final RTCVideoRenderer? renderer;
   final StreamViewerState viewer;
   final String connectingLabel;
   final VoidCallback onToggleQualityOverlay;
-  final VoidCallback? onBuildProbe;
 
   @override
   Widget build(BuildContext context) {
-    onBuildProbe?.call();
     final l10n = AppLocalizations.of(context);
     final activeRenderer = renderer;
     final videoSurface = DecoratedBox(
@@ -1078,7 +1061,6 @@ class _StreamFullscreenStage extends StatelessWidget {
     required this.onToggleQualityOverlay,
     required this.onExitFullScreen,
     required this.onCloseStream,
-    this.onVideoCanvasBuild,
   });
 
   final StreamViewerState viewer;
@@ -1089,7 +1071,6 @@ class _StreamFullscreenStage extends StatelessWidget {
   final VoidCallback onToggleQualityOverlay;
   final VoidCallback onExitFullScreen;
   final VoidCallback onCloseStream;
-  final VoidCallback? onVideoCanvasBuild;
 
   @override
   Widget build(BuildContext context) {
@@ -1115,7 +1096,6 @@ class _StreamFullscreenStage extends StatelessWidget {
                   viewer: viewer,
                   connectingLabel: l10n.streamConnecting,
                   onToggleQualityOverlay: onToggleQualityOverlay,
-                  onBuildProbe: onVideoCanvasBuild,
                 ),
                 SafeArea(
                   child: Align(

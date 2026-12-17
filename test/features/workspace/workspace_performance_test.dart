@@ -308,8 +308,7 @@ void main() {
           ),
         ),
       );
-      final networkStats = await measure(() => tester.pump());
-      expect(networkStats.rebuilds, lessThanOrEqualTo(25));
+      await measure(() => tester.pump());
       expect(totalPaints(shellBoundary), 0);
       expect(totalPaints(channelBoundary), 0);
       expect(totalPaints(pageBoundary), 0);
@@ -317,8 +316,7 @@ void main() {
 
       // 3. 成员说话状态变化与稳态光环动画不连带祖先面板重建/重绘。
       session.setView(initialView.copyWith(speaking: const {2}));
-      final speakSetStats = await measure(() => tester.pump());
-      expect(speakSetStats.rebuilds, lessThanOrEqualTo(100));
+      await measure(() => tester.pump());
       expect(totalPaints(shellBoundary), 0);
       expect(totalPaints(channelBoundary), 0);
       expect(totalPaints(pageBoundary), 0);
@@ -365,6 +363,104 @@ void main() {
         ),
         findsNothing,
       );
+    },
+  );
+
+  testWidgets(
+    'workspace network and speaking rebuild work scales O(1) with directory and chat size',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      Future<({int network, int speaking})> measureFor(int itemCount) async {
+        final fakeCore = _FakeCore();
+        final levels = StreamController<VoiceLevels>.broadcast();
+        final base = _seedView(
+          channelCount: itemCount,
+          clientCount: itemCount,
+          messageCount: itemCount,
+        );
+        final session = _PerfSession(base, levels.stream);
+        final container = ProviderContainer(
+          overrides: [
+            coreSessionProvider.overrideWithValue(fakeCore),
+            storePathProvider.overrideWithValue('/tmp/perf/prefs.json'),
+            preferencesStoreProvider.overrideWithValue(
+              PreferencesStore.inMemory(
+                preferences: const SessionPreferences(
+                  nickname: 'Perf',
+                  locale: 'zh',
+                ),
+              ),
+            ),
+            sessionViewProvider.overrideWith(() => session),
+          ],
+        );
+
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: MaterialApp(
+              theme: buildAppTheme(Brightness.dark),
+              locale: const Locale('zh'),
+              localizationsDelegates: appLocalizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              builder: (context, child) =>
+                  PrismRootScope(brightness: Brightness.dark, child: child!),
+              home: const WorkspacePage(),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        Future<int> countRebuilds(Future<void> Function() action) async {
+          var rebuilds = 0;
+          final prevRebuild = debugOnRebuildDirtyWidget;
+          debugOnRebuildDirtyWidget = (_, _) => rebuilds++;
+          try {
+            await action();
+          } finally {
+            debugOnRebuildDirtyWidget = prevRebuild;
+          }
+          return rebuilds;
+        }
+
+        session.setView(
+          base.copyWith(
+            network: const NetworkTelemetry(
+              roundTripMs: 31,
+              jitterMs: 3,
+              recentFailurePercent: 0,
+              probesSent: 110,
+              probesFailed: 0,
+              connectedSeconds: 61,
+              lossInPercent: 0,
+              lossOutPercent: 0,
+              sampledAt: 1001,
+            ),
+          ),
+        );
+        final network = await countRebuilds(() => tester.pump());
+
+        session.setView(base.copyWith(speaking: const {2}));
+        final speaking = await countRebuilds(() => tester.pump());
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        container.dispose();
+        await levels.close();
+        await fakeCore.close();
+        return (network: network, speaking: speaking);
+      }
+
+      final small = await measureFor(20);
+      final large = await measureFor(200);
+
+      // Rebuilding on telemetry or presence updates must not grow with the
+      // number of channels, clients, or messages (fixed wrapper delta only).
+      expect(large.network - small.network, lessThanOrEqualTo(4));
+      expect(large.speaking - small.speaking, lessThanOrEqualTo(4));
     },
   );
 

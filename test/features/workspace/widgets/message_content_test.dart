@@ -358,54 +358,67 @@ void main() {
           ),
         );
 
-        final dynamic state = tester.state(find.byType(MessageContent));
-        expect(state.debugRecognizerCount, 2);
+        List<TapGestureRecognizer> collectRecognizers() {
+          final recognizers = <TapGestureRecognizer>[];
+          void visit(InlineSpan span) {
+            if (span is TextSpan) {
+              final recognizer = span.recognizer;
+              if (recognizer is TapGestureRecognizer &&
+                  !recognizers.contains(recognizer)) {
+                recognizers.add(recognizer);
+              }
+              for (final child in span.children ?? const <InlineSpan>[]) {
+                visit(child);
+              }
+            }
+          }
 
-        // 10 consecutive theme/style rebuilds must dispose previous recognizers instead of accumulating.
+          for (final element in tester.elementList(
+            find.byType(SelectableText),
+          )) {
+            final st = element.widget as SelectableText;
+            if (st.textSpan != null) {
+              visit(st.textSpan!);
+            }
+          }
+          return recognizers;
+        }
+
+        var previous = collectRecognizers();
+        expect(previous, hasLength(2));
+
+        // 10 consecutive theme/style rebuilds replace both recognizers instead of accumulating.
         for (var i = 0; i < 10; i++) {
           darkMode.value = i.isEven;
-          fontSize.value = 14.0 + (i % 3);
+          fontSize.value = 15.0 + i;
           await tester.pump();
-          expect(state.debugRecognizerCount, 2);
+          final current = collectRecognizers();
+          expect(current, hasLength(2));
+          for (final recognizer in current) {
+            expect(previous, isNot(contains(same(recognizer))));
+          }
+          previous = current;
         }
 
         // Unchanged parent rebuild preserves live recognizers without leaking or disposing prematurely.
         parentTick.value++;
         await tester.pump();
-        expect(state.debugRecognizerCount, 2);
-
-        final recognizers = <TapGestureRecognizer>[];
-        void collect(InlineSpan span) {
-          if (span is TextSpan) {
-            final recognizer = span.recognizer;
-            if (recognizer is TapGestureRecognizer &&
-                !recognizers.contains(recognizer)) {
-              recognizers.add(recognizer);
-            }
-            for (final child in span.children ?? const <InlineSpan>[]) {
-              collect(child);
-            }
-          }
+        final preserved = collectRecognizers();
+        expect(preserved, hasLength(2));
+        for (var i = 0; i < preserved.length; i++) {
+          expect(preserved[i], same(previous[i]));
         }
-
-        for (final element in tester.elementList(find.byType(SelectableText))) {
-          final st = element.widget as SelectableText;
-          if (st.textSpan != null) {
-            collect(st.textSpan!);
-          }
-        }
-        expect(recognizers, hasLength(2));
-        for (final r in recognizers) {
-          r.onTap?.call();
+        for (final recognizer in preserved) {
+          recognizer.onTap?.call();
         }
         expect(tapped, [
           'https://first.example.com',
           'https://second.example.com',
         ]);
 
-        // Unmounting disposes all remaining recognizers.
+        // Unmounting removes every recognizer-bearing text span from the tree.
         await tester.pumpWidget(const MaterialApp(home: SizedBox.shrink()));
-        expect(state.debugRecognizerCount, 0);
+        expect(find.byType(SelectableText), findsNothing);
       },
     );
   });

@@ -243,18 +243,6 @@ class StreamPublisherController extends Notifier<StreamPublisherState> {
   bool _androidMediaProjectionUpgraded = false;
   Future<bool> Function(bool active)? _androidMediaProjectionHandler;
 
-  @visibleForTesting
-  bool get isBackgroundPreviewSuspended => _backgroundPreviewSuspended;
-
-  @visibleForTesting
-  bool get isPreviewTextureAttached => _previewRenderer?.srcObject != null;
-
-  /// Read-only view of active viewer `RTCPeerConnection`s keyed by `viewerClid`.
-  Map<int, RTCPeerConnection> get activePeers => Map.unmodifiable({
-    for (final entry in _viewerSessions.entries)
-      if (entry.value.peer != null) entry.key: entry.value.peer!,
-  });
-
   @override
   StreamPublisherState build() {
     _backgroundPreviewSuspended =

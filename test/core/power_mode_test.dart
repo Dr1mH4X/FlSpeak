@@ -1059,12 +1059,6 @@ void main() {
         expect(container.read(appPowerModeProvider), AppPowerMode.deepSleep);
         expect(container.read(sessionViewProvider).watchingStreamId, 'watch-1');
         expect(container.read(streamViewerProvider).isActive, isTrue);
-        expect(
-          container
-              .read(streamViewerProvider.notifier)
-              .isBackgroundVideoSuspended,
-          isTrue,
-        );
         expect(viewerPeer.closed, isFalse);
         expect(viewerRenderer.disposed, isFalse);
         expect(viewerRenderer.srcObject, isNull);
@@ -1091,12 +1085,6 @@ void main() {
         power.updateWindowState(minimized: false);
         async.flushMicrotasks();
         expect(container.read(appPowerModeProvider), AppPowerMode.foreground);
-        expect(
-          container
-              .read(streamViewerProvider.notifier)
-              .isBackgroundVideoSuspended,
-          isFalse,
-        );
         expect(viewerRenderer.srcObject, same(remoteMediaStream));
         expect(remoteAudioTrack.enabled, isTrue);
         expect(viewerPeer.closed, isFalse);

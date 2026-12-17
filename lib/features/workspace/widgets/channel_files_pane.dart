@@ -63,17 +63,9 @@ bool _isValidEntryName(String raw) {
 }
 
 class ChannelFilesPane extends ConsumerStatefulWidget {
-  const ChannelFilesPane({
-    required this.channelId,
-    @visibleForTesting this.onFileRowBuild,
-    super.key,
-  });
+  const ChannelFilesPane({required this.channelId, super.key});
 
   final int channelId;
-
-  /// 测试探针：记录列表行构建次数，验证进度更新不会引发文件列表重建。
-  @visibleForTesting
-  final VoidCallback? onFileRowBuild;
 
   @override
   ConsumerState<ChannelFilesPane> createState() => _ChannelFilesPaneState();
@@ -505,7 +497,6 @@ class _ChannelFilesPaneState extends ConsumerState<ChannelFilesPane> {
             estimatedItemExtent: 56,
             itemCount: _files.length,
             itemBuilder: (context, index) {
-              widget.onFileRowBuild?.call();
               final file = _files[index];
               final menuItems = <PopupMenuItem>[
                 if (!file.directory && access.canDownload)

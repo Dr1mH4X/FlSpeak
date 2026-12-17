@@ -1260,9 +1260,6 @@ class StreamViewerController extends Notifier<StreamViewerState> {
   Future<void>? _volumeSyncFuture;
 
   @visibleForTesting
-  bool get isBackgroundVideoSuspended => _backgroundVideoSuspended;
-
-  @visibleForTesting
   bool get isQualityStatsPollingActive => _qualityStatsTimer != null;
 
   @override
