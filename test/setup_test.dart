@@ -92,7 +92,7 @@ void main() {
           version: '0.1.21',
           explicitVersionArg: true,
         ),
-        setup.deriveAndroidBuildNumber('0.1.21').toString(),
+        '1210099',
       );
       expect(
         setup.resolveReleaseBuildNumber(
@@ -100,7 +100,7 @@ void main() {
           version: '0.1.20+1',
           explicitVersionArg: false,
         ),
-        setup.deriveAndroidBuildNumber('0.1.20').toString(),
+        '1200099',
       );
       expect(
         setup.resolveReleaseBuildNumber(
