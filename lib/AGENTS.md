@@ -7,5 +7,5 @@
 - 用户可见文案一律走 `arb/`，不在 widget 中硬编码中英文。
 - 页面级瞬时提示统一经 `NoticeCenter`（`lib/core/notices.dart`）派发；字段校验留在输入框旁，持久状态留在页面上。
 - 动画与 `shaders/` 走 `AppMotion` 并遵守 `AppearanceSettings.reduced_motion`（减少动效时降级为静态）。
-- 系统目录调起统一经 `launchOrCopyDirectory`（超时或失败降级复制路径并提示）；`WindowDragRegion` 不得遮挡返回按钮或可交互控件。
+- `WindowDragRegion` 不得遮挡返回按钮或可交互控件。
 - 编码反面与性能规则见 [docs/defensive-patterns/README.md](../docs/defensive-patterns/README.md)。

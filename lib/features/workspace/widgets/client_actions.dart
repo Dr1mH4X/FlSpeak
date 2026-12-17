@@ -102,7 +102,6 @@ class ClientActionsButton extends ConsumerWidget {
             .read(selectedMemberProvider.notifier)
             .select(client, serverId: activeServerId);
         ref.read(routerProvider).go(AppRoutes.workspace);
-        Scaffold.maybeOf(context)?.closeDrawer();
       });
     }
     final l10n = AppLocalizations.of(context);
@@ -223,7 +222,6 @@ class ClientActionsButton extends ConsumerWidget {
           .read(selectedMemberProvider.notifier)
           .select(client, serverId: activeServerId);
       ref.read(routerProvider).go(AppRoutes.workspace);
-      Scaffold.maybeOf(context)?.closeDrawer();
     });
 
     return SecondaryMenu(

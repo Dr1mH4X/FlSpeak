@@ -382,4 +382,21 @@ void main() {
       expect(readSidebarDivider(), closeTo(8.5, 0.001));
     },
   );
+
+  test('sidebarExpandedProvider isolates expansion state across ProviderContainers', () {
+    final first = ProviderContainer();
+    final second = ProviderContainer();
+    addTearDown(first.dispose);
+    addTearDown(second.dispose);
+
+    expect(first.read(sidebarExpandedProvider), isFalse);
+    expect(second.read(sidebarExpandedProvider), isFalse);
+
+    first.read(sidebarExpandedProvider.notifier).toggle();
+    expect(first.read(sidebarExpandedProvider), isTrue);
+    expect(second.read(sidebarExpandedProvider), isFalse);
+
+    first.read(sidebarExpandedProvider.notifier).setExpanded(false);
+    expect(first.read(sidebarExpandedProvider), isFalse);
+  });
 }

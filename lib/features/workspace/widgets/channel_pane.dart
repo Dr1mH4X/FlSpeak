@@ -349,9 +349,6 @@ class _ChannelTreeState extends ConsumerState<_ChannelTree> {
             .read(sessionViewProvider.notifier)
             .selectChatScope(ChatScope.channel);
       }
-      // 抽屉不属于路由栈：加入频道后先收起抽屉，再到外壳切回工作区。
-      // 桌面没有打开中的抽屉，这一步是空操作。
-      Scaffold.maybeOf(context)?.closeDrawer();
       widget.onChannelSelected?.call();
     }
 
@@ -421,11 +418,6 @@ class _ChannelTreeState extends ConsumerState<_ChannelTree> {
         fallback: fallback,
         timer: Timer(kDoubleTapTimeout, () {
           _pendingTap = null;
-          // 窄屏频道栏在抽屉里：抽屉留到双击窗口结束再收，否则第二次点击
-          // 会落在正在移开的抽屉或遮罩上，触屏就没有双击加入了。
-          if (mounted) {
-            Scaffold.maybeOf(context)?.closeDrawer();
-          }
         }),
       );
     }
