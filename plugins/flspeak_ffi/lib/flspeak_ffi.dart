@@ -1,59 +1,55 @@
 library;
 
-import 'src/rust/api/session.dart' as rust_session;
-import 'src/rust/frb_generated.dart';
-import 'src/rust_library_loader.dart'
-    if (dart.library.io) 'src/rust_library_loader_io.dart';
+import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart'
+    show ExternalLibrary;
 
-export 'src/rust/api/session.dart'
-    hide
-        defaultMaxStreamViewers,
-        historyLimit,
-        maxAvatarBytes,
-        maxChatImageBytes,
-        streamOfferFitsCommand,
-        tsEscapedLen;
+import 'src/rust/frb_generated.dart' as generated;
+import 'src/rust/frb_generated.dart' show RustLibApi;
+
+export 'src/rust/api/session.dart';
 export 'src/rust/api/update.dart';
-export 'src/rust/frb_generated.dart' show RustLib, RustLibApi;
+export 'src/rust/frb_generated.dart' show RustLibApi;
 
 /// 显式加载 Rust 动态库要用到（非打包环境，例如桌面运行时）。
 export 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart'
     show ExternalLibrary;
 
-bool get isRustLibInitialized => RustLib.instance.initialized;
+/// Rust FFI 生命周期入口：区分真实原生库初始化与纯 Dart 测试替身，
+/// 避免单测替身误触发仅在原生后端存活时才执行的持久化、日志与自动更新链路。
+abstract final class RustLib {
+  static bool _isMock = false;
 
-/// 计算字符串按 TeamSpeak 命令行转义后的字节长度。
-int tsEscapedLen({required String text}) {
-  ensureRustLibInitializedSync();
-  return rust_session.tsEscapedLen(text: text);
+  /// FFI 入口是否已初始化（包含原生库与测试替身）。
+  static bool get isInitialized => generated.RustLib.instance.initialized;
+
+  /// 原生 Rust 动态库是否已通过 [init] 完成初始化（[initMock] 替身返回 false）。
+  static bool get isNativeInitialized =>
+      generated.RustLib.instance.initialized && !_isMock;
+
+  /// 初始化真实原生 Rust 动态库。
+  static Future<void> init({
+    ExternalLibrary? externalLibrary,
+    bool forceSameCodegenVersion = true,
+  }) async {
+    await generated.RustLib.init(
+      externalLibrary: externalLibrary,
+      forceSameCodegenVersion: forceSameCodegenVersion,
+    );
+    _isMock = false;
+  }
+
+  /// 以纯 Dart 替身初始化 FFI（仅用于单元测试，不加载原生库）。
+  static void initMock({required RustLibApi api}) {
+    generated.RustLib.initMock(api: api);
+    _isMock = true;
+  }
+
+  /// 释放已初始化的 FFI 实例。
+  static void dispose() {
+    generated.RustLib.dispose();
+    _isMock = false;
+  }
 }
 
-/// 判断屏幕共享 SDP Offer 转义后是否可放入单条 TeamSpeak 命令（9150 字节预算）。
-bool streamOfferFitsCommand({required String sdp}) {
-  ensureRustLibInitializedSync();
-  return rust_session.streamOfferFitsCommand(sdp: sdp);
-}
-
-/// 客户端头像大小安全上限（字节）。
-int maxAvatarBytes() {
-  ensureRustLibInitializedSync();
-  return rust_session.maxAvatarBytes();
-}
-
-/// 聊天图片大小安全上限（字节）。
-int maxChatImageBytes() {
-  ensureRustLibInitializedSync();
-  return rust_session.maxChatImageBytes();
-}
-
-/// 每个会话在内存与本地历史中保留的最大聊天消息条数。
-int historyLimit() {
-  ensureRustLibInitializedSync();
-  return rust_session.historyLimit();
-}
-
-/// 屏幕共享发布端默认最大并发观众数。
-int defaultMaxStreamViewers() {
-  ensureRustLibInitializedSync();
-  return rust_session.defaultMaxStreamViewers();
-}
+/// 原生 Rust 动态库是否已初始化；单测中使用 [RustLib.initMock] 时为 false。
+bool get isRustLibInitialized => RustLib.isNativeInitialized;
