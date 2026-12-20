@@ -364,7 +364,7 @@ fn single_packet_loss_uses_fec_and_burst_loss_decays_plc_then_ramps_recovery() {
 
 #[test]
 fn adaptive_target_delay_rises_quickly_on_jitter_and_decays_slowly() {
-    let mut talker = Talker::new(VOICE_CODEC, Instant::now()).unwrap();
+    let mut talker = Talker::new(VOICE_CODEC, Instant::now(), 1.0).unwrap();
     let t0 = Instant::now();
     let pkts = speech_packets(8, 0.3);
 
@@ -735,7 +735,7 @@ fn voice_and_music_profiles_clamp_target_delay_and_switch_on_codec_change() {
     let music_pkts = music_packets(24, 0.35);
 
     // VOICE_CODEC 在强抖动下受限于 40.0..=100.0ms。
-    let mut voice_talker = Talker::new(VOICE_CODEC, t0).unwrap();
+    let mut voice_talker = Talker::new(VOICE_CODEC, t0, 1.0).unwrap();
     assert!((voice_talker.target_delay_ms - 40.0).abs() < 1e-6);
     let mut at = t0;
     for (seq, pkt) in voice_pkts.iter().enumerate() {
@@ -754,7 +754,7 @@ fn voice_and_music_profiles_clamp_target_delay_and_switch_on_codec_change() {
     );
 
     // MUSIC_CODEC 在强抖动下可突破 100ms 并受限于 60.0..=240.0ms。
-    let mut music_talker = Talker::new(MUSIC_CODEC, t0).unwrap();
+    let mut music_talker = Talker::new(MUSIC_CODEC, t0, 1.0).unwrap();
     assert!((music_talker.target_delay_ms - 60.0).abs() < 1e-6);
     let mut music_at = t0;
     for (seq, pkt) in music_pkts.iter().enumerate() {
@@ -784,7 +784,7 @@ fn voice_and_music_profiles_clamp_target_delay_and_switch_on_codec_change() {
     assert!((music_talker.target_delay_ms - 100.0).abs() < 1e-6);
 
     // 从 VOICE_CODEC（40ms 起点）切到 MUSIC_CODEC：clamp 到 60..=240ms 且关闭 FEC。
-    let mut switch_talker = Talker::new(VOICE_CODEC, t0).unwrap();
+    let mut switch_talker = Talker::new(VOICE_CODEC, t0, 1.0).unwrap();
     switch_talker.push(voice_frame(3, 0, t0, voice_pkts[0].clone()), t0);
     assert!((switch_talker.target_delay_ms - 40.0).abs() < 1e-6);
     let t1 = t0 + Duration::from_millis(20);
@@ -1241,4 +1241,182 @@ fn silent_priority_speaker_and_loopback_and_peer_priority_speakers_behave_correc
         assert_eq!(lb_with_priority.duck_gain(), 1.0);
         now += Duration::from_millis(MIX_FRAME_MS);
     }
+}
+
+fn synthetic_cue_samples(frames: usize, amplitude: f32) -> std::sync::Arc<[f32]> {
+    let mut samples = Vec::with_capacity(frames * 2);
+    for i in 0..frames {
+        let value = if i % 2 == 0 { amplitude } else { -amplitude };
+        samples.push(value);
+        samples.push(value);
+    }
+    samples.into()
+}
+
+#[test]
+fn member_volume_ramps_smoothly_and_local_mute_hides_ring_rms_and_priority_ducking() {
+    let t0 = Instant::now();
+    let pkts = music_packets(16, 0.25);
+
+    // 1. Gain ramp from 1.0 to 2.0 (+100%) and down to 0.0 (-100%) occurs without jumps.
+    let mut ramped = PlaybackPipeline::new();
+    for (seq, pkt) in pkts.iter().enumerate() {
+        let at = t0 + Duration::from_millis(seq as u64 * 20);
+        ramped.push_incoming(frame(5, seq as u16, at, pkt.clone()), at);
+    }
+    let mut now = t0 + Duration::from_millis(60);
+    let mut baseline_rms = 0.0f32;
+    for _ in 0..6 {
+        baseline_rms = rms(ramped.tick_ref(now, MIX_SAMPLES_PER_CHANNEL).samples);
+        now += Duration::from_millis(MIX_FRAME_MS);
+    }
+    assert!(baseline_rms > 0.05);
+
+    ramped.set_member_audio([(
+        5,
+        crate::member_audio::MemberAudioParams::normalized(100, false),
+    )]);
+    let boosted = ramped.tick_ref(now, MIX_SAMPLES_PER_CHANNEL);
+    let boosted_rms = rms(boosted.samples);
+    assert!(
+        boosted_rms > baseline_rms * 1.25 && boosted_rms < baseline_rms * 2.1,
+        "expected smooth upward ramp: base={baseline_rms}, boosted={boosted_rms}"
+    );
+    now += Duration::from_millis(MIX_FRAME_MS);
+    let settled_rms = rms(ramped.tick_ref(now, MIX_SAMPLES_PER_CHANNEL).samples);
+    assert!(
+        settled_rms > boosted_rms * 0.95,
+        "expected settled +100% gain: boosted={boosted_rms}, settled={settled_rms}"
+    );
+
+    // 2. Local mute immediately excludes member from talkers, zeroes remote_rms, and blocks priority ducking.
+    let mut muted_pipeline = PlaybackPipeline::new();
+    muted_pipeline.set_priority_speakers([1]);
+    muted_pipeline.set_member_audio([(
+        1,
+        crate::member_audio::MemberAudioParams::normalized(100, true),
+    )]);
+    muted_pipeline.push_incoming(frame(1, 0, t0, pkts[0].clone()), t0);
+    muted_pipeline.push_incoming(
+        frame(1, 1, t0 + Duration::from_millis(20), pkts[1].clone()),
+        t0,
+    );
+    muted_pipeline.push_incoming(
+        frame(1, 2, t0 + Duration::from_millis(40), pkts[2].clone()),
+        t0,
+    );
+    muted_pipeline.push_incoming(
+        frame(1, 3, t0 + Duration::from_millis(60), pkts[3].clone()),
+        t0,
+    );
+    muted_pipeline.push_incoming(frame(LOOPBACK_CLIENT_ID, 0, t0, pkts[0].clone()), t0);
+    // Loopback is never affected by member overrides even if accidentally passed.
+    muted_pipeline.set_member_audio([
+        (
+            1,
+            crate::member_audio::MemberAudioParams::normalized(100, true),
+        ),
+        (
+            LOOPBACK_CLIENT_ID,
+            crate::member_audio::MemberAudioParams::normalized(-100, true),
+        ),
+    ]);
+    let mut mnow = t0 + Duration::from_millis(60);
+    for _ in 0..8 {
+        let tick = muted_pipeline.tick_ref(mnow, MIX_SAMPLES_PER_CHANNEL);
+        assert!(
+            tick.talkers.is_empty(),
+            "locally muted speaker must not show speaking ring"
+        );
+        assert_eq!(tick.remote_rms, 0.0);
+        assert_eq!(muted_pipeline.duck_gain(), 1.0);
+        mnow += Duration::from_millis(MIX_FRAME_MS);
+    }
+}
+
+#[test]
+fn cues_respect_deafen_bypass_group_interrupt_concurrency_cap_and_rms_isolation() {
+    let t0 = Instant::now();
+    let mut pipeline = PlaybackPipeline::new();
+    let cue = synthetic_cue_samples(MIX_SAMPLES_PER_CHANNEL * 4, 0.5);
+
+    // Non-bypass cue plays without polluting talkers or remote_rms.
+    pipeline.enqueue_cue(crate::cues::CueGroup::Channel, cue.clone(), 0.8, false);
+    let tick = pipeline.tick_ref(t0, MIX_SAMPLES_PER_CHANNEL);
+    assert!(tick.has_audio);
+    assert!(tick.talkers.is_empty());
+    assert_eq!(tick.remote_rms, 0.0);
+    assert!(rms(tick.samples) > 0.2);
+
+    // Deafening drops non-bypass cues while speaker_mute (bypass_deafen=true) plays through.
+    pipeline.set_deafened(true);
+    pipeline.enqueue_cue(crate::cues::CueGroup::Channel, cue.clone(), 0.8, false);
+    assert!(!pipeline.has_active_cues());
+    pipeline.enqueue_cue(crate::cues::CueGroup::Speaker, cue.clone(), 1.0, true);
+    assert!(pipeline.has_active_cues());
+    assert!(pipeline.has_bypass_deafen_cues());
+    let bypass_tick = pipeline.tick_ref(
+        t0 + Duration::from_millis(MIX_FRAME_MS),
+        MIX_SAMPLES_PER_CHANNEL,
+    );
+    assert!(bypass_tick.has_audio);
+    assert!(rms(bypass_tick.samples) > 0.2);
+    assert!(bypass_tick.talkers.is_empty());
+    assert_eq!(bypass_tick.remote_rms, 0.0);
+
+    // Same-group interruption starts a 5ms fadeout on the older cue.
+    pipeline.set_deafened(false);
+    pipeline.enqueue_cue(crate::cues::CueGroup::Microphone, cue.clone(), 1.0, false);
+    let before_interrupt = pipeline.active_cues.len();
+    pipeline.enqueue_cue(crate::cues::CueGroup::Microphone, cue.clone(), 1.0, false);
+    assert_eq!(pipeline.active_cues.len(), before_interrupt + 1);
+    let fading_count = pipeline
+        .active_cues
+        .iter()
+        .filter(|c| c.fade_remaining_frames.is_some())
+        .count();
+    assert_eq!(fading_count, 1);
+
+    // Exceeding MAX_CONCURRENT_CUES fades out the oldest non-fading cue.
+    let mut cap_pipeline = PlaybackPipeline::new();
+    for group in [
+        crate::cues::CueGroup::Connection,
+        crate::cues::CueGroup::Channel,
+        crate::cues::CueGroup::Poke,
+        crate::cues::CueGroup::DirectMessage,
+        crate::cues::CueGroup::Microphone,
+    ] {
+        cap_pipeline.enqueue_cue(group, cue.clone(), 0.6, false);
+    }
+    let live_cues = cap_pipeline
+        .active_cues
+        .iter()
+        .filter(|c| c.fade_remaining_frames.is_none())
+        .count();
+    assert_eq!(live_cues, MAX_CONCURRENT_CUES);
+}
+
+#[test]
+fn warmup_holds_cue_cursor_during_cold_start_silence() {
+    let t0 = Instant::now();
+    let mut pipeline = PlaybackPipeline::new();
+    let cue = synthetic_cue_samples(MIX_SAMPLES_PER_CHANNEL * 2, 0.5);
+    pipeline.prime_cue_warmup();
+    pipeline.enqueue_cue(crate::cues::CueGroup::Connection, cue, 1.0, false);
+
+    // First 30ms (3 x 10ms ticks) emit pure silence and keep cue cursor at 0.
+    for step in 0..3 {
+        let tick = pipeline.tick_ref(
+            t0 + Duration::from_millis(step * MIX_FRAME_MS),
+            MIX_SAMPLES_PER_CHANNEL,
+        );
+        assert!(tick.samples.iter().all(|&s| s == 0.0));
+        assert_eq!(pipeline.active_cues[0].cursor_frame, 0);
+    }
+    let fourth = pipeline.tick_ref(t0 + Duration::from_millis(30), MIX_SAMPLES_PER_CHANNEL);
+    assert!(fourth.has_audio);
+    assert_eq!(
+        pipeline.active_cues[0].cursor_frame,
+        MIX_SAMPLES_PER_CHANNEL
+    );
 }

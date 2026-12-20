@@ -625,6 +625,7 @@ impl Actor {
                 }
                 self.open_protocol_connected(client_id, self.self_channel_id);
                 self.start_voice();
+                self.play_cue(audio::cues::SoundCueKind::Connect, false, false);
                 // 服务器端自己的标志在（重）连后是重置过的，将本地权威语音状态上报。
                 self.request_state_update().await;
                 self.emit_voice_state();
@@ -803,6 +804,7 @@ impl Actor {
         self.active_server_id = None;
         self.self_client_id = None;
         self.self_channel_id = 0;
+        self.play_cue(audio::cues::SoundCueKind::Disconnect, false, false);
         self.stop_voice();
         self.set_state(SessionState::Disconnected);
         match outcome {
@@ -850,6 +852,7 @@ impl Actor {
         self.self_client_id = None;
         self.self_channel_id = 0;
         self.current_codec = VOICE_CODEC;
+        self.play_cue(audio::cues::SoundCueKind::Disconnect, false, false);
         self.stop_voice();
         self.set_state(SessionState::Disconnected);
         self.emit(SessionEvent::Kicked {
@@ -877,6 +880,7 @@ impl Actor {
         self.self_client_id = None;
         self.self_channel_id = 0;
         self.current_codec = VOICE_CODEC;
+        self.play_cue(audio::cues::SoundCueKind::Disconnect, false, false);
         self.stop_voice();
         let will_reconnect = self.reconnect.can_schedule_reconnect(allow_reconnect);
         if will_reconnect {
@@ -1062,6 +1066,9 @@ impl Actor {
         self.current_codec_quality = None;
         self.reset_adaptive_fec();
         self.clear_priority_speakers();
+        self.channel_roster_channel_id = 0;
+        self.channel_peers_snapshot.clear();
+        self.last_member_audio_map.clear();
         self.open_protocol.reset(Instant::now());
         self.open_protocol_flood_halted = false;
         self.voice_report.reset();

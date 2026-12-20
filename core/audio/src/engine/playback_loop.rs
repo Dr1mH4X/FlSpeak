@@ -37,6 +37,8 @@ pub(super) struct PlaybackLoopState {
     pub(super) last_received_level: f32,
     pub(super) playback_epoch: u64,
     pub(super) priority_speakers: Vec<i32>,
+    pub(super) member_audio: Vec<(i32, MemberAudioParams)>,
+    pub(super) cue_ephemeral_active: bool,
     pub(super) last_talkers: Vec<i32>,
     pub(super) next_poll: Instant,
     pub(super) open_playback: OpenPlaybackFn,
@@ -73,6 +75,8 @@ impl PlaybackLoopState {
             last_received_level: 0.0,
             playback_epoch: 0,
             priority_speakers: Vec::new(),
+            member_audio: Vec::new(),
+            cue_ephemeral_active: false,
             last_talkers: Vec::new(),
             next_poll: now,
             open_playback,
@@ -93,6 +97,7 @@ impl PlaybackLoopState {
                 self.last_received_level = self.received_meter.silence();
                 self.received_clock = MeterClock::default();
                 self.pipeline.restart();
+                self.cue_ephemeral_active = false;
                 self.want_active = true;
                 self.suspended = false;
                 self.silence_since = None;
@@ -108,6 +113,7 @@ impl PlaybackLoopState {
                 if self.stream.is_some()
                     && self.pipeline.is_deafened()
                     && !self.pipeline.has_loopback()
+                    && !self.pipeline.has_bypass_deafen_cues()
                 {
                     self.suspend_playback(now);
                 }
@@ -116,6 +122,7 @@ impl PlaybackLoopState {
                 self.playback_epoch = 0;
                 self.last_received_level = self.received_meter.silence();
                 self.want_active = false;
+                self.cue_ephemeral_active = false;
                 self.suspended = false;
                 self.silence_since = None;
                 self.last_audible_at = None;
@@ -125,24 +132,71 @@ impl PlaybackLoopState {
                 self.recovery.reset();
                 drop(self.stream.take());
                 self.converter = None;
+                let was_deafened = self.pipeline.is_deafened();
                 self.pipeline = PlaybackPipeline::new();
+                self.pipeline.set_deafened(was_deafened);
                 self.pipeline
                     .set_priority_speakers(self.priority_speakers.iter().copied());
+                self.pipeline
+                    .set_member_audio(self.member_audio.iter().copied());
                 (self.sink)(AudioEvent::PlaybackState { ready: false });
             }
-            PlaybackCommand::SetDevice { device } => {
+            PlaybackCommand::StopSession => {
+                self.playback_epoch = 0;
                 self.last_received_level = self.received_meter.silence();
-                self.device = device;
-                if self.want_active {
+                self.want_active = false;
+                self.meter_sync_pending = false;
+                self.meter_tail_ticks = 0;
+                if !self.last_talkers.is_empty() {
+                    self.last_talkers.clear();
+                    (self.sink)(AudioEvent::Talkers {
+                        client_ids: Vec::new(),
+                    });
+                }
+                self.pipeline.clear_talkers();
+                if self.pipeline.has_active_cues() {
+                    self.cue_ephemeral_active = true;
+                    if self.stream.is_none() {
+                        self.recovery.reset();
+                        self.open_stream_with_notify(now, false);
+                    } else if self.suspended {
+                        self.resume_playback(now);
+                    }
+                    (self.sink)(AudioEvent::PlaybackState { ready: false });
+                } else {
+                    self.cue_ephemeral_active = false;
                     self.suspended = false;
                     self.silence_since = None;
                     self.last_audible_at = None;
                     self.recovery.reset();
-                    self.open_stream(now);
+                    drop(self.stream.take());
+                    self.converter = None;
+                    let was_deafened = self.pipeline.is_deafened();
+                    self.pipeline = PlaybackPipeline::new();
+                    self.pipeline.set_deafened(was_deafened);
+                    self.pipeline
+                        .set_priority_speakers(self.priority_speakers.iter().copied());
+                    self.pipeline
+                        .set_member_audio(self.member_audio.iter().copied());
+                    (self.sink)(AudioEvent::PlaybackState { ready: false });
+                }
+            }
+            PlaybackCommand::SetDevice { device } => {
+                self.last_received_level = self.received_meter.silence();
+                self.device = device;
+                if self.want_active || self.cue_ephemeral_active {
+                    self.suspended = false;
+                    self.silence_since = None;
+                    self.last_audible_at = None;
+                    self.recovery.reset();
+                    self.open_stream_with_notify(now, self.want_active);
                     self.next_poll = now;
-                    if self.stream.is_some()
+                    if self.want_active
+                        && !self.cue_ephemeral_active
+                        && self.stream.is_some()
                         && self.pipeline.is_deafened()
                         && !self.pipeline.has_loopback()
+                        && !self.pipeline.has_bypass_deafen_cues()
                     {
                         self.suspend_playback(now);
                     }
@@ -162,12 +216,16 @@ impl PlaybackLoopState {
                     }
                     let had_level = self.last_received_level > 0.0 || self.meter_tail_ticks > 0;
                     self.last_received_level = self.received_meter.silence();
-                    self.last_audible_at = None;
-                    if had_level && self.meter.is_active() && self.meter.epoch() != 0 {
+                    if !self.pipeline.has_bypass_deafen_cues() {
+                        self.last_audible_at = None;
+                        if had_level && self.meter.is_active() && self.meter.epoch() != 0 {
+                            self.meter_sync_pending = true;
+                        }
+                        if self.want_active && self.stream.is_some() && !self.suspended {
+                            self.suspend_playback(now);
+                        }
+                    } else if had_level && self.meter.is_active() && self.meter.epoch() != 0 {
                         self.meter_sync_pending = true;
-                    }
-                    if self.want_active && self.stream.is_some() && !self.suspended {
-                        self.suspend_playback(now);
                     }
                 }
             }
@@ -175,6 +233,39 @@ impl PlaybackLoopState {
                 self.priority_speakers = client_ids;
                 self.pipeline
                     .set_priority_speakers(self.priority_speakers.iter().copied());
+            }
+            PlaybackCommand::SetMemberAudio(overrides) => {
+                self.member_audio = overrides;
+                self.pipeline
+                    .set_member_audio(self.member_audio.iter().copied());
+            }
+            PlaybackCommand::PlayCue {
+                group,
+                samples,
+                gain,
+                bypass_deafen,
+            } => {
+                if self.pipeline.is_deafened() && !bypass_deafen {
+                    return true;
+                }
+                let was_cold = self.stream.is_none() || self.suspended;
+                self.pipeline
+                    .enqueue_cue(group, samples, gain, bypass_deafen);
+                if was_cold && self.pipeline.has_active_cues() {
+                    self.pipeline.prime_cue_warmup();
+                }
+                if self.pipeline.has_active_cues() {
+                    if !self.want_active {
+                        self.cue_ephemeral_active = true;
+                        if self.stream.is_none() {
+                            self.recovery.reset();
+                            self.open_stream_with_notify(now, false);
+                            self.next_poll = now;
+                        }
+                    } else if self.stream.is_none() && self.recovery.due_for_retry(now) {
+                        self.open_stream(now);
+                    }
+                }
             }
             PlaybackCommand::Rescope(epoch) => {
                 if self.want_active {
@@ -199,6 +290,10 @@ impl PlaybackLoopState {
     }
 
     pub(super) fn open_stream(&mut self, now: Instant) {
+        self.open_stream_with_notify(now, true);
+    }
+
+    pub(super) fn open_stream_with_notify(&mut self, now: Instant, notify: bool) {
         self.suspended = false;
         drop(self.stream.take());
         match attempt_open_stream(
@@ -213,11 +308,15 @@ impl PlaybackLoopState {
                 self.converter = Some(FormatConverter::new(OPUS_STEREO, next.format));
                 self.stream = Some(next);
                 self.next_poll = now;
-                (self.sink)(AudioEvent::PlaybackState { ready: true });
+                if notify {
+                    (self.sink)(AudioEvent::PlaybackState { ready: true });
+                }
             }
             None => {
                 self.converter = None;
-                (self.sink)(AudioEvent::PlaybackState { ready: false });
+                if notify {
+                    (self.sink)(AudioEvent::PlaybackState { ready: false });
+                }
             }
         }
     }
@@ -252,11 +351,14 @@ impl PlaybackLoopState {
     }
 
     pub(super) fn resume_playback(&mut self, now: Instant) {
-        if !self.want_active || !self.suspended {
+        if !(self.want_active || self.cue_ephemeral_active) || !self.suspended {
             return;
         }
         self.suspended = false;
         self.silence_since = None;
+        if self.pipeline.has_active_cues() {
+            self.pipeline.prime_cue_warmup();
+        }
         if let Some(stream) = self.stream.as_ref() {
             if let Some(error) = stream.take_error() {
                 self.handle_stream_error(error, now);
@@ -273,7 +375,7 @@ impl PlaybackLoopState {
             }
         } else {
             self.recovery.reset();
-            self.open_stream(now);
+            self.open_stream_with_notify(now, self.want_active);
             if self.stream.is_some() {
                 self.poll_playback(now);
                 self.next_poll = now + Duration::from_millis(PLAYBACK_POLL_MS);
@@ -282,6 +384,27 @@ impl PlaybackLoopState {
     }
 
     pub(super) fn maybe_suspend_playback(&mut self, now: Instant) {
+        if self.cue_ephemeral_active {
+            if self.suspended || self.stream.is_none() || !self.pipeline.is_idle() {
+                return;
+            }
+            let tail_drained = self.last_audible_at.is_none_or(|audible_at| {
+                now.saturating_duration_since(audible_at) >= PLAYBACK_DEAFEN_TAIL_DRAIN
+            });
+            let silence_elapsed = self.silence_since.is_some_and(|since| {
+                now.saturating_duration_since(since) >= PLAYBACK_SILENCE_SUSPEND
+            });
+            if tail_drained || silence_elapsed {
+                self.cue_ephemeral_active = false;
+                self.suspended = false;
+                self.silence_since = None;
+                self.last_audible_at = None;
+                drop(self.stream.take());
+                self.converter = None;
+                self.recovery.reset();
+            }
+            return;
+        }
         if !self.want_active || self.suspended || self.stream.is_none() || !self.pipeline.is_idle()
         {
             return;
@@ -401,19 +524,34 @@ impl PlaybackLoopState {
     }
 
     pub(super) fn step(&mut self, now: Instant) {
-        if self.want_active
+        if (self.want_active || self.cue_ephemeral_active)
             && !self.suspended
             && self.stream.is_none()
             && self.recovery.due_for_retry(now)
         {
-            self.open_stream(now);
-            if self.stream.is_some() && self.pipeline.is_deafened() && !self.pipeline.has_loopback()
+            self.open_stream_with_notify(now, self.want_active);
+            if self.want_active
+                && !self.cue_ephemeral_active
+                && self.stream.is_some()
+                && self.pipeline.is_deafened()
+                && !self.pipeline.has_loopback()
+                && !self.pipeline.has_bypass_deafen_cues()
             {
                 self.suspend_playback(now);
             }
         }
+        if self.cue_ephemeral_active
+            && self.stream.is_none()
+            && self.recovery.next_deadline().is_none()
+        {
+            self.cue_ephemeral_active = false;
+            self.pipeline.clear_cues();
+        }
 
-        if self.want_active && self.suspended && !self.pipeline.is_idle() {
+        if (self.want_active || self.cue_ephemeral_active)
+            && self.suspended
+            && !self.pipeline.is_idle()
+        {
             self.resume_playback(now);
         }
 
@@ -450,36 +588,48 @@ impl PlaybackLoopState {
         match action {
             ActiveErrorAction::Keep => {}
             ActiveErrorAction::FailPermanent(message) => {
+                let was_want_active = self.want_active;
+                self.cue_ephemeral_active = false;
                 self.suspended = false;
                 self.silence_since = None;
                 self.last_audible_at = None;
                 drop(self.stream.take());
                 self.converter = None;
                 self.last_received_level = self.received_meter.silence();
+                if !was_want_active {
+                    self.pipeline.clear_cues();
+                }
                 self.recovery.on_open_failed(now, false);
-                (self.sink)(AudioEvent::PlaybackState { ready: false });
-                (self.sink)(AudioEvent::Error {
-                    stage: AudioStage::Playback,
-                    message,
-                });
+                if was_want_active {
+                    (self.sink)(AudioEvent::PlaybackState { ready: false });
+                    (self.sink)(AudioEvent::Error {
+                        stage: AudioStage::Playback,
+                        message,
+                    });
+                }
             }
             ActiveErrorAction::Rebuild => {
+                let was_want_active = self.want_active;
                 self.suspended = false;
                 self.silence_since = None;
                 self.last_audible_at = None;
                 drop(self.stream.take());
                 self.converter = None;
                 self.last_received_level = self.received_meter.silence();
-                (self.sink)(AudioEvent::PlaybackState { ready: false });
-                if self.want_active {
+                if was_want_active {
+                    (self.sink)(AudioEvent::PlaybackState { ready: false });
                     self.recovery.reset();
                     self.open_stream(now);
                     if self.stream.is_some()
                         && self.pipeline.is_deafened()
                         && !self.pipeline.has_loopback()
+                        && !self.pipeline.has_bypass_deafen_cues()
                     {
                         self.suspend_playback(now);
                     }
+                } else {
+                    self.cue_ephemeral_active = false;
+                    self.pipeline.clear_cues();
                 }
             }
         }

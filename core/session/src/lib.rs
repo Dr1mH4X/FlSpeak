@@ -12,12 +12,14 @@ pub use network::NetworkTelemetry;
 pub mod notices;
 mod proxy;
 pub mod settings;
+pub mod sound_cues;
 mod store;
 mod streams;
 mod updates;
 
 pub use settings::{
-    AppSettings, AudioSettings, HotkeyBinding, NetworkSettings, SettingsManager, UiSettings,
+    AppSettings, AudioSettings, HotkeyBinding, MemberAudioOverride, NetworkSettings,
+    SettingsManager, SoundCueEventToggles, SoundCuesSettings, UiSettings,
 };
 pub use streams::{PublisherSignal, StreamEndReason, StreamView};
 
@@ -309,6 +311,8 @@ pub struct SessionHydrationSnapshot {
     pub identity_upgrade_target: Option<i32>,
     pub power_mode: PowerMode,
     pub active_transfer_count: u32,
+    pub member_audio: Vec<MemberAudioOverride>,
+    pub sound_cues: SoundCuesSettings,
 }
 
 /// 无头后台模式下的桌面全局快捷键动作。
@@ -394,6 +398,10 @@ pub enum SessionEvent {
         ban_duration_ms: Option<u64>,
     },
     Voice(VoiceStateView),
+    /// 本地成员音量与静音覆盖列表变更（权威完整快照，含 LRU 淘汰结果）。
+    MemberAudioChanged(Vec<MemberAudioOverride>),
+    /// 本地事件提示音配置变更。
+    SoundCuesChanged(SoundCuesSettings),
     /// 指定的输入或输出音频设备失效，已回退到系统默认设备。
     AudioDevicesReset {
         input: bool,
@@ -632,6 +640,35 @@ pub enum SessionCommand {
     SetMicGain {
         gain_db: i32,
         persist: bool,
+        reply: oneshot::Sender<Result<(), SessionError>>,
+    },
+    SetMemberAudio {
+        uid: String,
+        volume_offset_percent: i32,
+        muted: bool,
+        persist: bool,
+        reply: oneshot::Sender<Result<(), SessionError>>,
+    },
+    RegisterBuiltinSoundCues {
+        assets: Vec<(String, Vec<u8>)>,
+        reply: oneshot::Sender<Result<(), SessionError>>,
+    },
+    SetSoundCuesConfig {
+        config: SoundCuesSettings,
+        persist: bool,
+        reply: oneshot::Sender<Result<(), SessionError>>,
+    },
+    SetCustomSoundCue {
+        cue_id: String,
+        source_path: String,
+        reply: oneshot::Sender<Result<(), SessionError>>,
+    },
+    ClearCustomSoundCue {
+        cue_id: String,
+        reply: oneshot::Sender<Result<(), SessionError>>,
+    },
+    PreviewSoundCue {
+        cue_id: String,
         reply: oneshot::Sender<Result<(), SessionError>>,
     },
     SetMicPermitted {
@@ -914,6 +951,15 @@ pub enum SessionError {
 
     #[error("screen share: {0}")]
     Stream(String),
+
+    #[error("sound cue exceeds size limit ({max_bytes} bytes)")]
+    SoundCueTooLarge { max_bytes: usize },
+
+    #[error("sound cue exceeds maximum duration ({max_secs} seconds)")]
+    SoundCueTooLong { max_secs: usize },
+
+    #[error("unsupported sound cue format: {0}")]
+    SoundCueUnsupportedFormat(String),
 
     #[error("actor thread failed to start: {0}")]
     Spawn(String),
@@ -1377,6 +1423,73 @@ impl SessionHandle {
             persist,
             reply,
         })?;
+        rx.await.map_err(|_| SessionError::Closed)?
+    }
+
+    pub async fn set_member_audio(
+        &self,
+        uid: String,
+        volume_offset_percent: i32,
+        muted: bool,
+        persist: bool,
+    ) -> Result<(), SessionError> {
+        let (reply, rx) = oneshot::channel();
+        self.send(SessionCommand::SetMemberAudio {
+            uid,
+            volume_offset_percent,
+            muted,
+            persist,
+            reply,
+        })?;
+        rx.await.map_err(|_| SessionError::Closed)?
+    }
+
+    pub async fn register_builtin_sound_cues(
+        &self,
+        assets: Vec<(String, Vec<u8>)>,
+    ) -> Result<(), SessionError> {
+        let (reply, rx) = oneshot::channel();
+        self.send(SessionCommand::RegisterBuiltinSoundCues { assets, reply })?;
+        rx.await.map_err(|_| SessionError::Closed)?
+    }
+
+    pub async fn set_sound_cues_config(
+        &self,
+        config: SoundCuesSettings,
+        persist: bool,
+    ) -> Result<(), SessionError> {
+        let (reply, rx) = oneshot::channel();
+        self.send(SessionCommand::SetSoundCuesConfig {
+            config,
+            persist,
+            reply,
+        })?;
+        rx.await.map_err(|_| SessionError::Closed)?
+    }
+
+    pub async fn set_custom_sound_cue(
+        &self,
+        cue_id: String,
+        source_path: String,
+    ) -> Result<(), SessionError> {
+        let (reply, rx) = oneshot::channel();
+        self.send(SessionCommand::SetCustomSoundCue {
+            cue_id,
+            source_path,
+            reply,
+        })?;
+        rx.await.map_err(|_| SessionError::Closed)?
+    }
+
+    pub async fn clear_custom_sound_cue(&self, cue_id: String) -> Result<(), SessionError> {
+        let (reply, rx) = oneshot::channel();
+        self.send(SessionCommand::ClearCustomSoundCue { cue_id, reply })?;
+        rx.await.map_err(|_| SessionError::Closed)?
+    }
+
+    pub async fn preview_sound_cue(&self, cue_id: String) -> Result<(), SessionError> {
+        let (reply, rx) = oneshot::channel();
+        self.send(SessionCommand::PreviewSoundCue { cue_id, reply })?;
         rx.await.map_err(|_| SessionError::Closed)?
     }
 

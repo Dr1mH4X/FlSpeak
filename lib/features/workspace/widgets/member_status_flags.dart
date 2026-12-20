@@ -4,11 +4,12 @@ import 'package:flspeak_ffi/flspeak_ffi.dart';
 import '../../../l10n/app_localizations.dart';
 import '../../../theme/app_theme.dart';
 
-/// 成员行右侧的状态图标，固定按「优先发言人 → 麦 → 扬声器 → 离开 → 屏幕共享」自左向右对齐。
+/// 成员行右侧的状态图标，固定按「本地静音 → 优先发言人 → 麦 → 扬声器 → 离开 → 屏幕共享」自左向右对齐。
 class MemberStatusFlags extends StatelessWidget {
   const MemberStatusFlags({
     required this.client,
     required this.sharingScreen,
+    this.locallyMuted = false,
     this.foregroundColor,
     this.streamKey,
     super.key,
@@ -16,6 +17,7 @@ class MemberStatusFlags extends StatelessWidget {
 
   final ClientView client;
   final bool sharingScreen;
+  final bool locallyMuted;
   final Color? foregroundColor;
   final Key? streamKey;
 
@@ -34,6 +36,12 @@ class MemberStatusFlags extends StatelessWidget {
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
+        if (locallyMuted)
+          _StatusFlagIcon(
+            label: l10n.memberLocallyMuted,
+            icon: Icons.voice_over_off_rounded,
+            color: foregroundColor ?? scheme.error,
+          ),
         // 服务器回显的设备与硬件状态：无硬件优先于静音，未带标志（null）时不显示。
         if (client.isPrioritySpeaker ?? false)
           _StatusFlagIcon(

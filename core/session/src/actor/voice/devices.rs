@@ -568,6 +568,17 @@ impl Actor {
             self.mic_gains = normalized.mic_gains;
             self.sync_active_input_key_and_gain(true);
         }
+        if !self.member_audio_dirty {
+            let mut normalized = audio.clone();
+            normalized.normalize_member_audio();
+            self.member_audio = normalized.member_audio;
+            self.sync_member_audio_overrides();
+        }
+        if !self.sound_cues_dirty {
+            let mut normalized = audio.clone();
+            normalized.normalize_sound_cues();
+            self.sound_cues = normalized.sound_cues;
+        }
     }
 
     pub(in crate::actor) fn sync_persisted_vad(&mut self) {

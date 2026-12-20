@@ -174,6 +174,19 @@ const BAD: &str = r#"voice.teamspeak.com"#;
         violations.where((v) => v.rule == 'arb-glossary-avoided-term').length,
         2,
       );
+
+      final localAudioViolations = scanArbPair(
+        'arb/intl_en.arb',
+        '{"@@locale": "en", "v": "Local volume", "m": "Local mute", "c": "Sound cues"}',
+        'arb/intl_zh.arb',
+        '{"@@locale": "zh", "v": "成员音量", "m": "屏蔽语音", "c": "音效包"}',
+      );
+      expect(
+        localAudioViolations
+            .where((v) => v.rule == 'arb-glossary-avoided-term')
+            .length,
+        3,
+      );
     });
   });
 

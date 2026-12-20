@@ -1752,4 +1752,107 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get mediaSaveFailed => '图片保存失败，请重试。';
+
+  @override
+  String get memberLocalVolume => '本地音量';
+
+  @override
+  String get memberLocalVolumeReset => '重置本地音量';
+
+  @override
+  String get memberLocalMute => '本地静音';
+
+  @override
+  String get memberLocalUnmute => '取消本地静音';
+
+  @override
+  String get memberLocallyMuted => '已本地静音';
+
+  @override
+  String get settingsSoundCues => '提示音';
+
+  @override
+  String get settingsSoundCuesEnabled => '启用提示音';
+
+  @override
+  String get settingsSoundCuesVolume => '提示音音量';
+
+  @override
+  String get settingsSoundCuesEvents => '事件';
+
+  @override
+  String get settingsSoundCueGroupConnection => '连接状态';
+
+  @override
+  String get settingsSoundCueGroupChannel => '频道动态';
+
+  @override
+  String get settingsSoundCueGroupPoke => '戳一戳';
+
+  @override
+  String get settingsSoundCueGroupDirectMessage => '私信';
+
+  @override
+  String get settingsSoundCueGroupMicrophone => '麦克风';
+
+  @override
+  String get settingsSoundCueGroupSpeaker => '扬声器';
+
+  @override
+  String get settingsSoundCueConnect => '已连接';
+
+  @override
+  String get settingsSoundCueDisconnect => '已断开';
+
+  @override
+  String get settingsSoundCueChannelJoin => '成员进入频道';
+
+  @override
+  String get settingsSoundCueChannelLeave => '成员离开频道';
+
+  @override
+  String get settingsSoundCuePoke => '收到戳一戳';
+
+  @override
+  String get settingsSoundCueDmReceive => '收到私信';
+
+  @override
+  String get settingsSoundCueMicUnmute => '开启麦克风';
+
+  @override
+  String get settingsSoundCueMicMute => '关闭麦克风';
+
+  @override
+  String get settingsSoundCueSpeakerUnmute => '开启扬声器';
+
+  @override
+  String get settingsSoundCueSpeakerMute => '关闭扬声器';
+
+  @override
+  String get settingsSoundCuePreview => '试听';
+
+  @override
+  String get settingsSoundCueReplace => '替换';
+
+  @override
+  String get settingsSoundCueReset => '恢复默认';
+
+  @override
+  String get settingsSoundCueDefault => '默认';
+
+  @override
+  String get settingsSoundCueCustom => '自定义';
+
+  @override
+  String soundCueTooLarge(String maxSize) {
+    return '音频文件超过 $maxSize 上限。';
+  }
+
+  @override
+  String soundCueTooLong(int maxSecs) {
+    return '音频时长不能超过 $maxSecs 秒。';
+  }
+
+  @override
+  String get soundCueUnsupportedFormat => '不支持的音频格式或文件无法读取。';
 }

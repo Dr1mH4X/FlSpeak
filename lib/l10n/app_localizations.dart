@@ -3388,6 +3388,204 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Could not save the image. Try again.'**
   String get mediaSaveFailed;
+
+  /// No description provided for @memberLocalVolume.
+  ///
+  /// In en, this message translates to:
+  /// **'Local volume'**
+  String get memberLocalVolume;
+
+  /// No description provided for @memberLocalVolumeReset.
+  ///
+  /// In en, this message translates to:
+  /// **'Reset local volume'**
+  String get memberLocalVolumeReset;
+
+  /// No description provided for @memberLocalMute.
+  ///
+  /// In en, this message translates to:
+  /// **'Local mute'**
+  String get memberLocalMute;
+
+  /// No description provided for @memberLocalUnmute.
+  ///
+  /// In en, this message translates to:
+  /// **'Unmute locally'**
+  String get memberLocalUnmute;
+
+  /// No description provided for @memberLocallyMuted.
+  ///
+  /// In en, this message translates to:
+  /// **'Locally muted'**
+  String get memberLocallyMuted;
+
+  /// No description provided for @settingsSoundCues.
+  ///
+  /// In en, this message translates to:
+  /// **'Sound cues'**
+  String get settingsSoundCues;
+
+  /// No description provided for @settingsSoundCuesEnabled.
+  ///
+  /// In en, this message translates to:
+  /// **'Enable sound cues'**
+  String get settingsSoundCuesEnabled;
+
+  /// No description provided for @settingsSoundCuesVolume.
+  ///
+  /// In en, this message translates to:
+  /// **'Cue volume'**
+  String get settingsSoundCuesVolume;
+
+  /// No description provided for @settingsSoundCuesEvents.
+  ///
+  /// In en, this message translates to:
+  /// **'Events'**
+  String get settingsSoundCuesEvents;
+
+  /// No description provided for @settingsSoundCueGroupConnection.
+  ///
+  /// In en, this message translates to:
+  /// **'Connection'**
+  String get settingsSoundCueGroupConnection;
+
+  /// No description provided for @settingsSoundCueGroupChannel.
+  ///
+  /// In en, this message translates to:
+  /// **'Channel'**
+  String get settingsSoundCueGroupChannel;
+
+  /// No description provided for @settingsSoundCueGroupPoke.
+  ///
+  /// In en, this message translates to:
+  /// **'Poke'**
+  String get settingsSoundCueGroupPoke;
+
+  /// No description provided for @settingsSoundCueGroupDirectMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'Direct message'**
+  String get settingsSoundCueGroupDirectMessage;
+
+  /// No description provided for @settingsSoundCueGroupMicrophone.
+  ///
+  /// In en, this message translates to:
+  /// **'Microphone'**
+  String get settingsSoundCueGroupMicrophone;
+
+  /// No description provided for @settingsSoundCueGroupSpeaker.
+  ///
+  /// In en, this message translates to:
+  /// **'Speaker'**
+  String get settingsSoundCueGroupSpeaker;
+
+  /// No description provided for @settingsSoundCueConnect.
+  ///
+  /// In en, this message translates to:
+  /// **'Connected'**
+  String get settingsSoundCueConnect;
+
+  /// No description provided for @settingsSoundCueDisconnect.
+  ///
+  /// In en, this message translates to:
+  /// **'Disconnected'**
+  String get settingsSoundCueDisconnect;
+
+  /// No description provided for @settingsSoundCueChannelJoin.
+  ///
+  /// In en, this message translates to:
+  /// **'Member joined channel'**
+  String get settingsSoundCueChannelJoin;
+
+  /// No description provided for @settingsSoundCueChannelLeave.
+  ///
+  /// In en, this message translates to:
+  /// **'Member left channel'**
+  String get settingsSoundCueChannelLeave;
+
+  /// No description provided for @settingsSoundCuePoke.
+  ///
+  /// In en, this message translates to:
+  /// **'Poked'**
+  String get settingsSoundCuePoke;
+
+  /// No description provided for @settingsSoundCueDmReceive.
+  ///
+  /// In en, this message translates to:
+  /// **'Direct message received'**
+  String get settingsSoundCueDmReceive;
+
+  /// No description provided for @settingsSoundCueMicUnmute.
+  ///
+  /// In en, this message translates to:
+  /// **'Microphone on'**
+  String get settingsSoundCueMicUnmute;
+
+  /// No description provided for @settingsSoundCueMicMute.
+  ///
+  /// In en, this message translates to:
+  /// **'Microphone off'**
+  String get settingsSoundCueMicMute;
+
+  /// No description provided for @settingsSoundCueSpeakerUnmute.
+  ///
+  /// In en, this message translates to:
+  /// **'Speaker on'**
+  String get settingsSoundCueSpeakerUnmute;
+
+  /// No description provided for @settingsSoundCueSpeakerMute.
+  ///
+  /// In en, this message translates to:
+  /// **'Speaker off'**
+  String get settingsSoundCueSpeakerMute;
+
+  /// No description provided for @settingsSoundCuePreview.
+  ///
+  /// In en, this message translates to:
+  /// **'Preview'**
+  String get settingsSoundCuePreview;
+
+  /// No description provided for @settingsSoundCueReplace.
+  ///
+  /// In en, this message translates to:
+  /// **'Replace'**
+  String get settingsSoundCueReplace;
+
+  /// No description provided for @settingsSoundCueReset.
+  ///
+  /// In en, this message translates to:
+  /// **'Reset'**
+  String get settingsSoundCueReset;
+
+  /// No description provided for @settingsSoundCueDefault.
+  ///
+  /// In en, this message translates to:
+  /// **'Built-in'**
+  String get settingsSoundCueDefault;
+
+  /// No description provided for @settingsSoundCueCustom.
+  ///
+  /// In en, this message translates to:
+  /// **'Custom'**
+  String get settingsSoundCueCustom;
+
+  /// No description provided for @soundCueTooLarge.
+  ///
+  /// In en, this message translates to:
+  /// **'Audio file exceeds the {maxSize} limit.'**
+  String soundCueTooLarge(String maxSize);
+
+  /// No description provided for @soundCueTooLong.
+  ///
+  /// In en, this message translates to:
+  /// **'Audio clip must be {maxSecs} seconds or shorter.'**
+  String soundCueTooLong(int maxSecs);
+
+  /// No description provided for @soundCueUnsupportedFormat.
+  ///
+  /// In en, this message translates to:
+  /// **'Unsupported or unreadable audio file.'**
+  String get soundCueUnsupportedFormat;
 }
 
 class _AppLocalizationsDelegate

@@ -331,6 +331,14 @@ mixin _SessionEventsMixin on _SessionControllerBase {
           }
         }
         return nextView;
+      case CoreEvent_MemberAudioChanged(:final overrides):
+        return current.copyWith(
+          memberAudioByUid: Map<String, CoreMemberAudioOverride>.unmodifiable({
+            for (final override in overrides) override.uid: override,
+          }),
+        );
+      case CoreEvent_SoundCuesChanged(:final settings):
+        return current.copyWith(soundCues: settings);
       case CoreEvent_AudioDevicesReset(:final input, :final output):
         if (allowSideEffects) {
           ref.read(audioDeviceResetBusProvider).add((

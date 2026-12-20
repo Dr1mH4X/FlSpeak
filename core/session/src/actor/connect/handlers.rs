@@ -6,7 +6,7 @@ use super::*;
 /// 每类事件只注册一个处理器：tsclient-rs 会为每个处理器、每个包 spawn 一个任务。
 pub(super) fn register_handlers(
     client: &Client,
-    events: broadcast::Sender<SessionEvent>,
+    _events: broadcast::Sender<SessionEvent>,
     signals: mpsc::UnboundedSender<SessionSignal>,
     voice: audio::engine::IncomingVoiceSender,
     epoch: u64,
@@ -45,20 +45,18 @@ pub(super) fn register_handlers(
         }
     }));
 
-    let channel = events.clone();
+    let channel = signals.clone();
     let live = Arc::clone(&current);
     client.on_poked(Arc::new(move |event: ProtocolEvent| {
         if live.load(Ordering::Relaxed) != epoch {
             return;
         }
         if let ProtocolEvent::Poked(poke) = event {
-            emit(
-                &channel,
-                SessionEvent::Poked {
-                    from: poke.invoker_name,
-                    message: poke.message,
-                },
-            );
+            let _ = channel.send(SessionSignal::Poked {
+                epoch,
+                from: poke.invoker_name,
+                message: poke.message,
+            });
         }
     }));
 

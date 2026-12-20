@@ -22,7 +22,7 @@ pub struct AppSettings {
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
-            schema_version: 5,
+            schema_version: 6,
             network: NetworkSettings::default(),
             audio: AudioSettings::default(),
             ui: UiSettings::default(),
@@ -47,6 +47,12 @@ fn default_true() -> bool {
 
 /// 隐式记忆的输入设备增益条目上限（按最近使用淘汰）。
 pub const MAX_REMEMBERED_MIC_GAINS: usize = 32;
+/// 按成员全局 UID 持久化的本地音量/本地静音条目上限（按最近使用淘汰）。
+pub const MAX_REMEMBERED_MEMBER_AUDIO: usize = 256;
+
+fn default_sound_cue_volume() -> u32 {
+    100
+}
 
 /// 单台物理输入设备的记忆增益（按最近使用顺序排列，队尾为最近更新）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,6 +60,87 @@ pub const MAX_REMEMBERED_MIC_GAINS: usize = 32;
 pub struct DeviceMicGain {
     pub key: String,
     pub gain_db: i32,
+}
+
+/// 单个远端成员（按全局 UID）的本地音量偏移与本地静音覆盖。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemberAudioOverride {
+    pub uid: String,
+    #[serde(default)]
+    pub volume_offset_percent: i32,
+    #[serde(default)]
+    pub muted: bool,
+}
+
+/// 六类事件提示音的分组开关。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SoundCueEventToggles {
+    #[serde(default = "default_true")]
+    pub connection: bool,
+    #[serde(default = "default_true")]
+    pub channel: bool,
+    #[serde(default = "default_true")]
+    pub poke: bool,
+    #[serde(default = "default_true")]
+    pub direct_message: bool,
+    #[serde(default = "default_true")]
+    pub microphone: bool,
+    #[serde(default = "default_true")]
+    pub speaker: bool,
+}
+
+impl Default for SoundCueEventToggles {
+    fn default() -> Self {
+        Self {
+            connection: true,
+            channel: true,
+            poke: true,
+            direct_message: true,
+            microphone: true,
+            speaker: true,
+        }
+    }
+}
+
+impl SoundCueEventToggles {
+    pub fn is_enabled(&self, group: audio::cues::CueGroup) -> bool {
+        match group {
+            audio::cues::CueGroup::Connection => self.connection,
+            audio::cues::CueGroup::Channel => self.channel,
+            audio::cues::CueGroup::Poke => self.poke,
+            audio::cues::CueGroup::DirectMessage => self.direct_message,
+            audio::cues::CueGroup::Microphone => self.microphone,
+            audio::cues::CueGroup::Speaker => self.speaker,
+        }
+    }
+}
+
+/// 本地事件提示音持久化设置。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SoundCuesSettings {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_sound_cue_volume")]
+    pub volume_percent: u32,
+    #[serde(default)]
+    pub events: SoundCueEventToggles,
+    /// `cue_id -> filename` (single safe path segment under `<store_dir>/sound_cues/`).
+    #[serde(default)]
+    pub custom_files: BTreeMap<String, String>,
+}
+
+impl Default for SoundCuesSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            volume_percent: default_sound_cue_volume(),
+            events: SoundCueEventToggles::default(),
+            custom_files: BTreeMap::new(),
+        }
+    }
 }
 
 /// 音频参数设置。
@@ -76,6 +163,12 @@ pub struct AudioSettings {
     /// 按输入设备稳定指纹隐式记忆的麦克风增益（dB），未命中或为 0 dB 时不占槽位。
     #[serde(default)]
     pub mic_gains: Vec<DeviceMicGain>,
+    /// 按成员全局 UID 记忆的本地音量与本地静音设置（LRU 上限 256）。
+    #[serde(default)]
+    pub member_audio: Vec<MemberAudioOverride>,
+    /// 本地事件提示音开关、音量与自定义音频映射。
+    #[serde(default)]
+    pub sound_cues: SoundCuesSettings,
 }
 
 impl Default for AudioSettings {
@@ -88,6 +181,8 @@ impl Default for AudioSettings {
             input_device_id: None,
             output_device_id: None,
             mic_gains: Vec::new(),
+            member_audio: Vec::new(),
+            sound_cues: SoundCuesSettings::default(),
         }
     }
 }
@@ -143,6 +238,73 @@ impl AudioSettings {
         for entry in raw {
             Self::upsert_mic_gain(&mut self.mic_gains, &entry.key, entry.gain_db);
         }
+    }
+
+    pub fn lookup_member_audio(
+        entries: &[MemberAudioOverride],
+        uid: &str,
+    ) -> audio::member_audio::MemberAudioParams {
+        let trimmed = uid.trim();
+        if trimmed.is_empty() {
+            return audio::member_audio::MemberAudioParams::default();
+        }
+        entries
+            .iter()
+            .rev()
+            .find(|entry| entry.uid == trimmed)
+            .map_or_else(audio::member_audio::MemberAudioParams::default, |entry| {
+                audio::member_audio::MemberAudioParams::normalized(
+                    entry.volume_offset_percent,
+                    entry.muted,
+                )
+            })
+    }
+
+    pub fn upsert_member_audio(
+        entries: &mut Vec<MemberAudioOverride>,
+        uid: &str,
+        volume_offset_percent: i32,
+        muted: bool,
+    ) {
+        let trimmed = uid.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let params =
+            audio::member_audio::MemberAudioParams::normalized(volume_offset_percent, muted);
+        entries.retain(|entry| entry.uid != trimmed);
+        if params.is_default() {
+            return;
+        }
+        entries.push(MemberAudioOverride {
+            uid: trimmed.to_string(),
+            volume_offset_percent: params.volume_offset_percent,
+            muted: params.muted,
+        });
+        if entries.len() > MAX_REMEMBERED_MEMBER_AUDIO {
+            let excess = entries.len() - MAX_REMEMBERED_MEMBER_AUDIO;
+            entries.drain(..excess);
+        }
+    }
+
+    pub fn normalize_member_audio(&mut self) {
+        let raw = std::mem::take(&mut self.member_audio);
+        for entry in raw {
+            Self::upsert_member_audio(
+                &mut self.member_audio,
+                &entry.uid,
+                entry.volume_offset_percent,
+                entry.muted,
+            );
+        }
+    }
+
+    pub fn normalize_sound_cues(&mut self) {
+        self.sound_cues.volume_percent = self.sound_cues.volume_percent.min(100);
+        self.sound_cues.custom_files.retain(|cue_id, filename| {
+            audio::cues::SoundCueKind::from_id(cue_id).is_some()
+                && crate::sound_cues::is_safe_cue_filename(filename)
+        });
     }
 }
 
@@ -767,5 +929,82 @@ mod tests {
 
         let reloaded: UiSettings = serde_json::from_value(encoded).unwrap();
         assert!(!reloaded.close_to_tray);
+    }
+
+    #[test]
+    fn audio_settings_member_audio_lru_and_default_eviction_and_sound_cues_normalization() {
+        use super::MAX_REMEMBERED_MEMBER_AUDIO;
+
+        let mut audio = AudioSettings::default();
+        assert_eq!(audio.sound_cues.volume_percent, 100);
+        assert!(audio.sound_cues.enabled);
+        assert!(audio.sound_cues.events.connection);
+        assert!(audio.sound_cues.events.channel);
+        assert!(audio.sound_cues.events.poke);
+        assert!(audio.sound_cues.events.direct_message);
+        assert!(audio.sound_cues.events.microphone);
+        assert!(audio.sound_cues.events.speaker);
+
+        // Blank UID ignored.
+        AudioSettings::upsert_member_audio(&mut audio.member_audio, "   ", 50, true);
+        assert!(audio.member_audio.is_empty());
+
+        for idx in 0..(MAX_REMEMBERED_MEMBER_AUDIO + 5) {
+            AudioSettings::upsert_member_audio(
+                &mut audio.member_audio,
+                &format!("u-{idx}"),
+                25,
+                false,
+            );
+        }
+        assert_eq!(audio.member_audio.len(), MAX_REMEMBERED_MEMBER_AUDIO);
+        assert!(AudioSettings::lookup_member_audio(&audio.member_audio, "u-0").is_default());
+        assert!(AudioSettings::lookup_member_audio(&audio.member_audio, "u-4").is_default());
+        assert_eq!(
+            AudioSettings::lookup_member_audio(&audio.member_audio, "u-5").volume_offset_percent,
+            25
+        );
+
+        // Updating u-5 refreshes its recency and clamps offset; default evicts.
+        AudioSettings::upsert_member_audio(&mut audio.member_audio, "u-5", 180, true);
+        AudioSettings::upsert_member_audio(&mut audio.member_audio, "u-extra", -150, false);
+        let u5 = AudioSettings::lookup_member_audio(&audio.member_audio, "u-5");
+        assert_eq!(u5.volume_offset_percent, 100);
+        assert!(u5.muted);
+        assert!(AudioSettings::lookup_member_audio(&audio.member_audio, "u-6").is_default());
+        assert_eq!(
+            AudioSettings::lookup_member_audio(&audio.member_audio, "u-extra")
+                .volume_offset_percent,
+            -100
+        );
+
+        AudioSettings::upsert_member_audio(&mut audio.member_audio, "u-5", 0, false);
+        assert!(AudioSettings::lookup_member_audio(&audio.member_audio, "u-5").is_default());
+
+        // Sound cues normalization clamps volume and drops unknown/unsafe entries.
+        audio.sound_cues.volume_percent = 150;
+        audio
+            .sound_cues
+            .custom_files
+            .insert("poke".into(), "poke.ogg".into());
+        audio
+            .sound_cues
+            .custom_files
+            .insert("ptt_start".into(), "ptt.ogg".into());
+        audio
+            .sound_cues
+            .custom_files
+            .insert("connect".into(), "../evil.ogg".into());
+        audio.normalize_sound_cues();
+        assert_eq!(audio.sound_cues.volume_percent, 100);
+        assert_eq!(audio.sound_cues.custom_files.len(), 1);
+        assert_eq!(
+            audio
+                .sound_cues
+                .custom_files
+                .get("poke")
+                .map(String::as_str),
+            Some("poke.ogg")
+        );
     }
 }

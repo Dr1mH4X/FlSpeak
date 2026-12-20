@@ -769,12 +769,16 @@ class _MemberTile extends ConsumerWidget {
             item.uid == client.uid,
       ),
     );
+    final locallyMuted = ref.watch(
+      sessionViewProvider.select(
+        (view) =>
+            client.id != view.selfClientId && view.isLocallyMuted(client.uid),
+      ),
+    );
     // 服务器不回显自己的声音，自己说话由 SelfSpeaking 事件单独表达。
     final speaking = ref.watch(
       sessionViewProvider.select(
-        (view) =>
-            view.speaking.contains(client.id) ||
-            (client.id == view.selfClientId && view.selfSpeaking),
+        (view) => view.isClientSpeakingVisible(client),
       ),
     );
     final sharingScreen = ref.watch(
@@ -846,7 +850,11 @@ class _MemberTile extends ConsumerWidget {
                   ],
                 ),
               ),
-              MemberStatusFlags(client: client, sharingScreen: sharingScreen),
+              MemberStatusFlags(
+                client: client,
+                sharingScreen: sharingScreen,
+                locallyMuted: locallyMuted,
+              ),
             ],
           ),
         ),

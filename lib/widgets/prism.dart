@@ -33,6 +33,7 @@ export 'package:prism_ui/prism_ui.dart'
     show
         ActivityIndicator,
         AlertDialog,
+        AnchoredPopupRoute,
         AnimatedVisibility,
         AppBarActionButton,
         AppBarClearance,
@@ -62,6 +63,7 @@ export 'package:prism_ui/prism_ui.dart'
         ElasticHover,
         ElasticPress,
         ElevatedSurfaceExt,
+        ElevatedSurfaceTheme,
         ExtendProps,
         FilledInputTheme,
         FloatingBarScope,

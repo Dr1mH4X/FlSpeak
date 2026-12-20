@@ -316,6 +316,11 @@ abstract class _SessionControllerBase extends Notifier<SessionView> {
   bool _syncingPowerMode = false;
   ({int gainDb, bool persist})? _pendingMicGain;
   bool _syncingMicGain = false;
+  final _pendingMemberAudio =
+      <String, ({int volumeOffsetPercent, bool muted, bool persist})>{};
+  final _syncingMemberAudio = <String>{};
+  ({CoreSoundCuesSettings config, bool persist})? _pendingSoundCues;
+  bool _syncingSoundCues = false;
 
   /// 最近一次已提示的语音错误；Voice 事件重复带同一句时不再刷新提示。
   String? _lastVoiceNotice;
@@ -477,6 +482,10 @@ class SessionController extends _SessionControllerBase
     _syncingPowerMode = false;
     _pendingMicGain = null;
     _syncingMicGain = false;
+    _pendingMemberAudio.clear();
+    _syncingMemberAudio.clear();
+    _pendingSoundCues = null;
+    _syncingSoundCues = false;
     _postHydrationTransferIds.clear();
     _activeDownloadCounts.clear();
     _inFlightDownloadKeys.clear();

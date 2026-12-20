@@ -2594,6 +2594,150 @@ void main() {
     await controller.subscribeChannel(13);
     expect(core.subscribedChannels, [12]);
   });
+
+  test('member audio and sound cues events update state, coalesce writes, and survive disconnect', () async {
+    final events = StreamController<CoreEvent>.broadcast();
+    final core = _AudioCueCore(events);
+    final container = ProviderContainer(
+      overrides: [coreSessionProvider.overrideWithValue(core)],
+    );
+    addTearDown(() async {
+      container.dispose();
+      await events.close();
+    });
+
+    final controller = container.read(sessionViewProvider.notifier);
+    events.add(
+      const CoreEvent.memberAudioChanged(
+        overrides: [
+          CoreMemberAudioOverride(
+            uid: 'peer-a',
+            volumeOffsetPercent: 30,
+            muted: false,
+          ),
+        ],
+      ),
+    );
+    await pumpEventQueue();
+    expect(
+      container.read(sessionViewProvider).memberVolumeOffsetFor('peer-a'),
+      30,
+    );
+
+    const custom = CoreSoundCuesSettings(
+      enabled: true,
+      volumePercent: 55,
+      events: CoreSoundCueEventToggles(
+        connection: true,
+        channel: false,
+        poke: true,
+        directMessage: true,
+        microphone: true,
+        speaker: true,
+      ),
+      customFiles: [
+        CoreSoundCueCustomFile(cueId: 'poke', filename: 'poke.ogg'),
+      ],
+    );
+    events.add(const CoreEvent.soundCuesChanged(settings: custom));
+    await pumpEventQueue();
+    expect(container.read(sessionViewProvider).soundCues, custom);
+
+    // Coalesced member audio calls OR persist across queued updates.
+    final firstMemberDone = Completer<void>();
+    core.memberAudioBlocker = firstMemberDone;
+    final f1 = controller.setMemberAudio(
+      'peer-a',
+      volumeOffsetPercent: 10,
+      muted: false,
+      persist: false,
+    );
+    final f2 = controller.setMemberAudio(
+      'peer-a',
+      volumeOffsetPercent: 20,
+      muted: true,
+      persist: true,
+    );
+    final f3 = controller.setMemberAudio(
+      'peer-a',
+      volumeOffsetPercent: -40,
+      muted: false,
+      persist: false,
+    );
+    firstMemberDone.complete();
+    await Future.wait([f1, f2, f3]);
+    expect(core.memberAudioCalls.length, 2);
+    expect(core.memberAudioCalls.last, (
+      uid: 'peer-a',
+      offset: -40,
+      muted: false,
+      persist: true,
+    ));
+
+    // Preserves current customFiles when updating sound cue config.
+    await controller.setSoundCuesConfig(
+      const CoreSoundCuesSettings(
+        enabled: false,
+        volumePercent: 80,
+        events: CoreSoundCueEventToggles(
+          connection: true,
+          channel: false,
+          poke: true,
+          directMessage: true,
+          microphone: true,
+          speaker: true,
+        ),
+        customFiles: [],
+      ),
+      persist: true,
+    );
+    expect(core.soundCuesCalls.single.config.customFiles, custom.customFiles);
+    expect(core.soundCuesCalls.single.config.enabled, isFalse);
+
+    // Disconnecting preserves member audio overrides and sound cue config.
+    events.add(const CoreEvent.state(state: CoreSessionState.disconnected()));
+    await pumpEventQueue();
+    final afterDisconnect = container.read(sessionViewProvider);
+    expect(afterDisconnect.memberVolumeOffsetFor('peer-a'), -40);
+    expect(afterDisconnect.soundCues.volumePercent, 80);
+    expect(afterDisconnect.soundCues.customFiles, custom.customFiles);
+  });
+}
+
+class _AudioCueCore extends _Core {
+  _AudioCueCore(super.eventsController);
+
+  Completer<void>? memberAudioBlocker;
+  final memberAudioCalls =
+      <({String uid, int offset, bool muted, bool persist})>[];
+  final soundCuesCalls = <({CoreSoundCuesSettings config, bool persist})>[];
+
+  @override
+  Future<void> setMemberAudio({
+    required String uid,
+    required int volumeOffsetPercent,
+    required bool muted,
+    required bool persist,
+  }) async {
+    memberAudioCalls.add((
+      uid: uid,
+      offset: volumeOffsetPercent,
+      muted: muted,
+      persist: persist,
+    ));
+    final blocker = memberAudioBlocker;
+    if (blocker != null && memberAudioCalls.length == 1) {
+      await blocker.future;
+    }
+  }
+
+  @override
+  Future<void> setSoundCuesConfig({
+    required CoreSoundCuesSettings config,
+    required bool persist,
+  }) async {
+    soundCuesCalls.add((config: config, persist: persist));
+  }
 }
 
 class _ChannelIconCore extends Fake implements CoreSession {

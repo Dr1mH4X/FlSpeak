@@ -13,9 +13,11 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::{Sender, TrySendError, bounded};
 
 use crate::AudioError;
+use crate::cues::CueGroup;
 use crate::device::{CaptureStream, PlaybackStream};
 use crate::format::AudioFormat;
 use crate::level::{LevelReading, SharedMeter};
+use crate::member_audio::MemberAudioParams;
 use crate::playback::VoiceFrame;
 use crate::recovery::{RecoveryFailure, RecoveryState, StreamError, StreamErrorKind};
 
@@ -31,7 +33,7 @@ const INCOMING_CAPACITY: usize = 256;
 const CAPTURE_POLL_MS: u64 = 5;
 const PLAYBACK_POLL_MS: u64 = 5;
 /// 播放管线排空并推完静音后触发硬件流挂起的连续静默时长。
-pub const PLAYBACK_SILENCE_SUSPEND: Duration = Duration::from_secs(3);
+pub const PLAYBACK_SILENCE_SUSPEND: Duration = Duration::from_secs(12);
 /// 电平归零后继续按 50Hz 推送零值的尾帧数（覆盖前端 24 格历史波形并留出合并余量），推平后彻底停表。
 pub const METER_SILENCE_TAIL_TICKS: u8 = 30;
 /// 禁听前若刚刚混入回环尾音，等待底层输出缓冲排空后再暂停的最大时长。
@@ -135,12 +137,25 @@ enum CaptureCommand {
 }
 
 enum PlaybackCommand {
-    Start { device: Option<String>, epoch: u64 },
+    Start {
+        device: Option<String>,
+        epoch: u64,
+    },
     Stop,
-    SetDevice { device: Option<String> },
+    StopSession,
+    SetDevice {
+        device: Option<String>,
+    },
     GetDevice(Sender<Option<String>>),
     SetDeafened(bool),
     SetPrioritySpeakers(Vec<i32>),
+    SetMemberAudio(Vec<(i32, MemberAudioParams)>),
+    PlayCue {
+        group: CueGroup,
+        samples: Arc<[f32]>,
+        gain: f32,
+        bypass_deafen: bool,
+    },
     Rescope(u64),
     SyncMeter,
     Shutdown,
@@ -310,6 +325,41 @@ impl VoiceEngine {
     pub fn stop(&self) -> Result<(), AudioError> {
         self.stop_capture()?;
         self.stop_playback()
+    }
+
+    /// Stops capture and ends the active voice session while allowing an in-flight
+    /// disconnect cue to finish playing on the existing playback stream.
+    pub fn stop_session(&self) -> Result<(), AudioError> {
+        self.stop_capture()?;
+        self.playback
+            .try_send(PlaybackCommand::StopSession)
+            .map_err(send_error)
+    }
+
+    pub fn set_member_audio(
+        &self,
+        overrides: Vec<(i32, MemberAudioParams)>,
+    ) -> Result<(), AudioError> {
+        self.playback
+            .try_send(PlaybackCommand::SetMemberAudio(overrides))
+            .map_err(send_error)
+    }
+
+    pub fn play_cue(
+        &self,
+        group: CueGroup,
+        samples: Arc<[f32]>,
+        gain: f32,
+        bypass_deafen: bool,
+    ) -> Result<(), AudioError> {
+        self.playback
+            .try_send(PlaybackCommand::PlayCue {
+                group,
+                samples,
+                gain,
+                bypass_deafen,
+            })
+            .map_err(send_error)
     }
 
     pub fn set_input_device(&self, device: Option<String>) -> Result<(), AudioError> {

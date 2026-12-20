@@ -865,5 +865,52 @@
   "streamQualityCodec": "编码",
   "mediaSaveImage": "保存图片",
   "mediaSaveSuccess": "图片已保存",
-  "mediaSaveFailed": "图片保存失败，请重试。"
+  "mediaSaveFailed": "图片保存失败，请重试。",
+  "memberLocalVolume": "本地音量",
+  "memberLocalVolumeReset": "重置本地音量",
+  "memberLocalMute": "本地静音",
+  "memberLocalUnmute": "取消本地静音",
+  "memberLocallyMuted": "已本地静音",
+  "settingsSoundCues": "提示音",
+  "settingsSoundCuesEnabled": "启用提示音",
+  "settingsSoundCuesVolume": "提示音音量",
+  "settingsSoundCuesEvents": "事件",
+  "settingsSoundCueGroupConnection": "连接状态",
+  "settingsSoundCueGroupChannel": "频道动态",
+  "settingsSoundCueGroupPoke": "戳一戳",
+  "settingsSoundCueGroupDirectMessage": "私信",
+  "settingsSoundCueGroupMicrophone": "麦克风",
+  "settingsSoundCueGroupSpeaker": "扬声器",
+  "settingsSoundCueConnect": "已连接",
+  "settingsSoundCueDisconnect": "已断开",
+  "settingsSoundCueChannelJoin": "成员进入频道",
+  "settingsSoundCueChannelLeave": "成员离开频道",
+  "settingsSoundCuePoke": "收到戳一戳",
+  "settingsSoundCueDmReceive": "收到私信",
+  "settingsSoundCueMicUnmute": "开启麦克风",
+  "settingsSoundCueMicMute": "关闭麦克风",
+  "settingsSoundCueSpeakerUnmute": "开启扬声器",
+  "settingsSoundCueSpeakerMute": "关闭扬声器",
+  "settingsSoundCuePreview": "试听",
+  "settingsSoundCueReplace": "替换",
+  "settingsSoundCueReset": "恢复默认",
+  "settingsSoundCueDefault": "默认",
+  "settingsSoundCueCustom": "自定义",
+  "soundCueTooLarge": "音频文件超过 {maxSize} 上限。",
+  "@soundCueTooLarge": {
+    "placeholders": {
+      "maxSize": {
+        "type": "String"
+      }
+    }
+  },
+  "soundCueTooLong": "音频时长不能超过 {maxSecs} 秒。",
+  "@soundCueTooLong": {
+    "placeholders": {
+      "maxSecs": {
+        "type": "int"
+      }
+    }
+  },
+  "soundCueUnsupportedFormat": "不支持的音频格式或文件无法读取。"
 }

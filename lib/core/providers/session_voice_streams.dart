@@ -150,6 +150,141 @@ mixin _SessionVoiceStreamsMixin on _SessionControllerBase {
     }
   }
 
+  /// 调整远端成员的本地音量偏移（-100..=100）与本地静音；拖动时 `persist: false`，松手或重置时 `persist: true` 写盘。
+  Future<void> setMemberAudio(
+    String uid, {
+    required int volumeOffsetPercent,
+    required bool muted,
+    required bool persist,
+  }) async {
+    final trimmed = uid.trim();
+    if (trimmed.isEmpty) return;
+    final clamped = volumeOffsetPercent.clamp(-100, 100);
+    if (ref.mounted) {
+      final currentOverride = state.memberAudioByUid[trimmed];
+      final nextOverride = (clamped == 0 && !muted)
+          ? null
+          : CoreMemberAudioOverride(
+              uid: trimmed,
+              volumeOffsetPercent: clamped,
+              muted: muted,
+            );
+      if (currentOverride != nextOverride) {
+        final nextMap = Map<String, CoreMemberAudioOverride>.of(
+          state.memberAudioByUid,
+        );
+        if (nextOverride == null) {
+          nextMap.remove(trimmed);
+        } else {
+          nextMap[trimmed] = nextOverride;
+        }
+        state = state.copyWith(memberAudioByUid: Map.unmodifiable(nextMap));
+      }
+    }
+    final existing = _pendingMemberAudio[trimmed];
+    _pendingMemberAudio[trimmed] = (
+      volumeOffsetPercent: clamped,
+      muted: muted,
+      persist: (existing?.persist ?? false) || persist,
+    );
+    if (!_syncingMemberAudio.add(trimmed)) return;
+    try {
+      while (_pendingMemberAudio.containsKey(trimmed)) {
+        final next = _pendingMemberAudio.remove(trimmed)!;
+        final session =
+            _session ?? (ref.mounted ? ref.read(coreSessionProvider) : null);
+        if (session == null) break;
+        try {
+          await session.setMemberAudio(
+            uid: trimmed,
+            volumeOffsetPercent: next.volumeOffsetPercent,
+            muted: next.muted,
+            persist: next.persist,
+          );
+        } on CoreError catch (error) {
+          if (ref.mounted) _notifyCoreError(error);
+        }
+      }
+    } finally {
+      _syncingMemberAudio.remove(trimmed);
+    }
+  }
+
+  /// 更新本地提示音总开关、音量与分事件开关，保留既有自定义文件映射；拖动音量时 `persist: false`。
+  Future<void> setSoundCuesConfig(
+    CoreSoundCuesSettings config, {
+    required bool persist,
+  }) async {
+    final clamped = config.volumePercent.clamp(0, 100);
+    final normalized = CoreSoundCuesSettings(
+      enabled: config.enabled,
+      volumePercent: clamped,
+      events: config.events,
+      customFiles: ref.mounted
+          ? state.soundCues.customFiles
+          : config.customFiles,
+    );
+    if (ref.mounted && state.soundCues != normalized) {
+      state = state.copyWith(soundCues: normalized);
+    }
+    final existing = _pendingSoundCues;
+    _pendingSoundCues = (
+      config: normalized,
+      persist: (existing?.persist ?? false) || persist,
+    );
+    if (_syncingSoundCues) return;
+    _syncingSoundCues = true;
+    try {
+      while (_pendingSoundCues != null) {
+        final next = _pendingSoundCues!;
+        _pendingSoundCues = null;
+        final session =
+            _session ?? (ref.mounted ? ref.read(coreSessionProvider) : null);
+        if (session == null) break;
+        try {
+          await session.setSoundCuesConfig(
+            config: next.config,
+            persist: next.persist,
+          );
+        } on CoreError catch (error) {
+          if (ref.mounted) _notifyCoreError(error);
+        }
+      }
+    } finally {
+      _syncingSoundCues = false;
+    }
+  }
+
+  Future<bool> setCustomSoundCue(String cueId, String sourcePath) async {
+    try {
+      await ref
+          .read(coreSessionProvider)
+          .setCustomSoundCue(cueId: cueId, sourcePath: sourcePath);
+      return ref.mounted;
+    } on CoreError catch (error) {
+      if (ref.mounted) _notifyCoreError(error);
+      return false;
+    }
+  }
+
+  Future<bool> clearCustomSoundCue(String cueId) async {
+    try {
+      await ref.read(coreSessionProvider).clearCustomSoundCue(cueId: cueId);
+      return ref.mounted;
+    } on CoreError catch (error) {
+      if (ref.mounted) _notifyCoreError(error);
+      return false;
+    }
+  }
+
+  Future<void> previewSoundCue(String cueId) async {
+    try {
+      await ref.read(coreSessionProvider).previewSoundCue(cueId: cueId);
+    } on CoreError catch (error) {
+      if (ref.mounted) _notifyCoreError(error);
+    }
+  }
+
   Future<void> setPttActive(bool active) async {
     if (!ref.mounted || (active && (!state.connected || !state.pttMode))) {
       return;

@@ -405,6 +405,50 @@ impl Actor {
             } => {
                 reply_logged("set_mic_gain", reply, self.set_mic_gain(gain_db, persist));
             }
+            SessionCommand::SetMemberAudio {
+                uid,
+                volume_offset_percent,
+                muted,
+                persist,
+                reply,
+            } => {
+                reply_logged(
+                    "set_member_audio",
+                    reply,
+                    self.set_member_audio(uid, volume_offset_percent, muted, persist),
+                );
+            }
+            SessionCommand::RegisterBuiltinSoundCues { assets, reply } => {
+                self.spawn_register_builtin_sound_cues(assets, reply);
+            }
+            SessionCommand::SetSoundCuesConfig {
+                config,
+                persist,
+                reply,
+            } => {
+                reply_logged(
+                    "set_sound_cues_config",
+                    reply,
+                    self.set_sound_cues_config(config, persist),
+                );
+            }
+            SessionCommand::SetCustomSoundCue {
+                cue_id,
+                source_path,
+                reply,
+            } => {
+                self.spawn_set_custom_sound_cue(cue_id, source_path, reply);
+            }
+            SessionCommand::ClearCustomSoundCue { cue_id, reply } => {
+                reply_logged(
+                    "clear_custom_sound_cue",
+                    reply,
+                    self.clear_custom_sound_cue(cue_id),
+                );
+            }
+            SessionCommand::PreviewSoundCue { cue_id, reply } => {
+                reply_logged("preview_sound_cue", reply, self.preview_sound_cue(cue_id));
+            }
             SessionCommand::SetMicPermitted { granted, reply } => {
                 let changed = self.mic_permitted != granted;
                 let res = self.set_mic_permitted(granted);
@@ -603,17 +647,22 @@ impl Actor {
             }
             SessionCommand::SyncAudioSettings(mut audio) => {
                 if !self.store_path.as_os_str().is_empty()
-                    && let Ok((input, output, mic_gains)) = SettingsManager::with(|s| {
-                        (
-                            s.audio.input_device_id.clone(),
-                            s.audio.output_device_id.clone(),
-                            s.audio.mic_gains.clone(),
-                        )
-                    })
+                    && let Ok((input, output, mic_gains, member_audio, sound_cues)) =
+                        SettingsManager::with(|s| {
+                            (
+                                s.audio.input_device_id.clone(),
+                                s.audio.output_device_id.clone(),
+                                s.audio.mic_gains.clone(),
+                                s.audio.member_audio.clone(),
+                                s.audio.sound_cues.clone(),
+                            )
+                        })
                 {
                     audio.input_device_id = input;
                     audio.output_device_id = output;
                     audio.mic_gains = mic_gains;
+                    audio.member_audio = member_audio;
+                    audio.sound_cues = sound_cues;
                 }
                 self.apply_audio_settings(&audio);
             }

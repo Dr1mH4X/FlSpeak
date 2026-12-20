@@ -997,7 +997,8 @@ fn playback_idle_deafen_and_silence_suspend_and_wakeup_without_losing_ready_or_c
     assert!(!read_stats(&play_stats).paused);
     assert!(!play_queue.is_empty());
 
-    // 连续静默未满 3 秒时不挂起，满 3 秒后暂停底层播放流并切回 never() 阻塞。
+    // 连续静默未满 12 秒时不挂起，满 12 秒后暂停底层播放流并切回 never() 阻塞。
+    assert_eq!(PLAYBACK_SILENCE_SUSPEND, Duration::from_secs(12));
     while play_queue.pop().is_some() {}
     now += PLAYBACK_SILENCE_SUSPEND - Duration::from_millis(1);
     state.step(now);
@@ -1586,4 +1587,134 @@ fn two_frame_preroll_three_packet_burst_passes_pacer_and_loopback_without_drops(
         assert_eq!(frame.seq, expected_seq as u16);
         assert!(!frame.is_end_of_stream);
     }
+}
+
+#[test]
+fn playback_cue_warmup_deafen_bypass_disconnect_completion_and_device_switch() {
+    let (events, sink) = record_events();
+    let (opener, opened) = mock_playback_opener(crate::device::TestStreamBehavior::SupportsPause);
+    let mut now = Instant::now();
+    let mut state = PlaybackLoopState::new(
+        sink,
+        Arc::new(|_| {}),
+        Arc::new(SharedMeter::default()),
+        Arc::new(AtomicBool::new(false)),
+        now,
+        opener,
+    );
+    let cue: Arc<[f32]> = vec![0.4f32; MIX_SAMPLES_PER_CHANNEL * 2 * 4].into();
+
+    // 1. Disconnected ephemeral cue preview opens stream with warmup and auto-closes after tail drain.
+    state.handle_command(
+        PlaybackCommand::PlayCue {
+            group: crate::cues::CueGroup::Channel,
+            samples: Arc::clone(&cue),
+            gain: 0.8,
+            bypass_deafen: false,
+        },
+        now,
+    );
+    assert_eq!(opened_count(&opened), 1);
+    assert!(state.cue_ephemeral_active);
+    let (preview_queue, preview_stats) = opened_stream(&opened, 0);
+    // Warmup emits silence first before cue audio enters queue.
+    state.step(now);
+    assert!(!preview_queue.is_empty());
+    let mut saw_silence_prefix = true;
+    for _ in 0..MIX_SAMPLES_PER_CHANNEL * 2 {
+        if let Some(s) = preview_queue.pop()
+            && s != 0.0
+        {
+            saw_silence_prefix = false;
+        }
+    }
+    assert!(
+        saw_silence_prefix,
+        "cold-start cue must start with micro-silence warmup"
+    );
+
+    // Device switch preserves queued cue and reopens stream.
+    state.handle_command(
+        PlaybackCommand::SetDevice {
+            device: Some("usb-out".into()),
+        },
+        now,
+    );
+    assert_eq!(opened_count(&opened), 2);
+    assert!(state.pipeline.has_active_cues());
+    let (switched_queue, switched_stats) = opened_stream(&opened, 1);
+
+    for _ in 0..20 {
+        while switched_queue.pop().is_some() {}
+        now += Duration::from_millis(PLAYBACK_POLL_MS);
+        state.step(now);
+    }
+    now += PLAYBACK_DEAFEN_TAIL_DRAIN;
+    state.step(now);
+    assert!(read_stats(&switched_stats).dropped);
+    assert!(!state.cue_ephemeral_active);
+    assert!(read_stats(&preview_stats).dropped);
+    take_events(&events);
+
+    // 2. Active session deafen with speaker_mute bypass keeps stream alive until cue finishes + tail drain.
+    state.handle_command(
+        PlaybackCommand::Start {
+            device: None,
+            epoch: 1,
+        },
+        now,
+    );
+    let (session_queue, session_stats) = opened_stream(&opened, 2);
+    state.handle_command(PlaybackCommand::SetDeafened(true), now);
+    state.handle_command(
+        PlaybackCommand::PlayCue {
+            group: crate::cues::CueGroup::Speaker,
+            samples: Arc::clone(&cue),
+            gain: 1.0,
+            bypass_deafen: true,
+        },
+        now,
+    );
+    state.step(now);
+    assert!(!read_stats(&session_stats).paused);
+    let mut bypass_audible = false;
+    for _ in 0..20 {
+        while let Some(s) = session_queue.pop() {
+            if s.abs() > 0.05 {
+                bypass_audible = true;
+            }
+        }
+        now += Duration::from_millis(PLAYBACK_POLL_MS);
+        state.step(now);
+    }
+    assert!(bypass_audible, "speaker_mute cue must play while deafened");
+    now += PLAYBACK_DEAFEN_TAIL_DRAIN;
+    state.step(now);
+    assert!(read_stats(&session_stats).paused);
+
+    // 3. Disconnect via StopSession allows in-flight disconnect cue to finish on the same stream.
+    state.handle_command(PlaybackCommand::SetDeafened(false), now);
+    state.handle_command(
+        PlaybackCommand::PlayCue {
+            group: crate::cues::CueGroup::Connection,
+            samples: Arc::clone(&cue),
+            gain: 1.0,
+            bypass_deafen: true,
+        },
+        now,
+    );
+    state.handle_command(PlaybackCommand::StopSession, now);
+    assert!(!state.want_active);
+    assert!(state.cue_ephemeral_active);
+    assert!(!read_stats(&session_stats).dropped);
+    assert!(state.pipeline.has_active_cues());
+    for _ in 0..20 {
+        while session_queue.pop().is_some() {}
+        now += Duration::from_millis(PLAYBACK_POLL_MS);
+        state.step(now);
+    }
+    now += PLAYBACK_DEAFEN_TAIL_DRAIN;
+    state.step(now);
+    assert!(read_stats(&session_stats).dropped);
+    assert!(!state.cue_ephemeral_active);
 }

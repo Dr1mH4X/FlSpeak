@@ -85,6 +85,58 @@ List<ClientView> sortClients(Iterable<ClientView> clients) {
   return sorted;
 }
 
+const CoreSoundCuesSettings defaultSoundCuesSettings = CoreSoundCuesSettings(
+  enabled: true,
+  volumePercent: 100,
+  events: CoreSoundCueEventToggles(
+    connection: true,
+    channel: true,
+    poke: true,
+    directMessage: true,
+    microphone: true,
+    speaker: true,
+  ),
+  customFiles: <CoreSoundCueCustomFile>[],
+);
+
+enum SoundCueGroup {
+  connection,
+  channel,
+  poke,
+  directMessage,
+  microphone,
+  speaker,
+}
+
+enum SoundCueKind {
+  connect('connect', SoundCueGroup.connection),
+  disconnect('disconnect', SoundCueGroup.connection),
+  channelJoin('channel_join', SoundCueGroup.channel),
+  channelLeave('channel_leave', SoundCueGroup.channel),
+  poke('poke', SoundCueGroup.poke),
+  dmReceive('dm_receive', SoundCueGroup.directMessage),
+  micUnmute('mic_unmute', SoundCueGroup.microphone),
+  micMute('mic_mute', SoundCueGroup.microphone),
+  speakerUnmute('speaker_unmute', SoundCueGroup.speaker),
+  speakerMute('speaker_mute', SoundCueGroup.speaker);
+
+  const SoundCueKind(this.id, this.group);
+
+  final String id;
+  final SoundCueGroup group;
+
+  String get assetPath => 'assets/sounds/$id.ogg';
+}
+
+List<SoundCueKind> cuesForGroup(SoundCueGroup group) => SoundCueKind.values
+    .where((cue) => cue.group == group)
+    .toList(growable: false);
+
+String formatSignedPercent(int offset) {
+  final clamped = offset.clamp(-100, 100);
+  return clamped > 0 ? '+$clamped%' : '$clamped%';
+}
+
 const Object _unset = Object();
 
 /// `CoreEvent` 流收敛出的界面状态。页面只读这个快照。
@@ -116,6 +168,8 @@ class SessionView {
     this.pttMode = false,
     this.testingMic = false,
     this.micGainDb = 0,
+    this.memberAudioByUid = const <String, CoreMemberAudioOverride>{},
+    this.soundCues = defaultSoundCuesSettings,
     this.identityUpgradeTarget,
     this.transfers = const {},
     this.activeFileDownloads = const {},
@@ -236,6 +290,12 @@ class SessionView {
 
   /// 当前生效输入设备的麦克风增益（dB，范围 -20..=20）。
   final int micGainDb;
+
+  /// 按远端成员 UID 记录的本地音量偏移与本地静音覆盖。
+  final Map<String, CoreMemberAudioOverride> memberAudioByUid;
+
+  /// 本地提示音总开关、音量、分组开关与自定义文件映射。
+  final CoreSoundCuesSettings soundCues;
 
   /// 非空表示正在提升身份等级，值为目标等级。
   final int? identityUpgradeTarget;
@@ -378,6 +438,19 @@ class SessionView {
     return null;
   }
 
+  CoreMemberAudioOverride? memberAudioFor(String uid) =>
+      uid.isEmpty ? null : memberAudioByUid[uid];
+
+  bool isLocallyMuted(String uid) =>
+      uid.isNotEmpty && (memberAudioByUid[uid]?.muted ?? false);
+
+  int memberVolumeOffsetFor(String uid) =>
+      memberAudioByUid[uid]?.volumeOffsetPercent ?? 0;
+
+  bool isClientSpeakingVisible(ClientView client) => client.id == selfClientId
+      ? selfSpeaking
+      : (speaking.contains(client.id) && !isLocallyMuted(client.uid));
+
   /// 该成员当前是否应在界面上展示屏幕共享徽标：本频道以可观看流清单为准，
   /// 其他频道在尚未切换前以服务端回显的 `isStreaming` 补齐。
   bool isClientSharingScreen(ClientView client) {
@@ -445,6 +518,8 @@ class SessionView {
     bool? pttMode,
     bool? testingMic,
     int? micGainDb,
+    Map<String, CoreMemberAudioOverride>? memberAudioByUid,
+    CoreSoundCuesSettings? soundCues,
     Object? identityUpgradeTarget = _unset,
     bool? networkPanelPinned,
     bool? secretsLocked,
@@ -505,6 +580,8 @@ class SessionView {
     pttMode: pttMode ?? this.pttMode,
     testingMic: testingMic ?? this.testingMic,
     micGainDb: micGainDb ?? this.micGainDb,
+    memberAudioByUid: memberAudioByUid ?? this.memberAudioByUid,
+    soundCues: soundCues ?? this.soundCues,
     identityUpgradeTarget: identical(identityUpgradeTarget, _unset)
         ? this.identityUpgradeTarget
         : identityUpgradeTarget as int?,
@@ -526,36 +603,43 @@ String formatByteSize(int bytes) {
 }
 
 /// 把 FFI 错误映射为当前 locale 的文案。
-String describeCoreError(CoreError error, AppLocalizations l10n) =>
-    switch (error) {
-      CoreError_InvalidAddress() => l10n.errorInvalidAddress,
-      CoreError_BlockedAddress() => l10n.errorBlockedAddress,
-      CoreError_Connection() => l10n.errorConnectionFailed,
-      CoreError_ServerPasswordRequired() => l10n.serverPasswordWrong,
-      CoreError_ChannelPasswordRequired() => l10n.channelPasswordWrong,
-      CoreError_PrivilegeKeyInvalid() => l10n.privilegeKeyInvalid,
-      CoreError_PrivilegeKeyPermissionDenied() =>
-        l10n.privilegeKeyPermissionDenied,
-      CoreError_SecretsLocked() => l10n.secretsLockedHint,
-      CoreError_AvatarTooLarge(:final maxBytes) =>
-        maxBytes == null
-            ? l10n.avatarTooLarge
-            : l10n.avatarTooLargeWithLimit(formatByteSize(maxBytes)),
-      CoreError_AvatarPermissionDenied() => l10n.avatarPermissionDenied,
-      CoreError_AvatarUnsupportedFormat() => l10n.avatarUnsupportedFormat,
-      CoreError_AvatarUnavailable() => l10n.avatarUnavailable,
-      CoreError_ImageTooLarge(:final maxBytes) =>
-        l10n.chatImageTooLargeWithLimit(formatByteSize(maxBytes)),
-      CoreError_ImageUnsupportedFormat() => l10n.chatImageUnsupportedFormat,
-      CoreError_FileAlreadyExists() => l10n.fileAlreadyExists,
-      CoreError_FileNotFound() => l10n.fileNotFound,
-      CoreError_FilePermissionDenied() => l10n.filePermissionDenied,
-      CoreError_FileQuotaExceeded() => l10n.fileQuotaExceeded,
-      CoreError_FileInvalidPath() => l10n.fileInvalidPath,
-      CoreError_OperationUnsupported() => l10n.fileOperationUnsupported,
-      CoreError_TransferCancelled() => l10n.fileTransferCancelled,
-      CoreError_Internal() => l10n.errorInternal,
-    };
+String describeCoreError(
+  CoreError error,
+  AppLocalizations l10n,
+) => switch (error) {
+  CoreError_InvalidAddress() => l10n.errorInvalidAddress,
+  CoreError_BlockedAddress() => l10n.errorBlockedAddress,
+  CoreError_Connection() => l10n.errorConnectionFailed,
+  CoreError_ServerPasswordRequired() => l10n.serverPasswordWrong,
+  CoreError_ChannelPasswordRequired() => l10n.channelPasswordWrong,
+  CoreError_PrivilegeKeyInvalid() => l10n.privilegeKeyInvalid,
+  CoreError_PrivilegeKeyPermissionDenied() => l10n.privilegeKeyPermissionDenied,
+  CoreError_SecretsLocked() => l10n.secretsLockedHint,
+  CoreError_AvatarTooLarge(:final maxBytes) =>
+    maxBytes == null
+        ? l10n.avatarTooLarge
+        : l10n.avatarTooLargeWithLimit(formatByteSize(maxBytes)),
+  CoreError_AvatarPermissionDenied() => l10n.avatarPermissionDenied,
+  CoreError_AvatarUnsupportedFormat() => l10n.avatarUnsupportedFormat,
+  CoreError_AvatarUnavailable() => l10n.avatarUnavailable,
+  CoreError_ImageTooLarge(:final maxBytes) => l10n.chatImageTooLargeWithLimit(
+    formatByteSize(maxBytes),
+  ),
+  CoreError_ImageUnsupportedFormat() => l10n.chatImageUnsupportedFormat,
+  CoreError_FileAlreadyExists() => l10n.fileAlreadyExists,
+  CoreError_FileNotFound() => l10n.fileNotFound,
+  CoreError_FilePermissionDenied() => l10n.filePermissionDenied,
+  CoreError_FileQuotaExceeded() => l10n.fileQuotaExceeded,
+  CoreError_FileInvalidPath() => l10n.fileInvalidPath,
+  CoreError_OperationUnsupported() => l10n.fileOperationUnsupported,
+  CoreError_TransferCancelled() => l10n.fileTransferCancelled,
+  CoreError_SoundCueTooLarge(:final maxBytes) => l10n.soundCueTooLarge(
+    formatByteSize(maxBytes),
+  ),
+  CoreError_SoundCueTooLong(:final maxSecs) => l10n.soundCueTooLong(maxSecs),
+  CoreError_SoundCueUnsupportedFormat() => l10n.soundCueUnsupportedFormat,
+  CoreError_Internal() => l10n.errorInternal,
+};
 
 /// 把后端稳定提示码映射为当前 locale 的文案。
 String describeBackendNotice(String code, AppLocalizations l10n) =>

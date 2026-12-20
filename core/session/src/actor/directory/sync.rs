@@ -846,6 +846,7 @@ impl Actor {
             }
         }
         self.apply_self_channel(channel_id, codec, codec_quality);
+        self.rebuild_channel_peers_silently(channel_id);
         if !self.directory.subscribed_all_channels() && channel_id != 0 {
             self.ensure_channel_subscribed(channel_id).await;
             if self.connection_epoch != epoch {
@@ -961,6 +962,7 @@ impl Actor {
     ) {
         self.open_protocol_sync_peers(&clients);
         self.sync_client_channels_from_snapshot(&clients);
+        self.sync_channel_peers_from_snapshot(&clients);
         let commit = self
             .directory
             .commit_snapshot(channels, clients, force, self.self_client_id);
@@ -977,6 +979,7 @@ impl Actor {
             None => {}
         }
         self.sync_priority_speakers();
+        self.sync_member_audio_overrides();
         self.sync_streams_view();
     }
 

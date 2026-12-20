@@ -52,6 +52,7 @@ void main() {
         await navigateToGeneralSettings(tester);
 
         expect(find.widgetWithText(SettingsTile, '语音'), findsOneWidget);
+        expect(find.widgetWithText(SettingsTile, '提示音'), findsOneWidget);
         expect(find.widgetWithText(SettingsTile, '快捷键'), findsOneWidget);
         expect(find.widgetWithText(SettingsTile, '屏幕共享'), findsOneWidget);
         expect(find.widgetWithText(SettingsTile, '图片上传'), findsOneWidget);

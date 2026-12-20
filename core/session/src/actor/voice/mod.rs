@@ -358,6 +358,7 @@ fn is_flood_error(err: &tsclient_rs::Error) -> bool {
 impl Actor {
     pub(super) fn apply_muted(&mut self, muted: bool) -> Result<(), SessionError> {
         let effective_muted = muted || !self.mic_permitted;
+        let changed = self.voice_state.muted != effective_muted;
         if self.audio_enabled {
             self.voice.set_muted(effective_muted)?;
         }
@@ -366,6 +367,14 @@ impl Actor {
             self.ensure_capture_started();
         }
         self.finish_local_voice_change(DIRTY_INPUT_MUTED, effective_muted);
+        if changed {
+            let cue = if effective_muted {
+                audio::cues::SoundCueKind::MicMute
+            } else {
+                audio::cues::SoundCueKind::MicUnmute
+            };
+            self.play_cue(cue, false, false);
+        }
         Ok(())
     }
 
@@ -398,11 +407,21 @@ impl Actor {
     }
 
     pub(super) fn apply_deafened(&mut self, deafened: bool) -> Result<(), SessionError> {
+        let changed = self.voice_state.deafened != deafened;
         if self.audio_enabled {
             self.voice.set_deafened(deafened)?;
         }
         self.voice_state.deafened = deafened;
         self.finish_local_voice_change(DIRTY_INPUT_MUTED | DIRTY_OUTPUT_MUTED, deafened);
+        if changed {
+            let cue = if deafened {
+                audio::cues::SoundCueKind::SpeakerMute
+            } else {
+                audio::cues::SoundCueKind::SpeakerUnmute
+            };
+            // speaker_mute bypasses the deafen gate so it completes after remote voice silences immediately.
+            self.play_cue(cue, deafened, false);
+        }
         Ok(())
     }
 

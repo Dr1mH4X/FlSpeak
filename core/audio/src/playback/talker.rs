@@ -92,10 +92,11 @@ pub(super) struct Talker {
     pub(super) fec_recovered: u64,
     pub(super) plc_generated: u64,
     pub(super) has_decoded: bool,
+    pub(super) current_gain: f32,
 }
 
 impl Talker {
-    pub(super) fn new(codec: i32, now: Instant) -> Result<Self, AudioError> {
+    pub(super) fn new(codec: i32, now: Instant, initial_gain: f32) -> Result<Self, AudioError> {
         let profile = JitterProfile::for_codec(codec);
         Ok(Self {
             codec,
@@ -125,6 +126,7 @@ impl Talker {
             fec_recovered: 0,
             plc_generated: 0,
             has_decoded: false,
+            current_gain: initial_gain.max(0.0),
         })
     }
 
@@ -697,25 +699,46 @@ impl Talker {
     }
 
     pub(super) fn mix_into(&mut self, now: Instant, mix: &mut [f32]) {
+        self.mix_into_scaled(now, mix, 1.0);
+    }
+
+    pub(super) fn mix_into_scaled(&mut self, now: Instant, mix: &mut [f32], target_gain: f32) {
+        let target_gain = if target_gain.is_finite() {
+            target_gain.max(0.0)
+        } else {
+            0.0
+        };
         if self.pcm.is_empty() {
+            self.current_gain = target_gain;
             if now.saturating_duration_since(self.last_packet_at) >= TALKER_TIMEOUT {
                 self.reorder.clear();
             }
             return;
         }
 
+        let start_gain = self.current_gain;
+        let ramping = (target_gain - start_gain).abs() > 1e-6;
+        let ramp_denom = MEMBER_GAIN_RAMP_FRAMES.max(1) as f32;
+
         let timed_out = now.saturating_duration_since(self.last_packet_at) >= TALKER_TIMEOUT;
         if timed_out {
             // 超时收尾做逐样本平滑淡出并清空余量。
             let fade_frames = (self.pcm.len() / 2).min(EOS_FADE_FRAMES);
             for i in 0..fade_frames {
-                let gain = (fade_frames - 1 - i) as f32 / fade_frames as f32;
+                let ramp = if ramping {
+                    ((i + 1) as f32 / ramp_denom).min(1.0)
+                } else {
+                    1.0
+                };
+                let member_gain = start_gain + (target_gain - start_gain) * ramp;
+                let gain = ((fade_frames - 1 - i) as f32 / fade_frames as f32) * member_gain;
                 let idx = i * 2;
                 if idx + 1 < mix.len() {
                     mix[idx] += self.pcm[idx] * gain;
                     mix[idx + 1] += self.pcm[idx + 1] * gain;
                 }
             }
+            self.current_gain = target_gain;
             self.pcm.clear();
             self.reorder.clear();
             self.last_l = 0.0;
@@ -724,14 +747,59 @@ impl Talker {
         }
 
         let consumed = mix.len().min(self.pcm.len());
-        for (target, sample) in mix.iter_mut().zip(self.pcm.iter()) {
-            *target += *sample;
+        let consumed_frames = consumed / 2;
+        if ramping {
+            for frame_idx in 0..consumed_frames {
+                let alpha = ((frame_idx + 1) as f32 / ramp_denom).min(1.0);
+                let gain = start_gain + (target_gain - start_gain) * alpha;
+                let idx = frame_idx * 2;
+                mix[idx] += self.pcm[idx] * gain;
+                mix[idx + 1] += self.pcm[idx + 1] * gain;
+            }
+            let end_alpha = (consumed_frames as f32 / ramp_denom).min(1.0);
+            self.current_gain = if end_alpha >= 1.0 {
+                target_gain
+            } else {
+                start_gain + (target_gain - start_gain) * end_alpha
+            };
+        } else if target_gain > 0.0 {
+            for (target, sample) in mix.iter_mut().zip(self.pcm.iter()) {
+                *target += *sample * target_gain;
+            }
+            self.current_gain = target_gain;
+        } else {
+            self.current_gain = 0.0;
         }
         if consumed >= 2 {
             self.last_l = self.pcm[consumed - 2];
             self.last_r = self.pcm[consumed - 1];
         }
         self.pcm.drain(..consumed);
+    }
+
+    pub(super) fn drain_muted(&mut self, now: Instant, sample_count: usize) {
+        if self.pcm.is_empty() {
+            self.current_gain = 0.0;
+            if now.saturating_duration_since(self.last_packet_at) >= TALKER_TIMEOUT {
+                self.reorder.clear();
+            }
+            return;
+        }
+        if now.saturating_duration_since(self.last_packet_at) >= TALKER_TIMEOUT {
+            self.pcm.clear();
+            self.reorder.clear();
+            self.last_l = 0.0;
+            self.last_r = 0.0;
+            self.current_gain = 0.0;
+            return;
+        }
+        let consumed = sample_count.min(self.pcm.len());
+        if consumed >= 2 {
+            self.last_l = self.pcm[consumed - 2];
+            self.last_r = self.pcm[consumed - 1];
+        }
+        self.pcm.drain(..consumed);
+        self.current_gain = 0.0;
     }
 }
 

@@ -24,7 +24,22 @@ impl Actor {
                         });
                     }
                 }
+                let is_incoming_dm = message.target_mode == 1 && !message.from_self;
                 self.emit(SessionEvent::TextMessage(message));
+                if is_incoming_dm {
+                    self.play_cue(audio::cues::SoundCueKind::DmReceive, false, false);
+                }
+            }
+            SessionSignal::Poked {
+                epoch,
+                from,
+                message,
+            } => {
+                if epoch != self.connection_epoch {
+                    return;
+                }
+                self.emit(SessionEvent::Poked { from, message });
+                self.play_cue(audio::cues::SoundCueKind::Poke, false, false);
             }
             SessionSignal::ClientJoined {
                 epoch,
@@ -87,6 +102,8 @@ impl Actor {
                 self.emit_ui_directory_event(SessionEvent::ClientJoined(client));
                 self.record_client_channel(client_id, client_channel_id);
                 self.sync_priority_speakers();
+                self.sync_member_audio_overrides();
+                self.on_peer_joined_channel(client_id, client_channel_id);
                 self.sync_streams_view();
             }
             SessionSignal::ClientMoved {
@@ -103,12 +120,14 @@ impl Actor {
                     self.on_self_moved(channel_id).await
                 } else {
                     self.on_stream_peer_moved(id, channel_id);
+                    self.on_peer_moved_channel(id, channel_id);
                     false
                 };
                 if !snapshot_emitted {
                     self.emit_ui_directory_event(SessionEvent::ClientMoved(moved_client));
                 }
                 self.sync_priority_speakers();
+                self.sync_member_audio_overrides();
             }
             SessionSignal::ClientLeft { epoch, id } => {
                 if epoch == self.connection_epoch {
@@ -116,7 +135,9 @@ impl Actor {
                     self.clear_dm_typing_peer(id);
                     self.open_protocol_peer_left(id);
                     self.on_stream_peer_left(id);
+                    self.on_peer_left_channel(id);
                     self.sync_priority_speakers();
+                    self.sync_member_audio_overrides();
                     self.emit_ui_directory_event(SessionEvent::ClientLeft { id });
                 }
             }
@@ -434,6 +455,7 @@ impl Actor {
                 self.enrich_client(&mut row);
                 self.directory.update_existing_client(row.clone());
                 self.sync_priority_speakers();
+                self.sync_member_audio_overrides();
                 self.emit_ui_directory_event(SessionEvent::ClientUpdated(row));
             }
             SessionSignal::Disconnected {
@@ -596,6 +618,19 @@ impl Actor {
                     clear_default_on_error,
                     emit_voice_state,
                 );
+            }
+            SessionSignal::BuiltinSoundCuesLoaded { decoded, reply } => {
+                self.handle_builtin_sound_cues_loaded(decoded, reply);
+            }
+            SessionSignal::CustomSoundCuesLoaded(loaded) => {
+                self.handle_custom_sound_cues_loaded(loaded);
+            }
+            SessionSignal::CustomSoundCueImported {
+                cue_id,
+                result,
+                reply,
+            } => {
+                self.handle_custom_sound_cue_imported(cue_id, result, reply);
             }
             SessionSignal::RetryChannelIcon {
                 epoch,

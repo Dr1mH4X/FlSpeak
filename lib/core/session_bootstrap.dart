@@ -220,6 +220,10 @@ HydratedBootstrapData buildHydratedBootstrapData(
     pttMode: hydration.voice.pttMode,
     testingMic: hydration.voice.testingMic,
     micGainDb: hydration.voice.micGainDb,
+    memberAudioByUid: Map<String, CoreMemberAudioOverride>.unmodifiable({
+      for (final entry in hydration.memberAudio) entry.uid: entry,
+    }),
+    soundCues: hydration.soundCues,
     identityUpgradeTarget: hydration.identityUpgradeTarget,
     hydratedActiveTransferCount: hydration.activeTransferCount,
     streams: hasSession

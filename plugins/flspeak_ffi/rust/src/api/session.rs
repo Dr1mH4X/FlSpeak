@@ -11,14 +11,15 @@ use session::{
     AudioDeviceView as CoreAudioDeviceView, BotCommandView as CoreBotCommandView,
     ChannelView as CoreChannelView, ClientType as CoreClientType, ClientView as CoreClientView,
     ConnectAuthOptions as CoreConnectAuthOptions, ConnectPasswordKind as CoreConnectPasswordKind,
-    KickKind as CoreSessionKickKind, NetworkTelemetry as CoreNetworkTelemetry,
-    PowerMode as CoreSessionPowerMode, PublisherSignal as CorePublisherSignal,
-    SecretUpdate as CoreSecretUpdate, ServerIconView as CoreServerIconView,
-    ServerProfileOptions as CoreServerProfileOptions, SessionError, SessionEvent, SessionHandle,
-    SessionHydrationSnapshot, SessionState as SessionStateCore,
-    StreamEndReason as CoreStreamEndReason, StreamView as CoreStreamView,
-    TextMessageView as CoreTextMessage, TransferDirection as SessionTransferDirection,
-    TypingPeerView as CoreTypingPeerView,
+    KickKind as CoreSessionKickKind, MemberAudioOverride as CoreMemberAudioOverrideModel,
+    NetworkTelemetry as CoreNetworkTelemetry, PowerMode as CoreSessionPowerMode,
+    PublisherSignal as CorePublisherSignal, SecretUpdate as CoreSecretUpdate,
+    ServerIconView as CoreServerIconView, ServerProfileOptions as CoreServerProfileOptions,
+    SessionError, SessionEvent, SessionHandle, SessionHydrationSnapshot,
+    SessionState as SessionStateCore, SoundCueEventToggles as CoreSoundCueEventTogglesModel,
+    SoundCuesSettings as CoreSoundCuesSettingsModel, StreamEndReason as CoreStreamEndReason,
+    StreamView as CoreStreamView, TextMessageView as CoreTextMessage,
+    TransferDirection as SessionTransferDirection, TypingPeerView as CoreTypingPeerView,
 };
 
 use crate::frb_generated::StreamSink;
@@ -213,6 +214,43 @@ pub struct CoreVoiceState {
     pub mic_gain_db: i32,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CoreMemberAudioOverride {
+    pub uid: String,
+    pub volume_offset_percent: i32,
+    pub muted: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CoreSoundCueEventToggles {
+    pub connection: bool,
+    pub channel: bool,
+    pub poke: bool,
+    pub direct_message: bool,
+    pub microphone: bool,
+    pub speaker: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CoreSoundCueCustomFile {
+    pub cue_id: String,
+    pub filename: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CoreSoundCuesSettings {
+    pub enabled: bool,
+    pub volume_percent: u32,
+    pub events: CoreSoundCueEventToggles,
+    pub custom_files: Vec<CoreSoundCueCustomFile>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CoreBuiltinSoundCueAsset {
+    pub cue_id: String,
+    pub bytes: Vec<u8>,
+}
+
 #[derive(Debug, Clone)]
 pub struct NetworkTelemetry {
     pub round_trip_ms: Option<f64>,
@@ -385,6 +423,14 @@ pub enum CoreEvent {
     Voice {
         state: CoreVoiceState,
     },
+    /// Authoritative list of UID-keyed local volume/mute overrides.
+    MemberAudioChanged {
+        overrides: Vec<CoreMemberAudioOverride>,
+    },
+    /// Updated sound cues configuration.
+    SoundCuesChanged {
+        settings: CoreSoundCuesSettings,
+    },
     /// 指定的音频设备已不可用，后端已自动回退到系统默认设备。
     AudioDevicesReset {
         input: bool,
@@ -537,6 +583,16 @@ pub enum CoreError {
     OperationUnsupported,
     /// 文件传输已被用户主动取消。
     TransferCancelled,
+    /// 自定义提示音文件超过大小上限。
+    SoundCueTooLarge {
+        max_bytes: u64,
+    },
+    /// 自定义提示音超过时长上限。
+    SoundCueTooLong {
+        max_secs: u32,
+    },
+    /// 自定义提示音格式不受支持或文件无效。
+    SoundCueUnsupportedFormat,
     /// 桥自身的问题。
     Internal {
         message: String,
@@ -703,6 +759,9 @@ pub struct SessionHydrationView {
     pub power_mode: CorePowerMode,
     pub active_transfer_count: u32,
     pub ui_context: Option<UiTransientContextView>,
+    #[frb(default = "const []")]
+    pub member_audio: Vec<CoreMemberAudioOverride>,
+    pub sound_cues: CoreSoundCuesSettings,
 }
 
 /// Dart 侧持有的核心句柄。
@@ -1072,6 +1131,60 @@ impl CoreSession {
 
     pub async fn set_mic_gain(&self, gain_db: i32, persist: bool) -> Result<(), CoreError> {
         Ok(self.handle.set_mic_gain(gain_db, persist).await?)
+    }
+
+    pub async fn set_member_audio(
+        &self,
+        uid: String,
+        volume_offset_percent: i32,
+        muted: bool,
+        persist: bool,
+    ) -> Result<(), CoreError> {
+        Ok(self
+            .handle
+            .set_member_audio(uid, volume_offset_percent, muted, persist)
+            .await?)
+    }
+
+    pub async fn register_builtin_sound_cues(
+        &self,
+        assets: Vec<CoreBuiltinSoundCueAsset>,
+    ) -> Result<(), CoreError> {
+        let converted = assets
+            .into_iter()
+            .map(|asset| (asset.cue_id, asset.bytes))
+            .collect();
+        Ok(self.handle.register_builtin_sound_cues(converted).await?)
+    }
+
+    pub async fn set_sound_cues_config(
+        &self,
+        config: CoreSoundCuesSettings,
+        persist: bool,
+    ) -> Result<(), CoreError> {
+        Ok(self
+            .handle
+            .set_sound_cues_config(config.into(), persist)
+            .await?)
+    }
+
+    pub async fn set_custom_sound_cue(
+        &self,
+        cue_id: String,
+        source_path: String,
+    ) -> Result<(), CoreError> {
+        Ok(self
+            .handle
+            .set_custom_sound_cue(cue_id, source_path)
+            .await?)
+    }
+
+    pub async fn clear_custom_sound_cue(&self, cue_id: String) -> Result<(), CoreError> {
+        Ok(self.handle.clear_custom_sound_cue(cue_id).await?)
+    }
+
+    pub async fn preview_sound_cue(&self, cue_id: String) -> Result<(), CoreError> {
+        Ok(self.handle.preview_sound_cue(cue_id).await?)
     }
 
     pub async fn set_microphone_permission(&self, granted: bool) -> Result<(), CoreError> {
@@ -1565,6 +1678,12 @@ impl SessionHydrationView {
             power_mode: snapshot.power_mode.into(),
             active_transfer_count: snapshot.active_transfer_count,
             ui_context,
+            member_audio: snapshot
+                .member_audio
+                .into_iter()
+                .map(CoreMemberAudioOverride::from)
+                .collect(),
+            sound_cues: snapshot.sound_cues.into(),
         }
     }
 }
@@ -1823,6 +1942,72 @@ impl From<CorePublisherSignal> for PublisherSignal {
     }
 }
 
+impl From<CoreMemberAudioOverrideModel> for CoreMemberAudioOverride {
+    fn from(entry: CoreMemberAudioOverrideModel) -> Self {
+        Self {
+            uid: entry.uid,
+            volume_offset_percent: entry.volume_offset_percent,
+            muted: entry.muted,
+        }
+    }
+}
+
+impl From<CoreSoundCueEventTogglesModel> for CoreSoundCueEventToggles {
+    fn from(events: CoreSoundCueEventTogglesModel) -> Self {
+        Self {
+            connection: events.connection,
+            channel: events.channel,
+            poke: events.poke,
+            direct_message: events.direct_message,
+            microphone: events.microphone,
+            speaker: events.speaker,
+        }
+    }
+}
+
+impl From<CoreSoundCueEventToggles> for CoreSoundCueEventTogglesModel {
+    fn from(events: CoreSoundCueEventToggles) -> Self {
+        Self {
+            connection: events.connection,
+            channel: events.channel,
+            poke: events.poke,
+            direct_message: events.direct_message,
+            microphone: events.microphone,
+            speaker: events.speaker,
+        }
+    }
+}
+
+impl From<CoreSoundCuesSettingsModel> for CoreSoundCuesSettings {
+    fn from(settings: CoreSoundCuesSettingsModel) -> Self {
+        Self {
+            enabled: settings.enabled,
+            volume_percent: settings.volume_percent,
+            events: settings.events.into(),
+            custom_files: settings
+                .custom_files
+                .into_iter()
+                .map(|(cue_id, filename)| CoreSoundCueCustomFile { cue_id, filename })
+                .collect(),
+        }
+    }
+}
+
+impl From<CoreSoundCuesSettings> for CoreSoundCuesSettingsModel {
+    fn from(settings: CoreSoundCuesSettings) -> Self {
+        Self {
+            enabled: settings.enabled,
+            volume_percent: settings.volume_percent,
+            events: settings.events.into(),
+            custom_files: settings
+                .custom_files
+                .into_iter()
+                .map(|entry| (entry.cue_id, entry.filename))
+                .collect(),
+        }
+    }
+}
+
 impl From<session::VoiceStateView> for CoreVoiceState {
     fn from(state: session::VoiceStateView) -> Self {
         Self {
@@ -1937,6 +2122,15 @@ impl From<SessionEvent> for CoreEvent {
             },
             SessionEvent::Voice(state) => CoreEvent::Voice {
                 state: state.into(),
+            },
+            SessionEvent::MemberAudioChanged(overrides) => CoreEvent::MemberAudioChanged {
+                overrides: overrides
+                    .into_iter()
+                    .map(CoreMemberAudioOverride::from)
+                    .collect(),
+            },
+            SessionEvent::SoundCuesChanged(settings) => CoreEvent::SoundCuesChanged {
+                settings: settings.into(),
             },
             SessionEvent::AudioDevicesReset { input, output } => {
                 CoreEvent::AudioDevicesReset { input, output }
@@ -2086,6 +2280,13 @@ impl From<SessionError> for CoreError {
             SessionError::FileInvalidPath => CoreError::FileInvalidPath,
             SessionError::OperationUnsupported => CoreError::OperationUnsupported,
             SessionError::TransferCancelled => CoreError::TransferCancelled,
+            SessionError::SoundCueTooLarge { max_bytes } => CoreError::SoundCueTooLarge {
+                max_bytes: max_bytes as u64,
+            },
+            SessionError::SoundCueTooLong { max_secs } => CoreError::SoundCueTooLong {
+                max_secs: u32::try_from(max_secs).unwrap_or(u32::MAX),
+            },
+            SessionError::SoundCueUnsupportedFormat(_) => CoreError::SoundCueUnsupportedFormat,
             SessionError::Closed | SessionError::Spawn(_) | SessionError::Storage(_) => {
                 CoreError::Internal {
                     message: err.to_string(),

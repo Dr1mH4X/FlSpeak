@@ -50,11 +50,15 @@ class _CompactMemberChip extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final speaking = ref.watch(
+    final locallyMuted = ref.watch(
       sessionViewProvider.select(
         (view) =>
-            view.speaking.contains(member.id) ||
-            (member.id == view.selfClientId && view.selfSpeaking),
+            member.id != view.selfClientId && view.isLocallyMuted(member.uid),
+      ),
+    );
+    final speaking = ref.watch(
+      sessionViewProvider.select(
+        (view) => view.isClientSpeakingVisible(member),
       ),
     );
     final sharingScreen = ref.watch(
@@ -91,7 +95,11 @@ class _CompactMemberChip extends ConsumerWidget {
                   style: context.texts.labelMedium,
                 ),
               ),
-              MemberStatusFlags(client: member, sharingScreen: sharingScreen),
+              MemberStatusFlags(
+                client: member,
+                sharingScreen: sharingScreen,
+                locallyMuted: locallyMuted,
+              ),
             ],
           ),
         ),

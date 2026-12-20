@@ -8,6 +8,7 @@ mod open_protocol;
 mod power;
 mod signals;
 mod snapshot;
+mod sound_cues;
 mod streams;
 mod telemetry;
 #[cfg(test)]
@@ -18,7 +19,7 @@ mod transfers;
 mod voice;
 
 use std::cell::RefCell;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -43,8 +44,9 @@ use crate::store::{self, identity_path};
 use crate::streams::{StreamEndReason, StreamView};
 use crate::{
     AudioDeviceView, AudioDevicesView, AudioSettings, BotCommandView, ChannelView, ClientType,
-    ClientView, PowerMode, SessionCommand, SessionError, SessionEvent, SessionHydrationSnapshot,
-    SessionState, SettingsManager, TextMessageView, VoiceStateView,
+    ClientView, MemberAudioOverride, PowerMode, SessionCommand, SessionError, SessionEvent,
+    SessionHydrationSnapshot, SessionState, SettingsManager, SoundCuesSettings, TextMessageView,
+    VoiceStateView,
 };
 
 use connect::{IdentityUpgradeFinish, ReconnectState};
@@ -80,6 +82,11 @@ pub(crate) enum SessionSignal {
     TextMessage {
         epoch: u64,
         message: TextMessageView,
+    },
+    Poked {
+        epoch: u64,
+        from: String,
+        message: String,
     },
     ClientJoined {
         epoch: u64,
@@ -279,6 +286,16 @@ pub(crate) enum SessionSignal {
         clear_default_on_error: bool,
         emit_voice_state: bool,
     },
+    BuiltinSoundCuesLoaded {
+        decoded: Vec<(audio::cues::SoundCueKind, Arc<[f32]>)>,
+        reply: oneshot::Sender<Result<(), SessionError>>,
+    },
+    CustomSoundCuesLoaded(Vec<(audio::cues::SoundCueKind, Arc<[f32]>)>),
+    CustomSoundCueImported {
+        cue_id: String,
+        result: Result<(String, Arc<[f32]>), SessionError>,
+        reply: oneshot::Sender<Result<(), SessionError>>,
+    },
     /// 频道图标瞬态失败退避到期，准备重新入队尝试。
     RetryChannelIcon {
         epoch: u64,
@@ -387,6 +404,16 @@ pub(crate) struct Actor {
     input_device: Option<String>,
     output_device: Option<String>,
     mic_gains: Vec<crate::settings::schema::DeviceMicGain>,
+    member_audio: Vec<MemberAudioOverride>,
+    member_audio_dirty: bool,
+    last_member_audio_map: Vec<(i32, audio::member_audio::MemberAudioParams)>,
+    sound_cues: SoundCuesSettings,
+    sound_cues_dirty: bool,
+    sound_cue_store: crate::sound_cues::SoundCueStore,
+    channel_roster_channel_id: u64,
+    channel_peers_snapshot: HashSet<i32>,
+    #[cfg(test)]
+    played_cues: Vec<(audio::cues::SoundCueKind, bool)>,
     known_input_keys: HashMap<String, String>,
     default_input_stable_key: Option<String>,
     active_input_stable_key: String,
@@ -460,6 +487,8 @@ impl Actor {
             SettingsManager::with(|s| s.audio.clone()).unwrap_or_default()
         };
         initial_audio.normalize_mic_gains();
+        initial_audio.normalize_member_audio();
+        initial_audio.normalize_sound_cues();
         let initial_input_device = normalize_device_id(initial_audio.input_device_id.clone());
         let initial_output_device = normalize_device_id(initial_audio.output_device_id.clone());
         let initial_active_input_key = match initial_input_device.as_deref() {
@@ -468,6 +497,8 @@ impl Actor {
         };
         let initial_mic_gain_db = initial_audio.mic_gain_for(&initial_active_input_key);
         let initial_mic_gains = initial_audio.mic_gains;
+        let initial_member_audio = initial_audio.member_audio;
+        let initial_sound_cues = initial_audio.sound_cues;
         let _ = voice.set_vad_config(
             initial_audio.vad_threshold,
             initial_audio.vad_hangover_frames,
@@ -510,6 +541,16 @@ impl Actor {
             input_device: initial_input_device,
             output_device: initial_output_device,
             mic_gains: initial_mic_gains,
+            member_audio: initial_member_audio,
+            member_audio_dirty: false,
+            last_member_audio_map: Vec::new(),
+            sound_cues: initial_sound_cues,
+            sound_cues_dirty: false,
+            sound_cue_store: crate::sound_cues::SoundCueStore::new(),
+            channel_roster_channel_id: 0,
+            channel_peers_snapshot: HashSet::new(),
+            #[cfg(test)]
+            played_cues: Vec::new(),
             known_input_keys: HashMap::new(),
             default_input_stable_key: None,
             active_input_stable_key: initial_active_input_key,
@@ -580,6 +621,7 @@ impl Actor {
 
         self.sync_voice_gate();
         self.schedule_startup_audio_devices();
+        self.schedule_load_custom_sound_cues();
         let (_, dummy_rx) = mpsc::channel(1);
         let mut audio_rx = std::mem::replace(&mut self.audio_events, dummy_rx);
         let (stop_audio_tx, mut stop_audio_rx) = oneshot::channel::<()>();
@@ -772,6 +814,8 @@ impl Actor {
             power_mode: self.power.mode(),
             active_transfer_count: u32::try_from(self.active_transfers.load(Ordering::Relaxed))
                 .unwrap_or(u32::MAX),
+            member_audio: self.member_audio.clone(),
+            sound_cues: self.sound_cues.clone(),
         }
     }
 

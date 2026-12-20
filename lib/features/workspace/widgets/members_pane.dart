@@ -119,14 +119,20 @@ class _MemberPaneRow extends ConsumerWidget {
             selected.uid == member.uid,
       ),
     );
-    final speaking = view != null
-        ? (view.speaking.contains(member.id) ||
-              (member.id == view.selfClientId && view.selfSpeaking))
+    final locallyMuted = view != null
+        ? (member.id != view.selfClientId && view.isLocallyMuted(member.uid))
         : ref.watch(
             sessionViewProvider.select(
               (state) =>
-                  state.speaking.contains(member.id) ||
-                  (member.id == state.selfClientId && state.selfSpeaking),
+                  member.id != state.selfClientId &&
+                  state.isLocallyMuted(member.uid),
+            ),
+          );
+    final speaking = view != null
+        ? view.isClientSpeakingVisible(member)
+        : ref.watch(
+            sessionViewProvider.select(
+              (state) => state.isClientSpeakingVisible(member),
             ),
           );
     final sharingScreen = view != null
@@ -181,6 +187,7 @@ class _MemberPaneRow extends ConsumerWidget {
             MemberStatusFlags(
               client: member,
               sharingScreen: sharingScreen,
+              locallyMuted: locallyMuted,
               foregroundColor: isSelected ? scheme.onPrimaryContainer : null,
               streamKey: sharingScreen
                   ? ValueKey('member-stream-${member.id}')

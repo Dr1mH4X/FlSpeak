@@ -254,7 +254,7 @@ impl Actor {
         // 测试麦克风跨越断开继续进行，本地采集与播放保留到操作者停止测试。
         if !self.voice_state.testing_mic {
             if self.audio_enabled {
-                let _ = self.voice.stop();
+                let _ = self.voice.stop_session();
             }
             self.capture_active = false;
             self.playback_active = false;

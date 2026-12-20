@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:file_selector/file_selector.dart';
 import 'package:flspeak_ffi/flspeak_ffi.dart';
 import 'package:flutter/foundation.dart'
     show TargetPlatform, defaultTargetPlatform;
@@ -37,11 +38,12 @@ import 'widgets/settings_section.dart';
 import 'widgets/theme_settings_view.dart';
 
 part 'settings_general_subpages.dart';
+part 'settings_sound_cues_subpage.dart';
 part 'settings_voice_subpage.dart';
 
 enum SettingsCategory { appearance, general, about }
 
-enum GeneralSubcategory { voice, hotkeys, screenShare }
+enum GeneralSubcategory { voice, soundCues, hotkeys, screenShare }
 
 /// 设置项页面：宽屏为左侧全局导航侧边栏 + 右侧总览；窄屏为总览。
 /// 二三级详情通过 `showExtend(forceFull: true)` 整页推入，窄屏为 CardPageRoute，
@@ -137,7 +139,10 @@ abstract class _SettingsPageStateBase extends ConsumerState<SettingsPage> {
 }
 
 class _SettingsPageState extends _SettingsPageStateBase
-    with _SettingsGeneralSubpagesMixin, _SettingsVoiceSubpageMixin {
+    with
+        _SettingsGeneralSubpagesMixin,
+        _SettingsSoundCuesSubpageMixin,
+        _SettingsVoiceSubpageMixin {
   Widget _buildOverviewContent(AppLocalizations l10n) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
@@ -220,6 +225,12 @@ class _SettingsPageState extends _SettingsPageStateBase
                 title: l10n.settingsVoice,
                 onTap: () => _enterGeneralSubcategory(GeneralSubcategory.voice),
               ),
+              SettingsTile(
+                icon: Icons.notifications_active_outlined,
+                title: l10n.settingsSoundCues,
+                onTap: () =>
+                    _enterGeneralSubcategory(GeneralSubcategory.soundCues),
+              ),
               if (showHotkeys)
                 SettingsTile(
                   icon: Icons.keyboard_alt_outlined,
@@ -296,6 +307,7 @@ class _SettingsPageState extends _SettingsPageStateBase
 
     final String pageTitle = switch (_activeGeneralSubcategory) {
       GeneralSubcategory.voice => l10n.settingsVoice,
+      GeneralSubcategory.soundCues => l10n.settingsSoundCues,
       GeneralSubcategory.hotkeys => l10n.settingsHotkeys,
       GeneralSubcategory.screenShare => l10n.settingsScreenShare,
       null => switch (_activeCategory) {
@@ -322,6 +334,7 @@ class _SettingsPageState extends _SettingsPageStateBase
             l10n,
             showHotkeys: showHotkeys,
           ),
+          GeneralSubcategory.soundCues => _buildSoundCuesSubpageContent(l10n),
           GeneralSubcategory.hotkeys =>
             showHotkeys
                 ? _buildHotkeysSubpageContent(l10n)

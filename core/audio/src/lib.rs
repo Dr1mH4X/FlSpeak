@@ -1,12 +1,14 @@
 //! 语音模块：纯逻辑部分始终参与构建，设备后端才需要 `audio` feature。
 
 pub mod convert;
+pub mod cues;
 pub mod format;
 pub mod gain;
 pub mod gate;
 pub mod hpf;
 pub mod level;
 pub mod logging;
+pub mod member_audio;
 pub mod recovery;
 pub mod softclip;
 pub mod vad;

@@ -294,6 +294,32 @@ impl SettingsManager {
         )
     }
 
+    /// 由会话 Actor 更新按成员 UID 记忆的本地音量与本地静音表并原子写盘，不反向触发监听循环。
+    pub(crate) fn update_member_audio(
+        member_audio: Vec<super::schema::MemberAudioOverride>,
+    ) -> Result<(), String> {
+        Self::update_with_notify(
+            |settings| {
+                settings.audio.member_audio = member_audio;
+                settings.audio.normalize_member_audio();
+            },
+            false,
+        )
+    }
+
+    /// 由会话 Actor 更新提示音设置并原子写盘，不反向触发监听循环。
+    pub(crate) fn update_sound_cues(
+        sound_cues: super::schema::SoundCuesSettings,
+    ) -> Result<(), String> {
+        Self::update_with_notify(
+            |settings| {
+                settings.audio.sound_cues = sound_cues;
+                settings.audio.normalize_sound_cues();
+            },
+            false,
+        )
+    }
+
     /// 获取面向 Dart 的非敏感配置 JSON（严格剥离 `network` 与凭据）。
     pub fn get_json() -> Result<String, String> {
         let settings = Self::get()?;
@@ -341,7 +367,7 @@ impl SettingsManager {
         })
     }
 
-    /// 从 JSON 字符串更新音频设置并原子写盘（保留 Actor 管理的设备 ID 与设备增益记忆）。
+    /// 从 JSON 字符串更新音频设置并原子写盘（保留 Actor 管理的设备 ID、增益记忆、成员本地音频与提示音配置）。
     pub fn update_audio_from_json(json: &str) -> Result<(), String> {
         let audio: AudioSettings = serde_json::from_str(json)
             .map_err(|e| format!("failed to deserialize audio settings: {e}"))?;
@@ -349,10 +375,14 @@ impl SettingsManager {
             let input_device_id = current.input_device_id.clone();
             let output_device_id = current.output_device_id.clone();
             let mic_gains = current.mic_gains.clone();
+            let member_audio = current.member_audio.clone();
+            let sound_cues = current.sound_cues.clone();
             *current = audio;
             current.input_device_id = input_device_id;
             current.output_device_id = output_device_id;
             current.mic_gains = mic_gains;
+            current.member_audio = member_audio;
+            current.sound_cues = sound_cues;
         })
     }
 
@@ -520,10 +550,12 @@ impl SettingsManager {
             })
         };
 
-        // 规范化 UI 与音频设置（例如空昵称自动回退为默认昵称，对齐热键与遗留 pttHotkey，清洗设备增益表）
+        // 规范化 UI 与音频设置（例如空昵称自动回退为默认昵称，对齐热键与遗留 pttHotkey，清洗设备增益表与成员音频/提示音配置）
         settings.ui.normalize_nickname();
         settings.ui.normalize_hotkeys();
         settings.audio.normalize_mic_gains();
+        settings.audio.normalize_member_audio();
+        settings.audio.normalize_sound_cues();
 
         // 统一保持最新的 schema 版本并迁移存量配置
         if settings.schema_version < 5 {
@@ -533,6 +565,9 @@ impl SettingsManager {
                 }
             }
             settings.schema_version = 5;
+        }
+        if settings.schema_version < 6 {
+            settings.schema_version = 6;
         }
 
         Ok((settings, true))
@@ -618,7 +653,7 @@ mod tests {
         std::fs::write(&path, legacy_json).unwrap();
 
         let settings = SettingsManager::load_and_migrate(&path).unwrap();
-        assert_eq!(settings.schema_version, 5);
+        assert_eq!(settings.schema_version, 6);
         assert_eq!(settings.ui.nickname, "TestUser");
         assert_eq!(settings.ui.theme, "dark");
         assert_eq!(settings.ui.motion, "off");
@@ -812,7 +847,7 @@ mod tests {
         }"#;
         std::fs::write(&path, v4_json).unwrap();
         let migrated = SettingsManager::load_and_migrate(&path).unwrap();
-        assert_eq!(migrated.schema_version, 5);
+        assert_eq!(migrated.schema_version, 6);
         assert_eq!(
             migrated.ui.server_icons.get("a:9987").map(String::as_str),
             Some("auto")
@@ -836,11 +871,58 @@ mod tests {
         }"#;
         std::fs::write(&path, v5_json).unwrap();
         let reloaded = SettingsManager::load_and_migrate(&path).unwrap();
+        assert_eq!(reloaded.schema_version, 6);
         assert_eq!(
             reloaded.ui.server_icons.get("a:9987").map(String::as_str),
             Some("community")
         );
+        assert!(reloaded.audio.member_audio.is_empty());
+        assert!(reloaded.audio.sound_cues.enabled);
+        assert_eq!(reloaded.audio.sound_cues.volume_percent, 100);
 
+        // Verify update_audio_from_json preserves Actor-managed member_audio and sound_cues.
+        let init_dir = std::env::temp_dir().join(format!(
+            "flspeak-audio-preserve-{:x}",
+            rand::random::<u64>()
+        ));
+        let _ = std::fs::create_dir_all(&init_dir);
+        let init_path = init_dir.join("preferences.json");
+        let _lock = TEST_SETTINGS_LOCK.blocking_lock();
+        let keychain = std::sync::Arc::new(crate::settings::secrets::InMemoryKeychain::default());
+        SettingsManager::init_with_driver(
+            init_path,
+            SecretDriver::Keychain {
+                provider: keychain as std::sync::Arc<dyn crate::settings::KeychainProvider>,
+                cached_key: None,
+            },
+        )
+        .unwrap();
+        SettingsManager::update_member_audio(vec![crate::settings::schema::MemberAudioOverride {
+            uid: "alice".into(),
+            volume_offset_percent: -35,
+            muted: true,
+        }])
+        .unwrap();
+        let mut custom_cues = crate::settings::schema::SoundCuesSettings {
+            enabled: false,
+            volume_percent: 45,
+            ..Default::default()
+        };
+        custom_cues
+            .custom_files
+            .insert("poke".into(), "poke.wav".into());
+        SettingsManager::update_sound_cues(custom_cues.clone()).unwrap();
+        SettingsManager::update_audio_from_json(r#"{"vadThreshold":0.04,"vadHangoverFrames":12}"#)
+            .unwrap();
+        let after = SettingsManager::get().unwrap();
+        assert_eq!(after.audio.vad_threshold, 0.04);
+        assert_eq!(after.audio.member_audio.len(), 1);
+        assert_eq!(after.audio.member_audio[0].uid, "alice");
+        assert_eq!(after.audio.member_audio[0].volume_offset_percent, -35);
+        assert!(after.audio.member_audio[0].muted);
+        assert_eq!(after.audio.sound_cues, custom_cues);
+
+        let _ = std::fs::remove_dir_all(&init_dir);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
