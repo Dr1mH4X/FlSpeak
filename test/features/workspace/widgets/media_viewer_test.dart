@@ -1,7 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flspeak_ffi/flspeak_ffi.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -14,11 +13,13 @@ import 'package:flspeak/features/workspace/widgets/media_viewer.dart';
 import 'package:flspeak/l10n/app_localizations.dart';
 import 'package:flspeak/localization.dart';
 
+import '../../../support/fake_rust_lib_api.dart';
+
 final _png = base64Decode(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNIcznzHwAFAAJ2x7r4FgAAAABJRU5ErkJggg==',
 );
 
-class _MockRustApi extends Fake implements RustLibApi {
+class _MockRustApi extends FakeRustLibApi {
   @override
   Future<Uint8List> crateApiSessionFetchImage({required String url}) async =>
       _png;
@@ -33,7 +34,7 @@ class _FakePathProvider extends PathProviderPlatform {
 
 void main() {
   final api = _MockRustApi();
-  setUpAll(() => RustLib.initMock(api: api));
+  setUpAll(() => overrideRustLibApi(api));
 
   test('filenames are decoded exactly once for http and tsfile URIs', () {
     expect(mediaFileName('https://example.com/100%25.png'), '100%.png');

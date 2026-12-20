@@ -76,7 +76,7 @@ void main() {
       await tester.pumpAndSettle();
       final popupMenu = tester.widget<PopupMenu>(find.byType(PopupMenu));
       final menuItems = popupMenu.items.map((item) => item.label).toList();
-      expect(menuItems, ['本地静音', '私信', '戳一戳', '权限管理', '踢出频道', '踢出服务器']);
+      expect(menuItems, ['私信', '戳一戳', '本地音频', '权限管理', '踢出频道', '踢出服务器']);
       final chatIcon = tester.widget<GlyphIcon>(
         find.descendant(
           of: find.byType(PopupMenu),

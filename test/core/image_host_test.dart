@@ -13,13 +13,12 @@ import 'package:flspeak/core/providers.dart';
 import 'package:flspeak/features/workspace/widgets/message_content.dart';
 import 'package:flspeak/l10n/app_localizations.dart';
 
-class _Api extends Fake implements RustLibApi {
+import '../support/fake_rust_lib_api.dart';
+
+class _Api extends FakeRustLibApi {
   bool reject = false;
   Completer<void>? validation;
   int httpPutUploads = 0;
-
-  @override
-  int crateApiSessionMaxChatImageBytes() => 20 * 1024 * 1024;
 
   @override
   Future<void> crateApiSessionValidateImageHost({
@@ -77,7 +76,7 @@ void main() {
   final api = _Api();
   late Map<String, String> values;
 
-  setUpAll(() => RustLib.initMock(api: api));
+  setUpAll(() => overrideRustLibApi(api));
   setUp(() {
     values = <String, String>{};
     const channel = MethodChannel(

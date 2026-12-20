@@ -130,10 +130,10 @@ Future<ProviderContainer> _mount(
 
 void main() {
   testWidgets(
-    'right-click composite popup adjusts local volume, auto-unmutes only above -100, resets, and flushes on dispose',
+    'member context menu stays a flat action list with one local audio entry',
     (tester) async {
       late _Controller controller;
-      final container = await _mount(
+      await _mount(
         tester,
         createController: () => controller = _Controller(),
         child: const ClientActionsButton(
@@ -150,9 +150,61 @@ void main() {
       await tester.tap(find.text('Peer'), buttons: kSecondaryButton);
       await tester.pumpAndSettle();
 
-      expect(find.text('本地音量'), findsOneWidget);
-      expect(find.text('0%'), findsOneWidget);
+      final popupMenu = tester.widget<PopupMenu>(find.byType(PopupMenu));
+      expect(popupMenu.items.map((item) => item.label).toList(), [
+        '私信',
+        '戳一戳',
+        '本地音频',
+        '权限管理',
+        '踢出频道',
+        '踢出服务器',
+      ]);
+      expect(popupMenu.items.every((item) => item.section == null), isTrue);
+      expect(
+        find.descendant(
+          of: find.byType(PopupMenu),
+          matching: find.byType(Slider),
+        ),
+        findsNothing,
+      );
+
+      await tester.tap(find.text('本地音频'));
+      await tester.pumpAndSettle();
+      expect(find.byType(Slider), findsOneWidget);
+      expect(find.byType(Switch), findsOneWidget);
+      expect(controller.calls, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'local audio dialog adjusts volume and mute, auto-unmutes only above -100, resets, and flushes on close',
+    (tester) async {
+      late _Controller controller;
+      await _mount(
+        tester,
+        createController: () => controller = _Controller(),
+        child: const ClientActionsButton(
+          client: ClientView(
+            id: 2,
+            nickname: 'Peer',
+            uid: 'peer-uid',
+            channelId: 1,
+          ),
+          child: SizedBox(width: 240, height: 40, child: Text('Peer')),
+        ),
+      );
+
+      Future<void> openAudioDialog() async {
+        await tester.tap(find.text('Peer'), buttons: kSecondaryButton);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('本地音频'));
+        await tester.pumpAndSettle();
+      }
+
+      await openAudioDialog();
       expect(find.bySemanticsLabel('重置本地音量'), findsNothing);
+      expect(find.text('0%'), findsOneWidget);
+      expect(tester.widget<Switch>(find.byType(Switch)).value, isFalse);
 
       final sliderFinder = find.byType(Slider);
       expect(sliderFinder, findsOneWidget);
@@ -191,12 +243,12 @@ void main() {
         persist: true,
       ));
 
-      // Start dragging then close popup before onChangeEnd -> dispose flushes persist: true.
+      // Start dragging then close the dialog -> dispose flushes persist: true.
       tester.widget<Slider>(find.byType(Slider)).onChanged!(-40);
       await tester.pump();
       expect(controller.calls.last.persist, isFalse);
 
-      await tester.tapAt(const Offset(600, 500));
+      Navigator.of(tester.element(find.byType(Slider))).pop();
       await tester.pumpAndSettle();
       expect(controller.calls.last, (
         uid: 'peer-uid',
@@ -205,22 +257,17 @@ void main() {
         persist: true,
       ));
 
-      // Locally mute, then re-open and verify -100% keeps muted while > -100% auto-unmutes.
-      unawaited(
-        container
-            .read(sessionViewProvider.notifier)
-            .setMemberAudio(
-              'peer-uid',
-              volumeOffsetPercent: -40,
-              muted: true,
-              persist: true,
-            ),
-      );
-      await tester.pumpAndSettle();
-
-      await tester.tap(find.text('Peer'), buttons: kSecondaryButton);
-      await tester.pumpAndSettle();
-      expect(find.text('取消本地静音'), findsOneWidget);
+      // Mute toggle keeps the current offset; slider -100 keeps muted while > -100 auto-unmutes.
+      await openAudioDialog();
+      await tester.tap(find.byType(Switch));
+      await tester.pump();
+      expect(controller.calls.last, (
+        uid: 'peer-uid',
+        offset: -40,
+        muted: true,
+        persist: true,
+      ));
+      expect(tester.widget<Switch>(find.byType(Switch)).value, isTrue);
 
       tester.widget<Slider>(find.byType(Slider)).onChanged!(-100);
       await tester.pump();
@@ -230,6 +277,7 @@ void main() {
         muted: true,
         persist: false,
       ));
+      expect(tester.widget<Switch>(find.byType(Switch)).value, isTrue);
 
       tester.widget<Slider>(find.byType(Slider)).onChanged!(-99);
       await tester.pump();
@@ -239,6 +287,8 @@ void main() {
         muted: false,
         persist: false,
       ));
+      expect(tester.widget<Switch>(find.byType(Switch)).value, isFalse);
+
       tester.widget<Slider>(find.byType(Slider)).onChangeEnd!(-99);
       await tester.pump();
       expect(controller.calls.last, (
@@ -311,51 +361,52 @@ void main() {
     },
   );
 
-  testWidgets(
-    'MemberDetailsPane hides local volume at 0% and shows signed percentage when adjusted',
-    (tester) async {
-      const peer = ClientView(
-        id: 2,
-        nickname: 'Peer',
-        uid: 'peer-uid',
-        channelId: 1,
-      );
-      final container = await _mount(
-        tester,
-        createController: () => _Controller(),
-        child: const MemberDetailsPane(client: peer),
-      );
+  testWidgets('MemberDetailsPane always displays local volume for peers', (
+    tester,
+  ) async {
+    const peer = ClientView(
+      id: 2,
+      nickname: 'Peer',
+      uid: 'peer-uid',
+      channelId: 1,
+    );
+    final container = await _mount(
+      tester,
+      createController: () => _Controller(),
+      child: const MemberDetailsPane(client: peer),
+    );
 
-      expect(find.text('本地音量'), findsNothing);
-      expect(find.text('0%'), findsNothing);
+    expect(find.text('本地音量'), findsOneWidget);
+    expect(find.text('0%'), findsOneWidget);
+    expect(find.byType(Slider), findsNothing);
 
-      unawaited(
-        container
-            .read(sessionViewProvider.notifier)
-            .setMemberAudio(
-              'peer-uid',
-              volumeOffsetPercent: 35,
-              muted: false,
-              persist: true,
-            ),
-      );
-      await tester.pumpAndSettle();
-      expect(find.text('本地音量'), findsOneWidget);
-      expect(find.text('+35%'), findsOneWidget);
+    unawaited(
+      container
+          .read(sessionViewProvider.notifier)
+          .setMemberAudio(
+            'peer-uid',
+            volumeOffsetPercent: 35,
+            muted: false,
+            persist: true,
+          ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('本地音量'), findsOneWidget);
+    expect(find.text('+35%'), findsOneWidget);
+    expect(find.byType(Slider), findsNothing);
 
-      unawaited(
-        container
-            .read(sessionViewProvider.notifier)
-            .setMemberAudio(
-              'peer-uid',
-              volumeOffsetPercent: -40,
-              muted: false,
-              persist: true,
-            ),
-      );
-      await tester.pumpAndSettle();
-      expect(find.text('本地音量'), findsOneWidget);
-      expect(find.text('-40%'), findsOneWidget);
-    },
-  );
+    unawaited(
+      container
+          .read(sessionViewProvider.notifier)
+          .setMemberAudio(
+            'peer-uid',
+            volumeOffsetPercent: -40,
+            muted: false,
+            persist: true,
+          ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('本地音量'), findsOneWidget);
+    expect(find.text('-40%'), findsOneWidget);
+  });
 }

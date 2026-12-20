@@ -15,11 +15,13 @@ import 'package:flspeak/l10n/app_localizations.dart';
 import 'package:flspeak/localization.dart';
 import 'package:flspeak/widgets/remote_image.dart';
 
+import '../support/fake_rust_lib_api.dart';
+
 final _png = base64Decode(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNIcznzHwAFAAJ2x7r4FgAAAABJRU5ErkJggg==',
 );
 
-class _Api extends Fake implements RustLibApi {
+class _Api extends FakeRustLibApi {
   final requests = <String>[];
   bool fail = false;
 
@@ -64,7 +66,7 @@ Future<void> _mount(WidgetTester tester, Widget child) async {
 
 void main() {
   final api = _Api();
-  setUpAll(() => RustLib.initMock(api: api));
+  setUpAll(() => overrideRustLibApi(api));
   setUp(() {
     api.requests.clear();
     api.fail = false;
