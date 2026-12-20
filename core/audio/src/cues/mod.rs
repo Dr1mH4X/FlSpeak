@@ -28,6 +28,7 @@ pub enum CueGroup {
     DirectMessage,
     Microphone,
     Speaker,
+    ScreenShare,
 }
 
 /// Built-in and user-replaceable local event sound cue identifiers.
@@ -43,10 +44,13 @@ pub enum SoundCueKind {
     MicMute,
     SpeakerUnmute,
     SpeakerMute,
+    StreamStart,
+    StreamJoin,
+    StreamStop,
 }
 
 impl SoundCueKind {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 13] = [
         Self::Connect,
         Self::Disconnect,
         Self::ChannelJoin,
@@ -57,6 +61,9 @@ impl SoundCueKind {
         Self::MicMute,
         Self::SpeakerUnmute,
         Self::SpeakerMute,
+        Self::StreamStart,
+        Self::StreamJoin,
+        Self::StreamStop,
     ];
 
     pub const fn id(self) -> &'static str {
@@ -71,6 +78,9 @@ impl SoundCueKind {
             Self::MicMute => "mic_mute",
             Self::SpeakerUnmute => "speaker_unmute",
             Self::SpeakerMute => "speaker_mute",
+            Self::StreamStart => "stream_start",
+            Self::StreamJoin => "stream_join",
+            Self::StreamStop => "stream_stop",
         }
     }
 
@@ -86,6 +96,9 @@ impl SoundCueKind {
             "mic_mute" => Some(Self::MicMute),
             "speaker_unmute" => Some(Self::SpeakerUnmute),
             "speaker_mute" => Some(Self::SpeakerMute),
+            "stream_start" => Some(Self::StreamStart),
+            "stream_join" => Some(Self::StreamJoin),
+            "stream_stop" => Some(Self::StreamStop),
             _ => None,
         }
     }
@@ -98,6 +111,7 @@ impl SoundCueKind {
             Self::DmReceive => CueGroup::DirectMessage,
             Self::MicUnmute | Self::MicMute => CueGroup::Microphone,
             Self::SpeakerUnmute | Self::SpeakerMute => CueGroup::Speaker,
+            Self::StreamStart | Self::StreamJoin | Self::StreamStop => CueGroup::ScreenShare,
         }
     }
 }
@@ -120,8 +134,8 @@ mod pure_tests {
     use super::*;
 
     #[test]
-    fn sound_cue_ids_round_trip_and_cover_six_groups() {
-        assert_eq!(SoundCueKind::ALL.len(), 10);
+    fn sound_cue_ids_round_trip_and_cover_seven_groups() {
+        assert_eq!(SoundCueKind::ALL.len(), 13);
         for cue in SoundCueKind::ALL {
             assert_eq!(SoundCueKind::from_id(cue.id()), Some(cue));
         }
@@ -137,5 +151,8 @@ mod pure_tests {
         assert_eq!(SoundCueKind::MicMute.group(), CueGroup::Microphone);
         assert_eq!(SoundCueKind::SpeakerUnmute.group(), CueGroup::Speaker);
         assert_eq!(SoundCueKind::SpeakerMute.group(), CueGroup::Speaker);
+        assert_eq!(SoundCueKind::StreamStart.group(), CueGroup::ScreenShare);
+        assert_eq!(SoundCueKind::StreamJoin.group(), CueGroup::ScreenShare);
+        assert_eq!(SoundCueKind::StreamStop.group(), CueGroup::ScreenShare);
     }
 }

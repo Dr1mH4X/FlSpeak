@@ -1799,6 +1799,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsSoundCueGroupSpeaker => '扬声器';
 
   @override
+  String get settingsSoundCueGroupScreenShare => '屏幕共享';
+
+  @override
   String get settingsSoundCueConnect => '已连接';
 
   @override
@@ -1827,6 +1830,15 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get settingsSoundCueSpeakerMute => '关闭扬声器';
+
+  @override
+  String get settingsSoundCueStreamStart => '开始屏幕共享';
+
+  @override
+  String get settingsSoundCueStreamJoin => '加入屏幕共享';
+
+  @override
+  String get settingsSoundCueStreamStop => '结束屏幕共享';
 
   @override
   String get settingsSoundCuePreview => '试听';

@@ -73,7 +73,7 @@ pub struct MemberAudioOverride {
     pub muted: bool,
 }
 
-/// 六类事件提示音的分组开关。
+/// 七类事件提示音的分组开关。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct SoundCueEventToggles {
@@ -89,6 +89,8 @@ pub struct SoundCueEventToggles {
     pub microphone: bool,
     #[serde(default = "default_true")]
     pub speaker: bool,
+    #[serde(default = "default_true")]
+    pub screen_share: bool,
 }
 
 impl Default for SoundCueEventToggles {
@@ -100,6 +102,7 @@ impl Default for SoundCueEventToggles {
             direct_message: true,
             microphone: true,
             speaker: true,
+            screen_share: true,
         }
     }
 }
@@ -113,6 +116,7 @@ impl SoundCueEventToggles {
             audio::cues::CueGroup::DirectMessage => self.direct_message,
             audio::cues::CueGroup::Microphone => self.microphone,
             audio::cues::CueGroup::Speaker => self.speaker,
+            audio::cues::CueGroup::ScreenShare => self.screen_share,
         }
     }
 }
@@ -944,6 +948,7 @@ mod tests {
         assert!(audio.sound_cues.events.direct_message);
         assert!(audio.sound_cues.events.microphone);
         assert!(audio.sound_cues.events.speaker);
+        assert!(audio.sound_cues.events.screen_share);
 
         // Blank UID ignored.
         AudioSettings::upsert_member_audio(&mut audio.member_audio, "   ", 50, true);

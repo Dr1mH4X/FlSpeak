@@ -3,6 +3,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use audio::cues::SoundCueKind;
 use tokio::sync::watch;
 use tsclient_rs::AbortSignal;
 use tsclient_rs::stream::{PeerEvent, StreamError, StreamTransport, WatchOptions};
@@ -219,6 +220,7 @@ impl Actor {
                         stream_id: watch.stream_id,
                         reason: StreamEndReason::Left,
                     });
+                    self.play_cue(SoundCueKind::StreamStop, false, false);
                     tokio::task::spawn_local(async move {
                         let mut fut = std::pin::pin!(view.leave());
                         let first_res = std::future::poll_fn(|cx| match fut.as_mut().poll(cx) {
@@ -248,6 +250,7 @@ impl Actor {
                     stream_id: watch.stream_id,
                     reason: StreamEndReason::Left,
                 });
+                self.play_cue(SoundCueKind::StreamStop, false, false);
                 tokio::task::spawn_local(async move {
                     let _ = wait_done.wait_for(|&finished| finished).await;
                     let _ = signals.send(SessionSignal::StreamCommandFinished {
@@ -268,6 +271,7 @@ impl Actor {
                     stream_id: watch.stream_id,
                     reason: StreamEndReason::Left,
                 });
+                self.play_cue(SoundCueKind::StreamStop, false, false);
                 tokio::task::spawn_local(async move {
                     let mut fut = std::pin::pin!(view.leave());
                     let first_res = std::future::poll_fn(|cx| match fut.as_mut().poll(cx) {
@@ -508,6 +512,7 @@ impl Actor {
                         }
                     }
                 });
+                let mut watch_activated = false;
                 if let Some(session) = self.streams.session.as_mut()
                     && let Some(watch) = session.watch.as_mut()
                     && watch.id == watch_id
@@ -516,6 +521,10 @@ impl Actor {
                         view,
                         _task: PumpGuard(peer_task),
                     };
+                    watch_activated = true;
+                }
+                if watch_activated {
+                    self.play_cue(SoundCueKind::StreamJoin, false, false);
                 }
                 self.emit(SessionEvent::StreamOffer {
                     stream_id,
@@ -605,6 +614,7 @@ impl Actor {
                     "screen share closed by remote"
                 );
                 self.emit(SessionEvent::StreamEnded { stream_id, reason });
+                self.play_cue(SoundCueKind::StreamStop, false, false);
             }
             PeerEvent::Answer(_) | PeerEvent::Signal(_) => {}
         }

@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use audio::cues::SoundCueKind;
 use tsclient_rs::stream::{
     JoinRequestCloseCause, JoinRequestEvent, JoinRequestState, PeerEvent, StreamError,
 };
@@ -160,6 +161,7 @@ impl Actor {
                     "screen share published"
                 );
                 self.emit(SessionEvent::ScreenSharePublished { stream_id });
+                self.play_cue(SoundCueKind::StreamStart, false, false);
                 let _ = reply.send(Ok(()));
             }
             Err(err) => {
@@ -192,6 +194,7 @@ impl Actor {
             "screen share stopped"
         );
         self.emit(SessionEvent::ScreenShareStopped);
+        self.play_cue(SoundCueKind::StreamStop, false, false);
         if self.client.is_none() {
             let _ = reply.send(Ok(()));
             return;
@@ -488,6 +491,7 @@ impl Actor {
                         }
                     }
                 });
+                let mut viewer_joined = false;
                 if let Some(publish) = self
                     .streams
                     .session
@@ -504,6 +508,10 @@ impl Actor {
                             _task: PumpGuard(peer_task),
                         },
                     );
+                    viewer_joined = true;
+                }
+                if viewer_joined {
+                    self.play_cue(SoundCueKind::StreamJoin, false, false);
                 }
                 let _ = reply.send(Ok(()));
             }
@@ -792,6 +800,7 @@ impl Actor {
                     "screen share stopped"
                 );
                 self.emit(SessionEvent::ScreenShareStopped);
+                self.play_cue(SoundCueKind::StreamStop, false, false);
             }
         }
     }

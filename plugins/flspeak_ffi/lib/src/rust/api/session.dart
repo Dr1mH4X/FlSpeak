@@ -1350,6 +1350,7 @@ class CoreSoundCueEventToggles {
   final bool directMessage;
   final bool microphone;
   final bool speaker;
+  final bool screenShare;
 
   const CoreSoundCueEventToggles({
     required this.connection,
@@ -1358,6 +1359,7 @@ class CoreSoundCueEventToggles {
     required this.directMessage,
     required this.microphone,
     required this.speaker,
+    required this.screenShare,
   });
 
   @override
@@ -1367,7 +1369,8 @@ class CoreSoundCueEventToggles {
       poke.hashCode ^
       directMessage.hashCode ^
       microphone.hashCode ^
-      speaker.hashCode;
+      speaker.hashCode ^
+      screenShare.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1379,7 +1382,8 @@ class CoreSoundCueEventToggles {
           poke == other.poke &&
           directMessage == other.directMessage &&
           microphone == other.microphone &&
-          speaker == other.speaker;
+          speaker == other.speaker &&
+          screenShare == other.screenShare;
 }
 
 class CoreSoundCuesSettings {

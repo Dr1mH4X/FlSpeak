@@ -1857,6 +1857,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get settingsSoundCueGroupSpeaker => 'Speaker';
 
   @override
+  String get settingsSoundCueGroupScreenShare => 'Screen share';
+
+  @override
   String get settingsSoundCueConnect => 'Connected';
 
   @override
@@ -1885,6 +1888,15 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsSoundCueSpeakerMute => 'Speaker off';
+
+  @override
+  String get settingsSoundCueStreamStart => 'Screen share started';
+
+  @override
+  String get settingsSoundCueStreamJoin => 'Joined screen share';
+
+  @override
+  String get settingsSoundCueStreamStop => 'Screen share ended';
 
   @override
   String get settingsSoundCuePreview => 'Preview';

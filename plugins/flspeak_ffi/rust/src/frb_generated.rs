@@ -6454,6 +6454,7 @@ impl SseDecode for crate::api::session::CoreSoundCueEventToggles {
         let mut var_directMessage = <bool>::sse_decode(deserializer);
         let mut var_microphone = <bool>::sse_decode(deserializer);
         let mut var_speaker = <bool>::sse_decode(deserializer);
+        let mut var_screenShare = <bool>::sse_decode(deserializer);
         return crate::api::session::CoreSoundCueEventToggles {
             connection: var_connection,
             channel: var_channel,
@@ -6461,6 +6462,7 @@ impl SseDecode for crate::api::session::CoreSoundCueEventToggles {
             direct_message: var_directMessage,
             microphone: var_microphone,
             speaker: var_speaker,
+            screen_share: var_screenShare,
         };
     }
 }
@@ -8726,6 +8728,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::session::CoreSoundCueEventTog
             self.direct_message.into_into_dart().into_dart(),
             self.microphone.into_into_dart().into_dart(),
             self.speaker.into_into_dart().into_dart(),
+            self.screen_share.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -9972,6 +9975,7 @@ impl SseEncode for crate::api::session::CoreSoundCueEventToggles {
         <bool>::sse_encode(self.direct_message, serializer);
         <bool>::sse_encode(self.microphone, serializer);
         <bool>::sse_encode(self.speaker, serializer);
+        <bool>::sse_encode(self.screen_share, serializer);
     }
 }
 
