@@ -150,8 +150,18 @@ String _noteExpr(_NoteSpec n) {
   final h2 = _fmt(n.harmonic2);
 
   final u = 'max(0,t-$d)';
-  final ph = '2*PI*($f1*$u+($f0-$f1)*$tp*(1-exp(-$u/$tp)))';
-  return '$g*(1-exp(-$u/$ta))*exp(-$u/$td)*(sin($ph)+$h2*sin(2*($ph)))';
+  final ph = (n.startHz - n.endHz).abs() < 1e-6 && n.overtoneDecaySec != null
+      ? '2*PI*$f1*$u'
+      : '2*PI*($f1*$u+($f0-$f1)*$tp*(1-exp(-$u/$tp)))';
+  final otd = n.overtoneDecaySec;
+  if (otd == null && n.harmonic3 == 0) {
+    return '$g*(1-exp(-$u/$ta))*exp(-$u/$td)*(sin($ph)+$h2*sin(2*($ph)))';
+  }
+  final oEnv = otd != null ? 'exp(-$u/${_fmt(otd)})*' : '';
+  final partials = <String>['sin($ph)'];
+  if (n.harmonic2 > 0) partials.add('$h2*${oEnv}sin(2*($ph))');
+  if (n.harmonic3 > 0) partials.add('${_fmt(n.harmonic3)}*${oEnv}sin(3*($ph))');
+  return '$g*(1-exp(-$u/$ta))*exp(-$u/$td)*(${partials.join('+')})';
 }
 
 String _fmt(double value) {
@@ -169,6 +179,8 @@ class _NoteSpec {
     required this.gain,
     this.attackSec = 0.007,
     this.harmonic2 = 0.05,
+    this.harmonic3 = 0,
+    this.overtoneDecaySec,
   });
 
   final double delaySec;
@@ -179,6 +191,8 @@ class _NoteSpec {
   final double gain;
   final double attackSec;
   final double harmonic2;
+  final double harmonic3;
+  final double? overtoneDecaySec;
 }
 
 class _CueSpec {
@@ -202,6 +216,9 @@ class _CueSpec {
 }
 
 // Airy stereo space presets (delays in ms : reflection gains)
+const _airLushL = '28|67|115:0.26|0.15|0.08';
+const _airLushR = '39|88|142:0.24|0.13|0.07';
+
 const _airWideL = '24|56:0.24|0.13';
 const _airWideR = '33|73:0.22|0.11';
 
@@ -522,5 +539,183 @@ const _cues = <_CueSpec>[
     lowpassHz: 6200,
     echoLeft: _airWideL,
     echoRight: _airWideR,
+  ),
+
+  // 7. Screen Share Start / Join / Stop (Velvet Arp — Fmaj9 harp sweep & ripple)
+  _CueSpec(
+    name: 'stream_start',
+    notes: [
+      _NoteSpec(
+        delaySec: 0,
+        startHz: 349.23,
+        endHz: 349.23,
+        glideSec: 0.025,
+        decaySec: 0.36,
+        gain: 0.16,
+        attackSec: 0.026,
+        harmonic2: 0.06,
+        overtoneDecaySec: 0.10,
+      ),
+      _NoteSpec(
+        delaySec: 0.028,
+        startHz: 523.25,
+        endHz: 523.25,
+        glideSec: 0.025,
+        decaySec: 0.16,
+        gain: 0.20,
+        attackSec: 0.007,
+        harmonic2: 0.10,
+        harmonic3: 0.04,
+        overtoneDecaySec: 0.06,
+      ),
+      _NoteSpec(
+        delaySec: 0.082,
+        startHz: 659.25,
+        endHz: 659.25,
+        glideSec: 0.025,
+        decaySec: 0.18,
+        gain: 0.19,
+        attackSec: 0.007,
+        harmonic2: 0.10,
+        harmonic3: 0.04,
+        overtoneDecaySec: 0.06,
+      ),
+      _NoteSpec(
+        delaySec: 0.136,
+        startHz: 783.99,
+        endHz: 783.99,
+        glideSec: 0.025,
+        decaySec: 0.22,
+        gain: 0.18,
+        attackSec: 0.007,
+        harmonic2: 0.09,
+        overtoneDecaySec: 0.07,
+      ),
+      _NoteSpec(
+        delaySec: 0.192,
+        startHz: 880,
+        endHz: 880,
+        glideSec: 0.025,
+        decaySec: 0.32,
+        gain: 0.20,
+        attackSec: 0.009,
+        harmonic2: 0.08,
+        harmonic3: 0.03,
+        overtoneDecaySec: 0.08,
+      ),
+    ],
+    durationSec: 1.04,
+    fadeOutSec: 0.20,
+    lowpassHz: 6200,
+    echoLeft: _airLushL,
+    echoRight: _airLushR,
+  ),
+  _CueSpec(
+    name: 'stream_join',
+    notes: [
+      _NoteSpec(
+        delaySec: 0,
+        startHz: 523.25,
+        endHz: 523.25,
+        glideSec: 0.025,
+        decaySec: 0.11,
+        gain: 0.23,
+        attackSec: 0.006,
+        harmonic2: 0.10,
+        overtoneDecaySec: 0.05,
+      ),
+      _NoteSpec(
+        delaySec: 0.058,
+        startHz: 783.99,
+        endHz: 783.99,
+        glideSec: 0.025,
+        decaySec: 0.15,
+        gain: 0.22,
+        attackSec: 0.006,
+        harmonic2: 0.09,
+        overtoneDecaySec: 0.06,
+      ),
+      _NoteSpec(
+        delaySec: 0.116,
+        startHz: 880,
+        endHz: 880,
+        glideSec: 0.025,
+        decaySec: 0.23,
+        gain: 0.21,
+        attackSec: 0.008,
+        harmonic2: 0.07,
+        overtoneDecaySec: 0.07,
+      ),
+    ],
+    durationSec: 0.82,
+    fadeOutSec: 0.16,
+    lowpassHz: 6000,
+    echoLeft: _airWideL,
+    echoRight: _airWideR,
+  ),
+  _CueSpec(
+    name: 'stream_stop',
+    notes: [
+      _NoteSpec(
+        delaySec: 0,
+        startHz: 880,
+        endHz: 880,
+        glideSec: 0.025,
+        decaySec: 0.12,
+        gain: 0.20,
+        attackSec: 0.007,
+        harmonic2: 0.08,
+        overtoneDecaySec: 0.05,
+      ),
+      _NoteSpec(
+        delaySec: 0.062,
+        startHz: 783.99,
+        endHz: 783.99,
+        glideSec: 0.025,
+        decaySec: 0.14,
+        gain: 0.19,
+        attackSec: 0.007,
+        harmonic2: 0.07,
+        overtoneDecaySec: 0.05,
+      ),
+      _NoteSpec(
+        delaySec: 0.126,
+        startHz: 659.25,
+        endHz: 659.25,
+        glideSec: 0.025,
+        decaySec: 0.17,
+        gain: 0.19,
+        attackSec: 0.007,
+        harmonic2: 0.06,
+        overtoneDecaySec: 0.06,
+      ),
+      _NoteSpec(
+        delaySec: 0.192,
+        startHz: 523.25,
+        endHz: 523.25,
+        glideSec: 0.025,
+        decaySec: 0.26,
+        gain: 0.20,
+        attackSec: 0.010,
+        harmonic2: 0.05,
+        overtoneDecaySec: 0.07,
+      ),
+      _NoteSpec(
+        delaySec: 0.200,
+        startHz: 349.23,
+        endHz: 349.23,
+        glideSec: 0.025,
+        decaySec: 0.30,
+        gain: 0.15,
+        attackSec: 0.020,
+        harmonic2: 0.04,
+        overtoneDecaySec: 0.08,
+      ),
+    ],
+    durationSec: 0.96,
+    fadeOutSec: 0.18,
+    lowpassHz: 2900,
+    echoLeft: _airOpenL,
+    echoRight: _airOpenR,
   ),
 ];

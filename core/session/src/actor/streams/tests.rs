@@ -2129,3 +2129,122 @@ async fn deep_sleep_keeps_active_watch_live_and_emits_watch_end_cleanly() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn screen_share_sound_cues_cover_self_peer_start_join_stop_and_suppress_duplicates() {
+    run_local(async {
+        use crate::{SoundCueEventToggles, SoundCuesSettings};
+        use audio::cues::SoundCueKind;
+
+        let streams = FakeStreams::new();
+        let mut actor = actor_with_streams(&streams);
+        // Settle channel 5 roster so peer events in channel 5 are active while channel 9 is ignored.
+        actor.handle_view_snapshot(
+            Vec::new(),
+            vec![
+                client_info(1, 5, "Self"),
+                client_info(2, 5, "PeerInChannel"),
+                client_info(3, 9, "PeerOtherChannel"),
+            ],
+        );
+        actor.played_cues.clear();
+
+        // 1. Self starts publishing -> StreamStart once; server echo of own Started does not double-fire.
+        start_share_command(&mut actor, "self-pub", 0)
+            .await
+            .expect("start share");
+        let published = streams.last_published();
+        let self_stream_id = published.id.clone();
+        streams.emit_started(stream_info(&self_stream_id, 1, "self-pub"));
+        pump_actor_signals(&mut actor).await;
+        assert_eq!(actor.played_cues, vec![(SoundCueKind::StreamStart, false)]);
+        actor.played_cues.clear();
+
+        // 2. Viewer joins self's published share -> StreamJoin once on acceptance (not on rejection).
+        let (peer_handle, _peer) = fake_viewer_peer(&self_stream_id);
+        let (req_ok, _req_ok_ctrl) = fake_join_request(2, Ok(peer_handle));
+        published.emit_request(req_ok);
+        pump_actor_signals(&mut actor).await;
+        assert!(actor.played_cues.is_empty());
+        respond_join_command(&mut actor, 2, true, "v=0\r\nm=video 9\r\n")
+            .await
+            .expect("accept viewer");
+        assert_eq!(actor.played_cues, vec![(SoundCueKind::StreamJoin, false)]);
+        actor.played_cues.clear();
+
+        // 3. Self stops publishing -> StreamStop once; server echo of own Stopped does not double-fire.
+        stop_share_command(&mut actor).await.expect("stop share");
+        streams.emit_stream_event(StreamsEvent::Stopped(StreamStoppedEvent {
+            info: stream_info(&self_stream_id, 1, "self-pub"),
+            cause: StreamEndCause::Stopped,
+            reason: 0,
+        }));
+        pump_actor_signals(&mut actor).await;
+        assert_eq!(actor.played_cues, vec![(SoundCueKind::StreamStop, false)]);
+        actor.played_cues.clear();
+
+        // 4. Peer in another channel starting/stopping stays silent; peer in same channel emits Start once.
+        streams.emit_started(stream_info("other-ch-stream", 3, "Other"));
+        streams.emit_stream_event(StreamsEvent::Stopped(StreamStoppedEvent {
+            info: stream_info("other-ch-stream", 3, "Other"),
+            cause: StreamEndCause::Stopped,
+            reason: 0,
+        }));
+        pump_actor_signals(&mut actor).await;
+        assert!(actor.played_cues.is_empty());
+
+        streams.emit_started(stream_info("peer-live", 2, "Demo"));
+        streams.emit_stream_event(StreamsEvent::Updated(stream_info(
+            "peer-live",
+            2,
+            "Demo HD",
+        )));
+        pump_actor_signals(&mut actor).await;
+        assert_eq!(actor.played_cues, vec![(SoundCueKind::StreamStart, false)]);
+        actor.played_cues.clear();
+
+        // 5. Self joins watching peer's stream -> StreamJoin; peer stopping emits a single StreamStop.
+        let (view_handle, _view_ctrl) = fake_watched_stream("peer-live", 2, "v=0\r\nm=video 9\r\n");
+        streams.set_watch_hook(Box::new(move |_stream_id, _options| {
+            let view = view_handle.clone();
+            Box::pin(async move { Ok(view) })
+        }));
+        join_stream_command(&mut actor, "peer-live", 2)
+            .await
+            .expect("join peer-live");
+        pump_actor_signals(&mut actor).await;
+        assert_eq!(actor.played_cues, vec![(SoundCueKind::StreamJoin, false)]);
+        actor.played_cues.clear();
+
+        streams.emit_stream_event(StreamsEvent::Stopped(StreamStoppedEvent {
+            info: stream_info("peer-live", 2, "Demo HD"),
+            cause: StreamEndCause::Stopped,
+            reason: 0,
+        }));
+        pump_actor_signals(&mut actor).await;
+        assert_eq!(actor.played_cues, vec![(SoundCueKind::StreamStop, false)]);
+        actor.played_cues.clear();
+
+        // 6. Disabling screen_share group suppresses live cues while preview still works.
+        actor
+            .set_sound_cues_config(
+                SoundCuesSettings {
+                    enabled: true,
+                    volume_percent: 100,
+                    events: SoundCueEventToggles {
+                        screen_share: false,
+                        ..Default::default()
+                    },
+                    custom_files: Default::default(),
+                },
+                false,
+            )
+            .unwrap();
+        streams.emit_started(stream_info("peer-muted", 2, "Quiet"));
+        pump_actor_signals(&mut actor).await;
+        assert!(actor.played_cues.is_empty());
+        actor.preview_sound_cue("stream_start".into()).unwrap();
+        assert_eq!(actor.played_cues, vec![(SoundCueKind::StreamStart, true)]);
+    })
+    .await;
+}

@@ -229,6 +229,7 @@ pub struct CoreSoundCueEventToggles {
     pub direct_message: bool,
     pub microphone: bool,
     pub speaker: bool,
+    pub screen_share: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1961,6 +1962,7 @@ impl From<CoreSoundCueEventTogglesModel> for CoreSoundCueEventToggles {
             direct_message: events.direct_message,
             microphone: events.microphone,
             speaker: events.speaker,
+            screen_share: events.screen_share,
         }
     }
 }
@@ -1974,6 +1976,7 @@ impl From<CoreSoundCueEventToggles> for CoreSoundCueEventTogglesModel {
             direct_message: events.direct_message,
             microphone: events.microphone,
             speaker: events.speaker,
+            screen_share: events.screen_share,
         }
     }
 }

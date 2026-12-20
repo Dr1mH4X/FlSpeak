@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use audio::cues::SoundCueKind;
 use tokio::sync::watch;
 use tsclient_rs::AbortSignal;
 use tsclient_rs::stream::{
@@ -171,6 +172,13 @@ impl StreamCoordinatorState {
 
     pub(super) fn last_streams_state(&self) -> (Vec<StreamView>, Option<String>) {
         self.last_streams_state.clone()
+    }
+
+    pub(super) fn contains_channel_stream(&self, stream_id: &str) -> bool {
+        self.last_streams_state
+            .0
+            .iter()
+            .any(|stream| stream.id == stream_id)
     }
 
     pub(super) fn update_streams_view(
@@ -534,6 +542,7 @@ impl Actor {
         if watched_left_channel {
             self.streams
                 .end_active_watch_best_effort(StreamEndReason::SourceMoved, &self.events);
+            self.play_cue(SoundCueKind::StreamStop, false, false);
         }
         if self.self_channel_id != 0
             && channel_id == self.self_channel_id
@@ -562,6 +571,7 @@ impl Actor {
         if watched_left {
             self.streams
                 .end_active_watch_best_effort(StreamEndReason::SourceLeft, &self.events);
+            self.play_cue(SoundCueKind::StreamStop, false, false);
         }
         if let Some(session) = self.streams.session.as_mut()
             && let Some(publish) = session.publish.as_mut()
@@ -609,7 +619,29 @@ impl Actor {
 
     pub(super) fn handle_streams_bus_event(&mut self, event: StreamsEvent) {
         match event {
-            StreamsEvent::Started(info) | StreamsEvent::Updated(info) => {
+            StreamsEvent::Started(info) => {
+                let roster_ready = self.self_channel_id != 0
+                    && self.channel_roster_channel_id == self.self_channel_id;
+                let is_peer = Some(info.client_id) != self.self_client_id;
+                let stream_id = info.id.clone();
+                let was_in_channel = self.streams.contains_channel_stream(&stream_id);
+                self.emit(SessionEvent::Log {
+                    level: "debug".into(),
+                    message: format!(
+                        "discovered or updated screen share: id={}, clid={}, name={}",
+                        info.id, info.client_id, info.name
+                    ),
+                });
+                self.sync_streams_view();
+                if is_peer
+                    && roster_ready
+                    && !was_in_channel
+                    && self.streams.contains_channel_stream(&stream_id)
+                {
+                    self.play_cue(SoundCueKind::StreamStart, false, false);
+                }
+            }
+            StreamsEvent::Updated(info) => {
                 self.emit(SessionEvent::Log {
                     level: "debug".into(),
                     message: format!(
@@ -621,6 +653,10 @@ impl Actor {
             }
             StreamsEvent::Stopped(stopped) => {
                 let stop_id = stopped.info.id;
+                let roster_ready = self.self_channel_id != 0
+                    && self.channel_roster_channel_id == self.self_channel_id;
+                let was_peer_in_channel = Some(stopped.info.client_id) != self.self_client_id
+                    && self.streams.contains_channel_stream(&stop_id);
                 let watching_stopped = self
                     .streams
                     .session
@@ -631,6 +667,7 @@ impl Actor {
                     self.streams
                         .end_active_watch_best_effort(StreamEndReason::SourceStopped, &self.events);
                 }
+                let mut stopped_self_publish = false;
                 if let Some(session) = self.streams.session.as_mut()
                     && session
                         .publish
@@ -638,6 +675,7 @@ impl Actor {
                         .is_some_and(|publish| publish.stream.id() == stop_id)
                 {
                     session.publish = None;
+                    stopped_self_publish = true;
                     tracing::info!(
                         target: "session",
                         stream_id = %stop_id,
@@ -647,6 +685,10 @@ impl Actor {
                     self.emit(SessionEvent::ScreenShareStopped);
                 }
                 self.sync_streams_view();
+                if stopped_self_publish || watching_stopped || (roster_ready && was_peer_in_channel)
+                {
+                    self.play_cue(SoundCueKind::StreamStop, false, false);
+                }
             }
             StreamsEvent::ViewerJoined(_) => {}
             StreamsEvent::ViewerLeft(ev) => {

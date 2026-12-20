@@ -2634,6 +2634,7 @@ void main() {
         directMessage: true,
         microphone: true,
         speaker: true,
+        screenShare: true,
       ),
       customFiles: [
         CoreSoundCueCustomFile(cueId: 'poke', filename: 'poke.ogg'),
@@ -2686,6 +2687,7 @@ void main() {
           directMessage: true,
           microphone: true,
           speaker: true,
+          screenShare: false,
         ),
         customFiles: [],
       ),

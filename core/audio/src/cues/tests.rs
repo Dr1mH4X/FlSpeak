@@ -129,7 +129,7 @@ fn build_synthetic_ogg_opus(frame_count: usize, pre_skip: u16) -> Vec<u8> {
 }
 
 #[test]
-fn decodes_all_ten_builtin_ogg_opus_assets() {
+fn decodes_all_thirteen_builtin_ogg_opus_assets() {
     let assets_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("..")
         .join("..")

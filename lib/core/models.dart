@@ -95,6 +95,7 @@ const CoreSoundCuesSettings defaultSoundCuesSettings = CoreSoundCuesSettings(
     directMessage: true,
     microphone: true,
     speaker: true,
+    screenShare: true,
   ),
   customFiles: <CoreSoundCueCustomFile>[],
 );
@@ -106,6 +107,7 @@ enum SoundCueGroup {
   directMessage,
   microphone,
   speaker,
+  screenShare,
 }
 
 enum SoundCueKind {
@@ -118,7 +120,10 @@ enum SoundCueKind {
   micUnmute('mic_unmute', SoundCueGroup.microphone),
   micMute('mic_mute', SoundCueGroup.microphone),
   speakerUnmute('speaker_unmute', SoundCueGroup.speaker),
-  speakerMute('speaker_mute', SoundCueGroup.speaker);
+  speakerMute('speaker_mute', SoundCueGroup.speaker),
+  streamStart('stream_start', SoundCueGroup.screenShare),
+  streamJoin('stream_join', SoundCueGroup.screenShare),
+  streamStop('stream_stop', SoundCueGroup.screenShare);
 
   const SoundCueKind(this.id, this.group);
 

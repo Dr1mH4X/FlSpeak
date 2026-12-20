@@ -852,6 +852,7 @@ void main() {
           directMessage: true,
           microphone: false,
           speaker: true,
+          screenShare: false,
         ),
         customFiles: <CoreSoundCueCustomFile>[
           CoreSoundCueCustomFile(cueId: 'poke', filename: 'poke.wav'),

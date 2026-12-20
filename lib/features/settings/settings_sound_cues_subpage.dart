@@ -141,6 +141,7 @@ bool _isGroupEnabled(CoreSoundCueEventToggles toggles, SoundCueGroup group) =>
       SoundCueGroup.directMessage => toggles.directMessage,
       SoundCueGroup.microphone => toggles.microphone,
       SoundCueGroup.speaker => toggles.speaker,
+      SoundCueGroup.screenShare => toggles.screenShare,
     };
 
 CoreSoundCueEventToggles _withGroupEnabled(
@@ -156,6 +157,9 @@ CoreSoundCueEventToggles _withGroupEnabled(
       : toggles.directMessage,
   microphone: group == SoundCueGroup.microphone ? enabled : toggles.microphone,
   speaker: group == SoundCueGroup.speaker ? enabled : toggles.speaker,
+  screenShare: group == SoundCueGroup.screenShare
+      ? enabled
+      : toggles.screenShare,
 );
 
 IconData _soundCueGroupIcon(SoundCueGroup group) => switch (group) {
@@ -165,6 +169,7 @@ IconData _soundCueGroupIcon(SoundCueGroup group) => switch (group) {
   SoundCueGroup.directMessage => Icons.chat_bubble_outline_rounded,
   SoundCueGroup.microphone => Icons.mic_none_rounded,
   SoundCueGroup.speaker => Icons.volume_up_outlined,
+  SoundCueGroup.screenShare => Icons.screen_share_outlined,
 };
 
 String _soundCueGroupLabel(AppLocalizations l10n, SoundCueGroup group) =>
@@ -175,6 +180,7 @@ String _soundCueGroupLabel(AppLocalizations l10n, SoundCueGroup group) =>
       SoundCueGroup.directMessage => l10n.settingsSoundCueGroupDirectMessage,
       SoundCueGroup.microphone => l10n.settingsSoundCueGroupMicrophone,
       SoundCueGroup.speaker => l10n.settingsSoundCueGroupSpeaker,
+      SoundCueGroup.screenShare => l10n.settingsSoundCueGroupScreenShare,
     };
 
 String _soundCueLabel(AppLocalizations l10n, SoundCueKind cue) => switch (cue) {
@@ -188,6 +194,9 @@ String _soundCueLabel(AppLocalizations l10n, SoundCueKind cue) => switch (cue) {
   SoundCueKind.micMute => l10n.settingsSoundCueMicMute,
   SoundCueKind.speakerUnmute => l10n.settingsSoundCueSpeakerUnmute,
   SoundCueKind.speakerMute => l10n.settingsSoundCueSpeakerMute,
+  SoundCueKind.streamStart => l10n.settingsSoundCueStreamStart,
+  SoundCueKind.streamJoin => l10n.settingsSoundCueStreamJoin,
+  SoundCueKind.streamStop => l10n.settingsSoundCueStreamStop,
 };
 
 class _SoundCueVolumeTile extends ConsumerStatefulWidget {

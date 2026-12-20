@@ -105,7 +105,7 @@ class _Controller extends SessionController {
 
 void main() {
   testWidgets(
-    'Level 3 Sound Cues exposes master switch, volume slider, 6 group toggles, and group modal preview/replace/reset',
+    'Level 3 Sound Cues exposes master switch, volume slider, 7 group toggles, and group modal preview/replace/reset',
     (tester) async {
       debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
       addTearDown(() => debugDefaultTargetPlatformOverride = null);
@@ -162,8 +162,8 @@ void main() {
       expect(find.byType(ListHeader), findsNWidgets(2));
       expect(find.byType(Tooltip), findsNothing);
 
-      // Verify all 6 event groups.
-      for (final label in ['连接状态', '频道动态', '戳一戳', '私信', '麦克风', '扬声器']) {
+      // Verify all 7 event groups.
+      for (final label in ['连接状态', '频道动态', '戳一戳', '私信', '麦克风', '扬声器', '屏幕共享']) {
         expect(find.widgetWithText(SettingsTile, label), findsOneWidget);
       }
 
@@ -210,6 +210,21 @@ void main() {
       await tester.pumpAndSettle();
       expect(controller.clears, ['poke']);
       expect(find.text('默认'), findsOneWidget);
+
+      // Dismiss modal and inspect the Screen Share group (3 cues: start, join, stop).
+      await tester.tapAt(const Offset(10, 10));
+      await tester.pumpAndSettle();
+      final screenShareTile = find.widgetWithText(SettingsTile, '屏幕共享');
+      await tester.ensureVisible(screenShareTile);
+      await tester.tap(screenShareTile);
+      await tester.pumpAndSettle();
+      expect(find.text('开始屏幕共享'), findsOneWidget);
+      expect(find.text('加入屏幕共享'), findsOneWidget);
+      expect(find.text('结束屏幕共享'), findsOneWidget);
+      expect(find.bySemanticsLabel('试听'), findsNWidgets(3));
+      await tester.tap(find.bySemanticsLabel('试听').first);
+      await tester.pump();
+      expect(controller.previews, ['poke', 'stream_start']);
     },
   );
 }

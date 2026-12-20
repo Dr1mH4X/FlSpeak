@@ -3479,6 +3479,12 @@ abstract class AppLocalizations {
   /// **'Speaker'**
   String get settingsSoundCueGroupSpeaker;
 
+  /// No description provided for @settingsSoundCueGroupScreenShare.
+  ///
+  /// In en, this message translates to:
+  /// **'Screen share'**
+  String get settingsSoundCueGroupScreenShare;
+
   /// No description provided for @settingsSoundCueConnect.
   ///
   /// In en, this message translates to:
@@ -3538,6 +3544,24 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Speaker off'**
   String get settingsSoundCueSpeakerMute;
+
+  /// No description provided for @settingsSoundCueStreamStart.
+  ///
+  /// In en, this message translates to:
+  /// **'Screen share started'**
+  String get settingsSoundCueStreamStart;
+
+  /// No description provided for @settingsSoundCueStreamJoin.
+  ///
+  /// In en, this message translates to:
+  /// **'Joined screen share'**
+  String get settingsSoundCueStreamJoin;
+
+  /// No description provided for @settingsSoundCueStreamStop.
+  ///
+  /// In en, this message translates to:
+  /// **'Screen share ended'**
+  String get settingsSoundCueStreamStop;
 
   /// No description provided for @settingsSoundCuePreview.
   ///
