@@ -1,7 +1,7 @@
 name: ci
 
 # main 与 PR 的轻量门禁：仅跑静态检查、绑定校验与单元测试；
-# 4 平台 debug 打包 nightly.yml
+# 4 平台滚动 nightly release 打包见 nightly.yml
 on:
   push:
     branches:

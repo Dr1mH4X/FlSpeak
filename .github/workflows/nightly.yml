@@ -1,15 +1,19 @@
 name: nightly
 
-# 每日定时与手动触发的 4 平台 debug 构建：验证各端原生编译并产出调试包。
-# 定时触发时若近 24 小时无新提交则跳过，避免空转浪费 runner。
+# 每日定时与手动触发的滚动 nightly release 构建：跟踪 dev 分支，
+# 产出 4 平台（5 个目标）release 安装包并覆盖更新固定的 `nightly` pre-release。
+# 定时触发时若 dev 近 24 小时无新提交则跳过，避免空转浪费 runner。
 on:
   schedule:
     - cron: '0 19 * * *'
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 env:
   FLUTTER_VERSION: '3.50.2'
@@ -21,45 +25,98 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       should_build: ${{ steps.gate.outputs.should_build }}
-      build_name: ${{ steps.version.outputs.build_name }}
-      build_number: ${{ steps.version.outputs.build_number }}
+      target_sha: ${{ steps.version.outputs.target_sha }}
+      short_sha: ${{ steps.version.outputs.short_sha }}
+      base_version: ${{ steps.version.outputs.base_version }}
+      android_version: ${{ steps.version.outputs.android_version }}
+      build_date: ${{ steps.version.outputs.build_date }}
+      build_date_human: ${{ steps.version.outputs.build_date_human }}
       display_version: ${{ steps.version.outputs.display_version }}
+      latest_stable_tag: ${{ steps.version.outputs.latest_stable_tag }}
     steps:
-      - name: Checkout
+      # GitHub Actions 定时任务由默认分支 main 触发，须显式检出 dev 并拉取完整标签以生成对比链接。
+      - name: Checkout dev
         uses: actions/checkout@v5
         with:
-          fetch-depth: 20
+          ref: dev
+          fetch-depth: 0
 
-      - name: Check recent commits
+      - name: Check recent commits on dev
         id: gate
+        env:
+          EVENT_NAME: ${{ github.event_name }}
         run: |
-          if [ "${{ github.event_name }}" != "schedule" ]; then
+          if [ "$EVENT_NAME" != "schedule" ]; then
             echo "should_build=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if [ -n "$(git log -n 1 --since='24 hours ago' --format=%H)" ]; then
             echo "should_build=true" >> "$GITHUB_OUTPUT"
           else
-            echo "No new commits in the last 24 hours; skipping scheduled nightly build."
+            echo "No new commits on dev in the last 24 hours; skipping scheduled nightly build."
             echo "should_build=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Derive debug version
+      - name: Derive nightly version
         id: version
         if: steps.gate.outputs.should_build == 'true'
+        env:
+          RUN_NUMBER: ${{ github.run_number }}
         run: |
           base_version=$(sed -n 's/^version:[[:space:]]*\([^+[:space:]]*\).*/\1/p' pubspec.yaml | head -n 1)
           test -n "$base_version" || { echo 'could not read the base version from pubspec.yaml' >&2; exit 1; }
-          build_number="${{ github.run_number }}"
-          short_sha="${GITHUB_SHA:0:7}"
-          version_name="${base_version}-nightly.${build_number}.${short_sha}"
-          echo "build_name=${version_name}" >> "$GITHUB_OUTPUT"
-          echo "build_number=${build_number}" >> "$GITHUB_OUTPUT"
-          echo "display_version=${version_name}" >> "$GITHUB_OUTPUT"
-          echo "Nightly debug build version: ${version_name} (${build_number})"
 
-  desktop:
-    name: Desktop ${{ matrix.platform }}
+          core_version="${base_version%%-*}"
+          if ! printf '%s\n' "$core_version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "invalid base version in pubspec.yaml: ${base_version}" >&2
+            exit 1
+          fi
+          IFS=. read -r major minor patch <<< "$core_version"
+          major=$((10#$major))
+          minor=$((10#$minor))
+          patch=$((10#$patch))
+          if [ "$minor" -gt 99 ] || [ "$patch" -gt 99 ]; then
+            echo "minor and patch versions must be <= 99 for Android build number: ${base_version}" >&2
+            exit 1
+          fi
+          version_slot=$((major * 10000 + minor * 100 + patch))
+          if [ "$version_slot" -gt 214747 ]; then
+            echo "version exceeds Android versionCode capacity: ${base_version}" >&2
+            exit 1
+          fi
+
+          # 正式版 base_version（如 0.1.21）在同版本的稳定版与下一版本之间留出 899 个递增号段，
+          # 避免从正式版装到 nightly 或从 nightly 升到下个正式版时触发降级拒绝，且不与 split-per-abi 偏移碰撞。
+          case "$base_version" in
+            *-*)
+              android_version="$base_version"
+              ;;
+            *)
+              android_offset=$(( (RUN_NUMBER - 1) % 899 + 1 ))
+              android_build_number=$(( version_slot * 10000 + 99 + android_offset ))
+              android_version="${base_version}+${android_build_number}"
+              ;;
+          esac
+
+          target_sha=$(git rev-parse HEAD)
+          short_sha="${target_sha:0:7}"
+          build_date=$(date -u +%Y%m%d)
+          build_date_human=$(date -u +%Y-%m-%d)
+          display_version="${base_version}-nightly.${build_date}.${short_sha}"
+          latest_stable_tag=$(git describe --tags --abbrev=0 --match 'v*' --exclude '*-*' 2>/dev/null || git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true)
+
+          echo "target_sha=${target_sha}" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${short_sha}" >> "$GITHUB_OUTPUT"
+          echo "base_version=${base_version}" >> "$GITHUB_OUTPUT"
+          echo "android_version=${android_version}" >> "$GITHUB_OUTPUT"
+          echo "build_date=${build_date}" >> "$GITHUB_OUTPUT"
+          echo "build_date_human=${build_date_human}" >> "$GITHUB_OUTPUT"
+          echo "display_version=${display_version}" >> "$GITHUB_OUTPUT"
+          echo "latest_stable_tag=${latest_stable_tag}" >> "$GITHUB_OUTPUT"
+          echo "Nightly release build: ${display_version} (target=${target_sha}, android=${android_version}, since=${latest_stable_tag:-none})"
+
+  build:
+    name: ${{ matrix.platform }} ${{ matrix.arch || 'all' }}
     needs: [meta]
     if: needs.meta.outputs.should_build == 'true'
     runs-on: ${{ matrix.os }}
@@ -67,20 +124,33 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - platform: linux
+          - platform: android
             os: ubuntu-latest
           - platform: windows
             os: windows-latest
+            arch: amd64
+          - platform: linux
+            os: ubuntu-latest
+            arch: amd64
+          # macOS amd64 与 arm64 均在 Apple Silicon runner 上构建，由 setup.dart
+          # 传入 FLUTTER_XCODE_ARCHS 交叉编译单架构并用 lipo 校验。
           - platform: macos
             os: macos-latest
+            arch: amd64
+          - platform: macos
+            os: macos-latest
+            arch: arm64
     steps:
+      # 统一锁定到 meta 算出的 dev 提交，避免构建期间有新推送导致各平台版本不一致。
       - name: Checkout
         uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.meta.outputs.target_sha }}
 
       - name: Setup Rust cache
         uses: Swatinem/rust-cache@v2
         with:
-          key: desktop-${{ matrix.platform }}
+          key: nightly-${{ matrix.platform }}-${{ matrix.arch || 'all' }}
           workspaces: plugins/flspeak_ffi/rust
           cache-directories: .dart_tool/hooks_runner
 
@@ -90,6 +160,52 @@ jobs:
           channel: stable
           flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: false
+
+      - name: Setup Java
+        if: matrix.platform == 'android'
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Gradle
+        if: matrix.platform == 'android'
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-provider: basic
+
+      # 统一将 Maven Central（含 included build 经 Portal 303 重定向）优先路由到 Google 镜像。
+      - name: Install Gradle Maven Central mirror
+        if: matrix.platform == 'android'
+        run: |
+          gradle_home="${GRADLE_USER_HOME:-$HOME/.gradle}"
+          mkdir -p "$gradle_home/init.d"
+          cp .github/gradle/maven-central-mirror.init.gradle.kts "$gradle_home/init.d/"
+
+      - name: Setup NDK
+        if: matrix.platform == 'android'
+        uses: nttld/setup-ndk@v1
+        id: ndk
+        with:
+          ndk-version: ${{ env.NDK_VERSION }}
+          add-to-path: true
+          link-to-sdk: true
+
+      # 与正式版使用同一套 release 签名密钥，确保正式版与 nightly 之间可原地覆盖安装。
+      - name: Restore Android release signing key
+        if: matrix.platform == 'android'
+        env:
+          ANDROID_RELEASE_KEYSTORE_BASE64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_BASE64 }}
+          ANDROID_RELEASE_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEYSTORE_PASSWORD }}
+          ANDROID_RELEASE_KEY_ALIAS: ${{ secrets.ANDROID_RELEASE_KEY_ALIAS }}
+          ANDROID_RELEASE_KEY_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEY_PASSWORD }}
+        run: |
+          missing=
+          for name in ANDROID_RELEASE_KEYSTORE_BASE64 ANDROID_RELEASE_KEYSTORE_PASSWORD ANDROID_RELEASE_KEY_ALIAS ANDROID_RELEASE_KEY_PASSWORD; do
+            test -n "${!name}" || missing="$missing $name"
+          done
+          test -z "$missing" || { echo "missing release signing secret: $missing" >&2; exit 1; }
+          printf '%s' "$ANDROID_RELEASE_KEYSTORE_BASE64" | base64 --decode > android/app/release.jks
 
       - name: Install Linux build dependencies
         if: matrix.platform == 'linux'
@@ -98,144 +214,128 @@ jobs:
           sudo apt-get install -y ninja-build libgtk-3-dev libx11-dev libxi-dev libasound2-dev libpulse-dev libpipewire-0.3-dev libsecret-1-dev
 
       - name: Enable git long paths (Windows)
-        if: matrix.platform == 'windows'
+        if: startsWith(matrix.os, 'windows')
         run: git config --global core.longpaths true
 
-      - name: Install dependencies
-        run: flutter pub get
-
-      # 保留完整 bundle，包含 Rust 动态库与 Flutter 资源。
-      - name: Build debug bundle
-        env:
-          APP_DISPLAY_VERSION: ${{ needs.meta.outputs.display_version }}
-        run: flutter build ${{ matrix.platform }} --debug
-
-      - name: Archive Linux bundle
-        if: matrix.platform == 'linux'
-        run: |
-          mkdir -p dist
-          tar -czf dist/flspeak-linux-x64-debug.tar.gz -C build/linux/x64/debug/bundle .
-
-      - name: Archive macOS bundle
-        if: matrix.platform == 'macos'
-        run: |
-          mkdir -p dist
-          arch=$(printf '%s' "${{ runner.arch }}" | tr '[:upper:]' '[:lower:]')
-          ditto -c -k --sequesterRsrc --keepParent build/macos/Build/Products/Debug/FlSpeak.app "dist/flspeak-macos-${arch}-debug.zip"
-
-      - name: Archive Windows bundle
+      - name: Ensure Inno Setup (Windows)
         if: matrix.platform == 'windows'
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Compress-Archive -Path build/windows/x64/runner/Debug/* -DestinationPath dist/flspeak-windows-x64-debug.zip
-
-      - name: Upload desktop bundle
-        uses: actions/upload-artifact@v7
-        with:
-          path: dist/*
-          archive: false
-          if-no-files-found: error
-          retention-days: 14
-
-  android:
-    name: Android
-    needs: [meta]
-    if: needs.meta.outputs.should_build == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v5
-
-      - name: Setup Rust cache
-        uses: Swatinem/rust-cache@v2
-        with:
-          key: android
-          workspaces: plugins/flspeak_ffi/rust
-          cache-directories: .dart_tool/hooks_runner
-
-      - name: Setup Flutter
-        uses: subosito/flutter-action@v2
-        with:
-          channel: stable
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          cache: false
-
-      # Flutter 的 Gradle 插件按 SDK 目录找 NDK；不链接时构建阶段会再下一份。
-      - name: Setup NDK
-        uses: nttld/setup-ndk@v1
-        id: ndk
-        with:
-          ndk-version: ${{ env.NDK_VERSION }}
-          link-to-sdk: true
-
-      - name: Setup Java
-        uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: '17'
-
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v6
-        with:
-          cache-provider: basic
-
-      # GitHub Actions 共享出口 IP 容易触发 repo.maven.apache.org 429/403，
-      # 且 Flutter 的 included build 默认只走 Plugin Portal（303 重定向回 Maven Central）；
-      # 通过 init.d 统一优先走 Google Maven Central 镜像，保留 Maven Central 末尾兜底。
-      - name: Install Gradle Maven Central mirror
-        run: |
-          gradle_home="${GRADLE_USER_HOME:-$HOME/.gradle}"
-          mkdir -p "$gradle_home/init.d"
-          cp .github/gradle/maven-central-mirror.init.gradle.kts "$gradle_home/init.d/"
+          if (-not (Get-Command ISCC.exe -ErrorAction SilentlyContinue) -and -not (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup -y
+          }
 
       - name: Install dependencies
         run: flutter pub get
 
-      - name: Restore Android debug signing key
-        env:
-          ANDROID_DEBUG_KEYSTORE_BASE64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 }}
-          ANDROID_DEBUG_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_DEBUG_KEYSTORE_PASSWORD }}
-          ANDROID_DEBUG_KEY_ALIAS: ${{ secrets.ANDROID_DEBUG_KEY_ALIAS }}
-          ANDROID_DEBUG_KEY_PASSWORD: ${{ secrets.ANDROID_DEBUG_KEY_PASSWORD }}
-        run: |
-          if [ -z "$ANDROID_DEBUG_KEYSTORE_BASE64" ]; then
-            echo 'ANDROID_DEBUG_KEYSTORE_BASE64 is not configured; using the runner debug keystore'
-            exit 0
-          fi
-          missing=
-          for name in ANDROID_DEBUG_KEYSTORE_PASSWORD ANDROID_DEBUG_KEY_ALIAS ANDROID_DEBUG_KEY_PASSWORD; do
-            test -n "${!name}" || missing="$missing $name"
-          done
-          test -z "$missing" || { echo "missing debug signing secret: $missing" >&2; exit 1; }
-          printf '%s' "$ANDROID_DEBUG_KEYSTORE_BASE64" | base64 --decode > android/app/debug-upload.jks
-          echo 'ANDROID_DEBUG_KEYSTORE_PATH=debug-upload.jks' >> "$GITHUB_ENV"
-
-      - name: Build debug apk
+      # 仅注入 APP_DISPLAY_VERSION 控制应用内展示，底层 CARGO_PKG_VERSION 保持 base_version 以免干扰更新检查。
+      - name: Package
+        if: matrix.platform != 'android'
         env:
           ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
-          ANDROID_DEBUG_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_DEBUG_KEYSTORE_PASSWORD }}
-          ANDROID_DEBUG_KEY_ALIAS: ${{ secrets.ANDROID_DEBUG_KEY_ALIAS }}
-          ANDROID_DEBUG_KEY_PASSWORD: ${{ secrets.ANDROID_DEBUG_KEY_PASSWORD }}
-          APP_BUILD_NAME: ${{ needs.meta.outputs.build_name }}
-          APP_BUILD_NUMBER: ${{ needs.meta.outputs.build_number }}
           APP_DISPLAY_VERSION: ${{ needs.meta.outputs.display_version }}
-        run: |
-          flutter build apk --debug \
-            --build-name "${APP_BUILD_NAME}" \
-            --build-number "${APP_BUILD_NUMBER}"
+        run: dart setup.dart ${{ matrix.platform }} ${{ matrix.arch || 'all' }} --version "${{ needs.meta.outputs.base_version }}"
 
-      - name: Archive Android APK
+      # 签名 secret 只进 Android 作业的环境，不带给其他平台的 runner。
+      - name: Package Android
+        if: matrix.platform == 'android'
         env:
-          APP_BUILD_NAME: ${{ needs.meta.outputs.build_name }}
-        run: |
-          mkdir -p dist
-          cp build/app/outputs/flutter-apk/app-debug.apk "dist/flspeak-${APP_BUILD_NAME}-android-debug.apk"
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+          APP_DISPLAY_VERSION: ${{ needs.meta.outputs.display_version }}
+          # 相对 android/app/ 解析，与本地 key.properties 的 releaseStoreFile 一致。
+          ANDROID_RELEASE_KEYSTORE_PATH: release.jks
+          ANDROID_RELEASE_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEYSTORE_PASSWORD }}
+          ANDROID_RELEASE_KEY_ALIAS: ${{ secrets.ANDROID_RELEASE_KEY_ALIAS }}
+          ANDROID_RELEASE_KEY_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEY_PASSWORD }}
+          REQUIRE_RELEASE_SIGNING: 'true'
+        run: dart setup.dart android all --version "${{ needs.meta.outputs.android_version }}"
 
-      - name: Upload Android APK
+      - name: Upload
         uses: actions/upload-artifact@v7
         with:
-          path: dist/*.apk
-          archive: false
-          if-no-files-found: error
+          name: artifact-${{ matrix.platform }}${{ matrix.arch && format('-{0}', matrix.arch) }}
+          path: ./dist
+          overwrite: true
           retention-days: 14
+
+  publish:
+    name: Publish Nightly Release
+    needs: [meta, build]
+    if: needs.meta.outputs.should_build == 'true'
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout target commit
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.meta.outputs.target_sha }}
+
+      - name: Download artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: ./dist
+          pattern: artifact-*
+          merge-multiple: true
+
+      - name: Rename artifacts to fixed nightly filenames
+        env:
+          BASE_VERSION: ${{ needs.meta.outputs.base_version }}
+        run: |
+          test -d dist && [ -n "$(ls -A dist)" ] || { echo 'no build artifacts downloaded' >&2; exit 1; }
+          prefix="flspeak-${BASE_VERSION}-"
+          renamed=0
+          for file in dist/"${prefix}"*; do
+            test -f "$file" || continue
+            base=$(basename "$file")
+            mv "$file" "dist/flspeak-nightly-${base#"${prefix}"}"
+            renamed=$((renamed + 1))
+          done
+          test "$renamed" -gt 0 || { echo "no artifacts matched prefix ${prefix}" >&2; exit 1; }
+          ls -la dist
+
+      - name: Checksums
+        working-directory: dist
+        run: |
+          sha256sum ./* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Generate release notes
+        env:
+          DISPLAY_VERSION: ${{ needs.meta.outputs.display_version }}
+          TARGET_SHA: ${{ needs.meta.outputs.target_sha }}
+          LATEST_STABLE_TAG: ${{ needs.meta.outputs.latest_stable_tag }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          built_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          {
+            echo "Rolling pre-release built from \`dev\`."
+            echo
+            echo "- Version: \`${DISPLAY_VERSION}\`"
+            echo "- Commit: \`${TARGET_SHA}\`"
+            echo "- Built at: \`${built_at}\`"
+            if [ -n "$LATEST_STABLE_TAG" ]; then
+              echo "- Changes since \`${LATEST_STABLE_TAG}\`: ${REPO_URL}/compare/${LATEST_STABLE_TAG}...${TARGET_SHA}"
+            fi
+          } > release-notes.md
+          cat release-notes.md
+
+      - name: Update rolling nightly tag
+        run: |
+          git tag -f nightly HEAD
+          git push origin refs/tags/nightly --force
+
+      - name: Publish rolling nightly release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: nightly
+          target_commitish: ${{ needs.meta.outputs.target_sha }}
+          name: Nightly (${{ needs.meta.outputs.build_date_human }} · ${{ needs.meta.outputs.short_sha }})
+          body_path: release-notes.md
+          draft: false
+          prerelease: true
+          make_latest: 'false'
+          files: |
+            dist/*
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
