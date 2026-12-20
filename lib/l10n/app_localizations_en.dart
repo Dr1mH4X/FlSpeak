@@ -1815,13 +1815,13 @@ class AppLocalizationsEn extends AppLocalizations {
   String get memberLocalVolume => 'Local volume';
 
   @override
+  String get memberLocalAudio => 'Local audio';
+
+  @override
   String get memberLocalVolumeReset => 'Reset local volume';
 
   @override
   String get memberLocalMute => 'Local mute';
-
-  @override
-  String get memberLocalUnmute => 'Unmute locally';
 
   @override
   String get memberLocallyMuted => 'Locally muted';

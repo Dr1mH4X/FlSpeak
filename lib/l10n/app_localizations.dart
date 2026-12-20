@@ -3395,6 +3395,12 @@ abstract class AppLocalizations {
   /// **'Local volume'**
   String get memberLocalVolume;
 
+  /// No description provided for @memberLocalAudio.
+  ///
+  /// In en, this message translates to:
+  /// **'Local audio'**
+  String get memberLocalAudio;
+
   /// No description provided for @memberLocalVolumeReset.
   ///
   /// In en, this message translates to:
@@ -3406,12 +3412,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Local mute'**
   String get memberLocalMute;
-
-  /// No description provided for @memberLocalUnmute.
-  ///
-  /// In en, this message translates to:
-  /// **'Unmute locally'**
-  String get memberLocalUnmute;
 
   /// No description provided for @memberLocallyMuted.
   ///

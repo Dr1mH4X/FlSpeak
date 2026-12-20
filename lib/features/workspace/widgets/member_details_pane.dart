@@ -310,9 +310,7 @@ class MemberDetailsPane extends ConsumerWidget {
                               ],
                             ),
                           ),
-                        if (!isSelf &&
-                            member.uid.isNotEmpty &&
-                            volumeOffsetPercent != 0)
+                        if (!isSelf && member.uid.isNotEmpty)
                           _AttributeRow(
                             label: l10n.memberLocalVolume,
                             content: Text(

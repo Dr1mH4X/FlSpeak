@@ -1757,13 +1757,13 @@ class AppLocalizationsZh extends AppLocalizations {
   String get memberLocalVolume => '本地音量';
 
   @override
+  String get memberLocalAudio => '本地音频';
+
+  @override
   String get memberLocalVolumeReset => '重置本地音量';
 
   @override
   String get memberLocalMute => '本地静音';
-
-  @override
-  String get memberLocalUnmute => '取消本地静音';
 
   @override
   String get memberLocallyMuted => '已本地静音';
