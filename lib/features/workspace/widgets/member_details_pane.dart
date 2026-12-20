@@ -11,6 +11,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/channel_display.dart';
+import '../../../core/models.dart';
 import '../../../core/notices.dart';
 import '../../../core/providers.dart';
 import '../../../l10n/app_localizations.dart';
@@ -55,14 +56,6 @@ class MemberDetailsPane extends ConsumerWidget {
     final channel = ref.watch(
       sessionViewProvider.select((view) => view.channelById(member.channelId)),
     );
-    final isSpeaking = ref.watch(
-      sessionViewProvider.select(
-        (view) =>
-            !isOffline &&
-            (view.speaking.contains(member.id) ||
-                (member.id == view.selfClientId && view.selfSpeaking)),
-      ),
-    );
     final isSelf = ref.watch(
       sessionViewProvider.select(
         (view) =>
@@ -70,6 +63,22 @@ class MemberDetailsPane extends ConsumerWidget {
             view.connected &&
             view.selfClientId == member.id &&
             member.uid.isNotEmpty,
+      ),
+    );
+    final (:locallyMuted, :volumeOffsetPercent) = ref.watch(
+      sessionViewProvider.select(
+        (view) => (
+          locallyMuted:
+              member.id != view.selfClientId && view.isLocallyMuted(member.uid),
+          volumeOffsetPercent: member.id == view.selfClientId
+              ? 0
+              : view.memberVolumeOffsetFor(member.uid),
+        ),
+      ),
+    );
+    final isSpeaking = ref.watch(
+      sessionViewProvider.select(
+        (view) => !isOffline && view.isClientSpeakingVisible(member),
       ),
     );
     final avatar = SessionMemberAvatar(
@@ -142,7 +151,8 @@ class MemberDetailsPane extends ConsumerWidget {
                                   ],
                                 ],
                               ),
-                              if (member.isPrioritySpeaker == true ||
+                              if ((!isSelf && locallyMuted) ||
+                                  member.isPrioritySpeaker == true ||
                                   member.hasInputHardware == false ||
                                   member.inputMuted == true ||
                                   member.hasOutputHardware == false ||
@@ -154,68 +164,64 @@ class MemberDetailsPane extends ConsumerWidget {
                                   spacing: 8,
                                   runSpacing: 6,
                                   children: [
+                                    if (!isSelf && locallyMuted)
+                                      TonalChip(
+                                        label: l10n.memberLocallyMuted,
+                                        color: scheme.errorContainer,
+                                        foregroundColor:
+                                            scheme.onErrorContainer,
+                                      ),
                                     if (member.isPrioritySpeaker == true)
-                                      _StatusPill(
-                                        icon: Icons.campaign_rounded,
-                                        color: scheme.primary,
-                                        backgroundColor:
-                                            scheme.primaryContainer,
-                                        textColor: scheme.onPrimaryContainer,
+                                      TonalChip(
                                         label: l10n.memberStatusPrioritySpeaker,
+                                        color: scheme.primaryContainer,
+                                        foregroundColor:
+                                            scheme.onPrimaryContainer,
                                       ),
                                     if (member.away == true)
-                                      _StatusPill(
-                                        icon: Icons.history_toggle_off_rounded,
-                                        color: scheme.tertiary,
-                                        backgroundColor:
-                                            scheme.tertiaryContainer,
-                                        textColor: scheme.onTertiaryContainer,
+                                      TonalChip(
                                         label: switch (member.awayMessage) {
                                           null || '' => l10n.memberAway,
                                           final msg => l10n.memberAwayWith(msg),
                                         },
+                                        color: scheme.tertiaryContainer,
+                                        foregroundColor:
+                                            scheme.onTertiaryContainer,
                                       ),
                                     if (member.hasInputHardware == false)
-                                      _StatusPill(
-                                        icon: Icons.mic_external_off_rounded,
-                                        color: scheme.onSurfaceVariant,
-                                        backgroundColor:
-                                            scheme.surfaceContainerHighest,
-                                        textColor: scheme.onSurfaceVariant,
+                                      TonalChip(
                                         label: l10n.memberNoMicHardware,
+                                        color: scheme.surfaceContainerHighest,
+                                        foregroundColor:
+                                            scheme.onSurfaceVariant,
                                       )
                                     else if (member.inputMuted == true)
-                                      _StatusPill(
-                                        icon: Icons.mic_off_rounded,
-                                        color: scheme.error,
-                                        backgroundColor: scheme.errorContainer,
-                                        textColor: scheme.onErrorContainer,
+                                      TonalChip(
                                         label: l10n.memberMicMuted,
+                                        color: scheme.errorContainer,
+                                        foregroundColor:
+                                            scheme.onErrorContainer,
                                       ),
                                     if (member.hasOutputHardware == false)
-                                      _StatusPill(
-                                        icon: Icons.volume_off_outlined,
-                                        color: scheme.onSurfaceVariant,
-                                        backgroundColor:
-                                            scheme.surfaceContainerHighest,
-                                        textColor: scheme.onSurfaceVariant,
+                                      TonalChip(
                                         label: l10n.memberNoSpeakerHardware,
+                                        color: scheme.surfaceContainerHighest,
+                                        foregroundColor:
+                                            scheme.onSurfaceVariant,
                                       )
                                     else if (member.outputOnlyMuted == true)
-                                      _StatusPill(
-                                        icon: Icons.headset_off_rounded,
-                                        color: scheme.error,
-                                        backgroundColor: scheme.errorContainer,
-                                        textColor: scheme.onErrorContainer,
+                                      TonalChip(
                                         label: l10n.memberOutputOnlyMuted,
+                                        color: scheme.errorContainer,
+                                        foregroundColor:
+                                            scheme.onErrorContainer,
                                       )
                                     else if (member.outputMuted == true)
-                                      _StatusPill(
-                                        icon: Icons.volume_off_rounded,
-                                        color: scheme.error,
-                                        backgroundColor: scheme.errorContainer,
-                                        textColor: scheme.onErrorContainer,
+                                      TonalChip(
                                         label: l10n.memberSpeakerMuted,
+                                        color: scheme.errorContainer,
+                                        foregroundColor:
+                                            scheme.onErrorContainer,
                                       ),
                                   ],
                                 ),
@@ -304,6 +310,20 @@ class MemberDetailsPane extends ConsumerWidget {
                               ],
                             ),
                           ),
+                        if (!isSelf &&
+                            member.uid.isNotEmpty &&
+                            volumeOffsetPercent != 0)
+                          _AttributeRow(
+                            label: l10n.memberLocalVolume,
+                            content: Text(
+                              formatSignedPercent(volumeOffsetPercent),
+                              style: texts.bodyMedium?.copyWith(
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures(),
+                                ],
+                              ),
+                            ),
+                          ),
                         if (member.clientType != ClientType.standard ||
                             (member.appName != null &&
                                 member.appName!.isNotEmpty))
@@ -357,51 +377,6 @@ class MemberDetailsPane extends ConsumerWidget {
               ),
             ),
           ),
-        ),
-      ),
-    );
-  }
-}
-
-class _StatusPill extends StatelessWidget {
-  const _StatusPill({
-    required this.icon,
-    required this.color,
-    required this.backgroundColor,
-    required this.textColor,
-    required this.label,
-  });
-
-  final IconData icon;
-  final Color color;
-  final Color backgroundColor;
-  final Color textColor;
-  final String label;
-
-  @override
-  Widget build(BuildContext context) {
-    final texts = context.texts;
-    return DecoratedBox(
-      decoration: ShapeDecoration(color: backgroundColor, shape: AppShape.full),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, size: 14, color: color),
-            const SizedBox(width: 4),
-            Flexible(
-              child: Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: texts.labelSmall?.copyWith(
-                  color: textColor,
-                  fontWeight: FontWeight.w500,
-                ),
-              ),
-            ),
-          ],
         ),
       ),
     );

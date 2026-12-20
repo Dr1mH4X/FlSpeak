@@ -71,7 +71,7 @@ jobs:
           fi
           echo "path=$path" >> "$GITHUB_OUTPUT"
 
-  # tag 与手动发版都先过检查与测试；任一失败，打包矩阵不会启动。
+  # 检查与单测和打包矩阵并行执行，统一在 publish 阶段做发布门禁，任一失败不会发布。
   checks:
     name: Checks
     uses: ./.github/workflows/checks.yml
@@ -82,7 +82,7 @@ jobs:
 
   build:
     name: ${{ matrix.platform }} ${{ matrix.arch || 'all' }}
-    needs: [ meta, checks, tests ]
+    needs: [ meta ]
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -96,8 +96,10 @@ jobs:
           - platform: linux
             os: ubuntu-latest
             arch: amd64
+          # macOS amd64 与 arm64 均在 Apple Silicon runner 上构建，由 setup.dart
+          # 传入 FLUTTER_XCODE_ARCHS 交叉编译单架构并用 lipo 校验。
           - platform: macos
-            os: macos-15-intel
+            os: macos-latest
             arch: amd64
           - platform: macos
             os: macos-latest
@@ -106,20 +108,14 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
 
-      - name: Setup Rust cache
-        uses: Swatinem/rust-cache@v2
-        with:
-          key: ${{ matrix.platform }}-${{ matrix.arch || 'all' }}
-          workspaces: plugins/flspeak_ffi/rust
-          cache-directories: .dart_tool/hooks_runner
-          save-if: ${{ !startsWith(github.ref, 'refs/tags/') }}
-
+      # 发版构建不复用也不回写任何共享构建缓存（Rust/Flutter SDK/Gradle），
+      # 兼顾供应链隔离与避免撑爆仓库 10 GiB 缓存上限。
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
           channel: stable
           flutter-version: ${{ env.FLUTTER_VERSION }}
-          cache: true
+          cache: false
 
       - name: Setup Java
         if: matrix.platform == 'android'
@@ -128,14 +124,13 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      # tag 上默认只读，复用 main 的 Gradle 缓存，不回写发版环境。
       - name: Setup Gradle
         if: matrix.platform == 'android'
         uses: gradle/actions/setup-gradle@v6
         with:
-          cache-provider: basic
+          cache-disabled: true
 
-      # 同 ci.yml：统一将 Maven Central（含 included build 经 Portal 303 重定向）优先路由到 Google 镜像。
+      # 统一将 Maven Central（含 included build 经 Portal 303 重定向）优先路由到 Google 镜像。
       - name: Install Gradle Maven Central mirror
         if: matrix.platform == 'android'
         run: |
@@ -217,7 +212,7 @@ jobs:
 
   publish:
     name: Publish
-    needs: [ meta, build ]
+    needs: [ meta, checks, tests, build ]
     if: startsWith(github.ref, 'refs/tags/v')
     permissions:
       contents: write

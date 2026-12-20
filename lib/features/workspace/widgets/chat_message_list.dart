@@ -1,0 +1,434 @@
+part of 'chat_pane.dart';
+
+class _Welcome extends StatelessWidget {
+  const _Welcome({required this.title, required this.body});
+
+  final String title;
+  final String body;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = context.scheme;
+    final texts = context.texts;
+
+    return SizedBox(
+      width: double.infinity,
+      child: Padding(
+        padding: const EdgeInsets.only(bottom: 20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              title,
+              style: texts.headlineSmall?.copyWith(
+                fontSize: 24,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+            if (body.isNotEmpty) ...[
+              const SizedBox(height: 4),
+              MessageContent(
+                text: body,
+                selectable: false,
+                style:
+                    texts.bodyMedium?.copyWith(
+                      fontSize: 14,
+                      color: scheme.onSurfaceVariant,
+                    ) ??
+                    const TextStyle(),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ChatSelectionDelegate extends StaticSelectionContainerDelegate {
+  final Map<Selectable, _MessageSelectionRegistrar> _registrars =
+      <Selectable, _MessageSelectionRegistrar>{};
+
+  void addMessageSelectable(
+    Selectable selectable,
+    _MessageSelectionRegistrar registrar,
+  ) {
+    _registrars[selectable] = registrar;
+    add(selectable);
+  }
+
+  void removeMessageSelectable(Selectable selectable) {
+    _registrars.remove(selectable);
+    remove(selectable);
+  }
+
+  @override
+  SelectedContent? getSelectedContent() {
+    final entries = <({ChatMessage? message, String text})>[];
+    final messageSelections = <({ChatMessage message, String text})>[];
+    for (final selectable in selectables) {
+      final data = selectable.getSelectedContent();
+      if (data == null || data.plainText.isEmpty) continue;
+      final message = _registrars[selectable]?.message;
+      entries.add((message: message, text: data.plainText));
+      if (message != null && data.plainText.trim().isNotEmpty) {
+        messageSelections.add((message: message, text: data.plainText));
+      }
+    }
+    if (entries.isEmpty) {
+      return null;
+    }
+    if (messageSelections.length < 2) {
+      final buffer = StringBuffer();
+      for (final entry in entries) {
+        buffer.write(entry.text);
+      }
+      return SelectedContent(plainText: buffer.toString());
+    }
+    final formatted = formatChatSelectionForCopy(messageSelections);
+    final leading = [
+      for (final entry in entries)
+        if (entry.message == null) entry.text,
+    ];
+    if (leading.isEmpty) {
+      return SelectedContent(plainText: formatted);
+    }
+    return SelectedContent(plainText: '${leading.join()}\n$formatted');
+  }
+
+  @override
+  void dispose() {
+    _registrars.clear();
+    super.dispose();
+  }
+}
+
+class _MessageSelectionRegistrar implements SelectionRegistrar {
+  _MessageSelectionRegistrar(this._delegate, this.message);
+
+  final _ChatSelectionDelegate _delegate;
+  ChatMessage message;
+
+  @override
+  void add(Selectable selectable) {
+    _delegate.addMessageSelectable(selectable, this);
+  }
+
+  @override
+  void remove(Selectable selectable) {
+    _delegate.removeMessageSelectable(selectable);
+  }
+}
+
+class _MessageSelectionBoundary extends StatefulWidget {
+  const _MessageSelectionBoundary({
+    required this.message,
+    required this.chatDelegate,
+    required this.child,
+  });
+
+  final ChatMessage message;
+  final _ChatSelectionDelegate chatDelegate;
+  final Widget child;
+
+  @override
+  State<_MessageSelectionBoundary> createState() =>
+      _MessageSelectionBoundaryState();
+}
+
+class _MessageSelectionBoundaryState extends State<_MessageSelectionBoundary> {
+  final _delegate = StaticSelectionContainerDelegate();
+  late _MessageSelectionRegistrar _registrar = _MessageSelectionRegistrar(
+    widget.chatDelegate,
+    widget.message,
+  );
+
+  @override
+  void didUpdateWidget(_MessageSelectionBoundary oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.chatDelegate != widget.chatDelegate) {
+      _registrar = _MessageSelectionRegistrar(
+        widget.chatDelegate,
+        widget.message,
+      );
+    } else {
+      _registrar.message = widget.message;
+    }
+  }
+
+  @override
+  void dispose() {
+    _delegate.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SelectionContainer(
+      registrar: _registrar,
+      delegate: _delegate,
+      child: widget.child,
+    );
+  }
+}
+
+class _MessageRow extends StatelessWidget {
+  const _MessageRow({
+    this.avatar,
+    required this.message,
+    required this.onImageTap,
+    this.animateEntry = false,
+    this.selecting = false,
+    this.selected = false,
+    this.selectionDelegate,
+    this.onCopy,
+    this.onQuote,
+    this.onStartSelect,
+    this.onToggleSelect,
+  });
+
+  final ChatMessage message;
+  final Widget? avatar;
+  final ValueChanged<String> onImageTap;
+  final bool animateEntry;
+  final bool selecting;
+  final bool selected;
+  final _ChatSelectionDelegate? selectionDelegate;
+  final VoidCallback? onCopy;
+  final VoidCallback? onQuote;
+  final VoidCallback? onStartSelect;
+  final VoidCallback? onToggleSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
+    final scheme = context.scheme;
+    final texts = context.texts;
+
+    final bodyContent = MessageContent(
+      text: message.text,
+      channelId: message.scope == ChatScope.channel && message.targetId > 0
+          ? message.targetId
+          : null,
+      selectable: false,
+      style:
+          texts.bodyMedium?.copyWith(color: scheme.onSurface, height: 1.5) ??
+          const TextStyle(),
+      onImageTap: selecting ? null : onImageTap,
+    );
+
+    final content = Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (selecting) ...[
+          SelectionContainer.disabled(
+            child: Padding(
+              padding: const EdgeInsets.only(top: 6, right: 8),
+              child: Checkbox(
+                value: selected,
+                onChanged: (_) => onToggleSelect?.call(),
+              ),
+            ),
+          ),
+        ],
+        SelectionContainer.disabled(
+          child:
+              avatar ??
+              ClientAvatar(nickname: message.from, size: AvatarSize.medium),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SelectionContainer.disabled(
+                child: Row(
+                  children: [
+                    Flexible(
+                      child: Text(
+                        message.from,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: texts.labelLarge?.copyWith(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      clockTime(message.at),
+                      style: texts.labelSmall?.copyWith(
+                        fontSize: 12,
+                        color: scheme.onSurfaceVariant,
+                        fontFeatures: tabularFigures,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 2),
+              if (!selecting && selectionDelegate != null)
+                _MessageSelectionBoundary(
+                  message: message,
+                  chatDelegate: selectionDelegate!,
+                  child: bodyContent,
+                )
+              else
+                bodyContent,
+            ],
+          ),
+        ),
+      ],
+    );
+
+    final Widget row;
+    if (selecting) {
+      row = Padding(
+        padding: const EdgeInsets.only(bottom: 12),
+        child: SelectionContainer.disabled(
+          child: DecoratedBox(
+            decoration: ShapeDecoration(
+              color: selected
+                  ? scheme.primaryContainer.withValues(alpha: 0.35)
+                  : Colors.transparent,
+              shape: AppShape.md,
+            ),
+            child: AnimatedInkWell(
+              customBorder: AppShape.md,
+              onTap: onToggleSelect,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                child: content,
+              ),
+            ),
+          ),
+        ),
+      );
+    } else {
+      row = Padding(
+        padding: const EdgeInsets.only(bottom: 20),
+        child: ContextMenuRegion(
+          menuItems: [
+            PopupMenuItem(label: l10n.commonCopy, onPressed: onCopy),
+            if (onQuote != null)
+              PopupMenuItem(label: l10n.chatQuote, onPressed: onQuote),
+            PopupMenuItem(
+              label: l10n.chatSelectMessages,
+              onPressed: onStartSelect,
+            ),
+          ],
+          child: content,
+        ),
+      );
+    }
+
+    if (!animateEntry || MediaQuery.disableAnimationsOf(context)) {
+      return row;
+    }
+    return _AnimatedMessageEntry(child: row);
+  }
+}
+
+class _AnimatedMessageEntry extends StatefulWidget {
+  const _AnimatedMessageEntry({required this.child});
+
+  final Widget child;
+
+  @override
+  State<_AnimatedMessageEntry> createState() => _AnimatedMessageEntryState();
+}
+
+class _AnimatedMessageEntryState extends State<_AnimatedMessageEntry>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: Motion.spatialFast,
+  );
+  late final CurvedAnimation _curve = CurvedAnimation(
+    parent: _controller,
+    curve: Motion.spatialCurve,
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    _controller.forward();
+  }
+
+  @override
+  void dispose() {
+    _curve.dispose();
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return FadeTransition(
+      opacity: _curve,
+      child: SlideTransition(
+        position: Tween<Offset>(
+          begin: const Offset(0, 0.08),
+          end: Offset.zero,
+        ).animate(_curve),
+        child: widget.child,
+      ),
+    );
+  }
+}
+
+class _MeasureDockHeight extends SingleChildRenderObjectWidget {
+  const _MeasureDockHeight({
+    required this.onHeightChanged,
+    required super.child,
+  });
+
+  final ValueChanged<double> onHeightChanged;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _RenderMeasureDockHeight(onHeightChanged);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderMeasureDockHeight renderObject,
+  ) {
+    renderObject.onHeightChanged = onHeightChanged;
+  }
+}
+
+class _RenderMeasureDockHeight extends RenderProxyBox {
+  _RenderMeasureDockHeight(this.onHeightChanged);
+
+  ValueChanged<double> onHeightChanged;
+  double? _lastHeight;
+  bool _scheduled = false;
+
+  @override
+  void detach() {
+    _scheduled = false;
+    super.detach();
+  }
+
+  @override
+  void performLayout() {
+    super.performLayout();
+    final height = size.height;
+    if (_lastHeight != null && (height - _lastHeight!).abs() <= 0.5) {
+      return;
+    }
+    _lastHeight = height;
+    if (_scheduled) return;
+    _scheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _scheduled = false;
+      if (!attached) return;
+      final current = _lastHeight;
+      if (current != null) {
+        onHeightChanged(current);
+      }
+    });
+  }
+}

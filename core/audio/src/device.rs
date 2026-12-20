@@ -83,6 +83,79 @@ pub enum PauseOutcome {
     Unsupported,
 }
 
+pub(crate) trait StreamControl {
+    fn pause(&mut self) -> Result<PauseOutcome, StreamError>;
+    fn resume(&mut self) -> Result<(), StreamError>;
+}
+
+struct CpalStreamControl {
+    stream: cpal::Stream,
+}
+
+impl StreamControl for CpalStreamControl {
+    fn pause(&mut self) -> Result<PauseOutcome, StreamError> {
+        match self.stream.pause() {
+            Ok(()) => Ok(PauseOutcome::Paused),
+            Err(err) if err.kind() == cpal::ErrorKind::UnsupportedOperation => {
+                Ok(PauseOutcome::Unsupported)
+            }
+            Err(err) => Err(StreamError {
+                kind: classify_cpal_error(&err),
+                message: err.to_string(),
+            }),
+        }
+    }
+
+    fn resume(&mut self) -> Result<(), StreamError> {
+        self.stream.play().map_err(|err| StreamError {
+            kind: classify_cpal_error(&err),
+            message: err.to_string(),
+        })
+    }
+}
+
+struct StreamHandle {
+    control: Box<dyn StreamControl>,
+    paused: bool,
+}
+
+impl StreamHandle {
+    fn from_cpal(stream: cpal::Stream) -> Self {
+        Self {
+            control: Box::new(CpalStreamControl { stream }),
+            paused: false,
+        }
+    }
+
+    #[cfg(test)]
+    fn from_control(control: Box<dyn StreamControl>) -> Self {
+        Self {
+            control,
+            paused: false,
+        }
+    }
+
+    fn pause(&mut self) -> Result<PauseOutcome, StreamError> {
+        if self.paused {
+            return Ok(PauseOutcome::Paused);
+        }
+        let outcome = self.control.pause()?;
+        if outcome == PauseOutcome::Paused {
+            self.paused = true;
+        }
+        Ok(outcome)
+    }
+
+    fn resume(&mut self) -> Result<(), StreamError> {
+        if !self.paused {
+            return Ok(());
+        }
+        self.control.resume()?;
+        self.paused = false;
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TestStreamBehavior {
@@ -93,141 +166,72 @@ pub(crate) enum TestStreamBehavior {
 }
 
 #[cfg(test)]
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(crate) struct TestStreamStats {
-    pub pause_calls: usize,
-    pub resume_calls: usize,
     pub paused: bool,
     pub dropped: bool,
 }
 
-struct StreamHandle {
-    stream: Option<cpal::Stream>,
-    paused: bool,
-    #[cfg(test)]
-    test_behavior: Option<TestStreamBehavior>,
-    #[cfg(test)]
-    test_stats: Option<Arc<Mutex<TestStreamStats>>>,
+#[cfg(test)]
+pub(crate) struct TestStreamControl {
+    behavior: TestStreamBehavior,
+    stats: Option<Arc<Mutex<TestStreamStats>>>,
 }
 
-impl StreamHandle {
-    fn from_cpal(stream: cpal::Stream) -> Self {
-        Self {
-            stream: Some(stream),
-            paused: false,
-            #[cfg(test)]
-            test_behavior: None,
-            #[cfg(test)]
-            test_stats: None,
-        }
+#[cfg(test)]
+impl TestStreamControl {
+    pub(crate) fn new(
+        behavior: TestStreamBehavior,
+        stats: Option<Arc<Mutex<TestStreamStats>>>,
+    ) -> Self {
+        Self { behavior, stats }
     }
 
-    #[cfg(test)]
-    fn for_test(behavior: TestStreamBehavior, stats: Option<Arc<Mutex<TestStreamStats>>>) -> Self {
-        Self {
-            stream: None,
-            paused: false,
-            test_behavior: Some(behavior),
-            test_stats: stats,
+    fn update_stats(&self, update: impl FnOnce(&mut TestStreamStats)) {
+        if let Some(stats) = &self.stats
+            && let Ok(mut guard) = stats.lock()
+        {
+            update(&mut guard);
         }
-    }
-
-    fn pause(&mut self) -> Result<PauseOutcome, StreamError> {
-        if self.paused {
-            return Ok(PauseOutcome::Paused);
-        }
-        #[cfg(test)]
-        if let Some(behavior) = self.test_behavior {
-            if let Some(stats) = &self.test_stats
-                && let Ok(mut guard) = stats.lock()
-            {
-                guard.pause_calls += 1;
-            }
-            return match behavior {
-                TestStreamBehavior::SupportsPause | TestStreamBehavior::FailResume(_) => {
-                    self.paused = true;
-                    if let Some(stats) = &self.test_stats
-                        && let Ok(mut guard) = stats.lock()
-                    {
-                        guard.paused = true;
-                    }
-                    Ok(PauseOutcome::Paused)
-                }
-                TestStreamBehavior::UnsupportedPause => Ok(PauseOutcome::Unsupported),
-                TestStreamBehavior::FailPause(kind) => Err(StreamError {
-                    kind,
-                    message: "simulated stream pause failure".into(),
-                }),
-            };
-        }
-        if let Some(stream) = &self.stream {
-            match stream.pause() {
-                Ok(()) => {
-                    self.paused = true;
-                    Ok(PauseOutcome::Paused)
-                }
-                Err(err) if err.kind() == cpal::ErrorKind::UnsupportedOperation => {
-                    Ok(PauseOutcome::Unsupported)
-                }
-                Err(err) => Err(StreamError {
-                    kind: classify_cpal_error(&err),
-                    message: err.to_string(),
-                }),
-            }
-        } else {
-            self.paused = true;
-            Ok(PauseOutcome::Paused)
-        }
-    }
-
-    fn resume(&mut self) -> Result<(), StreamError> {
-        if !self.paused {
-            return Ok(());
-        }
-        #[cfg(test)]
-        if let Some(behavior) = self.test_behavior {
-            if let Some(stats) = &self.test_stats
-                && let Ok(mut guard) = stats.lock()
-            {
-                guard.resume_calls += 1;
-            }
-            return match behavior {
-                TestStreamBehavior::FailResume(kind) => Err(StreamError {
-                    kind,
-                    message: "simulated stream resume failure".into(),
-                }),
-                TestStreamBehavior::SupportsPause
-                | TestStreamBehavior::UnsupportedPause
-                | TestStreamBehavior::FailPause(_) => {
-                    self.paused = false;
-                    if let Some(stats) = &self.test_stats
-                        && let Ok(mut guard) = stats.lock()
-                    {
-                        guard.paused = false;
-                    }
-                    Ok(())
-                }
-            };
-        }
-        if let Some(stream) = &self.stream {
-            stream.play().map_err(|err| StreamError {
-                kind: classify_cpal_error(&err),
-                message: err.to_string(),
-            })?;
-        }
-        self.paused = false;
-        Ok(())
     }
 }
 
 #[cfg(test)]
-impl Drop for StreamHandle {
-    fn drop(&mut self) {
-        if let Some(stats) = &self.test_stats
-            && let Ok(mut guard) = stats.lock()
-        {
-            guard.dropped = true;
+impl StreamControl for TestStreamControl {
+    fn pause(&mut self) -> Result<PauseOutcome, StreamError> {
+        match self.behavior {
+            TestStreamBehavior::SupportsPause | TestStreamBehavior::FailResume(_) => {
+                self.update_stats(|stats| stats.paused = true);
+                Ok(PauseOutcome::Paused)
+            }
+            TestStreamBehavior::UnsupportedPause => Ok(PauseOutcome::Unsupported),
+            TestStreamBehavior::FailPause(kind) => Err(StreamError {
+                kind,
+                message: "simulated stream pause failure".into(),
+            }),
         }
+    }
+
+    fn resume(&mut self) -> Result<(), StreamError> {
+        match self.behavior {
+            TestStreamBehavior::FailResume(kind) => Err(StreamError {
+                kind,
+                message: "simulated stream resume failure".into(),
+            }),
+            TestStreamBehavior::SupportsPause
+            | TestStreamBehavior::UnsupportedPause
+            | TestStreamBehavior::FailPause(_) => {
+                self.update_stats(|stats| stats.paused = false);
+                Ok(())
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestStreamControl {
+    fn drop(&mut self) {
+        self.update_stats(|stats| stats.dropped = true);
     }
 }
 
@@ -245,35 +249,44 @@ pub struct CaptureStream {
 }
 
 impl CaptureStream {
-    #[cfg(test)]
-    pub(crate) fn new_for_test(format: AudioFormat) -> (Self, Arc<ArrayQueue<f32>>) {
-        Self::new_for_test_with_behavior(format, TestStreamBehavior::SupportsPause, None)
+    fn from_parts(
+        format: AudioFormat,
+        stable_key: Option<String>,
+        samples: Arc<ArrayQueue<f32>>,
+        errors: ErrorSlot,
+        handle: StreamHandle,
+    ) -> Self {
+        Self {
+            format,
+            stable_key,
+            samples,
+            errors,
+            handle,
+        }
     }
 
     #[cfg(test)]
-    pub(crate) fn new_for_test_with_stable_key(
+    pub(crate) fn with_control(
         format: AudioFormat,
-        stable_key: impl Into<String>,
+        control: Box<dyn StreamControl>,
     ) -> (Self, Arc<ArrayQueue<f32>>) {
-        let (mut stream, samples) = Self::new_for_test(format);
-        stream.stable_key = Some(stable_key.into());
-        (stream, samples)
+        Self::with_control_and_stable_key(format, None, control)
     }
 
     #[cfg(test)]
-    pub(crate) fn new_for_test_with_behavior(
+    pub(crate) fn with_control_and_stable_key(
         format: AudioFormat,
-        behavior: TestStreamBehavior,
-        stats: Option<Arc<Mutex<TestStreamStats>>>,
+        stable_key: Option<String>,
+        control: Box<dyn StreamControl>,
     ) -> (Self, Arc<ArrayQueue<f32>>) {
         let samples = Arc::new(ArrayQueue::new(CAPTURE_QUEUE_CAPACITY));
-        let stream = Self {
+        let stream = Self::from_parts(
             format,
-            stable_key: None,
-            samples: Arc::clone(&samples),
-            errors: ErrorSlot::default(),
-            handle: StreamHandle::for_test(behavior, stats),
-        };
+            stable_key,
+            Arc::clone(&samples),
+            ErrorSlot::default(),
+            StreamHandle::from_control(control),
+        );
         (stream, samples)
     }
 
@@ -333,24 +346,32 @@ pub struct PlaybackStream {
 }
 
 impl PlaybackStream {
-    #[cfg(test)]
-    pub(crate) fn new_for_test(format: AudioFormat) -> (Self, Arc<ArrayQueue<f32>>) {
-        Self::new_for_test_with_behavior(format, TestStreamBehavior::SupportsPause, None)
+    fn from_parts(
+        format: AudioFormat,
+        samples: Arc<ArrayQueue<f32>>,
+        errors: ErrorSlot,
+        handle: StreamHandle,
+    ) -> Self {
+        Self {
+            format,
+            samples,
+            errors,
+            handle,
+        }
     }
 
     #[cfg(test)]
-    pub(crate) fn new_for_test_with_behavior(
+    pub(crate) fn with_control(
         format: AudioFormat,
-        behavior: TestStreamBehavior,
-        stats: Option<Arc<Mutex<TestStreamStats>>>,
+        control: Box<dyn StreamControl>,
     ) -> (Self, Arc<ArrayQueue<f32>>) {
         let samples = Arc::new(ArrayQueue::new(playback_queue_capacity(format)));
-        let stream = Self {
+        let stream = Self::from_parts(
             format,
-            samples: Arc::clone(&samples),
-            errors: ErrorSlot::default(),
-            handle: StreamHandle::for_test(behavior, stats),
-        };
+            Arc::clone(&samples),
+            ErrorSlot::default(),
+            StreamHandle::from_control(control),
+        );
         (stream, samples)
     }
 
@@ -492,13 +513,13 @@ pub fn start_capture(device_id: Option<&str>) -> Result<CaptureStream, AudioErro
         errors.clone(),
     )?;
     stream.play().map_err(device_error)?;
-    Ok(CaptureStream {
+    Ok(CaptureStream::from_parts(
         format,
         stable_key,
         samples,
         errors,
-        handle: StreamHandle::from_cpal(stream),
-    })
+        StreamHandle::from_cpal(stream),
+    ))
 }
 
 pub fn start_playback(device_id: Option<&str>) -> Result<PlaybackStream, AudioError> {
@@ -518,12 +539,12 @@ pub fn start_playback(device_id: Option<&str>) -> Result<PlaybackStream, AudioEr
         errors.clone(),
     )?;
     stream.play().map_err(device_error)?;
-    Ok(PlaybackStream {
+    Ok(PlaybackStream::from_parts(
         format,
         samples,
         errors,
-        handle: StreamHandle::from_cpal(stream),
-    })
+        StreamHandle::from_cpal(stream),
+    ))
 }
 
 fn list_devices(input: bool) -> Result<Vec<DeviceInfo>, AudioError> {
@@ -875,7 +896,13 @@ mod tests {
             sample_rate_hz: 48_000,
             channels: 2,
         };
-        let (stream, queue) = PlaybackStream::new_for_test(format);
+        let (stream, queue) = PlaybackStream::with_control(
+            format,
+            Box::new(TestStreamControl::new(
+                TestStreamBehavior::SupportsPause,
+                None,
+            )),
+        );
         let cap = queue.capacity();
         assert_eq!(cap, 11_520);
 
@@ -892,7 +919,10 @@ mod tests {
             format,
             samples: Arc::clone(&odd_queue),
             errors: ErrorSlot::default(),
-            handle: StreamHandle::for_test(TestStreamBehavior::SupportsPause, None),
+            handle: StreamHandle::from_control(Box::new(TestStreamControl::new(
+                TestStreamBehavior::SupportsPause,
+                None,
+            ))),
         };
         odd_stream.push(&[1.0, -1.0, 2.0, -2.0, 3.0, -3.0]);
         assert_eq!(odd_queue.len(), 4);
@@ -916,7 +946,13 @@ mod tests {
             sample_rate_hz: 48_000,
             channels: 2,
         };
-        let (stream, queue) = CaptureStream::new_for_test(format);
+        let (stream, queue) = CaptureStream::with_control(
+            format,
+            Box::new(TestStreamControl::new(
+                TestStreamBehavior::SupportsPause,
+                None,
+            )),
+        );
         // 写入 2 个完整立体声帧 + 1 个半帧左声道样本。
         for sample in [1.0, -1.0, 2.0, -2.0, 3.0] {
             queue.push(sample).unwrap();
@@ -955,16 +991,24 @@ mod tests {
 
         assert_eq!(out[0], 0.8);
         assert_eq!(out[1], -0.4);
-        assert!((out[2] - 0.8 * UNDERRUN_DECAY).abs() < 1e-6);
-        assert!((out[3] - (-0.4 * UNDERRUN_DECAY)).abs() < 1e-6);
+        assert!((out[2] - 0.752).abs() < 1e-6);
+        assert!((out[3] - (-0.376)).abs() < 1e-6);
 
         for frame_idx in 1..200 {
             let prev_l = out[(frame_idx - 1) * 2].abs();
             let curr_l = out[frame_idx * 2].abs();
             let prev_r = out[(frame_idx - 1) * 2 + 1].abs();
             let curr_r = out[frame_idx * 2 + 1].abs();
-            assert!(curr_l <= prev_l);
-            assert!(curr_r <= prev_r);
+            if prev_l > 0.0 {
+                assert!(curr_l < prev_l, "left channel must decay strictly");
+            } else {
+                assert_eq!(curr_l, 0.0);
+            }
+            if prev_r > 0.0 {
+                assert!(curr_r < prev_r, "right channel must decay strictly");
+            } else {
+                assert_eq!(curr_r, 0.0);
+            }
         }
         assert_eq!(out[398], 0.0);
         assert_eq!(out[399], 0.0);
@@ -985,8 +1029,8 @@ mod tests {
 
         assert_eq!(out[0], 0.6);
         assert_eq!(out[1], -0.6);
-        assert!((out[2] - 0.6 * UNDERRUN_DECAY).abs() < 1e-6);
-        assert!((out[3] - (-0.6 * UNDERRUN_DECAY)).abs() < 1e-6);
+        assert!((out[2] - 0.564).abs() < 1e-6);
+        assert!((out[3] - (-0.564)).abs() < 1e-6);
         // The incomplete trailing sample must stay in the queue rather than shifting channels.
         assert_eq!(queue.len(), 1);
 
@@ -1026,10 +1070,12 @@ mod tests {
             channels: 2,
         };
         let cap_stats = Arc::new(Mutex::new(TestStreamStats::default()));
-        let (mut capture, cap_queue) = CaptureStream::new_for_test_with_behavior(
+        let (mut capture, cap_queue) = CaptureStream::with_control(
             format,
-            TestStreamBehavior::SupportsPause,
-            Some(Arc::clone(&cap_stats)),
+            Box::new(TestStreamControl::new(
+                TestStreamBehavior::SupportsPause,
+                Some(Arc::clone(&cap_stats)),
+            )),
         );
         assert!(cap_queue.push(0.5).is_ok());
         assert!(cap_queue.push(-0.5).is_ok());
@@ -1043,10 +1089,12 @@ mod tests {
         assert_eq!(capture.buffered_samples(), 0);
 
         let play_stats = Arc::new(Mutex::new(TestStreamStats::default()));
-        let (mut playback, _play_queue) = PlaybackStream::new_for_test_with_behavior(
+        let (mut playback, _play_queue) = PlaybackStream::with_control(
             format,
-            TestStreamBehavior::SupportsPause,
-            Some(Arc::clone(&play_stats)),
+            Box::new(TestStreamControl::new(
+                TestStreamBehavior::SupportsPause,
+                Some(Arc::clone(&play_stats)),
+            )),
         );
         playback.push(&[0.3, -0.3]);
         assert_eq!(playback.buffered_samples(), 2);
@@ -1059,18 +1107,22 @@ mod tests {
         assert!(!playback.is_paused());
         assert_eq!(playback.buffered_samples(), 2);
 
-        let (mut unsupported, _) = CaptureStream::new_for_test_with_behavior(
+        let (mut unsupported, _) = CaptureStream::with_control(
             format,
-            TestStreamBehavior::UnsupportedPause,
-            None,
+            Box::new(TestStreamControl::new(
+                TestStreamBehavior::UnsupportedPause,
+                None,
+            )),
         );
         assert_eq!(unsupported.pause(), Ok(PauseOutcome::Unsupported));
         assert!(!unsupported.is_paused());
 
-        let (mut failed, _) = PlaybackStream::new_for_test_with_behavior(
+        let (mut failed, _) = PlaybackStream::with_control(
             format,
-            TestStreamBehavior::FailPause(StreamErrorKind::Disconnected),
-            None,
+            Box::new(TestStreamControl::new(
+                TestStreamBehavior::FailPause(StreamErrorKind::Disconnected),
+                None,
+            )),
         );
         let pause_err = failed.pause();
         assert!(matches!(

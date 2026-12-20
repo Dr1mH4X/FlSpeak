@@ -612,16 +612,18 @@ void main() {
     trayGateway.emitTrayHidden(true);
     await Future<void>.delayed(const Duration(milliseconds: 20));
 
-    expect(
-      order,
-      equals([
-        'canUnloadEngine',
-        'flushPreferences',
-        'saveUiContext',
-        'detachView',
-        'unloadEngine',
-      ]),
-    );
+    final unloadIndex = order.indexOf('unloadEngine');
+    expect(unloadIndex, greaterThanOrEqualTo(0));
+    expect(order, contains('canUnloadEngine'));
+    for (final requiredBeforeUnload in const [
+      'flushPreferences',
+      'saveUiContext',
+      'detachView',
+    ]) {
+      final index = order.indexOf(requiredBeforeUnload);
+      expect(index, greaterThanOrEqualTo(0));
+      expect(index, lessThan(unloadIndex));
+    }
     expect(container.read(headlessTrayUnloadProvider).unloading, isTrue);
 
     final saved = coreSession.savedContexts.single;

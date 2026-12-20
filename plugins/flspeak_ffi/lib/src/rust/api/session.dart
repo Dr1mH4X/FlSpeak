@@ -9,7 +9,7 @@ import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 part 'session.freezed.dart';
 
 // These functions are ignored because they are not marked as `pub`: `cancel_events`, `from_snapshot`, `map_avatar_error`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
 
 /// 抓取第三方图片 URL。myTS 的 `ts.file.myts` 附件不经过这里。
 Future<Uint8List> fetchImage({required String url}) =>
@@ -127,6 +127,8 @@ abstract class CoreSession implements RustOpaqueInterface {
 
   Future<ChannelFileAccessView> channelFileAccess({required int channelId});
 
+  Future<void> clearCustomSoundCue({required String cueId});
+
   /// 向私聊对端发送关闭私聊状态（`clientchatclosed`），忽略未连接或协议拒绝。
   Future<void> closePrivateChat({required int clientId});
 
@@ -243,7 +245,13 @@ abstract class CoreSession implements RustOpaqueInterface {
 
   Future<void> poke({required int clientId, required String message});
 
+  Future<void> previewSoundCue({required String cueId});
+
   Future<void> queryPeerIdentity({required int targetClid});
+
+  Future<void> registerBuiltinSoundCues({
+    required List<CoreBuiltinSoundCueAsset> assets,
+  });
 
   /// 录入服务器。地址在这里解析并登记，连接目标只能来自档案。
   Future<ServerProfileView> registerServer({
@@ -316,7 +324,19 @@ abstract class CoreSession implements RustOpaqueInterface {
 
   Future<void> setAway({required bool away});
 
+  Future<void> setCustomSoundCue({
+    required String cueId,
+    required String sourcePath,
+  });
+
   Future<void> setDeafened({required bool deafened});
+
+  Future<void> setMemberAudio({
+    required String uid,
+    required int volumeOffsetPercent,
+    required bool muted,
+    required bool persist,
+  });
 
   Future<void> setMemberGroup({
     required String uid,
@@ -341,6 +361,11 @@ abstract class CoreSession implements RustOpaqueInterface {
   Future<void> setPttActive({required bool active});
 
   Future<void> setPttMode({required bool enabled});
+
+  Future<void> setSoundCuesConfig({
+    required CoreSoundCuesSettings config,
+    required bool persist,
+  });
 
   Future<void> shutdown();
 
@@ -907,6 +932,24 @@ class ConnectAuthOptionsView {
 
 enum ConnectPasswordKindView { server, defaultChannel }
 
+class CoreBuiltinSoundCueAsset {
+  final String cueId;
+  final Uint8List bytes;
+
+  const CoreBuiltinSoundCueAsset({required this.cueId, required this.bytes});
+
+  @override
+  int get hashCode => cueId.hashCode ^ bytes.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CoreBuiltinSoundCueAsset &&
+          runtimeType == other.runtimeType &&
+          cueId == other.cueId &&
+          bytes == other.bytes;
+}
+
 @freezed
 sealed class CoreError with _$CoreError implements FrbException {
   const CoreError._();
@@ -987,6 +1030,18 @@ sealed class CoreError with _$CoreError implements FrbException {
 
   /// 文件传输已被用户主动取消。
   const factory CoreError.transferCancelled() = CoreError_TransferCancelled;
+
+  /// 自定义提示音文件超过大小上限。
+  const factory CoreError.soundCueTooLarge({required int maxBytes}) =
+      CoreError_SoundCueTooLarge;
+
+  /// 自定义提示音超过时长上限。
+  const factory CoreError.soundCueTooLong({required int maxSecs}) =
+      CoreError_SoundCueTooLong;
+
+  /// 自定义提示音格式不受支持或文件无效。
+  const factory CoreError.soundCueUnsupportedFormat() =
+      CoreError_SoundCueUnsupportedFormat;
 
   /// 桥自身的问题。
   const factory CoreError.internal({required String message}) =
@@ -1077,6 +1132,16 @@ sealed class CoreEvent with _$CoreEvent {
   const factory CoreEvent.voice({required CoreVoiceState state}) =
       CoreEvent_Voice;
 
+  /// Authoritative list of UID-keyed local volume/mute overrides.
+  const factory CoreEvent.memberAudioChanged({
+    required List<CoreMemberAudioOverride> overrides,
+  }) = CoreEvent_MemberAudioChanged;
+
+  /// Updated sound cues configuration.
+  const factory CoreEvent.soundCuesChanged({
+    required CoreSoundCuesSettings settings,
+  }) = CoreEvent_SoundCuesChanged;
+
   /// 指定的音频设备已不可用，后端已自动回退到系统默认设备。
   const factory CoreEvent.audioDevicesReset({
     required bool input,
@@ -1160,6 +1225,31 @@ sealed class CoreEvent with _$CoreEvent {
 
 enum CoreKickKind { channel, server, ban }
 
+class CoreMemberAudioOverride {
+  final String uid;
+  final int volumeOffsetPercent;
+  final bool muted;
+
+  const CoreMemberAudioOverride({
+    required this.uid,
+    required this.volumeOffsetPercent,
+    required this.muted,
+  });
+
+  @override
+  int get hashCode =>
+      uid.hashCode ^ volumeOffsetPercent.hashCode ^ muted.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CoreMemberAudioOverride &&
+          runtimeType == other.runtimeType &&
+          uid == other.uid &&
+          volumeOffsetPercent == other.volumeOffsetPercent &&
+          muted == other.muted;
+}
+
 class CoreMessage {
   final int seq;
   final String from;
@@ -1233,6 +1323,94 @@ sealed class CoreSessionState with _$CoreSessionState {
     required int attempt,
     required int delayMs,
   }) = CoreSessionState_Reconnecting;
+}
+
+class CoreSoundCueCustomFile {
+  final String cueId;
+  final String filename;
+
+  const CoreSoundCueCustomFile({required this.cueId, required this.filename});
+
+  @override
+  int get hashCode => cueId.hashCode ^ filename.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CoreSoundCueCustomFile &&
+          runtimeType == other.runtimeType &&
+          cueId == other.cueId &&
+          filename == other.filename;
+}
+
+class CoreSoundCueEventToggles {
+  final bool connection;
+  final bool channel;
+  final bool poke;
+  final bool directMessage;
+  final bool microphone;
+  final bool speaker;
+
+  const CoreSoundCueEventToggles({
+    required this.connection,
+    required this.channel,
+    required this.poke,
+    required this.directMessage,
+    required this.microphone,
+    required this.speaker,
+  });
+
+  @override
+  int get hashCode =>
+      connection.hashCode ^
+      channel.hashCode ^
+      poke.hashCode ^
+      directMessage.hashCode ^
+      microphone.hashCode ^
+      speaker.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CoreSoundCueEventToggles &&
+          runtimeType == other.runtimeType &&
+          connection == other.connection &&
+          channel == other.channel &&
+          poke == other.poke &&
+          directMessage == other.directMessage &&
+          microphone == other.microphone &&
+          speaker == other.speaker;
+}
+
+class CoreSoundCuesSettings {
+  final bool enabled;
+  final int volumePercent;
+  final CoreSoundCueEventToggles events;
+  final List<CoreSoundCueCustomFile> customFiles;
+
+  const CoreSoundCuesSettings({
+    required this.enabled,
+    required this.volumePercent,
+    required this.events,
+    required this.customFiles,
+  });
+
+  @override
+  int get hashCode =>
+      enabled.hashCode ^
+      volumePercent.hashCode ^
+      events.hashCode ^
+      customFiles.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CoreSoundCuesSettings &&
+          runtimeType == other.runtimeType &&
+          enabled == other.enabled &&
+          volumePercent == other.volumePercent &&
+          events == other.events &&
+          customFiles == other.customFiles;
 }
 
 enum CoreTransferDirection { upload, download }
@@ -1598,6 +1776,8 @@ class SessionHydrationView {
   final CorePowerMode powerMode;
   final int activeTransferCount;
   final UiTransientContextView? uiContext;
+  final List<CoreMemberAudioOverride> memberAudio;
+  final CoreSoundCuesSettings soundCues;
 
   const SessionHydrationView({
     required this.state,
@@ -1621,6 +1801,8 @@ class SessionHydrationView {
     required this.powerMode,
     required this.activeTransferCount,
     this.uiContext,
+    this.memberAudio = const [],
+    required this.soundCues,
   });
 
   @override
@@ -1645,7 +1827,9 @@ class SessionHydrationView {
       identityUpgradeTarget.hashCode ^
       powerMode.hashCode ^
       activeTransferCount.hashCode ^
-      uiContext.hashCode;
+      uiContext.hashCode ^
+      memberAudio.hashCode ^
+      soundCues.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1672,7 +1856,9 @@ class SessionHydrationView {
           identityUpgradeTarget == other.identityUpgradeTarget &&
           powerMode == other.powerMode &&
           activeTransferCount == other.activeTransferCount &&
-          uiContext == other.uiContext;
+          uiContext == other.uiContext &&
+          memberAudio == other.memberAudio &&
+          soundCues == other.soundCues;
 }
 
 enum StreamEndReason {

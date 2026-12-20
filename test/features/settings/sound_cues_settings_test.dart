@@ -1,0 +1,215 @@
+import 'package:flspeak_ffi/flspeak_ffi.dart';
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, debugDefaultTargetPlatformOverride;
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart'
+    hide
+        ButtonStyle,
+        FilledButton,
+        IconButton,
+        OutlinedButton,
+        PopupMenuItem,
+        Slider,
+        Switch,
+        TextButton;
+
+import 'package:flspeak/core/models.dart';
+import 'package:flspeak/core/preferences.dart';
+import 'package:flspeak/core/providers.dart';
+import 'package:flspeak/features/settings/settings_page.dart';
+import 'package:flspeak/features/settings/widgets/settings_section.dart';
+import 'package:flspeak/l10n/app_localizations.dart';
+import 'package:flspeak/localization.dart';
+import 'package:flspeak/theme/app_theme.dart';
+import 'package:flspeak/widgets/prism.dart';
+
+typedef _SoundCuesConfigCall = ({CoreSoundCuesSettings config, bool persist});
+
+class _SoundCuesCore extends Fake implements CoreSession {
+  @override
+  Future<AudioDevicesView> listAudioDevices() async =>
+      const AudioDevicesView(inputs: [], outputs: []);
+}
+
+class _Controller extends SessionController {
+  final configCalls = <_SoundCuesConfigCall>[];
+  final previews = <String>[];
+  final imports = <({String cueId, String sourcePath})>[];
+  final clears = <String>[];
+
+  @override
+  SessionView build() => const SessionView(
+    state: CoreSessionState.connected(clientId: 1, channelId: 1),
+    soundCues: defaultSoundCuesSettings,
+  );
+
+  @override
+  Future<void> setSoundCuesConfig(
+    CoreSoundCuesSettings config, {
+    required bool persist,
+  }) async {
+    configCalls.add((config: config, persist: persist));
+    state = state.copyWith(
+      soundCues: CoreSoundCuesSettings(
+        enabled: config.enabled,
+        volumePercent: config.volumePercent,
+        events: config.events,
+        customFiles: state.soundCues.customFiles,
+      ),
+    );
+  }
+
+  @override
+  Future<void> previewSoundCue(String cueId) async {
+    previews.add(cueId);
+  }
+
+  @override
+  Future<bool> setCustomSoundCue(String cueId, String sourcePath) async {
+    imports.add((cueId: cueId, sourcePath: sourcePath));
+    final next = [
+      for (final entry in state.soundCues.customFiles)
+        if (entry.cueId != cueId) entry,
+      CoreSoundCueCustomFile(cueId: cueId, filename: '$cueId.wav'),
+    ];
+    state = state.copyWith(
+      soundCues: CoreSoundCuesSettings(
+        enabled: state.soundCues.enabled,
+        volumePercent: state.soundCues.volumePercent,
+        events: state.soundCues.events,
+        customFiles: next,
+      ),
+    );
+    return true;
+  }
+
+  @override
+  Future<bool> clearCustomSoundCue(String cueId) async {
+    clears.add(cueId);
+    final next = [
+      for (final entry in state.soundCues.customFiles)
+        if (entry.cueId != cueId) entry,
+    ];
+    state = state.copyWith(
+      soundCues: CoreSoundCuesSettings(
+        enabled: state.soundCues.enabled,
+        volumePercent: state.soundCues.volumePercent,
+        events: state.soundCues.events,
+        customFiles: next,
+      ),
+    );
+    return true;
+  }
+}
+
+void main() {
+  testWidgets(
+    'Level 3 Sound Cues exposes master switch, volume slider, 6 group toggles, and group modal preview/replace/reset',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      tester.view.physicalSize = const Size(1280, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      late _Controller controller;
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(_SoundCuesCore()),
+          sessionViewProvider.overrideWith(() => controller = _Controller()),
+          preferencesStoreProvider.overrideWithValue(
+            PreferencesStore.inMemory(
+              preferences: const SessionPreferences(
+                nickname: 'Alpha',
+                locale: 'zh',
+              ),
+            ),
+          ),
+          startupUpdateCheckEnabledProvider.overrideWithValue(false),
+          soundCueFilePickerProvider.overrideWithValue(
+            () async => '/tmp/custom-poke.wav',
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: buildAppTheme(Brightness.light),
+            locale: const Locale('zh'),
+            localizationsDelegates: appLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            builder: (context, child) =>
+                PrismRootScope(brightness: Brightness.light, child: child!),
+            home: const SettingsPage(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Overview -> General (zero ListHeader) -> Sound Cues (has ListHeader).
+      await tester.tap(find.widgetWithText(SettingsTile, '通用'));
+      await tester.pumpAndSettle();
+      expect(find.byType(ListHeader), findsNothing);
+      expect(find.widgetWithText(SettingsTile, '提示音'), findsOneWidget);
+
+      await tester.tap(find.widgetWithText(SettingsTile, '提示音'));
+      await tester.pumpAndSettle();
+      expect(find.byType(ListHeader), findsNWidgets(2));
+      expect(find.byType(Tooltip), findsNothing);
+
+      // Verify all 6 event groups.
+      for (final label in ['连接状态', '频道动态', '戳一戳', '私信', '麦克风', '扬声器']) {
+        expect(find.widgetWithText(SettingsTile, label), findsOneWidget);
+      }
+
+      // Master switch toggles and persists.
+      await tester.tap(find.widgetWithText(SettingsTile, '启用提示音'));
+      await tester.pumpAndSettle();
+      expect(controller.configCalls.last.config.enabled, isFalse);
+      expect(controller.configCalls.last.persist, isTrue);
+
+      // Volume slider drags without persisting and commits on end.
+      final slider = tester.widget<Slider>(find.byType(Slider));
+      slider.onChanged!(42);
+      await tester.pump();
+      expect(find.text('42%'), findsOneWidget);
+      expect(controller.configCalls.last.persist, isFalse);
+      expect(controller.configCalls.last.config.volumePercent, 42);
+
+      slider.onChangeEnd!(42);
+      await tester.pump();
+      expect(controller.configCalls.last.persist, isTrue);
+      expect(controller.configCalls.last.config.volumePercent, 42);
+
+      // Group modal supports preview, replace, and reset.
+      await tester.tap(find.widgetWithText(SettingsTile, '戳一戳'));
+      await tester.pumpAndSettle();
+      expect(find.text('收到戳一戳'), findsOneWidget);
+      expect(find.text('默认'), findsOneWidget);
+      expect(find.bySemanticsLabel('恢复默认'), findsNothing);
+      expect(find.byType(Tooltip), findsNothing);
+
+      await tester.tap(find.bySemanticsLabel('试听'));
+      await tester.pump();
+      expect(controller.previews, ['poke']);
+
+      await tester.tap(find.widgetWithText(TonalButton, '替换'));
+      await tester.pumpAndSettle();
+      expect(controller.imports, [
+        (cueId: 'poke', sourcePath: '/tmp/custom-poke.wav'),
+      ]);
+      expect(find.text('poke.wav'), findsOneWidget);
+      expect(find.bySemanticsLabel('恢复默认'), findsOneWidget);
+
+      await tester.tap(find.bySemanticsLabel('恢复默认'));
+      await tester.pumpAndSettle();
+      expect(controller.clears, ['poke']);
+      expect(find.text('默认'), findsOneWidget);
+    },
+  );
+}

@@ -217,6 +217,7 @@ SessionHydrationView _sampleHydration({
     powerMode: powerMode,
     activeTransferCount: activeTransferCount,
     uiContext: uiContext,
+    soundCues: defaultSoundCuesSettings,
   );
 }
 
@@ -839,5 +840,54 @@ void main() {
         expect(find.byType(WorkspacePage), findsNothing);
       },
     );
+
+    test('hydrates memberAudio and soundCues into SessionView', () {
+      const customCue = CoreSoundCuesSettings(
+        enabled: false,
+        volumePercent: 45,
+        events: CoreSoundCueEventToggles(
+          connection: true,
+          channel: false,
+          poke: true,
+          directMessage: true,
+          microphone: false,
+          speaker: true,
+        ),
+        customFiles: <CoreSoundCueCustomFile>[
+          CoreSoundCueCustomFile(cueId: 'poke', filename: 'poke.wav'),
+        ],
+      );
+      final base = _sampleHydration();
+      final hydration = SessionHydrationView(
+        state: base.state,
+        connectionEpoch: base.connectionEpoch,
+        activeServerId: base.activeServerId,
+        servers: base.servers,
+        serverIcons: base.serverIcons,
+        channels: base.channels,
+        clients: base.clients,
+        messages: base.messages,
+        latestMessageSeq: base.latestMessageSeq,
+        voice: base.voice,
+        speaking: base.speaking,
+        selfSpeaking: base.selfSpeaking,
+        streams: base.streams,
+        network: base.network,
+        powerMode: base.powerMode,
+        activeTransferCount: base.activeTransferCount,
+        memberAudio: const <CoreMemberAudioOverride>[
+          CoreMemberAudioOverride(
+            uid: 'uid-bravo',
+            volumeOffsetPercent: 35,
+            muted: true,
+          ),
+        ],
+        soundCues: customCue,
+      );
+      final data = buildHydratedBootstrapData(hydration);
+      expect(data.initialView.memberVolumeOffsetFor('uid-bravo'), 35);
+      expect(data.initialView.isLocallyMuted('uid-bravo'), isTrue);
+      expect(data.initialView.soundCues, customCue);
+    });
   });
 }

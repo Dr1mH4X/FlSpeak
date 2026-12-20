@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:flutter/foundation.dart' show kIsWeb, visibleForTesting;
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
@@ -205,9 +205,6 @@ class MessageContent extends StatefulWidget {
 class _MessageContentState extends State<MessageContent> {
   final List<TapGestureRecognizer> _recognizers = [];
   md.Document? _lastParsedDocument;
-
-  @visibleForTesting
-  int get debugRecognizerCount => _recognizers.length;
 
   @override
   void didUpdateWidget(covariant MessageContent oldWidget) {

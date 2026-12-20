@@ -588,4 +588,50 @@ abstract final class AppGlyphs {
       GlyphVertex(20.5, 14.8),
     ], role: GlyphRole.detail),
   ]);
+
+  static const volumeUp = Glyph([
+    GlyphPolyline([
+      GlyphVertex(4, 9.5, 1.2),
+      GlyphVertex(8.2, 9.5),
+      GlyphVertex(13.2, 5.2, 1),
+      GlyphVertex(13.2, 18.8, 1),
+      GlyphVertex(8.2, 14.5),
+      GlyphVertex(4, 14.5, 1.2),
+    ], closed: true),
+    GlyphArc(
+      13.2,
+      12,
+      3.6,
+      -math.pi * 0.34,
+      math.pi * 0.68,
+      role: GlyphRole.detail,
+    ),
+    GlyphArc(
+      13.2,
+      12,
+      6.8,
+      -math.pi * 0.34,
+      math.pi * 0.68,
+      role: GlyphRole.detail,
+    ),
+  ]);
+
+  static const volumeOff = Glyph([
+    GlyphPolyline([
+      GlyphVertex(4, 9.5, 1.2),
+      GlyphVertex(8.2, 9.5),
+      GlyphVertex(13.2, 5.2, 1),
+      GlyphVertex(13.2, 18.8, 1),
+      GlyphVertex(8.2, 14.5),
+      GlyphVertex(4, 14.5, 1.2),
+    ], closed: true),
+    GlyphPolyline([
+      GlyphVertex(16.2, 9.5),
+      GlyphVertex(20.6, 14.5),
+    ], role: GlyphRole.detail),
+    GlyphPolyline([
+      GlyphVertex(20.6, 9.5),
+      GlyphVertex(16.2, 14.5),
+    ], role: GlyphRole.detail),
+  ]);
 }

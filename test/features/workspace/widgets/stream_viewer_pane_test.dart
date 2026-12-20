@@ -327,9 +327,7 @@ class _ViewerSession extends SessionController {
 }
 
 class _StreamViewerHost extends ConsumerWidget {
-  const _StreamViewerHost({this.onVideoCanvasBuild});
-
-  final VoidCallback? onVideoCanvasBuild;
+  const _StreamViewerHost();
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -337,12 +335,7 @@ class _StreamViewerHost extends ConsumerWidget {
     return Scaffold(
       body: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          StreamViewerSection(
-            view: view,
-            onVideoCanvasBuild: onVideoCanvasBuild,
-          ),
-        ],
+        children: [StreamViewerSection(view: view)],
       ),
     );
   }
@@ -352,7 +345,6 @@ Future<ProviderContainer> _mountViewerPane(
   WidgetTester tester, {
   required _FakeBindings bindings,
   _ViewerCore? core,
-  VoidCallback? onVideoCanvasBuild,
   Brightness brightness = Brightness.light,
   Locale locale = const Locale('zh'),
   Size size = const Size(900, 700),
@@ -381,7 +373,7 @@ Future<ProviderContainer> _mountViewerPane(
         supportedLocales: AppLocalizations.supportedLocales,
         builder: (context, child) =>
             PrismRootScope(brightness: brightness, child: child!),
-        home: _StreamViewerHost(onVideoCanvasBuild: onVideoCanvasBuild),
+        home: const _StreamViewerHost(),
       ),
     ),
   );
@@ -774,13 +766,11 @@ void main() {
   testWidgets(
     'viewer quality stats HUD toggles via right-click and updates without rebuilding video canvas',
     (tester) async {
-      var videoCanvasBuilds = 0;
       final bindings = _FakeBindings();
       final container = await _mountViewerPane(
         tester,
         bindings: bindings,
         locale: const Locale('en'),
-        onVideoCanvasBuild: () => videoCanvasBuilds++,
       );
 
       final session =
@@ -824,8 +814,12 @@ void main() {
       expect(find.text('1920×1080'), findsOneWidget);
       expect(find.text('VP8'), findsOneWidget);
 
-      // Emit 10 stats ticks -> HUD updates while video canvas rebuild count stays 0.
-      final buildsBeforeStats = videoCanvasBuilds;
+      // Emit 10 stats ticks -> HUD updates while the video surface element,
+      // widget instance, and render object stay identical.
+      final videoView = find.byType(RTCVideoView);
+      final videoElement = tester.element(videoView);
+      final videoWidget = videoElement.widget;
+      final videoRenderObject = videoElement.renderObject;
       for (var i = 1; i <= 10; i++) {
         container
             .read(streamQualityStatsProvider.notifier)
@@ -840,8 +834,11 @@ void main() {
               ),
             );
         await tester.pump();
+        final currentElement = tester.element(videoView);
+        expect(currentElement, same(videoElement));
+        expect(currentElement.widget, same(videoWidget));
+        expect(currentElement.renderObject, same(videoRenderObject));
       }
-      expect(videoCanvasBuilds, buildsBeforeStats);
       expect(find.text('60 fps'), findsOneWidget);
       expect(find.text('2.5 Mbps'), findsOneWidget);
     },

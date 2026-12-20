@@ -230,45 +230,13 @@ pub async fn save_identity_atomic(path: &Path, identity: &Identity) -> Result<()
 }
 
 async fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        tokio::fs::create_dir_all(parent)
-            .await
-            .map_err(|error| error.to_string())?;
-    }
-    let file_name = path
-        .file_name()
-        .ok_or_else(|| "file path has no file name".to_string())?;
-    let mut temp_name = file_name.to_os_string();
-    temp_name.push(format!(".{:032x}.tmp", rand::random::<u128>()));
-    let temp = path.with_file_name(temp_name);
-    let mut options = tokio::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    options.mode(0o600);
-    let mut file = options
-        .open(&temp)
-        .await
-        .map_err(|error| error.to_string())?;
-    let written = async {
-        file.write_all(bytes).await?;
-        file.sync_all().await
-    }
-    .await;
-    drop(file);
-    // rename 的覆盖语义由文件系统提供；失败时不能先删除用户的旧文件。
-    let outcome = match written {
-        Ok(()) => tokio::fs::rename(&temp, path).await,
-        Err(error) => Err(error),
-    };
-    if let Err(error) = outcome {
-        if let Err(cleanup) = tokio::fs::remove_file(&temp).await {
-            return Err(format!(
-                "{error}; failed to clean up the temporary file: {cleanup}"
-            ));
-        }
-        return Err(error.to_string());
-    }
-    Ok(())
+    crate::atomic_fs::write_atomic_async(
+        path.to_path_buf(),
+        bytes.to_vec(),
+        crate::atomic_fs::AtomicWriteOptions::SENSITIVE,
+    )
+    .await
+    .map_err(|error| error.to_string())
 }
 
 #[cfg(test)]

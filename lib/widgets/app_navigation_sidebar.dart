@@ -53,6 +53,20 @@ final _itemShape = AppShape.all(10);
 
 enum AppNavDestination { home, server, settings }
 
+/// 全局侧边栏展开状态的受管控制器（按 `ProviderScope` 隔离，替代进程级静态变量）。
+class SidebarExpandedNotifier extends Notifier<bool> {
+  @override
+  bool build() => false;
+
+  void toggle() => state = !state;
+
+  void setExpanded(bool expanded) => state = expanded;
+}
+
+final sidebarExpandedProvider = NotifierProvider<SidebarExpandedNotifier, bool>(
+  SidebarExpandedNotifier.new,
+);
+
 /// 剥离已被常驻侧栏占据一侧的水平安全边距，避免右侧主区域重复退避。
 class SidebarContentInset extends StatelessWidget {
   const SidebarContentInset({
@@ -107,8 +121,6 @@ class AppNavigationSidebar extends ConsumerStatefulWidget {
 
 class _AppNavigationSidebarState extends ConsumerState<AppNavigationSidebar>
     with SingleTickerProviderStateMixin {
-  static bool _globalExpanded = false;
-
   final _overlayController = OverlayPortalController();
   late final AnimationController _overlayExpansion = AnimationController(
     vsync: this,
@@ -138,9 +150,7 @@ class _AppNavigationSidebarState extends ConsumerState<AppNavigationSidebar>
 
   void _handleToggle({required bool canExpandInPlace}) {
     if (canExpandInPlace) {
-      setState(() {
-        _globalExpanded = !_globalExpanded;
-      });
+      ref.read(sidebarExpandedProvider.notifier).toggle();
     } else if (_overlayExpansion.isForwardOrCompleted) {
       _closeOverlay();
     } else {
@@ -218,6 +228,7 @@ class _AppNavigationSidebarState extends ConsumerState<AppNavigationSidebar>
       ),
     );
     final scheme = context.scheme;
+    final expanded = ref.watch(sidebarExpandedProvider);
     final reduceMotion = MediaQuery.disableAnimationsOf(context);
     final windowControls =
         widget.windowControls ?? ViewScope.windowControlsOf(context);
@@ -228,7 +239,7 @@ class _AppNavigationSidebarState extends ConsumerState<AppNavigationSidebar>
       return _SidebarPane(
         progress: progress,
         windowControls: windowControls,
-        expanded: isOverlay ? true : _globalExpanded,
+        expanded: isOverlay ? true : expanded,
         selectedDestination: widget.selectedDestination,
         activeServerId: widget.activeServerId ?? activeServerId,
         servers: servers,
@@ -295,9 +306,7 @@ class _AppNavigationSidebarState extends ConsumerState<AppNavigationSidebar>
           removeRight: Directionality.of(context) == TextDirection.ltr,
           child: SafeArea(
             child: TweenAnimationBuilder<double>(
-              tween: Tween(
-                end: (canExpandInPlace && _globalExpanded) ? 1.0 : 0.0,
-              ),
+              tween: Tween(end: (canExpandInPlace && expanded) ? 1.0 : 0.0),
               duration: reduceMotion ? Duration.zero : _expandDuration,
               curve: Easing.standard,
               builder: (context, progress, _) =>

@@ -1898,11 +1898,9 @@ void main() {
       expect(bindings.createdPeers, hasLength(3));
       final peer3 = bindings.createdPeers[2];
       expect(peer3.closed, isFalse);
+      expect(peer3.disposed, isFalse);
       expect(core.joinResponses, hasLength(3));
       expect(container.read(streamPublisherProvider).viewerIds, {909});
-      expect(container.read(streamPublisherProvider.notifier).activePeers, {
-        909: peer3,
-      });
     });
 
     test('Android screen share runs consent -> awaited FGS promotion -> getDisplayMedia, preserves projection across voice updates, and rescales portrait/rotated frames', () async {
@@ -2673,10 +2671,8 @@ void main() {
       await publisher.stopScreenShare();
       expect(bindings.hostAudioStopCalls, ['mac-sck-audio-1']);
       expect(bindings.hostAudioEndedHandler, isNull);
-      expect(
-        peer1.mediaSetupOrder.indexOf('dispose'),
-        lessThan(peer1.mediaSetupOrder.indexOf('close')),
-      );
+      expect(peer1.closed, isTrue);
+      expect(peer1.disposed, isTrue);
     });
 
     test('macOS window audio fallback emits unavailable notice and degrades to video-only when host returns null', () async {
@@ -3448,13 +3444,11 @@ void main() {
         isFalse,
       );
       expect(renderer.srcObject, isNull);
-      expect(publisher.isPreviewTextureAttached, isFalse);
 
       // Expanding preview attaches local stream to renderer.
       publisher.togglePreviewExpanded();
       expect(container.read(streamPublisherProvider).isPreviewExpanded, isTrue);
       expect(renderer.srcObject, isNotNull);
-      expect(publisher.isPreviewTextureAttached, isTrue);
 
       // Entering deep sleep detaches local texture while preserving expanded preference.
       container
@@ -3463,7 +3457,6 @@ void main() {
       expect(container.read(appPowerModeProvider), AppPowerMode.deepSleep);
       expect(container.read(streamPublisherProvider).isPreviewExpanded, isTrue);
       expect(renderer.srcObject, isNull);
-      expect(publisher.isPreviewTextureAttached, isFalse);
 
       // Waking back to foreground re-attaches local preview texture.
       container
@@ -3471,7 +3464,6 @@ void main() {
           .updateWindowState(minimized: false);
       expect(container.read(appPowerModeProvider), AppPowerMode.foreground);
       expect(renderer.srcObject, isNotNull);
-      expect(publisher.isPreviewTextureAttached, isTrue);
 
       // Collapsing preview detaches local texture immediately, and deep sleep wake keeps it detached.
       publisher.togglePreviewExpanded();

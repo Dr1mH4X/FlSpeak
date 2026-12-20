@@ -2342,12 +2342,6 @@ void main() {
           .updateWindowState(minimized: true);
       await _pumpEventQueue();
       expect(container.read(appPowerModeProvider), AppPowerMode.deepSleep);
-      expect(
-        container
-            .read(streamViewerProvider.notifier)
-            .isBackgroundVideoSuspended,
-        isTrue,
-      );
       expect(renderer.srcObject, isNull);
       expect(peer.closed, isFalse);
       expect(renderer.isDisposed, isFalse);
@@ -2362,12 +2356,6 @@ void main() {
           .updateWindowState(minimized: false);
       await _pumpEventQueue();
       expect(container.read(appPowerModeProvider), AppPowerMode.foreground);
-      expect(
-        container
-            .read(streamViewerProvider.notifier)
-            .isBackgroundVideoSuspended,
-        isFalse,
-      );
       expect(renderer.srcObject, same(remoteStream));
       expect(audioTrack.enabled, isTrue);
 

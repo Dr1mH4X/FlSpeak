@@ -400,7 +400,8 @@ List<RuleViolation> scanDartFile(String rawRel, String source) {
     'do not rely on Future.delayed, microtasks, or Priority.idle for ordering',
   );
 
-  if (rel == 'lib/core/providers.dart') {
+  if (rel == 'lib/core/providers.dart' ||
+      rel.startsWith('lib/core/providers/')) {
     checkPattern(
       RegExp(r'\b(?:logDebug|logInfo|logWarn|logError)\s*\('),
       'dart-session-controller-no-logging',
@@ -477,6 +478,14 @@ const _glossaryAvoidedZhTerms = <String>[
   '麦克风加强',
   '话筒增益',
   '输入音量',
+  '成员音量',
+  '个人音量',
+  '单独音量',
+  '屏蔽语音',
+  '拉黑语音',
+  '音效包',
+  '声音主题',
+  '提示音效',
   '挂机',
   '账号',
   '访客',
@@ -754,6 +763,7 @@ List<RuleViolation> checkCiVersionConsistency(Directory root) {
     '.github/workflows/checks.yml',
     '.github/workflows/tests.yml',
     '.github/workflows/ci.yml',
+    '.github/workflows/nightly.yml',
     '.github/workflows/release.yml',
   ];
   final flutterVersions = <String, String>{};

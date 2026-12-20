@@ -38,6 +38,15 @@ void demo() {
       );
       expect(rules, contains('dart-no-timing-hacks'));
       expect(rules, contains('dart-session-controller-no-logging'));
+
+      final partViolations = scanDartFile(
+        'lib/core/providers/session_events.dart',
+        "void f() { logWarn('oops'); }",
+      );
+      expect(
+        partViolations.map((v) => v.rule),
+        contains('dart-session-controller-no-logging'),
+      );
     });
 
     test('handles Dart raw strings ending in backslash without desynchronizing quotes', () {
@@ -164,6 +173,19 @@ const BAD: &str = r#"voice.teamspeak.com"#;
       expect(
         violations.where((v) => v.rule == 'arb-glossary-avoided-term').length,
         2,
+      );
+
+      final localAudioViolations = scanArbPair(
+        'arb/intl_en.arb',
+        '{"@@locale": "en", "v": "Local volume", "m": "Local mute", "c": "Sound cues"}',
+        'arb/intl_zh.arb',
+        '{"@@locale": "zh", "v": "成员音量", "m": "屏蔽语音", "c": "音效包"}',
+      );
+      expect(
+        localAudioViolations
+            .where((v) => v.rule == 'arb-glossary-avoided-term')
+            .length,
+        3,
       );
     });
   });

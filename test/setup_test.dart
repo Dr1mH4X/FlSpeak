@@ -92,7 +92,7 @@ void main() {
           version: '0.1.21',
           explicitVersionArg: true,
         ),
-        setup.deriveAndroidBuildNumber('0.1.21').toString(),
+        '1210099',
       );
       expect(
         setup.resolveReleaseBuildNumber(
@@ -100,7 +100,7 @@ void main() {
           version: '0.1.20+1',
           explicitVersionArg: false,
         ),
-        setup.deriveAndroidBuildNumber('0.1.20').toString(),
+        '1200099',
       );
       expect(
         setup.resolveReleaseBuildNumber(
@@ -215,6 +215,27 @@ void main() {
       final xcconfig = File('macos/Runner/Configs/AppInfo.xcconfig')
           .readAsStringSync();
       expect(xcconfig, contains('PRODUCT_NAME = FlSpeak'));
+    });
+
+    test('macos cross-compile environment and slice verification', () {
+      expect(setup.macosSlice('arm64'), 'arm64');
+      expect(setup.macosSlice('amd64'), 'x86_64');
+      expect(setup.macosBuildEnvironment('amd64'), {
+        'FLUTTER_XCODE_ARCHS': 'x86_64',
+        'FLUTTER_MACOS_ARM64_ONLY': 'false',
+      });
+      expect(setup.macosBuildEnvironment('arm64'), {
+        'FLUTTER_XCODE_ARCHS': 'arm64',
+        'FLUTTER_MACOS_ARM64_ONLY': 'false',
+      });
+      expect(
+        () => setup.checkMacosSlice('FlSpeak', 'x86_64\n', 'x86_64'),
+        returnsNormally,
+      );
+      expect(
+        () => setup.checkMacosSlice('FlSpeak', 'arm64 x86_64\n', 'x86_64'),
+        throwsFormatException,
+      );
     });
 
     test('windows inno setup template renders all placeholders cleanly', () {

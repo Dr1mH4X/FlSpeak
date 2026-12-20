@@ -2,10 +2,13 @@
 
 mod connect;
 mod directory;
+mod dispatch;
 mod messaging;
 mod open_protocol;
 mod power;
+mod signals;
 mod snapshot;
+mod sound_cues;
 mod streams;
 mod telemetry;
 #[cfg(test)]
@@ -16,13 +19,11 @@ mod transfers;
 mod voice;
 
 use std::cell::RefCell;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
-use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::task::{Context, Poll};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use audio::engine::{AudioEvent, AudioStage, VoiceEngine};
@@ -32,11 +33,10 @@ use audio::playback::VoiceFrame;
 use base64::Engine;
 use proto::ConnectError;
 use server::{ServerError, ServerProfile, ServerRegistry, ServerTarget};
-use tokio::io::{AsyncRead, ReadBuf};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tsclient_rs::open_protocol::{OpenProtocolEngine, SendOutcome, SendReceipt, TimerToken};
 use tsclient_rs::{
-    AbortSignal, ChannelInfo, Client, ClientInfo, Event as ProtocolEvent, FileDownloadInfo, Logger,
+    AbortSignal, ChannelInfo, Client, ClientInfo, Event as ProtocolEvent, Logger,
     PluginCommandEvent,
 };
 
@@ -44,11 +44,12 @@ use crate::store::{self, identity_path};
 use crate::streams::{StreamEndReason, StreamView};
 use crate::{
     AudioDeviceView, AudioDevicesView, AudioSettings, BotCommandView, ChannelView, ClientType,
-    ClientView, PowerMode, SessionCommand, SessionError, SessionEvent, SessionHydrationSnapshot,
-    SessionState, SettingsManager, TextMessageView, TransferDirection, VoiceStateView,
+    ClientView, MemberAudioOverride, PowerMode, SessionCommand, SessionError, SessionEvent,
+    SessionHydrationSnapshot, SessionState, SettingsManager, SoundCuesSettings, TextMessageView,
+    VoiceStateView,
 };
 
-use connect::{IdentityUpgradeFinish, ReconnectState, validate_port};
+use connect::{IdentityUpgradeFinish, ReconnectState};
 use directory::{ClientFlagsPatch, DirectoryState};
 use messaging::DmTypingState;
 use open_protocol::*;
@@ -81,6 +82,11 @@ pub(crate) enum SessionSignal {
     TextMessage {
         epoch: u64,
         message: TextMessageView,
+    },
+    Poked {
+        epoch: u64,
+        from: String,
+        message: String,
     },
     ClientJoined {
         epoch: u64,
@@ -178,7 +184,7 @@ pub(crate) enum SessionSignal {
         stream_epoch: u64,
         watch_id: u64,
         stream_id: String,
-        outcome: Result<tsclient_rs::stream::StreamView, tsclient_rs::stream::StreamError>,
+        outcome: Result<streams::StreamViewHandle, tsclient_rs::stream::StreamError>,
     },
     /// 观看端对端句柄（`tsclient_rs::stream::StreamView`）收到的信令或关闭事件。
     ViewerPeerEvent {
@@ -193,7 +199,7 @@ pub(crate) enum SessionSignal {
         epoch: u64,
         stream_epoch: u64,
         stream_id: String,
-        event: tsclient_rs::stream::PublishedStreamEvent,
+        event: streams::PublishedEvent,
     },
     /// 远端观众撤回等待中的加入请求，或发布流因结束而关闭请求。
     JoinRequestClosed {
@@ -218,7 +224,7 @@ pub(crate) enum SessionSignal {
         epoch: u64,
         stream_epoch: u64,
         publish_token: u64,
-        outcome: Result<tsclient_rs::stream::PublishedStream, tsclient_rs::stream::StreamError>,
+        outcome: Result<streams::PublishedStreamHandle, tsclient_rs::stream::StreamError>,
         reply: oneshot::Sender<Result<(), SessionError>>,
     },
     /// `JoinRequest::accept` / `deny` 异步响应完成。
@@ -279,6 +285,16 @@ pub(crate) enum SessionSignal {
         keyed_inputs: Option<KeyedAudioInputs>,
         clear_default_on_error: bool,
         emit_voice_state: bool,
+    },
+    BuiltinSoundCuesLoaded {
+        decoded: Vec<(audio::cues::SoundCueKind, Arc<[f32]>)>,
+        reply: oneshot::Sender<Result<(), SessionError>>,
+    },
+    CustomSoundCuesLoaded(Vec<(audio::cues::SoundCueKind, Arc<[f32]>)>),
+    CustomSoundCueImported {
+        cue_id: String,
+        result: Result<(String, Arc<[f32]>), SessionError>,
+        reply: oneshot::Sender<Result<(), SessionError>>,
     },
     /// 频道图标瞬态失败退避到期，准备重新入队尝试。
     RetryChannelIcon {
@@ -388,6 +404,16 @@ pub(crate) struct Actor {
     input_device: Option<String>,
     output_device: Option<String>,
     mic_gains: Vec<crate::settings::schema::DeviceMicGain>,
+    member_audio: Vec<MemberAudioOverride>,
+    member_audio_dirty: bool,
+    last_member_audio_map: Vec<(i32, audio::member_audio::MemberAudioParams)>,
+    sound_cues: SoundCuesSettings,
+    sound_cues_dirty: bool,
+    sound_cue_store: crate::sound_cues::SoundCueStore,
+    channel_roster_channel_id: u64,
+    channel_peers_snapshot: HashSet<i32>,
+    #[cfg(test)]
+    played_cues: Vec<(audio::cues::SoundCueKind, bool)>,
     known_input_keys: HashMap<String, String>,
     default_input_stable_key: Option<String>,
     active_input_stable_key: String,
@@ -461,6 +487,8 @@ impl Actor {
             SettingsManager::with(|s| s.audio.clone()).unwrap_or_default()
         };
         initial_audio.normalize_mic_gains();
+        initial_audio.normalize_member_audio();
+        initial_audio.normalize_sound_cues();
         let initial_input_device = normalize_device_id(initial_audio.input_device_id.clone());
         let initial_output_device = normalize_device_id(initial_audio.output_device_id.clone());
         let initial_active_input_key = match initial_input_device.as_deref() {
@@ -469,6 +497,8 @@ impl Actor {
         };
         let initial_mic_gain_db = initial_audio.mic_gain_for(&initial_active_input_key);
         let initial_mic_gains = initial_audio.mic_gains;
+        let initial_member_audio = initial_audio.member_audio;
+        let initial_sound_cues = initial_audio.sound_cues;
         let _ = voice.set_vad_config(
             initial_audio.vad_threshold,
             initial_audio.vad_hangover_frames,
@@ -511,6 +541,16 @@ impl Actor {
             input_device: initial_input_device,
             output_device: initial_output_device,
             mic_gains: initial_mic_gains,
+            member_audio: initial_member_audio,
+            member_audio_dirty: false,
+            last_member_audio_map: Vec::new(),
+            sound_cues: initial_sound_cues,
+            sound_cues_dirty: false,
+            sound_cue_store: crate::sound_cues::SoundCueStore::new(),
+            channel_roster_channel_id: 0,
+            channel_peers_snapshot: HashSet::new(),
+            #[cfg(test)]
+            played_cues: Vec::new(),
             known_input_keys: HashMap::new(),
             default_input_stable_key: None,
             active_input_stable_key: initial_active_input_key,
@@ -581,6 +621,7 @@ impl Actor {
 
         self.sync_voice_gate();
         self.schedule_startup_audio_devices();
+        self.schedule_load_custom_sound_cues();
         let (_, dummy_rx) = mpsc::channel(1);
         let mut audio_rx = std::mem::replace(&mut self.audio_events, dummy_rx);
         let (stop_audio_tx, mut stop_audio_rx) = oneshot::channel::<()>();
@@ -696,1341 +737,6 @@ impl Actor {
             self.poll_snapshot().await;
         }
     }
-
-    pub(super) async fn handle(&mut self, command: SessionCommand) -> bool {
-        match command {
-            SessionCommand::Shutdown => return false,
-            SessionCommand::RegisterServer {
-                label,
-                address,
-                options,
-                reply,
-            } => {
-                let _ = reply.send(self.register(label, address, options).await);
-            }
-            SessionCommand::RemoveServer { id, reply } => {
-                let _ = reply.send(self.remove(id).await);
-            }
-            SessionCommand::UpdateServer {
-                id,
-                label,
-                address,
-                options,
-                reply,
-            } => {
-                let _ = reply.send(self.update_server(id, label, address, options));
-            }
-            SessionCommand::ResetSecretStore { reply } => {
-                let _ = reply.send(self.reset_secret_store());
-            }
-            SessionCommand::ListServers { reply } => {
-                let _ = reply.send(self.registry.profiles().to_vec());
-            }
-            SessionCommand::ListServerIcons { reply } => {
-                let _ = reply.send(self.media.list_server_icons());
-            }
-            SessionCommand::LoadSelfAvatarSnapshot { reply } => {
-                let (tx, rx) = oneshot::channel();
-                self.media
-                    .load_self_avatar_snapshot(self.store_path.clone(), move |bytes| {
-                        let _ = tx.send(bytes);
-                    });
-                tokio::task::spawn_local(async move {
-                    match rx.await {
-                        Ok(bytes) => {
-                            let _ = reply.send(Ok(bytes));
-                        }
-                        Err(_) => {
-                            let _ = reply.send(Err(SessionError::Closed));
-                        }
-                    }
-                });
-            }
-            SessionCommand::State { reply } => {
-                let _ = reply.send(self.state.clone());
-            }
-            SessionCommand::Connect {
-                id,
-                nickname,
-                options,
-                reply,
-            } => {
-                if self.client.is_none() {
-                    self.reconnect.begin_manual_connect(&id);
-                }
-                let _ = reply.send(self.connect(&id, &nickname, options, false).await);
-            }
-            SessionCommand::UsePrivilegeKey { token, reply } => {
-                let _ = reply.send(self.use_privilege_key(token).await);
-            }
-            SessionCommand::RetryConnect { generation } => {
-                if self.client.is_none()
-                    && let Some(target) = self.reconnect.retry_target_for_generation(generation)
-                {
-                    let auth = target.to_reconnect_auth();
-                    let _ = self.connect(&target.id, &target.nickname, auth, true).await;
-                }
-            }
-            SessionCommand::Disconnect { reply } => {
-                let _ = reply.send(self.disconnect().await);
-            }
-            SessionCommand::SendText {
-                target_mode,
-                target_id,
-                message,
-                reply,
-            } => {
-                let _ = reply.send(self.send_text(target_mode, target_id, message).await);
-            }
-            SessionCommand::SendChatComposing { client_id } => {
-                let _ = self.send_chat_composing(client_id).await;
-            }
-            SessionCommand::ClosePrivateChat { client_id } => {
-                let _ = self.close_private_chat(client_id).await;
-            }
-            SessionCommand::Poke {
-                client_id,
-                message,
-                reply,
-            } => {
-                let _ = reply.send(self.poke_client(client_id, &message).await);
-            }
-            SessionCommand::Move {
-                client_id,
-                channel_id,
-                password,
-                reply,
-            } => {
-                let supplied_password = password.clone();
-                let result = self.move_to_channel(client_id, channel_id, password).await;
-                if result.is_ok() {
-                    if self.self_client_id == Some(client_id) {
-                        self.media
-                            .record_channel_password(channel_id, supplied_password.as_deref());
-                    }
-                    if self.self_client_id == Some(client_id) && self.self_channel_id != channel_id
-                    {
-                        self.directory.reset_on_channel_change();
-                    }
-                    if self.self_client_id == Some(client_id) && channel_id != 0 {
-                        self.ensure_channel_subscribed(channel_id).await;
-                    }
-                    let _ = self.refresh_snapshot(true).await;
-                    if self.self_client_id == Some(client_id) && channel_id != 0 {
-                        self.open_protocol_self_moved(channel_id);
-                    }
-                } else if self.self_client_id == Some(client_id)
-                    && matches!(result, Err(SessionError::ChannelPasswordRequired))
-                {
-                    self.media.clear_channel_password(channel_id);
-                }
-                let _ = reply.send(result);
-            }
-            SessionCommand::ListChannels { reply } => {
-                reply_logged("list_channels", reply, self.list_channels().await);
-            }
-            SessionCommand::ChannelDescription { channel_id, reply } => {
-                if self.client.is_some() {
-                    self.ensure_channel_subscribed(channel_id).await;
-                }
-                let _ = reply.send(self.channel_description(channel_id).await);
-            }
-            SessionCommand::SubscribeChannel { channel_id, reply } => {
-                let result = match self.connected() {
-                    Ok(_) => {
-                        self.ensure_channel_subscribed(channel_id).await;
-                        Ok(())
-                    }
-                    Err(err) => Err(err),
-                };
-                reply_logged("subscribe_channel", reply, result);
-            }
-            SessionCommand::ListClients { reply } => {
-                reply_logged("list_clients", reply, self.list_clients().await);
-            }
-            SessionCommand::RequestSnapshot { reply } => {
-                self.directory.reset_permissions();
-                reply_logged("request_snapshot", reply, self.refresh_snapshot(true).await);
-            }
-            SessionCommand::SampleNetwork { reply } => {
-                let _ = reply.send(self.sample_network().await);
-            }
-            SessionCommand::Access { reply } => {
-                let result = match self.connected() {
-                    Ok(client) => {
-                        crate::channel_tools::access(&client, self.directory.channel_tools_mut())
-                            .await
-                            .map(|mut access| {
-                                access.connection_epoch = Some(self.connection_epoch);
-                                access
-                            })
-                    }
-                    Err(error) => {
-                        log_command_rejected("access", &error);
-                        Err(error)
-                    }
-                };
-                let _ = reply.send(result);
-            }
-            SessionCommand::Kick {
-                uid,
-                client_id,
-                channel_id,
-                target,
-                reason,
-                connection_epoch,
-                reply,
-            } => {
-                let result = if connection_epoch != self.connection_epoch {
-                    // 只记目标与理由长度，绝不记录踢出理由原文。
-                    tracing::warn!(
-                        target: "session",
-                        op = "kick",
-                        code = "stale_epoch",
-                        target_clid = client_id,
-                        channel_id,
-                        reason_len = reason.len(),
-                        command_epoch = connection_epoch,
-                        current_epoch = self.connection_epoch,
-                        "session command rejected: connection changed"
-                    );
-                    Err(SessionError::Protocol("connection changed".into()))
-                } else {
-                    match self.connected() {
-                        Ok(client) => {
-                            crate::channel_tools::kick(
-                                &client,
-                                self.directory.channel_tools_mut(),
-                                &uid,
-                                client_id,
-                                channel_id,
-                                target,
-                                &reason,
-                            )
-                            .await
-                        }
-                        Err(error) => {
-                            log_command_rejected("kick", &error);
-                            Err(error)
-                        }
-                    }
-                };
-                let _ = reply.send(result);
-            }
-            SessionCommand::MemberGroups {
-                uid,
-                client_id,
-                reply,
-            } => {
-                let result = match self.connected() {
-                    Ok(client) => {
-                        crate::channel_tools::member_groups(
-                            &client,
-                            &uid,
-                            client_id,
-                            self.directory.channel_tools_mut(),
-                        )
-                        .await
-                    }
-                    Err(error) => {
-                        log_command_rejected("member_groups", &error);
-                        Err(error)
-                    }
-                };
-                let _ = reply.send(result);
-            }
-            SessionCommand::SetMemberGroup {
-                uid,
-                client_id,
-                group_id,
-                channel_id,
-                kind,
-                enabled,
-                reply,
-            } => {
-                let result = match self.connected() {
-                    Ok(client) => {
-                        crate::channel_tools::set_member_group(
-                            &client,
-                            (&uid, client_id),
-                            group_id,
-                            channel_id,
-                            kind,
-                            enabled,
-                            self.directory.channel_tools_mut(),
-                        )
-                        .await
-                    }
-                    Err(error) => {
-                        log_command_rejected("set_member_group", &error);
-                        Err(error)
-                    }
-                };
-                let _ = reply.send(result);
-            }
-            SessionCommand::ListFiles {
-                channel_id,
-                path,
-                password,
-                reply,
-            } => {
-                let result = match self.connected() {
-                    Ok(client) => {
-                        self.ensure_channel_subscribed(channel_id).await;
-                        let effective_password = self.media.resolved_channel_password(
-                            channel_id,
-                            (!password.is_empty()).then_some(password),
-                        );
-                        let listed = crate::channel_tools::files(
-                            &client,
-                            channel_id,
-                            &path,
-                            effective_password.as_deref().unwrap_or(""),
-                        )
-                        .await;
-                        match &listed {
-                            Ok(_) => self
-                                .media
-                                .record_channel_password(channel_id, effective_password.as_deref()),
-                            Err(SessionError::ChannelPasswordRequired) => {
-                                self.media.clear_channel_password(channel_id);
-                            }
-                            Err(_) => {}
-                        }
-                        listed
-                    }
-                    Err(error) => {
-                        log_command_rejected("list_files", &error);
-                        Err(error)
-                    }
-                };
-                let _ = reply.send(result);
-            }
-            SessionCommand::SetMuted { muted, reply } => {
-                let res = self.apply_muted(muted);
-                let ok = res.is_ok();
-                reply_logged("set_muted", reply, res);
-                if ok {
-                    self.request_state_update().await;
-                }
-            }
-            SessionCommand::SetDeafened { deafened, reply } => {
-                let res = self.apply_deafened(deafened);
-                let ok = res.is_ok();
-                reply_logged("set_deafened", reply, res);
-                if ok {
-                    self.request_state_update().await;
-                }
-            }
-            SessionCommand::SetAway { away, reply } => {
-                self.apply_away(away);
-                let _ = reply.send(Ok(()));
-                self.request_state_update().await;
-            }
-            SessionCommand::SetMicTest {
-                enabled,
-                away_message,
-                reply,
-            } => match self.set_mic_test(enabled, away_message) {
-                Ok(report) => {
-                    let _ = reply.send(Ok(()));
-                    if report {
-                        self.request_state_update().await;
-                    }
-                }
-                Err(err) => reply_logged("set_mic_test", reply, Err(err)),
-            },
-            SessionCommand::SetPttMode { enabled, reply } => {
-                reply_logged("set_ptt_mode", reply, self.set_ptt_mode(enabled));
-            }
-            SessionCommand::SetPttActive { active, reply } => {
-                reply_logged("set_ptt_active", reply, self.set_ptt_active(active));
-            }
-            SessionCommand::CancelIdentityUpgrade { reply } => {
-                self.reconnect.cancel_identity_upgrade();
-                let _ = reply.send(Ok(()));
-            }
-            SessionCommand::IdentityUpgradeFinished {
-                generation,
-                level,
-                error,
-            } => match self
-                .reconnect
-                .finish_identity_upgrade(generation, level.is_some())
-            {
-                IdentityUpgradeFinish::StaleGeneration => return true,
-                IdentityUpgradeFinish::Succeeded => {
-                    if let Some(level) = level {
-                        self.emit(SessionEvent::IdentityUpgraded { level });
-                    }
-                    self.schedule_reconnect();
-                }
-                IdentityUpgradeFinish::Failed => {
-                    let detail = error.unwrap_or_else(|| "identity upgrade failed".into());
-                    crate::log_warn!(error = detail; "identity upgrade failed");
-                    self.emit(SessionEvent::Failed {
-                        message: crate::notices::SESSION_IDENTITY_UPGRADE_FAILED.into(),
-                    });
-                    self.schedule_reconnect();
-                }
-            },
-            SessionCommand::SetAutoReconnect { enabled, reply } => {
-                self.reconnect.set_auto_reconnect(enabled);
-                let _ = reply.send(Ok(()));
-            }
-            SessionCommand::ListAudioDevices { reply } => {
-                self.spawn_list_audio_devices(reply);
-            }
-            SessionCommand::SetAudioDevices {
-                input,
-                output,
-                reply,
-            } => {
-                reply_logged(
-                    "set_audio_devices",
-                    reply,
-                    self.set_audio_devices(input, output),
-                );
-            }
-            SessionCommand::SetMicGain {
-                gain_db,
-                persist,
-                reply,
-            } => {
-                reply_logged("set_mic_gain", reply, self.set_mic_gain(gain_db, persist));
-            }
-            SessionCommand::SetMicPermitted { granted, reply } => {
-                let changed = self.mic_permitted != granted;
-                let res = self.set_mic_permitted(granted);
-                let ok = res.is_ok();
-                reply_logged("set_mic_permitted", reply, res);
-                if ok && changed && self.client.is_some() {
-                    self.request_state_update().await;
-                }
-            }
-            SessionCommand::UploadFile {
-                local_path,
-                remote_path,
-                channel_id,
-                password,
-                overwrite,
-                reply,
-            } => {
-                let _ = reply.send(
-                    self.upload_file(local_path, remote_path, channel_id, password, overwrite)
-                        .await,
-                );
-            }
-            SessionCommand::UploadAvatar { bytes, reply } => {
-                let _ = reply.send(self.upload_avatar(bytes).await);
-            }
-            SessionCommand::DeleteAvatar { reply } => {
-                let _ = reply.send(self.delete_avatar().await);
-            }
-            SessionCommand::FetchIcon { icon_id, reply } => {
-                self.fetch_channel_icon(icon_id, reply);
-            }
-            SessionCommand::FetchAvatar { uid, reply } => {
-                self.fetch_avatar(uid, reply);
-            }
-            SessionCommand::DownloadFile {
-                remote_path,
-                local_path,
-                channel_id,
-                password,
-                reply,
-            } => {
-                let _ = reply.send(
-                    self.download_file(remote_path, local_path, channel_id, password)
-                        .await,
-                );
-            }
-            SessionCommand::CancelTransfer { id, reply } => {
-                let _ = reply.send(self.cancel_transfer(id).await);
-            }
-            SessionCommand::ChannelFileAccess { channel_id, reply } => {
-                let result = match self.connected() {
-                    Ok(client) => {
-                        crate::channel_tools::channel_file_access(
-                            &client,
-                            self.directory.channel_tools_mut(),
-                            channel_id,
-                        )
-                        .await
-                    }
-                    Err(error) => {
-                        log_command_rejected("channel_file_access", &error);
-                        Err(error)
-                    }
-                };
-                let _ = reply.send(result);
-            }
-            SessionCommand::CreateDirectory {
-                channel_id,
-                path,
-                password,
-                reply,
-            } => {
-                let _ = reply.send(self.create_directory(channel_id, path, password).await);
-            }
-            SessionCommand::InspectDirectory {
-                channel_id,
-                path,
-                password,
-                reply,
-            } => {
-                let _ = reply.send(self.inspect_directory(channel_id, path, password).await);
-            }
-            SessionCommand::RenameFile {
-                channel_id,
-                old_path,
-                new_path,
-                is_directory,
-                password,
-                reply,
-            } => {
-                let _ = reply.send(
-                    self.rename_file(channel_id, old_path, new_path, is_directory, password)
-                        .await,
-                );
-            }
-            SessionCommand::DeleteFile {
-                channel_id,
-                path,
-                is_directory,
-                password,
-                reply,
-            } => {
-                let _ = reply.send(
-                    self.delete_file(channel_id, path, is_directory, password)
-                        .await,
-                );
-            }
-            SessionCommand::UploadChannelImage {
-                channel_id,
-                bytes,
-                password,
-                reply,
-            } => {
-                let _ = reply.send(self.upload_channel_image(channel_id, bytes, password).await);
-            }
-            SessionCommand::FetchChannelImage {
-                channel_id,
-                remote_path,
-                reply,
-            } => {
-                self.fetch_channel_image(channel_id, remote_path, reply);
-            }
-            SessionCommand::JoinStream {
-                stream_id,
-                source_clid,
-                reply,
-            } => {
-                let _ = reply.send(self.join_stream(stream_id, source_clid));
-            }
-            SessionCommand::LeaveStream { stream_id, reply } => {
-                self.leave_stream(stream_id, reply);
-            }
-            SessionCommand::SendStreamAnswer {
-                stream_id,
-                target_clid,
-                sdp,
-                reply,
-            } => {
-                self.send_stream_answer(stream_id, target_clid, sdp, reply);
-            }
-            SessionCommand::SendStreamIceCandidate {
-                stream_id,
-                target_clid,
-                sdp,
-                mid,
-                m_line,
-                reply,
-            } => {
-                self.send_stream_ice_candidate(stream_id, target_clid, sdp, mid, m_line, reply);
-            }
-            SessionCommand::StartScreenShare {
-                name,
-                audio,
-                bitrate,
-                viewer_limit,
-                reply,
-            } => {
-                self.start_screen_share(name, audio, bitrate, viewer_limit, reply);
-            }
-            SessionCommand::StopScreenShare { reply } => {
-                self.stop_screen_share(reply);
-            }
-            SessionCommand::RespondStreamJoinRequest {
-                viewer_clid,
-                accept,
-                offer_sdp,
-                reply,
-            } => {
-                self.respond_stream_join_request(viewer_clid, accept, offer_sdp, reply);
-            }
-            SessionCommand::SendPublisherIceCandidate {
-                viewer_clid,
-                sdp,
-                mid,
-                m_line,
-                reply,
-            } => {
-                self.send_publisher_ice_candidate(viewer_clid, sdp, mid, m_line, reply);
-            }
-            SessionCommand::KickStreamViewer { viewer_clid, reply } => {
-                self.kick_stream_viewer(viewer_clid, reply);
-            }
-            SessionCommand::QueryPeerIdentity { target_clid, reply } => {
-                let _ = reply.send(self.query_peer_identity(target_clid));
-            }
-            SessionCommand::FetchBotCommands {
-                target_clid,
-                target_uid,
-                reply,
-            } => {
-                let _ = reply.send(self.fetch_bot_commands(target_clid, &target_uid));
-            }
-            SessionCommand::SetPowerMode { mode, reply } => {
-                self.set_power_mode(mode);
-                let _ = reply.send(Ok(()));
-            }
-            SessionCommand::SyncAudioSettings(mut audio) => {
-                if !self.store_path.as_os_str().is_empty()
-                    && let Ok((input, output, mic_gains)) = SettingsManager::with(|s| {
-                        (
-                            s.audio.input_device_id.clone(),
-                            s.audio.output_device_id.clone(),
-                            s.audio.mic_gains.clone(),
-                        )
-                    })
-                {
-                    audio.input_device_id = input;
-                    audio.output_device_id = output;
-                    audio.mic_gains = mic_gains;
-                }
-                self.apply_audio_settings(&audio);
-            }
-            SessionCommand::Hydrate { reply } => {
-                let _ = reply.send(self.build_hydration_snapshot());
-            }
-            SessionCommand::HandleHeadlessHotkey { action, pressed } => {
-                self.handle_headless_hotkey(action, pressed).await;
-            }
-            SessionCommand::HandleHeadlessTrayAction { action } => {
-                self.handle_headless_tray_action(action).await;
-            }
-        }
-        true
-    }
-}
-
-impl Actor {
-    pub(super) async fn handle_signal(&mut self, signal: SessionSignal) {
-        match signal {
-            SessionSignal::TextMessage { epoch, mut message } => {
-                if epoch != self.connection_epoch {
-                    return;
-                }
-                self.resolve_text_message_routing(&mut message);
-                if message.target_mode == 1 && !message.from_self && message.from_id > 0 {
-                    self.clear_dm_typing_peer(message.from_id);
-                }
-                message.seq = self.alloc_message_seq();
-                self.push_recent_message(message.clone());
-                if let Some(server_id) = self.active_server_id.clone() {
-                    let path = store::history_path(&self.store_path);
-                    if let Err(message) = store::append_history(&path, &server_id, &message).await {
-                        crate::log_warn!(error = message; "failed to write message history");
-                        self.emit(SessionEvent::Failed {
-                            message: crate::notices::SESSION_HISTORY_WRITE_FAILED.into(),
-                        });
-                    }
-                }
-                self.emit(SessionEvent::TextMessage(message));
-            }
-            SessionSignal::ClientJoined {
-                epoch,
-                mut client,
-                avatar_hash,
-            } => {
-                if epoch != self.connection_epoch {
-                    return;
-                }
-                if let Some(prev) = self.directory.known_client_row(client.id) {
-                    if client.nickname.is_empty() && !prev.nickname.is_empty() {
-                        client.nickname = prev.nickname;
-                    }
-                    if client.uid.is_empty() && !prev.uid.is_empty() {
-                        client.uid = prev.uid;
-                    }
-                    if client.channel_id == 0 && prev.channel_id != 0 {
-                        client.channel_id = prev.channel_id;
-                    }
-                    if client.talk_power == 0 && prev.talk_power != 0 {
-                        client.talk_power = prev.talk_power;
-                    }
-                    client.input_muted = client.input_muted.or(prev.input_muted);
-                    client.output_muted = client.output_muted.or(prev.output_muted);
-                    client.output_only_muted = client.output_only_muted.or(prev.output_only_muted);
-                    client.has_input_hardware =
-                        client.has_input_hardware.or(prev.has_input_hardware);
-                    client.has_output_hardware =
-                        client.has_output_hardware.or(prev.has_output_hardware);
-                    client.away = client.away.or(prev.away);
-                    if client.away != Some(false) {
-                        client.away_message = client.away_message.or(prev.away_message);
-                    }
-                    client.is_priority_speaker =
-                        client.is_priority_speaker.or(prev.is_priority_speaker);
-                    client.is_recording = client.is_recording.or(prev.is_recording);
-                    client.icon_id = client.icon_id.or(prev.icon_id);
-                    client.channel_group_id = client.channel_group_id.or(prev.channel_group_id);
-                    if client.server_groups.is_empty() && !prev.server_groups.is_empty() {
-                        client.server_groups = prev.server_groups;
-                    }
-                    client.country = client.country.or(prev.country);
-                    client.is_streaming = client.is_streaming || prev.is_streaming;
-                }
-                self.sync_avatar_hash_from_join(&client.uid, avatar_hash);
-                if Some(client.id) == self.self_client_id {
-                    if client.channel_id == 0 && self.self_channel_id != 0 {
-                        client.channel_id = self.self_channel_id;
-                    }
-                    if !client.uid.is_empty() {
-                        self.self_uid = Some(client.uid.clone());
-                    }
-                    self.apply_self_voice_flags_to_row(&mut client);
-                }
-                let client_id = client.id;
-                let client_channel_id = client.channel_id;
-                self.open_protocol_peer_joined(client.id, &client.uid);
-                self.enrich_client(&mut client);
-                self.directory.upsert_client(client.clone());
-                self.emit_ui_directory_event(SessionEvent::ClientJoined(client));
-                self.record_client_channel(client_id, client_channel_id);
-                self.sync_priority_speakers();
-                self.sync_streams_view();
-            }
-            SessionSignal::ClientMoved {
-                epoch,
-                id,
-                channel_id,
-            } => {
-                if epoch != self.connection_epoch {
-                    return;
-                }
-                let moved_client = self.build_moved_client_view(id, channel_id);
-                self.directory.upsert_client(moved_client.clone());
-                let snapshot_emitted = if self.self_client_id == Some(id) {
-                    self.on_self_moved(channel_id).await
-                } else {
-                    self.on_stream_peer_moved(id, channel_id);
-                    false
-                };
-                if !snapshot_emitted {
-                    self.emit_ui_directory_event(SessionEvent::ClientMoved(moved_client));
-                }
-                self.sync_priority_speakers();
-            }
-            SessionSignal::ClientLeft { epoch, id } => {
-                if epoch == self.connection_epoch {
-                    self.directory.remove_client(id);
-                    self.clear_dm_typing_peer(id);
-                    self.open_protocol_peer_left(id);
-                    self.on_stream_peer_left(id);
-                    self.sync_priority_speakers();
-                    self.emit_ui_directory_event(SessionEvent::ClientLeft { id });
-                }
-            }
-            SessionSignal::PluginCommand { epoch, event } => {
-                if epoch != self.connection_epoch {
-                    return;
-                }
-                self.handle_open_protocol_command(event);
-            }
-            SessionSignal::StreamsBusEvent { epoch, event } => {
-                if epoch == self.connection_epoch {
-                    self.handle_streams_bus_event(event);
-                }
-            }
-            SessionSignal::WatchResolved {
-                epoch,
-                stream_epoch,
-                watch_id,
-                stream_id,
-                outcome,
-            } => {
-                if epoch == self.connection_epoch && self.streams.matches_epoch(stream_epoch) {
-                    self.handle_watch_resolved(watch_id, stream_id, outcome);
-                } else if let Ok(view) = outcome
-                    && !view.closed()
-                {
-                    tokio::task::spawn_local(async move {
-                        let _ = view.leave().await;
-                    });
-                }
-            }
-            SessionSignal::ViewerPeerEvent {
-                epoch,
-                stream_epoch,
-                watch_id,
-                stream_id,
-                event,
-            } => {
-                if epoch == self.connection_epoch && self.streams.matches_epoch(stream_epoch) {
-                    self.handle_viewer_peer_event(watch_id, stream_id, event);
-                }
-            }
-            SessionSignal::PublishedStreamEvent {
-                epoch,
-                stream_epoch,
-                stream_id,
-                event,
-            } => {
-                if epoch == self.connection_epoch && self.streams.matches_epoch(stream_epoch) {
-                    self.handle_published_stream_event(stream_id, event);
-                }
-            }
-            SessionSignal::JoinRequestClosed {
-                epoch,
-                stream_epoch,
-                stream_id,
-                viewer_clid,
-                token,
-                cause,
-            } => {
-                if epoch == self.connection_epoch && self.streams.matches_epoch(stream_epoch) {
-                    self.handle_join_request_closed(stream_id, viewer_clid, token, cause);
-                }
-            }
-            SessionSignal::PublisherPeerEvent {
-                epoch,
-                stream_epoch,
-                stream_id,
-                viewer_clid,
-                token,
-                event,
-            } => {
-                if epoch == self.connection_epoch && self.streams.matches_epoch(stream_epoch) {
-                    self.handle_publisher_peer_event(stream_id, viewer_clid, token, event);
-                }
-            }
-            SessionSignal::StartScreenShareResolved {
-                epoch,
-                stream_epoch,
-                publish_token,
-                outcome,
-                reply,
-            } => {
-                self.handle_start_screen_share_resolved(
-                    epoch,
-                    stream_epoch,
-                    publish_token,
-                    outcome,
-                    reply,
-                );
-            }
-            SessionSignal::StreamJoinResponseResolved(response) => {
-                self.handle_stream_join_response_resolved(response);
-            }
-            SessionSignal::StreamCommandFinished {
-                epoch,
-                stream_epoch,
-                require_matching_epoch,
-                outcome,
-                reply,
-            } => {
-                self.handle_stream_command_finished(
-                    epoch,
-                    stream_epoch,
-                    require_matching_epoch,
-                    outcome,
-                    reply,
-                );
-            }
-            SessionSignal::ConnectionInfo { epoch, items } => {
-                if epoch != self.connection_epoch {
-                    return;
-                }
-                let Some(params) = items.iter().find(|item| match self.self_client_id {
-                    Some(id) => {
-                        item.get("clid").and_then(|value| value.parse::<i32>().ok()) == Some(id)
-                    }
-                    None => true,
-                }) else {
-                    return;
-                };
-                let round_trip = self.client.as_ref().and_then(|client| client.round_trip());
-                let packet_loss = self.client.as_ref().and_then(|client| client.packet_loss());
-                let Some(monitor) = &mut self.network_monitor else {
-                    return;
-                };
-                monitor.apply_round_trip(round_trip);
-                monitor.apply_packet_loss(packet_loss);
-                monitor.apply_connection_info(params);
-                let telemetry = monitor.snapshot(now_millis());
-                self.emit_ui_network(telemetry);
-                self.update_adaptive_fec();
-            }
-            SessionSignal::ViewUpdated { epoch, revision } => {
-                if epoch == self.connection_epoch
-                    && let Some(client) = self.client.clone()
-                    && client.view_status() == tsclient_rs::ViewStatus::Live
-                    && self
-                        .directory
-                        .advance_view_revision(revision.max(client.view_revision()))
-                {
-                    self.handle_view_snapshot(client.channels(), client.clients());
-                }
-            }
-            SessionSignal::ChannelUnsubscribed { epoch, channel_id } => {
-                if epoch == self.connection_epoch {
-                    self.directory.remove_subscribed_channel(channel_id);
-                }
-            }
-            SessionSignal::ChannelCreated { epoch, event } => {
-                if epoch == self.connection_epoch {
-                    self.handle_channel_created(*event);
-                }
-            }
-            SessionSignal::ChannelEdited { epoch, event } => {
-                if epoch == self.connection_epoch {
-                    self.handle_channel_edited(*event);
-                }
-            }
-            SessionSignal::ChannelMoved { epoch, event } => {
-                if epoch == self.connection_epoch {
-                    self.handle_channel_moved(event);
-                }
-            }
-            SessionSignal::ChannelDeleted { epoch, event } => {
-                if epoch == self.connection_epoch {
-                    self.handle_channel_deleted(*event);
-                }
-            }
-            SessionSignal::ChannelDescriptionChanged { epoch, channel_id } => {
-                if epoch == self.connection_epoch {
-                    self.handle_channel_description_changed(channel_id);
-                }
-            }
-            SessionSignal::ChannelPasswordChanged { epoch, channel_id } => {
-                if epoch == self.connection_epoch {
-                    self.handle_channel_password_changed(channel_id).await;
-                }
-            }
-            SessionSignal::ClientChatComposing {
-                epoch,
-                client_id,
-                uid,
-            } => {
-                if epoch == self.connection_epoch {
-                    self.handle_client_chat_composing(client_id, uid, Instant::now());
-                }
-            }
-            SessionSignal::ClientChatClosed { epoch, client_id } => {
-                if epoch == self.connection_epoch {
-                    self.clear_dm_typing_peer(client_id);
-                }
-            }
-            SessionSignal::ClientUpdated { epoch, event } => {
-                if epoch != self.connection_epoch {
-                    return;
-                }
-                let id = event.id;
-                let is_self = self.self_client_id == Some(id);
-                let resolved_uid = event
-                    .current
-                    .as_ref()
-                    .and_then(|c| c.uid.as_deref())
-                    .filter(|uid| !uid.is_empty())
-                    .or_else(|| {
-                        event
-                            .changes
-                            .uid
-                            .value()
-                            .map(String::as_str)
-                            .filter(|uid| !uid.is_empty())
-                    })
-                    .map(str::to_string)
-                    .or_else(|| self.directory.find_non_empty_client_uid(id))
-                    .unwrap_or_default();
-                match &event.changes.avatar_hash {
-                    tsclient_rs::Patch::Unchanged => {}
-                    tsclient_rs::Patch::Clear => {
-                        self.sync_avatar_hash_from_update(&resolved_uid, None);
-                    }
-                    tsclient_rs::Patch::Set(hash) => {
-                        self.sync_avatar_hash_from_update(&resolved_uid, Some(hash.clone()));
-                    }
-                }
-                if is_self {
-                    if !resolved_uid.is_empty() {
-                        self.self_uid = Some(resolved_uid.clone());
-                    }
-                    match &event.changes.server_groups {
-                        tsclient_rs::Patch::Set(groups) => {
-                            self.directory.sync_self_server_groups(groups);
-                        }
-                        tsclient_rs::Patch::Clear => {
-                            self.directory.sync_self_server_groups(&[]);
-                        }
-                        tsclient_rs::Patch::Unchanged => {
-                            if let Some(groups) = event
-                                .current
-                                .as_ref()
-                                .and_then(|c| c.server_groups.as_ref())
-                            {
-                                self.directory.sync_self_server_groups(groups);
-                            }
-                        }
-                    }
-                }
-                let existing = self.directory.known_client_row(id);
-                let mut row = match (event.current, existing) {
-                    (Some(current), Some(prev)) => snapshot::merge_client_from_current(
-                        ClientView::from(current),
-                        &prev,
-                        &event.changes,
-                        is_self,
-                    ),
-                    (Some(current), None) => ClientView::from(current),
-                    (None, Some(mut prev)) => {
-                        snapshot::apply_changes_to_client_view(&mut prev, &event.changes);
-                        prev
-                    }
-                    (None, None) if is_self => {
-                        let mut row = ClientView {
-                            id,
-                            nickname: self
-                                .reconnect
-                                .last_nickname()
-                                .map(str::to_string)
-                                .unwrap_or_default(),
-                            uid: resolved_uid,
-                            channel_id: self.self_channel_id,
-                            ..ClientView::default()
-                        };
-                        snapshot::apply_changes_to_client_view(&mut row, &event.changes);
-                        row
-                    }
-                    (None, None) => return,
-                };
-                if is_self {
-                    let local = self.local_voice_flags();
-                    let patch_input_muted = event.changes.input_muted.value().copied();
-                    let patch_output_muted = event.changes.output_muted.value().copied();
-                    let patch_away = event.changes.away.value().copied();
-                    let patch_away_message = match &event.changes.away_message {
-                        tsclient_rs::Patch::Set(msg) => Some(msg.as_str()),
-                        tsclient_rs::Patch::Clear => Some(""),
-                        tsclient_rs::Patch::Unchanged => None,
-                    };
-                    let resolved = self.voice_report.resolve_self_flags(
-                        &local,
-                        patch_input_muted,
-                        patch_output_muted,
-                        patch_away,
-                        patch_away_message,
-                    );
-                    row.input_muted = Some(resolved.input_muted);
-                    row.output_muted = Some(resolved.output_muted);
-                    row.has_input_hardware = Some(local.input_hardware);
-                    row.has_output_hardware = Some(local.output_hardware);
-                    row.away = Some(resolved.away);
-                    row.away_message = if patch_away.is_some() || patch_away_message.is_some() {
-                        // 自身离开文案以合并结果覆盖，清空时下发空串抹掉本地缓存的旧文案。
-                        Some(resolved.away_message.clone())
-                    } else {
-                        resolved.row_away_message()
-                    };
-                    if patch_away.is_some()
-                        && (self.voice_report.dirty_mask & DIRTY_AWAY) == 0
-                        && !self.voice_state.testing_mic
-                        && self.voice_state.away != resolved.away
-                    {
-                        self.manual_away = resolved.away;
-                        self.voice_state.away = resolved.away;
-                        self.emit_voice_state();
-                    }
-                }
-                self.enrich_client(&mut row);
-                self.directory.update_existing_client(row.clone());
-                self.sync_priority_speakers();
-                self.emit_ui_directory_event(SessionEvent::ClientUpdated(row));
-            }
-            SessionSignal::Disconnected {
-                epoch,
-                message,
-                removed,
-                banned_connect,
-                should_retry,
-            } => {
-                if epoch != self.connection_epoch {
-                    return;
-                }
-                if let Some(removed) = removed {
-                    if removed.reason_id == 5 || removed.reason_id == 6 {
-                        let kind = if removed.reason_id == 6 {
-                            crate::KickKind::Ban
-                        } else {
-                            crate::KickKind::Server
-                        };
-                        self.on_removed_from_server(
-                            kind,
-                            removed.invoker_name,
-                            removed.reason_msg,
-                            removed.ban_duration_ms,
-                            message,
-                        )
-                        .await;
-                    } else if !should_retry {
-                        self.reconnect.disable_auto_reconnect();
-                        self.on_connection_lost(crate::notices::SESSION_KICKED, message, false)
-                            .await;
-                    } else {
-                        self.on_connection_lost(
-                            crate::notices::SESSION_CONNECTION_LOST,
-                            message,
-                            true,
-                        )
-                        .await;
-                    }
-                } else if banned_connect {
-                    self.on_removed_from_server(
-                        crate::KickKind::Ban,
-                        String::new(),
-                        String::new(),
-                        None,
-                        message,
-                    )
-                    .await;
-                } else if !should_retry {
-                    self.reconnect.disable_auto_reconnect();
-                    self.on_connection_lost(crate::notices::SESSION_CONNECT_DENIED, message, false)
-                        .await;
-                } else {
-                    self.on_connection_lost(crate::notices::SESSION_CONNECTION_LOST, message, true)
-                        .await;
-                }
-            }
-            SessionSignal::Kicked { epoch, event } => {
-                if epoch != self.connection_epoch {
-                    return;
-                }
-                match event.reason_id {
-                    4 => {
-                        // 频道踢（reason_id=4）仍在服务器内，绝不销毁会话或关闭自动重连。
-                        crate::log_warn!(
-                            invoker = event.invoker_name,
-                            reason = event.reason_msg;
-                            "kicked from channel"
-                        );
-                        self.emit(SessionEvent::Kicked {
-                            kind: crate::KickKind::Channel,
-                            invoker_name: event.invoker_name,
-                            reason: event.reason_msg,
-                            ban_duration_ms: None,
-                        });
-                    }
-                    5 | 6 => {
-                        let kind = if event.reason_id == 6 {
-                            crate::KickKind::Ban
-                        } else {
-                            crate::KickKind::Server
-                        };
-                        let detail = format!(
-                            "removed by the server (reason {}): {}",
-                            event.reason_id, event.reason_msg
-                        );
-                        self.on_removed_from_server(
-                            kind,
-                            event.invoker_name,
-                            event.reason_msg,
-                            event.ban_duration_ms,
-                            detail,
-                        )
-                        .await;
-                    }
-                    other => {
-                        self.reconnect.disable_auto_reconnect();
-                        self.on_connection_lost(
-                            crate::notices::SESSION_KICKED,
-                            format!(
-                                "removed by the server (reason {other}): {}",
-                                event.reason_msg
-                            ),
-                            false,
-                        )
-                        .await;
-                    }
-                }
-            }
-            SessionSignal::ServerInfoUpdated { epoch, icon_id } => {
-                if epoch == self.connection_epoch
-                    && let Some(server_id) = self.active_server_id.clone()
-                {
-                    self.sync_server_icon(server_id, icon_id);
-                }
-            }
-            SessionSignal::ServerIconFetched {
-                epoch,
-                server_id,
-                icon_id,
-                result,
-            } => {
-                self.handle_server_icon_fetched(epoch, server_id, icon_id, result);
-            }
-            SessionSignal::ChannelIconDiskLoaded {
-                epoch,
-                server_id,
-                icon_id,
-                bytes,
-            } => {
-                self.handle_channel_icon_disk_loaded(epoch, server_id, icon_id, bytes);
-            }
-            SessionSignal::ChannelIconFetched {
-                epoch,
-                server_id,
-                icon_id,
-                attempt,
-                result,
-            } => {
-                self.handle_channel_icon_fetched(epoch, server_id, icon_id, attempt, result);
-            }
-            SessionSignal::StartupAudioDevicesLoaded {
-                keyed_inputs,
-                outputs,
-            } => {
-                self.reconcile_startup_audio_devices(keyed_inputs, outputs);
-            }
-            SessionSignal::AudioDevicesListed { result, reply } => {
-                self.handle_audio_devices_listed(result, reply);
-            }
-            SessionSignal::InputDeviceKeysRefreshed {
-                generation,
-                keyed_inputs,
-                clear_default_on_error,
-                emit_voice_state,
-            } => {
-                self.handle_input_device_keys_refreshed(
-                    generation,
-                    keyed_inputs,
-                    clear_default_on_error,
-                    emit_voice_state,
-                );
-            }
-            SessionSignal::RetryChannelIcon {
-                epoch,
-                server_id,
-                icon_id,
-                attempt,
-            } => {
-                self.handle_retry_channel_icon(epoch, server_id, icon_id, attempt);
-            }
-            SessionSignal::AvatarDiskLoaded(load) => {
-                self.handle_avatar_disk_loaded(load);
-            }
-            SessionSignal::AvatarFetched(outcome) => {
-                self.handle_avatar_fetched(outcome);
-            }
-            SessionSignal::RetryAvatarFetch(retry) => {
-                self.handle_retry_avatar_fetch(retry);
-            }
-            SessionSignal::CompleteS3Upload {
-                epoch,
-                id,
-                info,
-                password,
-                etag,
-                abort,
-            } => {
-                self.handle_complete_s3_upload(epoch, id, info, password, etag, abort)
-                    .await;
-            }
-            SessionSignal::TransferFinishedCleanup { id } => {
-                self.media.clear_tcp_transfer_id(id);
-            }
-            SessionSignal::ChannelImageDiskLoaded {
-                epoch,
-                server_id,
-                channel_id,
-                remote_path,
-                bytes,
-            } => {
-                self.handle_channel_image_disk_loaded(
-                    epoch,
-                    server_id,
-                    channel_id,
-                    remote_path,
-                    bytes,
-                )
-                .await;
-            }
-            SessionSignal::ChannelImageDownloaded {
-                epoch,
-                server_id,
-                channel_id,
-                remote_path,
-                result,
-            } => {
-                self.handle_channel_image_downloaded(
-                    epoch,
-                    server_id,
-                    channel_id,
-                    remote_path,
-                    result,
-                )
-                .await;
-            }
-            SessionSignal::OpenProtocolTimer { epoch, token } => {
-                if epoch != self.connection_epoch {
-                    return;
-                }
-                self.handle_open_protocol_timer(token);
-            }
-            SessionSignal::OpenProtocolSendResult {
-                epoch,
-                plugin,
-                target_id,
-                receipt,
-                outcome,
-                error,
-            } => {
-                if epoch != self.connection_epoch {
-                    return;
-                }
-                self.handle_open_protocol_send_result(plugin, target_id, receipt, outcome, error);
-            }
-            SessionSignal::ReportVoiceFlags { epoch, seq } => {
-                if epoch != self.connection_epoch {
-                    return;
-                }
-                self.report_voice_flags_step(VoiceReportMode::Timer { seq })
-                    .await;
-            }
-            SessionSignal::AccessChanged { epoch } => {
-                if epoch == self.connection_epoch {
-                    self.emit_ui_access_changed();
-                }
-            }
-            SessionSignal::WakeupDirectorySync { epoch } => {
-                if epoch == self.connection_epoch {
-                    if self.power.is_sleeping() {
-                        self.power.mark_directory_poll_skipped();
-                    } else {
-                        self.media.interrupt_active_image();
-                        self.poll_snapshot().await;
-                    }
-                }
-            }
-            SessionSignal::AudioControl(event) => {
-                if self.handle_audio(event) {
-                    self.request_state_update().await;
-                }
-            }
-        }
-    }
 }
 
 impl Actor {
@@ -2108,6 +814,8 @@ impl Actor {
             power_mode: self.power.mode(),
             active_transfer_count: u32::try_from(self.active_transfers.load(Ordering::Relaxed))
                 .unwrap_or(u32::MAX),
+            member_audio: self.member_audio.clone(),
+            sound_cues: self.sound_cues.clone(),
         }
     }
 

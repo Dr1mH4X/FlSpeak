@@ -229,7 +229,7 @@ abstract final class Radii {
 /// 布局断点。和设计稿的 `md` / `lg` 对齐。
 abstract final class Breakpoints {
   /// 手机布局上限。M3 的 compact 是 600；这里沿用设计稿的 768：600–767
-  /// 之间工作区三栏会把主区域压到 400 以内，抽屉布局更稳。
+  /// 之间工作区三栏会把主区域压到 400 以内，窄屏两级布局更稳。
   static const compact = 768.0;
 
   /// M3 expanded 的起点：连接页从单列变成「身份卡 + 服务器列表」两列。

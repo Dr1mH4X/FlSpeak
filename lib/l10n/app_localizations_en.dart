@@ -1810,4 +1810,108 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get mediaSaveFailed => 'Could not save the image. Try again.';
+
+  @override
+  String get memberLocalVolume => 'Local volume';
+
+  @override
+  String get memberLocalVolumeReset => 'Reset local volume';
+
+  @override
+  String get memberLocalMute => 'Local mute';
+
+  @override
+  String get memberLocalUnmute => 'Unmute locally';
+
+  @override
+  String get memberLocallyMuted => 'Locally muted';
+
+  @override
+  String get settingsSoundCues => 'Sound cues';
+
+  @override
+  String get settingsSoundCuesEnabled => 'Enable sound cues';
+
+  @override
+  String get settingsSoundCuesVolume => 'Cue volume';
+
+  @override
+  String get settingsSoundCuesEvents => 'Events';
+
+  @override
+  String get settingsSoundCueGroupConnection => 'Connection';
+
+  @override
+  String get settingsSoundCueGroupChannel => 'Channel';
+
+  @override
+  String get settingsSoundCueGroupPoke => 'Poke';
+
+  @override
+  String get settingsSoundCueGroupDirectMessage => 'Direct message';
+
+  @override
+  String get settingsSoundCueGroupMicrophone => 'Microphone';
+
+  @override
+  String get settingsSoundCueGroupSpeaker => 'Speaker';
+
+  @override
+  String get settingsSoundCueConnect => 'Connected';
+
+  @override
+  String get settingsSoundCueDisconnect => 'Disconnected';
+
+  @override
+  String get settingsSoundCueChannelJoin => 'Member joined channel';
+
+  @override
+  String get settingsSoundCueChannelLeave => 'Member left channel';
+
+  @override
+  String get settingsSoundCuePoke => 'Poked';
+
+  @override
+  String get settingsSoundCueDmReceive => 'Direct message received';
+
+  @override
+  String get settingsSoundCueMicUnmute => 'Microphone on';
+
+  @override
+  String get settingsSoundCueMicMute => 'Microphone off';
+
+  @override
+  String get settingsSoundCueSpeakerUnmute => 'Speaker on';
+
+  @override
+  String get settingsSoundCueSpeakerMute => 'Speaker off';
+
+  @override
+  String get settingsSoundCuePreview => 'Preview';
+
+  @override
+  String get settingsSoundCueReplace => 'Replace';
+
+  @override
+  String get settingsSoundCueReset => 'Reset';
+
+  @override
+  String get settingsSoundCueDefault => 'Built-in';
+
+  @override
+  String get settingsSoundCueCustom => 'Custom';
+
+  @override
+  String soundCueTooLarge(String maxSize) {
+    return 'Audio file exceeds the $maxSize limit.';
+  }
+
+  @override
+  String soundCueTooLong(int maxSecs) {
+    return 'Audio clip must be $maxSecs seconds or shorter.';
+  }
+
+  @override
+  String get soundCueUnsupportedFormat =>
+      'Unsupported or unreadable audio file.';
 }

@@ -88,6 +88,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   CoreSessionState dco_decode_box_autoadd_core_session_state(dynamic raw);
 
   @protected
+  CoreSoundCuesSettings dco_decode_box_autoadd_core_sound_cues_settings(
+    dynamic raw,
+  );
+
+  @protected
   CoreVoiceState dco_decode_box_autoadd_core_voice_state(dynamic raw);
 
   @protected
@@ -151,6 +156,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ConnectPasswordKindView dco_decode_connect_password_kind_view(dynamic raw);
 
   @protected
+  CoreBuiltinSoundCueAsset dco_decode_core_builtin_sound_cue_asset(dynamic raw);
+
+  @protected
   CoreError dco_decode_core_error(dynamic raw);
 
   @protected
@@ -160,6 +168,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   CoreKickKind dco_decode_core_kick_kind(dynamic raw);
 
   @protected
+  CoreMemberAudioOverride dco_decode_core_member_audio_override(dynamic raw);
+
+  @protected
   CoreMessage dco_decode_core_message(dynamic raw);
 
   @protected
@@ -167,6 +178,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   CoreSessionState dco_decode_core_session_state(dynamic raw);
+
+  @protected
+  CoreSoundCueCustomFile dco_decode_core_sound_cue_custom_file(dynamic raw);
+
+  @protected
+  CoreSoundCueEventToggles dco_decode_core_sound_cue_event_toggles(dynamic raw);
+
+  @protected
+  CoreSoundCuesSettings dco_decode_core_sound_cues_settings(dynamic raw);
 
   @protected
   CoreTransferDirection dco_decode_core_transfer_direction(dynamic raw);
@@ -214,7 +234,22 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<ClientView> dco_decode_list_client_view(dynamic raw);
 
   @protected
+  List<CoreBuiltinSoundCueAsset> dco_decode_list_core_builtin_sound_cue_asset(
+    dynamic raw,
+  );
+
+  @protected
+  List<CoreMemberAudioOverride> dco_decode_list_core_member_audio_override(
+    dynamic raw,
+  );
+
+  @protected
   List<CoreMessage> dco_decode_list_core_message(dynamic raw);
+
+  @protected
+  List<CoreSoundCueCustomFile> dco_decode_list_core_sound_cue_custom_file(
+    dynamic raw,
+  );
 
   @protected
   List<MemberGroupView> dco_decode_list_member_group_view(dynamic raw);
@@ -419,6 +454,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  CoreSoundCuesSettings sse_decode_box_autoadd_core_sound_cues_settings(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   CoreVoiceState sse_decode_box_autoadd_core_voice_state(
     SseDeserializer deserializer,
   );
@@ -498,6 +538,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  CoreBuiltinSoundCueAsset sse_decode_core_builtin_sound_cue_asset(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   CoreError sse_decode_core_error(SseDeserializer deserializer);
 
   @protected
@@ -507,6 +552,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   CoreKickKind sse_decode_core_kick_kind(SseDeserializer deserializer);
 
   @protected
+  CoreMemberAudioOverride sse_decode_core_member_audio_override(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   CoreMessage sse_decode_core_message(SseDeserializer deserializer);
 
   @protected
@@ -514,6 +564,21 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   CoreSessionState sse_decode_core_session_state(SseDeserializer deserializer);
+
+  @protected
+  CoreSoundCueCustomFile sse_decode_core_sound_cue_custom_file(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  CoreSoundCueEventToggles sse_decode_core_sound_cue_event_toggles(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  CoreSoundCuesSettings sse_decode_core_sound_cues_settings(
+    SseDeserializer deserializer,
+  );
 
   @protected
   CoreTransferDirection sse_decode_core_transfer_direction(
@@ -573,7 +638,22 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<ClientView> sse_decode_list_client_view(SseDeserializer deserializer);
 
   @protected
+  List<CoreBuiltinSoundCueAsset> sse_decode_list_core_builtin_sound_cue_asset(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<CoreMemberAudioOverride> sse_decode_list_core_member_audio_override(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<CoreMessage> sse_decode_list_core_message(SseDeserializer deserializer);
+
+  @protected
+  List<CoreSoundCueCustomFile> sse_decode_list_core_sound_cue_custom_file(
+    SseDeserializer deserializer,
+  );
 
   @protected
   List<MemberGroupView> sse_decode_list_member_group_view(
@@ -824,6 +904,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_core_sound_cues_settings(
+    CoreSoundCuesSettings self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_core_voice_state(
     CoreVoiceState self,
     SseSerializer serializer,
@@ -917,6 +1003,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_core_builtin_sound_cue_asset(
+    CoreBuiltinSoundCueAsset self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_core_error(CoreError self, SseSerializer serializer);
 
   @protected
@@ -924,6 +1016,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_core_kick_kind(CoreKickKind self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_core_member_audio_override(
+    CoreMemberAudioOverride self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_core_message(CoreMessage self, SseSerializer serializer);
@@ -934,6 +1032,24 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_core_session_state(
     CoreSessionState self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_core_sound_cue_custom_file(
+    CoreSoundCueCustomFile self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_core_sound_cue_event_toggles(
+    CoreSoundCueEventToggles self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_core_sound_cues_settings(
+    CoreSoundCuesSettings self,
     SseSerializer serializer,
   );
 
@@ -1013,8 +1129,26 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_core_builtin_sound_cue_asset(
+    List<CoreBuiltinSoundCueAsset> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_core_member_audio_override(
+    List<CoreMemberAudioOverride> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_core_message(
     List<CoreMessage> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_core_sound_cue_custom_file(
+    List<CoreSoundCueCustomFile> self,
     SseSerializer serializer,
   );
 

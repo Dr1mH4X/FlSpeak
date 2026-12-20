@@ -9,6 +9,7 @@ import 'package:flspeak_ffi/flspeak_ffi.dart';
 import 'app.dart';
 import 'core/identity/identity.dart';
 import 'core/logging/logger.dart';
+import 'core/models.dart';
 import 'core/platform/android_dns_sync.dart';
 import 'core/platform/desktop_tray.dart';
 import 'core/platform/desktop_window.dart';
@@ -53,9 +54,13 @@ Future<void> main() async {
     preferences.current.logLevel.talkerLevel,
     rustLevelId: preferences.current.logLevel.id,
   );
-  final bootstrap = reattached
-      ? await SessionBootstrap.capture(session, reattached: true)
-      : null;
+  if (!reattached) {
+    await _preloadBuiltinSoundCues(session);
+  }
+  final bootstrap = await SessionBootstrap.capture(
+    session,
+    reattached: reattached,
+  );
   if (!reattached) {
     logInfo(
       'cold start with a fresh session',
@@ -77,6 +82,31 @@ Future<void> main() async {
       child: const TsClientApp(),
     ),
   );
+}
+
+Future<void> _preloadBuiltinSoundCues(CoreSession session) async {
+  try {
+    final assets = <CoreBuiltinSoundCueAsset>[];
+    for (final cue in SoundCueKind.values) {
+      final data = await rootBundle.load(cue.assetPath);
+      assets.add(
+        CoreBuiltinSoundCueAsset(
+          cueId: cue.id,
+          bytes: data.buffer.asUint8List(
+            data.offsetInBytes,
+            data.lengthInBytes,
+          ),
+        ),
+      );
+    }
+    await session.registerBuiltinSoundCues(assets: assets);
+  } on Object catch (error) {
+    logWarn(
+      'failed to preload built-in sound cues',
+      target: 'app',
+      error: error,
+    );
+  }
 }
 
 Future<Uint8List?> _loadInitialSelfAvatar(CoreSession session) async {

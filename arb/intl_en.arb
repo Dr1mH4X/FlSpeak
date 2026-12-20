@@ -872,5 +872,52 @@
   "streamQualityCodec": "Codec",
   "mediaSaveImage": "Save image",
   "mediaSaveSuccess": "Image saved",
-  "mediaSaveFailed": "Could not save the image. Try again."
+  "mediaSaveFailed": "Could not save the image. Try again.",
+  "memberLocalVolume": "Local volume",
+  "memberLocalVolumeReset": "Reset local volume",
+  "memberLocalMute": "Local mute",
+  "memberLocalUnmute": "Unmute locally",
+  "memberLocallyMuted": "Locally muted",
+  "settingsSoundCues": "Sound cues",
+  "settingsSoundCuesEnabled": "Enable sound cues",
+  "settingsSoundCuesVolume": "Cue volume",
+  "settingsSoundCuesEvents": "Events",
+  "settingsSoundCueGroupConnection": "Connection",
+  "settingsSoundCueGroupChannel": "Channel",
+  "settingsSoundCueGroupPoke": "Poke",
+  "settingsSoundCueGroupDirectMessage": "Direct message",
+  "settingsSoundCueGroupMicrophone": "Microphone",
+  "settingsSoundCueGroupSpeaker": "Speaker",
+  "settingsSoundCueConnect": "Connected",
+  "settingsSoundCueDisconnect": "Disconnected",
+  "settingsSoundCueChannelJoin": "Member joined channel",
+  "settingsSoundCueChannelLeave": "Member left channel",
+  "settingsSoundCuePoke": "Poked",
+  "settingsSoundCueDmReceive": "Direct message received",
+  "settingsSoundCueMicUnmute": "Microphone on",
+  "settingsSoundCueMicMute": "Microphone off",
+  "settingsSoundCueSpeakerUnmute": "Speaker on",
+  "settingsSoundCueSpeakerMute": "Speaker off",
+  "settingsSoundCuePreview": "Preview",
+  "settingsSoundCueReplace": "Replace",
+  "settingsSoundCueReset": "Reset",
+  "settingsSoundCueDefault": "Built-in",
+  "settingsSoundCueCustom": "Custom",
+  "soundCueTooLarge": "Audio file exceeds the {maxSize} limit.",
+  "@soundCueTooLarge": {
+    "placeholders": {
+      "maxSize": {
+        "type": "String"
+      }
+    }
+  },
+  "soundCueTooLong": "Audio clip must be {maxSecs} seconds or shorter.",
+  "@soundCueTooLong": {
+    "placeholders": {
+      "maxSecs": {
+        "type": "int"
+      }
+    }
+  },
+  "soundCueUnsupportedFormat": "Unsupported or unreadable audio file."
 }

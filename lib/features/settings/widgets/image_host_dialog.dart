@@ -23,33 +23,40 @@ class _ImageHostForm extends ConsumerStatefulWidget {
   ConsumerState<_ImageHostForm> createState() => _ImageHostFormState();
 }
 
-String _describeImageHostError(CoreError error, AppLocalizations l10n) =>
-    switch (error) {
-      CoreError_InvalidAddress() => l10n.imageHostErrorInvalid,
-      CoreError_BlockedAddress() => l10n.imageHostErrorBlocked,
-      CoreError_Connection() => l10n.imageHostErrorConnection,
-      CoreError_ServerPasswordRequired() => l10n.serverPasswordWrong,
-      CoreError_ChannelPasswordRequired() => l10n.channelPasswordWrong,
-      CoreError_PrivilegeKeyInvalid() => l10n.privilegeKeyInvalid,
-      CoreError_PrivilegeKeyPermissionDenied() =>
-        l10n.privilegeKeyPermissionDenied,
-      CoreError_SecretsLocked() => l10n.secretsLockedHint,
-      CoreError_AvatarTooLarge() ||
-      CoreError_AvatarPermissionDenied() ||
-      CoreError_AvatarUnsupportedFormat() ||
-      CoreError_AvatarUnavailable() => l10n.imageHostErrorInternal,
-      CoreError_ImageTooLarge(:final maxBytes) =>
-        l10n.chatImageTooLargeWithLimit(formatByteSize(maxBytes)),
-      CoreError_ImageUnsupportedFormat() => l10n.chatImageUnsupportedFormat,
-      CoreError_FileAlreadyExists() => l10n.fileAlreadyExists,
-      CoreError_FileNotFound() => l10n.fileNotFound,
-      CoreError_FilePermissionDenied() => l10n.filePermissionDenied,
-      CoreError_FileQuotaExceeded() => l10n.fileQuotaExceeded,
-      CoreError_FileInvalidPath() => l10n.fileInvalidPath,
-      CoreError_OperationUnsupported() => l10n.fileOperationUnsupported,
-      CoreError_TransferCancelled() => l10n.fileTransferCancelled,
-      CoreError_Internal() => l10n.imageHostErrorInternal,
-    };
+String _describeImageHostError(
+  CoreError error,
+  AppLocalizations l10n,
+) => switch (error) {
+  CoreError_InvalidAddress() => l10n.imageHostErrorInvalid,
+  CoreError_BlockedAddress() => l10n.imageHostErrorBlocked,
+  CoreError_Connection() => l10n.imageHostErrorConnection,
+  CoreError_ServerPasswordRequired() => l10n.serverPasswordWrong,
+  CoreError_ChannelPasswordRequired() => l10n.channelPasswordWrong,
+  CoreError_PrivilegeKeyInvalid() => l10n.privilegeKeyInvalid,
+  CoreError_PrivilegeKeyPermissionDenied() => l10n.privilegeKeyPermissionDenied,
+  CoreError_SecretsLocked() => l10n.secretsLockedHint,
+  CoreError_AvatarTooLarge() ||
+  CoreError_AvatarPermissionDenied() ||
+  CoreError_AvatarUnsupportedFormat() ||
+  CoreError_AvatarUnavailable() => l10n.imageHostErrorInternal,
+  CoreError_ImageTooLarge(:final maxBytes) => l10n.chatImageTooLargeWithLimit(
+    formatByteSize(maxBytes),
+  ),
+  CoreError_ImageUnsupportedFormat() => l10n.chatImageUnsupportedFormat,
+  CoreError_FileAlreadyExists() => l10n.fileAlreadyExists,
+  CoreError_FileNotFound() => l10n.fileNotFound,
+  CoreError_FilePermissionDenied() => l10n.filePermissionDenied,
+  CoreError_FileQuotaExceeded() => l10n.fileQuotaExceeded,
+  CoreError_FileInvalidPath() => l10n.fileInvalidPath,
+  CoreError_OperationUnsupported() => l10n.fileOperationUnsupported,
+  CoreError_TransferCancelled() => l10n.fileTransferCancelled,
+  CoreError_SoundCueTooLarge(:final maxBytes) => l10n.soundCueTooLarge(
+    formatByteSize(maxBytes),
+  ),
+  CoreError_SoundCueTooLong(:final maxSecs) => l10n.soundCueTooLong(maxSecs),
+  CoreError_SoundCueUnsupportedFormat() => l10n.soundCueUnsupportedFormat,
+  CoreError_Internal() => l10n.imageHostErrorInternal,
+};
 
 class _ImageHostFormState extends ConsumerState<_ImageHostForm> {
   final _upload = TextEditingController();
