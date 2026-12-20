@@ -15,7 +15,7 @@ description: 设计、修改或审查 Flutter 界面与交互时使用：核对�
 ## 工作流步骤
 
 1. 确定改动涉及的页面、组件、主题与 `arb/` 词条。
-2. 对照 [docs/defensive-patterns/ui.md](../../../docs/defensive-patterns/ui.md) 核对自动化无法判定的项：文案极简无冗余说明、无底层细节外溢、优先经 `lib/widgets/prism.dart` 复用 `prism_ui` 并 `hide` 冲突控件、无障碍 `semanticLabel` 与暗色模式对比度。
+2. 对照 [docs/defensive-patterns/ui.md](../../../docs/defensive-patterns/ui.md) 核对自动化无法判定的项：文案极简无冗余说明、无底层细节外溢、优先经 `lib/widgets/prism.dart` 复用 `prism_ui` 公开原语（如 `AnchoredPopupRoute`、`LiquidGlass`、`Surface`、`PressSurface`、`Slider`、`TonalChip`，缺口在 `lib/widgets/prism.dart` 补导出）并 `hide` 冲突的 `material_ui` 控件；触碰的旧自绘组件在不破坏既有交互语义与测试范围的前提下迁移到 `prism_ui`；同时核对无障碍 `semanticLabel` 与暗色模式对比度。
 3. 改动 `arb/` 后运行 `flutter gen-l10n`。
 4. 运行验证命令与受影响组件测试。
 
