@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -13,6 +14,7 @@ import 'package:flspeak/features/workspace/widgets/media_viewer.dart';
 import 'package:flspeak/features/workspace/widgets/message_content.dart';
 import 'package:flspeak/l10n/app_localizations.dart';
 import 'package:flspeak/localization.dart';
+import 'package:flspeak/widgets/progress_ring.dart';
 import 'package:flspeak/widgets/remote_image.dart';
 
 import '../support/fake_rust_lib_api.dart';
@@ -24,12 +26,27 @@ final _png = base64Decode(
 class _Api extends FakeRustLibApi {
   final requests = <String>[];
   bool fail = false;
+  Stream<CoreImageTransferEvent> Function(String url)? streamHandler;
 
   @override
   Future<Uint8List> crateApiSessionFetchImage({required String url}) async {
     requests.add(url);
     if (fail) throw const CoreError.connection(message: 'offline');
     return _png;
+  }
+
+  @override
+  Stream<CoreImageTransferEvent> crateApiSessionFetchImageStream({
+    required String url,
+  }) async* {
+    if (streamHandler != null) {
+      requests.add(url);
+      yield* streamHandler!(url);
+      return;
+    }
+    yield CoreImageTransferEvent.downloaded(
+      bytes: await crateApiSessionFetchImage(url: url),
+    );
   }
 }
 
@@ -58,10 +75,28 @@ Future<void> _mount(WidgetTester tester, Widget child) async {
     final context = tester.element(find.byType(Scaffold));
     await tester.runAsync(
       () => Future.wait([
-        for (final image in images) precacheImage(image.image, context),
+        for (final image in images)
+          precacheImage(image.image, context, onError: (_, _) {}),
       ]),
     );
   }
+}
+
+Future<void> _settleImages(WidgetTester tester) async {
+  // Let dialog / PageView transitions mount the target page before decoding its image on the real clock.
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 300));
+  final images = tester.widgetList<Image>(find.byType(Image)).toList();
+  if (images.isNotEmpty) {
+    final context = tester.element(find.byType(Scaffold).last);
+    await tester.runAsync(
+      () => Future.wait([
+        for (final image in images)
+          precacheImage(image.image, context, onError: (_, _) {}),
+      ]),
+    );
+  }
+  await tester.pumpAndSettle();
 }
 
 void main() {
@@ -70,6 +105,9 @@ void main() {
   setUp(() {
     api.requests.clear();
     api.fail = false;
+    api.streamHandler = null;
+    PaintingBinding.instance.imageCache.clear();
+    PaintingBinding.instance.imageCache.clearLiveImages();
   });
 
   for (final text in [
@@ -120,7 +158,7 @@ void main() {
     expect(find.text('图片加载失败'), findsOneWidget);
     api.fail = false;
     await tester.tap(find.text('重试'));
-    await tester.pumpAndSettle();
+    await _settleImages(tester);
     expect(api.requests, hasLength(2));
     expect(find.byType(Image), findsOneWidget);
     expect(find.text('图片加载失败'), findsNothing);
@@ -143,10 +181,10 @@ void main() {
       ),
     );
     await tester.tap(find.text('open'));
-    await tester.pumpAndSettle();
+    await _settleImages(tester);
     expect(find.text('1 / 2'), findsOneWidget);
     await tester.tap(find.byIcon(Icons.chevron_right_rounded));
-    await tester.pumpAndSettle();
+    await _settleImages(tester);
     expect(find.text('2 / 2'), findsOneWidget);
     await tester.tap(find.byIcon(Icons.close_rounded));
     await tester.pumpAndSettle();
@@ -209,6 +247,67 @@ void main() {
     );
     expect(viewerImage.image, isNot(isA<ResizeImage>()));
   });
+
+  testWidgets(
+    'download ProgressRing displays determinate progress and ImageCache avoids duplicate fetch on remount',
+    (tester) async {
+      const url = 'https://example.com/progress.png';
+      final stream = StreamController<CoreImageTransferEvent>();
+      api.streamHandler = (_) => stream.stream;
+
+      await tester.pumpWidget(
+        const ProviderScope(
+          child: MaterialApp(
+            locale: Locale('zh'),
+            localizationsDelegates: appLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(body: RemoteImage(url: url)),
+          ),
+        ),
+      );
+      stream.add(
+        const CoreImageTransferEvent.progress(transferred: 50, total: 100),
+      );
+      await tester.pump();
+
+      final ringFinder = find.byType(ProgressRing);
+      expect(ringFinder, findsOneWidget);
+      expect(
+        tester.widget<ProgressRing>(ringFinder).progress,
+        closeTo(0.5, 0.01),
+      );
+
+      stream.add(CoreImageTransferEvent.downloaded(bytes: _png));
+      await stream.close();
+      await tester.runAsync(() async {
+        await precacheImage(
+          const RemoteUrlImageProvider(url),
+          tester.element(find.byType(Scaffold)),
+        );
+        await Future<void>.delayed(Duration.zero);
+      });
+      await tester.pumpAndSettle();
+      expect(api.requests, [url]);
+      expect(find.byType(ProgressRing), findsNothing);
+      expect(find.byType(Image), findsOneWidget);
+
+      // Unmount and remount the same URL: ImageCache serves the decoded image without refetching.
+      await tester.pumpWidget(const MaterialApp(home: SizedBox.shrink()));
+      await tester.pumpWidget(
+        const ProviderScope(
+          child: MaterialApp(
+            locale: Locale('zh'),
+            localizationsDelegates: appLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(body: RemoteImage(url: url)),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(api.requests, [url]);
+      expect(find.byType(Image), findsOneWidget);
+    },
+  );
 
   testWidgets(
     'tsfile image fetches within pinned channel, rejects cross-channel, and degrades in place when locked',
@@ -317,6 +416,19 @@ class _TsImageCore extends Fake implements CoreSession {
       throw const CoreError.channelPasswordRequired(message: 'locked');
     }
     return _png;
+  }
+
+  @override
+  Stream<CoreImageTransferEvent> fetchChannelImageStream({
+    required int channelId,
+    required String remotePath,
+  }) async* {
+    fetches.add((channelId, remotePath));
+    if (locked) {
+      throw const CoreError.channelPasswordRequired(message: 'locked');
+    }
+    yield const CoreImageTransferEvent.progress(transferred: 1, total: 2);
+    yield CoreImageTransferEvent.downloaded(bytes: _png);
   }
 }
 

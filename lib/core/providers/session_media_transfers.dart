@@ -25,7 +25,10 @@ mixin _SessionMediaTransfersMixin on _SessionControllerBase {
         : null,
   );
 
-  Future<String?> uploadChatImage(Uint8List bytes) async {
+  Future<String?> uploadChatImage(
+    Uint8List bytes, {
+    ImageUploadProgressCallback? onProgress,
+  }) async {
     final l10n = ref.read(appLocalizationsProvider);
     ref.read(activeChatImageUploadsProvider.notifier).increment();
     try {
@@ -60,7 +63,7 @@ mixin _SessionMediaTransfersMixin on _SessionControllerBase {
           }
           uploader = HttpPutChatImageUploader(config);
       }
-      return await uploader.upload(bytes);
+      return await uploader.upload(bytes, onProgress: onProgress);
     } on CoreError catch (error) {
       if (ref.mounted) {
         _notifyCoreError(error);

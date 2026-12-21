@@ -440,23 +440,35 @@ mixin _ChatComposerMixin on _ChatPaneStateBase {
                     const SizedBox(width: 4),
                     ValueListenableBuilder<TextEditingValue>(
                       valueListenable: _input,
-                      builder: (context, value, child) => IconButton(
-                        onPressed:
-                            !widget.busy &&
-                                !_sending &&
-                                _canSend &&
-                                (value.text.trim().isNotEmpty || _image != null)
-                            ? _send
-                            : null,
-                        style: ButtonStyle.from(
-                          foregroundColor: scheme.primary,
-                        ),
-                        icon: Icon(
-                          Icons.send_rounded,
-                          size: IconSizes.toolbar,
-                          semanticLabel: l10n.chatSend,
-                        ),
-                      ),
+                      builder: (context, value, child) {
+                        final sendButton = IconButton(
+                          onPressed:
+                              !widget.busy &&
+                                  !_sending &&
+                                  _canSend &&
+                                  (value.text.trim().isNotEmpty ||
+                                      _image != null)
+                              ? _send
+                              : null,
+                          style: ButtonStyle.from(
+                            foregroundColor: scheme.primary,
+                          ),
+                          icon: Icon(
+                            Icons.send_rounded,
+                            size: IconSizes.toolbar,
+                            semanticLabel: l10n.chatSend,
+                          ),
+                        );
+                        return _uploadingImage
+                            ? ProgressRing(
+                                progress: _uploadProgress,
+                                size: 40,
+                                strokeWidth: 2.5,
+                                color: scheme.primary,
+                                child: sendButton,
+                              )
+                            : sendButton;
+                      },
                     ),
                   ],
                 ),

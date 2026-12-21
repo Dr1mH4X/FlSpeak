@@ -84,9 +84,44 @@ class ImageUploadSettings {
   int get hashCode => Object.hash(mode, httpPut, cloudCdk, modeExplicit);
 }
 
+/// 图片上传进度回调：`null` 表示不确定态预处理或未知总字节数，`0.0..=1.0` 表示确定比例。
+typedef ImageUploadProgressCallback = void Function(double? progress);
+
+double? _uploadRatio(int transferred, int? total) {
+  if (total == null || total <= 0) return null;
+  return (transferred / total).clamp(0.0, 1.0);
+}
+
+Future<String> _consumeUploadStream(
+  Stream<CoreImageTransferEvent> stream, {
+  ImageUploadProgressCallback? onProgress,
+}) async {
+  String? uploadedUrl;
+  await for (final event in stream) {
+    switch (event) {
+      case CoreImageTransferEvent_Progress(:final transferred, :final total):
+        onProgress?.call(_uploadRatio(transferred, total));
+      case CoreImageTransferEvent_Uploaded(:final url):
+        onProgress?.call(1.0);
+        uploadedUrl = url;
+      case CoreImageTransferEvent_Downloaded():
+        break;
+    }
+  }
+  if (uploadedUrl == null) {
+    throw const CoreError.internal(
+      message: 'Image upload stream ended without a URL',
+    );
+  }
+  return uploadedUrl;
+}
+
 /// 聊天图片上传策略抽象：TS 服务器文件、云图床与自定义 HTTP PUT 图床解耦。
 abstract interface class ChatImageUploader {
-  Future<String> upload(Uint8List bytes);
+  Future<String> upload(
+    Uint8List bytes, {
+    ImageUploadProgressCallback? onProgress,
+  });
 }
 
 class TsServerChatImageUploader implements ChatImageUploader {
@@ -101,11 +136,26 @@ class TsServerChatImageUploader implements ChatImageUploader {
   final String? password;
 
   @override
-  Future<String> upload(Uint8List bytes) => core.uploadChannelImage(
-    channelId: channelId,
-    bytes: bytes,
-    password: password,
-  );
+  Future<String> upload(
+    Uint8List bytes, {
+    ImageUploadProgressCallback? onProgress,
+  }) async {
+    final Stream<CoreImageTransferEvent> stream;
+    try {
+      stream = core.uploadChannelImageStream(
+        channelId: channelId,
+        bytes: bytes,
+        password: password,
+      );
+    } on UnimplementedError {
+      return core.uploadChannelImage(
+        channelId: channelId,
+        bytes: bytes,
+        password: password,
+      );
+    }
+    return _consumeUploadStream(stream, onProgress: onProgress);
+  }
 }
 
 class CloudChatImageUploader implements ChatImageUploader {
@@ -114,8 +164,13 @@ class CloudChatImageUploader implements ChatImageUploader {
   final String cdk;
 
   @override
-  Future<String> upload(Uint8List bytes) =>
-      uploadCloudImage(cdk: cdk, bytes: bytes);
+  Future<String> upload(
+    Uint8List bytes, {
+    ImageUploadProgressCallback? onProgress,
+  }) => _consumeUploadStream(
+    uploadCloudImageStream(cdk: cdk, bytes: bytes),
+    onProgress: onProgress,
+  );
 }
 
 class HttpPutChatImageUploader implements ChatImageUploader {
@@ -124,11 +179,17 @@ class HttpPutChatImageUploader implements ChatImageUploader {
   final ImageHostConfiguration config;
 
   @override
-  Future<String> upload(Uint8List bytes) => uploadImage(
-    uploadBase: config.uploadBase,
-    publicBase: config.publicBase,
-    token: config.token.isEmpty ? null : config.token,
-    bytes: bytes,
+  Future<String> upload(
+    Uint8List bytes, {
+    ImageUploadProgressCallback? onProgress,
+  }) => _consumeUploadStream(
+    uploadImageStream(
+      uploadBase: config.uploadBase,
+      publicBase: config.publicBase,
+      token: config.token.isEmpty ? null : config.token,
+      bytes: bytes,
+    ),
+    onProgress: onProgress,
   );
 }
 
@@ -540,10 +601,3 @@ class ImageInput {
     );
   }
 }
-
-/// 可见视图共用受控抓取结果；最后一个视图离开后释放图片字节。
-final remoteImageProvider = FutureProvider.autoDispose
-    .family<Uint8List, String>(
-      (ref, url) => fetchImage(url: url),
-      retry: (retryCount, error) => null,
-    );

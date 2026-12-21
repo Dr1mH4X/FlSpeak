@@ -28,11 +28,16 @@ import 'package:flspeak/theme/app_theme.dart';
 import 'package:flspeak/features/workspace/widgets/chat_pane.dart';
 import 'package:flspeak/features/workspace/widgets/message_content.dart';
 import 'package:flspeak/widgets/prism.dart';
+import 'package:flspeak/widgets/progress_ring.dart';
 
 class _ChatHarness extends StatefulWidget {
   const _ChatHarness({this.pick, this.upload, this.send, super.key});
   final Future<PickedChatImage?> Function()? pick;
-  final Future<String?> Function(Uint8List)? upload;
+  final Future<String?> Function(
+    Uint8List, {
+    ImageUploadProgressCallback? onProgress,
+  })?
+  upload;
   final Future<bool> Function(String, String)? send;
   @override
   State<_ChatHarness> createState() => _ChatHarnessState();
@@ -142,7 +147,7 @@ void main() {
         _ChatHarness(
           key: key,
           pick: () async => _picked(),
-          upload: (_) {
+          upload: (_, {onProgress}) {
             uploads++;
             return upload.future;
           },
@@ -479,7 +484,7 @@ void main() {
               onRecipientChanged: (_) {},
               onScopeChanged: (_) {},
               onPickImage: () async => image,
-              onUploadImage: (bytes) async {
+              onUploadImage: (bytes, {onProgress}) async {
                 uploads++;
                 return 'https://images.example.com/object.png';
               },
@@ -1024,7 +1029,7 @@ void main() {
               onRecipientChanged: (_) {},
               onScopeChanged: (_) {},
               onPickImage: () async => _picked(),
-              onUploadImage: (_) => upload.future,
+              onUploadImage: (_, {onProgress}) => upload.future,
               onSend: (text) async {
                 sent.add(text);
                 return true;
@@ -1044,13 +1049,110 @@ void main() {
 
       // 上传期间用户主动点到消息列表失焦。
       await tester.tap(find.byType(PrismListView));
-      await tester.pumpAndSettle();
+      await tester.pump();
       expect(tester.widget<TextField>(field).focusNode!.hasFocus, isFalse);
 
       upload.complete('https://images.example.com/async.png');
       await tester.pumpAndSettle();
       expect(sent, ['![](<https://images.example.com/async.png>)']);
       expect(tester.widget<TextField>(field).focusNode!.hasFocus, isFalse);
+    },
+  );
+
+  testWidgets(
+    'upload ProgressRing wraps Send button only for image uploads on wide and compact bars',
+    (tester) async {
+      for (final isCompact in [false, true]) {
+        tester.view.physicalSize = isCompact
+            ? const Size(420, 800)
+            : const Size(1000, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final upload = Completer<String?>();
+        ImageUploadProgressCallback? capturedProgress;
+        final textSend = Completer<bool>();
+        final sent = <String>[];
+
+        await tester.pumpWidget(
+          ProviderScope(
+            key: ValueKey(isCompact),
+            overrides: [
+              sessionViewProvider.overrideWith(_CompactTextSession.new),
+            ],
+            child: MaterialApp(
+              theme: buildAppTheme(Brightness.light),
+              locale: const Locale('zh'),
+              localizationsDelegates: appLocalizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              builder: (context, child) =>
+                  PrismRootScope(brightness: Brightness.light, child: child!),
+              home: Scaffold(
+                body: ChatPane(
+                  channelName: 'Lobby',
+                  messages: const [],
+                  scope: ChatScope.channel,
+                  canSendChannel: true,
+                  busy: false,
+                  recipients: const [],
+                  recipientUid: null,
+                  onRecipientChanged: (_) {},
+                  onScopeChanged: (_) {},
+                  onPickImage: () async => _picked(),
+                  onUploadImage: (_, {onProgress}) {
+                    capturedProgress = onProgress;
+                    return upload.future;
+                  },
+                  onSend: (text) {
+                    sent.add(text);
+                    return text.contains('![]')
+                        ? Future.value(true)
+                        : textSend.future;
+                  },
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Plain-text send must NOT display ProgressRing.
+        await tester.enterText(find.byType(TextField), 'hello');
+        await tester.pump();
+        await tester.tap(find.byIcon(Icons.send_rounded));
+        await tester.pump();
+        expect(find.byType(ProgressRing), findsNothing);
+        textSend.complete(true);
+        await tester.pumpAndSettle();
+
+        // Image upload displays ProgressRing around Send and tracks determinate progress.
+        await tester.tap(find.byIcon(Icons.add_photo_alternate_outlined));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byIcon(Icons.send_rounded));
+        await tester.pump();
+        expect(find.byType(ProgressRing), findsOneWidget);
+        expect(find.byIcon(Icons.send_rounded), findsOneWidget);
+        expect(
+          tester.widget<ProgressRing>(find.byType(ProgressRing)).progress,
+          isNull,
+        );
+
+        capturedProgress?.call(0.45);
+        await tester.pump();
+        expect(
+          tester.widget<ProgressRing>(find.byType(ProgressRing)).progress,
+          closeTo(0.45, 0.01),
+        );
+
+        // Finishing clears ProgressRing.
+        upload.complete('https://i.146514.xyz/202612/uploaded.webp');
+        await tester.pumpAndSettle();
+        expect(find.byType(ProgressRing), findsNothing);
+        expect(sent.last, '![](<https://i.146514.xyz/202612/uploaded.webp>)');
+      }
     },
   );
 
@@ -1821,5 +1923,13 @@ class _CompactPttSession extends SessionController {
   SessionView build() => const SessionView(
     state: CoreSessionState.connected(clientId: 1, channelId: 5),
     pttMode: true,
+  );
+}
+
+class _CompactTextSession extends SessionController {
+  @override
+  SessionView build() => const SessionView(
+    state: CoreSessionState.connected(clientId: 1, channelId: 5),
+    pttMode: false,
   );
 }

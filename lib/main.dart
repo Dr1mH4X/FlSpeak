@@ -31,6 +31,9 @@ Future<void> main() async {
   await AndroidDnsSync.initialize();
 
   final storePath = await resolveStorePath();
+  final cacheDir = await resolveCacheDir(storePath);
+  final preferencesPath = PreferencesStore.pathFor(storePath);
+  initSettings(storePath: preferencesPath, cacheDir: cacheDir);
   final logDir = logDirectoryFor(storePath);
   final logging = await initLoggingPipeline(overrideLogDir: logDir);
   final version = appVersion();
@@ -47,7 +50,8 @@ Future<void> main() async {
       ? CoreSession.attachOrInit(storePath: storePath)
       : CoreSession(storePath: storePath);
   final preferences = await PreferencesStore.load(
-    PreferencesStore.pathFor(storePath),
+    preferencesPath,
+    cacheDir: cacheDir,
   );
   final initialSelfAvatar = await _loadInitialSelfAvatar(session);
   await syncLogLevel(

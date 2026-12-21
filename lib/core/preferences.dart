@@ -814,10 +814,10 @@ class PreferencesStore {
   /// 等待已入队的写入落盘。调用前先停掉会触发写入的 UI，之后的新写入不再覆盖这次等待。
   Future<void> flush() => _writeCompleted;
 
-  static Future<PreferencesStore> load(String path) async {
+  static Future<PreferencesStore> load(String path, {String? cacheDir}) async {
     if (ffi.isRustLibInitialized) {
       try {
-        ffi.initSettings(storePath: path);
+        ffi.initSettings(storePath: path, cacheDir: cacheDir);
         final jsonStr = ffi.getSettingsJson();
         final decoded = jsonDecode(jsonStr);
         if (decoded is Map) {
@@ -1001,6 +1001,29 @@ Future<String> resolveStorePath() async {
     await Directory(directory.path).create(recursive: true);
   }
   return p.join(directory.path, 'preferences.json');
+}
+
+/// 可重建媒体缓存目录：优先使用系统标准缓存目录，不可用时退回数据目录下的 `cache`。
+Future<String> resolveCacheDir(String storePath) async {
+  try {
+    final directory = await getApplicationCacheDirectory();
+    if (!await Directory(directory.path).exists()) {
+      await Directory(directory.path).create(recursive: true);
+    }
+    return directory.path;
+  } on MissingPlatformDirectoryException {
+    return _ensureFallbackCacheDir(storePath);
+  } on UnsupportedError {
+    return _ensureFallbackCacheDir(storePath);
+  }
+}
+
+Future<String> _ensureFallbackCacheDir(String storePath) async {
+  final fallback = p.join(p.dirname(storePath), 'cache');
+  if (!await Directory(fallback).exists()) {
+    await Directory(fallback).create(recursive: true);
+  }
+  return fallback;
 }
 
 /// 读写昵称与最近连接时间。`main()` 里覆盖成文件实现；测试里默认是内存实现。

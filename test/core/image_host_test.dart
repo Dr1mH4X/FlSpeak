@@ -24,6 +24,7 @@ class _Api extends FakeRustLibApi {
   String? lastCloudCdk;
   CoreError? cloudUploadError;
   CoreError? cloudQuotaError;
+  Stream<CoreImageTransferEvent> Function()? cloudUploadStreamHandler;
   CloudImageQuotaView cloudQuota = const CloudImageQuotaView(
     status: 'active',
     expiresAt: 1800446400,
@@ -72,6 +73,22 @@ class _Api extends FakeRustLibApi {
     lastCloudCdk = cdk;
     if (cloudUploadError != null) throw cloudUploadError!;
     return 'https://i.146514.xyz/202612/deadbeef.webp';
+  }
+
+  @override
+  Stream<CoreImageTransferEvent> crateApiSessionUploadCloudImageStream({
+    required String cdk,
+    required List<int> bytes,
+  }) async* {
+    if (cloudUploadStreamHandler != null) {
+      cloudUploads++;
+      lastCloudCdk = cdk;
+      yield* cloudUploadStreamHandler!();
+      return;
+    }
+    yield CoreImageTransferEvent.uploaded(
+      url: await crateApiSessionUploadCloudImage(cdk: cdk, bytes: bytes),
+    );
   }
 }
 
@@ -145,6 +162,7 @@ void main() {
     api.lastCloudCdk = null;
     api.cloudUploadError = null;
     api.cloudQuotaError = null;
+    api.cloudUploadStreamHandler = null;
     api.cloudQuota = const CloudImageQuotaView(
       status: 'active',
       expiresAt: 1800446400,
@@ -655,6 +673,46 @@ void main() {
     expect(api.cloudUploads, 4);
     expect(api.httpPutUploads, 0);
     expect(core.tsUploadCalls, 0);
+  });
+
+  test('uploadChatImage propagates streamed upload progress ratios', () async {
+    values['flspeak.image-host'] = jsonEncode({
+      'mode': 'flspeakCloud',
+      'cloudCdk': 'FLS-2345-6789-ABCD-EFGH',
+    });
+    api.cloudUploadStreamHandler = () async* {
+      yield const CoreImageTransferEvent.progress(transferred: 0, total: null);
+      yield const CoreImageTransferEvent.progress(transferred: 25, total: 100);
+      yield const CoreImageTransferEvent.progress(transferred: 100, total: 100);
+      yield const CoreImageTransferEvent.uploaded(
+        url: 'https://i.146514.xyz/202612/streamed.webp',
+      );
+    };
+    final core = _FakeCoreSession();
+    final container = ProviderContainer(
+      overrides: [
+        coreSessionProvider.overrideWithValue(core),
+        sessionViewProvider.overrideWith(
+          () => _ConnectedSessionController(
+            const SessionView(
+              state: CoreSessionState.connected(clientId: 1, channelId: 5),
+              chatScope: ChatScope.channel,
+            ),
+          ),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    final progress = <double?>[];
+    final url = await container
+        .read(sessionViewProvider.notifier)
+        .uploadChatImage(
+          Uint8List.fromList([1, 2, 3]),
+          onProgress: progress.add,
+        );
+    expect(url, 'https://i.146514.xyz/202612/streamed.webp');
+    expect(progress, [null, 0.25, 1.0, 1.0]);
   });
 
   test('describeCoreError maps typed chat image and file errors in Chinese and English', () {
