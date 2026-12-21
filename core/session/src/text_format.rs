@@ -172,7 +172,11 @@ fn markdown_to_bbcode_blocks(markdown: &str) -> Vec<String> {
                         current_block.push_str(&format!("[url={dest_url}]"));
                     }
                     Tag::Image { dest_url, .. } => {
-                        current_block.push_str(&format!("[img]{dest_url}[/img]"));
+                        if is_http_url(&dest_url) {
+                            current_block.push_str(&format!("[url]{dest_url}[/url]"));
+                        } else {
+                            current_block.push_str(&format!("[img]{dest_url}[/img]"));
+                        }
                         ignore_text_depth += 1;
                     }
                     _ => {}
@@ -695,6 +699,30 @@ fn transform_size_tag(source: &str) -> String {
     result
 }
 
+fn is_http_url(raw: &str) -> bool {
+    let lower = raw.trim().to_ascii_lowercase();
+    lower.starts_with("http://") || lower.starts_with("https://")
+}
+
+fn is_http_image_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if !is_http_url(trimmed) {
+        return false;
+    }
+    let without_fragment = trimmed.split('#').next().unwrap_or(trimmed);
+    let without_query = without_fragment
+        .split('?')
+        .next()
+        .unwrap_or(without_fragment);
+    let lower = without_query.to_ascii_lowercase();
+    lower.ends_with(".png")
+        || lower.ends_with(".jpg")
+        || lower.ends_with(".jpeg")
+        || lower.ends_with(".gif")
+        || lower.ends_with(".webp")
+        || lower.ends_with(".avif")
+}
+
 fn transform_url_tag(source: &str) -> String {
     let lower = source.to_ascii_lowercase();
     let mut result = String::with_capacity(source.len());
@@ -728,7 +756,12 @@ fn transform_url_tag(source: &str) -> String {
                 if let Some(close_rel) = lower[content_start..].find("[/url]") {
                     let close_pos = content_start + close_rel;
                     let url = &source[content_start..close_pos];
-                    result.push_str(&format!("[{url}]({url})"));
+                    let trimmed = url.trim();
+                    if is_http_image_url(trimmed) {
+                        result.push_str(&format!("![image](<{trimmed}>)"));
+                    } else {
+                        result.push_str(&format!("[{url}]({url})"));
+                    }
                     idx = close_pos + 6;
                 } else {
                     result.push_str(&source[open_pos..content_start]);
@@ -1155,5 +1188,45 @@ mod tests {
         for packet in &packets {
             assert!(ts_escaped_len(packet) <= 512);
         }
+    }
+
+    #[test]
+    fn http_images_use_url_wire_format_and_preserve_tsfile_and_legacy_img() {
+        let http_img = "![](https://i.146514.xyz/202612/abc.webp)";
+        let packets = markdown_to_bbcode_packets(http_img, 1024);
+        assert_eq!(
+            packets,
+            vec!["[url]https://i.146514.xyz/202612/abc.webp[/url]"]
+        );
+        assert_eq!(
+            bbcode_to_markdown(&packets[0]),
+            "![image](<https://i.146514.xyz/202612/abc.webp>)"
+        );
+
+        let tsfile = "![](tsfile://42/flspeak-images/shot.png)";
+        assert_eq!(
+            markdown_to_bbcode_packets(tsfile, 1024),
+            vec!["[img]tsfile://42/flspeak-images/shot.png[/img]"]
+        );
+        assert_eq!(
+            bbcode_to_markdown("[img]https://example.com/legacy.png[/img]"),
+            "![image](https://example.com/legacy.png)"
+        );
+        assert_eq!(
+            bbcode_to_markdown("[url]http://example.com/pic.PNG?w=200#top[/url]"),
+            "![image](<http://example.com/pic.PNG?w=200#top>)"
+        );
+        assert_eq!(
+            bbcode_to_markdown("[url]https://example.com/pic.avif[/url]"),
+            "![image](<https://example.com/pic.avif>)"
+        );
+        assert_eq!(
+            bbcode_to_markdown("[url=https://example.com/pic.png]Open image[/url]"),
+            "[Open image](https://example.com/pic.png)"
+        );
+        assert_eq!(
+            bbcode_to_markdown("[url]https://example.com/page?next=a.png[/url]"),
+            "[https://example.com/page?next=a.png](https://example.com/page?next=a.png)"
+        );
     }
 }
