@@ -4,7 +4,7 @@ import type { ArchId, PlatformId } from '../types/release';
 const VALID_PLATFORMS: PlatformId[] = ['windows', 'macos', 'linux', 'android'];
 const VALID_ARCHS: ArchId[] = ['x64', 'arm64'];
 
-export type SiteView = 'home' | 'changelog';
+export type SiteView = 'home' | 'changelog' | 'sponsor';
 
 export function parseHashRoute(hashStr: string): {
   view: SiteView;
@@ -14,6 +14,20 @@ export function parseHashRoute(hashStr: string): {
   const raw = hashStr.replace(/^#/, '').trim();
   if (!raw || raw === '/' || raw === 'home') {
     return { view: 'home', targetVersion: null, anchor: null };
+  }
+
+  const lower = raw.toLowerCase();
+  if (
+    lower === 'sponsor' ||
+    lower === '/sponsor' ||
+    lower.startsWith('/sponsor?') ||
+    lower.startsWith('sponsor?') ||
+    lower === 'cloud' ||
+    lower === '/cloud' ||
+    lower.startsWith('/cloud?') ||
+    lower.startsWith('cloud?')
+  ) {
+    return { view: 'sponsor', targetVersion: null, anchor: null };
   }
 
   if (raw === 'features' || raw === 'main-content') {

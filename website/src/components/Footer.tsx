@@ -30,6 +30,9 @@ export const Footer: React.FC<FooterProps> = ({ repoSlug, t }) => {
         </div>
 
         <nav className="footer-links-col" aria-label="Footer links">
+          <a href="#/sponsor" className="footer-ext-link">
+            {t('footerLinkSponsor')}
+          </a>
           <a
             href={repoUrl}
             target="_blank"

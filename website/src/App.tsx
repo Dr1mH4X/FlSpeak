@@ -5,6 +5,7 @@ import { FactsGrid } from './components/FactsGrid';
 import { Footer } from './components/Footer';
 import { Hero } from './components/Hero';
 import { Navbar } from './components/Navbar';
+import { SponsorSection } from './components/SponsorSection';
 import { useI18n } from './hooks/useI18n';
 import { useReleaseData } from './hooks/useReleaseData';
 import { useTheme } from './hooks/useTheme';
@@ -113,6 +114,7 @@ export const App: React.FC = () => {
       <AmbientBackground />
 
       <Navbar
+        currentView={currentView}
         locale={locale}
         onToggleLocale={toggleLocale}
         theme={theme}
@@ -144,6 +146,8 @@ export const App: React.FC = () => {
 
             <FactsGrid t={t} />
           </>
+        ) : currentView === 'sponsor' ? (
+          <SponsorSection formatDate={formatDate} t={t} />
         ) : (
           <ChangelogSection
             versions={changelogVersions}

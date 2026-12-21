@@ -10,7 +10,7 @@
     "verify-md-wrap": "bun scripts/verify-md-wrap.mjs",
     "dev": "bun scripts/sync-github-data.mjs && bun --bun vite --port 3000 --host 0.0.0.0",
     "typecheck": "bun --bun tsc --noEmit",
-    "test": "bun test src/utils/parseChangelog.test.ts",
+    "test": "bun test src/utils/parseChangelog.test.ts src/utils/sponsor.test.ts",
     "build": "bun scripts/sync-github-data.mjs && bun --bun tsc --noEmit && bun --bun vite build",
     "preview": "bun --bun vite preview --port 3000 --host 0.0.0.0"
   },
