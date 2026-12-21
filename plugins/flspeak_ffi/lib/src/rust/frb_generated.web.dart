@@ -53,6 +53,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   RustStreamSink<CoreEvent> dco_decode_StreamSink_core_event_Sse(dynamic raw);
 
   @protected
+  RustStreamSink<CoreImageTransferEvent>
+  dco_decode_StreamSink_core_image_transfer_event_Sse(dynamic raw);
+
+  @protected
   String dco_decode_String(dynamic raw);
 
   @protected
@@ -166,6 +170,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   CoreEvent dco_decode_core_event(dynamic raw);
+
+  @protected
+  CoreImageTransferEvent dco_decode_core_image_transfer_event(dynamic raw);
 
   @protected
   CoreKickKind dco_decode_core_kick_kind(dynamic raw);
@@ -418,6 +425,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  RustStreamSink<CoreImageTransferEvent>
+  sse_decode_StreamSink_core_image_transfer_event_Sse(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   String sse_decode_String(SseDeserializer deserializer);
 
   @protected
@@ -555,6 +568,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   CoreEvent sse_decode_core_event(SseDeserializer deserializer);
+
+  @protected
+  CoreImageTransferEvent sse_decode_core_image_transfer_event(
+    SseDeserializer deserializer,
+  );
 
   @protected
   CoreKickKind sse_decode_core_kick_kind(SseDeserializer deserializer);
@@ -858,6 +876,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_StreamSink_core_image_transfer_event_Sse(
+    RustStreamSink<CoreImageTransferEvent> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_String(String self, SseSerializer serializer);
 
   @protected
@@ -1027,6 +1051,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_core_event(CoreEvent self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_core_image_transfer_event(
+    CoreImageTransferEvent self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_core_kick_kind(CoreKickKind self, SseSerializer serializer);

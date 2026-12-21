@@ -59,6 +59,71 @@ class FakeRustLibApi extends Fake implements RustLibApi {
       crateApiSessionTsEscapedLen(text: sdp) +
           streamOfferCommandOverheadBytes <=
       maxCommandLineBytes;
+
+  @override
+  Stream<CoreImageTransferEvent> crateApiSessionFetchImageStream({
+    required String url,
+  }) async* {
+    final bytes = await crateApiSessionFetchImage(url: url);
+    yield CoreImageTransferEvent.downloaded(bytes: bytes);
+  }
+
+  @override
+  Stream<CoreImageTransferEvent> crateApiSessionUploadCloudImageStream({
+    required String cdk,
+    required List<int> bytes,
+  }) async* {
+    final url = await crateApiSessionUploadCloudImage(cdk: cdk, bytes: bytes);
+    yield CoreImageTransferEvent.uploaded(url: url);
+  }
+
+  @override
+  Stream<CoreImageTransferEvent> crateApiSessionUploadImageStream({
+    required String uploadBase,
+    required String publicBase,
+    String? token,
+    required List<int> bytes,
+  }) async* {
+    final url = await crateApiSessionUploadImage(
+      uploadBase: uploadBase,
+      publicBase: publicBase,
+      token: token,
+      bytes: bytes,
+    );
+    yield CoreImageTransferEvent.uploaded(url: url);
+  }
+
+  @override
+  Stream<CoreImageTransferEvent>
+  crateApiSessionCoreSessionUploadChannelImageStream({
+    required CoreSession that,
+    required int channelId,
+    required List<int> bytes,
+    String? password,
+  }) async* {
+    final url = await crateApiSessionCoreSessionUploadChannelImage(
+      that: that,
+      channelId: channelId,
+      bytes: bytes,
+      password: password,
+    );
+    yield CoreImageTransferEvent.uploaded(url: url);
+  }
+
+  @override
+  Stream<CoreImageTransferEvent>
+  crateApiSessionCoreSessionFetchChannelImageStream({
+    required CoreSession that,
+    required int channelId,
+    required String remotePath,
+  }) async* {
+    final bytes = await crateApiSessionCoreSessionFetchChannelImage(
+      that: that,
+      channelId: channelId,
+      remotePath: remotePath,
+    );
+    yield CoreImageTransferEvent.downloaded(bytes: bytes);
+  }
 }
 
 RustLibApi? _activeTestRustLibApi;

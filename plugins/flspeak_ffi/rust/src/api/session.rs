@@ -1454,6 +1454,61 @@ impl CoreSession {
             .await?)
     }
 
+    /// 流式上传频道聊天图片并推送字节进度。
+    pub fn upload_channel_image_stream(
+        &self,
+        channel_id: u64,
+        bytes: Vec<u8>,
+        password: Option<String>,
+        sink: StreamSink<CoreImageTransferEvent, SseCodec>,
+    ) -> Result<(), CoreError> {
+        let handle = Arc::clone(&self.handle);
+        let progress = image_progress_callback(sink.clone());
+        super::FLUTTER_RUST_BRIDGE_HANDLER
+            .async_runtime()
+            .spawn(async move {
+                match handle
+                    .upload_channel_image_with_progress(channel_id, bytes, password, Some(progress))
+                    .await
+                {
+                    Ok(url) => {
+                        let _ = sink.add(CoreImageTransferEvent::Uploaded { url });
+                    }
+                    Err(err) => {
+                        let _ = sink.add_error(CoreError::from(err));
+                    }
+                }
+            });
+        Ok(())
+    }
+
+    /// 流式下载频道聊天图片并推送字节进度。
+    pub fn fetch_channel_image_stream(
+        &self,
+        channel_id: u64,
+        remote_path: String,
+        sink: StreamSink<CoreImageTransferEvent, SseCodec>,
+    ) -> Result<(), CoreError> {
+        let handle = Arc::clone(&self.handle);
+        let progress = image_progress_callback(sink.clone());
+        super::FLUTTER_RUST_BRIDGE_HANDLER
+            .async_runtime()
+            .spawn(async move {
+                match handle
+                    .fetch_channel_image_with_progress(channel_id, remote_path, Some(progress))
+                    .await
+                {
+                    Ok(bytes) => {
+                        let _ = sink.add(CoreImageTransferEvent::Downloaded { bytes });
+                    }
+                    Err(err) => {
+                        let _ = sink.add_error(CoreError::from(err));
+                    }
+                }
+            });
+        Ok(())
+    }
+
     pub async fn join_stream(&self, stream_id: String, source_clid: i32) -> Result<(), CoreError> {
         Ok(self.handle.join_stream(stream_id, source_clid).await?)
     }
@@ -1562,9 +1617,53 @@ impl CoreSession {
     }
 }
 
+/// 聊天图片上传/下载流式事件：节流字节进度与最终结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CoreImageTransferEvent {
+    Progress {
+        transferred: u64,
+        total: Option<u64>,
+    },
+    Uploaded {
+        url: String,
+    },
+    Downloaded {
+        bytes: Vec<u8>,
+    },
+}
+
+fn image_progress_callback(
+    sink: StreamSink<CoreImageTransferEvent, SseCodec>,
+) -> session::ProgressCallback {
+    Arc::new(move |transferred, total| {
+        let _ = sink.add(CoreImageTransferEvent::Progress { transferred, total });
+    })
+}
+
 /// 抓取第三方图片 URL。myTS 的 `ts.file.myts` 附件不经过这里。
 pub async fn fetch_image(url: String) -> Result<Vec<u8>, CoreError> {
     Ok(session::fetch_image(&url).await?)
+}
+
+/// 流式抓取第三方图片 URL 并推送字节进度。
+pub fn fetch_image_stream(
+    url: String,
+    sink: StreamSink<CoreImageTransferEvent, SseCodec>,
+) -> Result<(), CoreError> {
+    let progress = image_progress_callback(sink.clone());
+    super::FLUTTER_RUST_BRIDGE_HANDLER
+        .async_runtime()
+        .spawn(async move {
+            match session::fetch_image_with_progress(&url, Some(progress)).await {
+                Ok(bytes) => {
+                    let _ = sink.add(CoreImageTransferEvent::Downloaded { bytes });
+                }
+                Err(err) => {
+                    let _ = sink.add_error(CoreError::from(err));
+                }
+            }
+        });
+    Ok(())
 }
 
 pub fn validate_image_host(upload_base: String, public_base: String) -> Result<(), CoreError> {
@@ -1603,9 +1702,63 @@ pub async fn upload_image(
     Ok(session::upload_image(&upload_base, &public_base, token.as_deref(), bytes).await?)
 }
 
+/// 流式上传图片至自定义 HTTP PUT 图床并推送字节进度。
+pub fn upload_image_stream(
+    upload_base: String,
+    public_base: String,
+    token: Option<String>,
+    bytes: Vec<u8>,
+    sink: StreamSink<CoreImageTransferEvent, SseCodec>,
+) -> Result<(), CoreError> {
+    let progress = image_progress_callback(sink.clone());
+    super::FLUTTER_RUST_BRIDGE_HANDLER
+        .async_runtime()
+        .spawn(async move {
+            match session::upload_image_with_progress(
+                &upload_base,
+                &public_base,
+                token.as_deref(),
+                bytes,
+                Some(progress),
+            )
+            .await
+            {
+                Ok(url) => {
+                    let _ = sink.add(CoreImageTransferEvent::Uploaded { url });
+                }
+                Err(err) => {
+                    let _ = sink.add_error(CoreError::from(err));
+                }
+            }
+        });
+    Ok(())
+}
+
 /// 使用云图床兑换码预处理并上传聊天图片。
 pub async fn upload_cloud_image(cdk: String, bytes: Vec<u8>) -> Result<String, CoreError> {
     Ok(session::upload_cloud_image(&cdk, bytes).await?)
+}
+
+/// 流式预处理并上传图片至云图床，推送字节进度。
+pub fn upload_cloud_image_stream(
+    cdk: String,
+    bytes: Vec<u8>,
+    sink: StreamSink<CoreImageTransferEvent, SseCodec>,
+) -> Result<(), CoreError> {
+    let progress = image_progress_callback(sink.clone());
+    super::FLUTTER_RUST_BRIDGE_HANDLER
+        .async_runtime()
+        .spawn(async move {
+            match session::upload_cloud_image_with_progress(&cdk, bytes, Some(progress)).await {
+                Ok(url) => {
+                    let _ = sink.add(CoreImageTransferEvent::Uploaded { url });
+                }
+                Err(err) => {
+                    let _ = sink.add_error(CoreError::from(err));
+                }
+            }
+        });
+    Ok(())
 }
 
 /// 查询云图床兑换码状态、有效期与滚动配额。
@@ -2362,12 +2515,21 @@ impl From<ConnectError> for CoreError {
     }
 }
 
-/// 初始化全局设置单例（幂等，兼容 Flutter Hot Restart）。
+/// 初始化全局设置单例（幂等，兼容 Flutter Hot Restart），并可选登记 OS 媒体缓存目录。
 #[frb(sync)]
-pub fn init_settings(store_path: String) -> Result<(), CoreError> {
-    session::SettingsManager::init(PathBuf::from(store_path)).map_err(|e| CoreError::Internal {
+pub fn init_settings(store_path: String, cache_dir: Option<String>) -> Result<(), CoreError> {
+    let store_path_buf = PathBuf::from(store_path);
+    session::SettingsManager::init(store_path_buf.clone()).map_err(|e| CoreError::Internal {
         message: format!("init_settings failed: {e}"),
     })?;
+    if let Some(dir) = cache_dir.filter(|d| !d.trim().is_empty()) {
+        if let Some(data_dir) = store_path_buf
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+        {
+            session::configure_media_cache_dir(data_dir.to_path_buf(), PathBuf::from(dir.trim()));
+        }
+    }
     Ok(())
 }
 

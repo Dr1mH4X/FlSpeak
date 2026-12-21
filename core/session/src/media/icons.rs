@@ -3,9 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use tokio::sync::mpsc;
-
-use super::cache::{self, MediaCacheSpec};
+use super::cache::{self, DiskJob, DiskQueue, MediaCacheSpec};
 
 const MAX_ICON_BYTES: usize = 1024 * 1024;
 const MAX_CHANNEL_ICONS_PER_SERVER: usize = 256;
@@ -474,11 +472,9 @@ enum IconDiskJob {
         store_path: PathBuf,
         active_server_ids: Vec<String>,
     },
-    #[cfg(test)]
-    Flush(tokio::sync::oneshot::Sender<()>),
 }
 
-impl IconDiskJob {
+impl DiskJob for IconDiskJob {
     fn run(self) {
         match self {
             IconDiskJob::LoadChannelIcon {
@@ -592,10 +588,6 @@ impl IconDiskJob {
                 let refs: Vec<&str> = active_server_ids.iter().map(String::as_str).collect();
                 cache::prune_orphans(&store_path, CHANNEL_ICON_SPEC, &refs);
             }
-            #[cfg(test)]
-            IconDiskJob::Flush(reply) => {
-                let _ = reply.send(());
-            }
         }
     }
 }
@@ -603,29 +595,18 @@ impl IconDiskJob {
 /// 单一 FIFO 阻塞工作线程队列：保证频道与服务器图标读写/迁移/清理严格有序，
 /// 同时不让任何磁盘 fsync 或目录扫描阻塞单线程会话 Actor。
 pub(crate) struct IconDiskQueue {
-    tx: Option<mpsc::UnboundedSender<IconDiskJob>>,
+    inner: DiskQueue<IconDiskJob>,
 }
 
 impl IconDiskQueue {
     pub(crate) fn new() -> Self {
-        let Ok(handle) = tokio::runtime::Handle::try_current() else {
-            return Self { tx: None };
-        };
-        let (tx, mut rx) = mpsc::unbounded_channel::<IconDiskJob>();
-        handle.spawn_blocking(move || {
-            while let Some(job) = rx.blocking_recv() {
-                job.run();
-            }
-        });
-        Self { tx: Some(tx) }
+        Self {
+            inner: DiskQueue::new("flspeak-icon-disk"),
+        }
     }
 
     fn dispatch(&self, job: IconDiskJob) {
-        if let Some(tx) = &self.tx {
-            let _ = tx.send(job);
-        } else {
-            job.run();
-        }
+        self.inner.dispatch(job);
     }
 
     pub(crate) fn load_channel_icon(
@@ -733,9 +714,7 @@ impl IconDiskQueue {
 
     #[cfg(test)]
     pub(crate) async fn flush(&self) {
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        self.dispatch(IconDiskJob::Flush(tx));
-        let _ = rx.await;
+        self.inner.flush().await;
     }
 }
 

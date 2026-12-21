@@ -97,7 +97,12 @@ pub(super) enum ChannelImageDirState {
 }
 
 type ChannelImageFetchKey = (u64, String, u64, String);
-type ChannelImageWaiters = Vec<oneshot::Sender<Result<Vec<u8>, SessionError>>>;
+type ChannelImageProgressListeners = Arc<std::sync::Mutex<Vec<crate::media::ProgressCallback>>>;
+
+struct ChannelImageEntry {
+    waiters: Vec<oneshot::Sender<Result<Vec<u8>, SessionError>>>,
+    progress: ChannelImageProgressListeners,
+}
 
 #[derive(Debug)]
 struct PendingChannelImage {
@@ -167,17 +172,33 @@ pub(super) fn validate_s3_presigned_url(url: &str) -> Result<(), SessionError> {
     Ok(())
 }
 
-/// 带字节上限的内存写入器，用于在流式下载 TS6 S3 头像/图标时即时拒绝超限载荷。
+/// 带字节上限的内存写入器，用于在流式下载 TS6 S3/TCP 媒体时即时拒绝超限载荷并上报进度。
 struct LimitedVecWriter {
     buf: Vec<u8>,
     limit: usize,
+    total: Option<u64>,
+    on_progress: Option<crate::media::ProgressCallback>,
+    throttle: crate::media::ProgressThrottle,
 }
 
 impl LimitedVecWriter {
     fn new(limit: usize) -> Self {
+        Self::with_progress(limit, None, None)
+    }
+
+    fn with_progress(
+        limit: usize,
+        total: Option<u64>,
+        on_progress: Option<crate::media::ProgressCallback>,
+    ) -> Self {
+        let mut throttle = crate::media::ProgressThrottle::new();
+        throttle.emit(&on_progress, 0, total, true);
         Self {
             buf: Vec::new(),
             limit,
+            total,
+            on_progress,
+            throttle,
         }
     }
 }
@@ -195,6 +216,10 @@ impl tokio::io::AsyncWrite for LimitedVecWriter {
             )));
         }
         self.buf.extend_from_slice(buf);
+        let written = self.buf.len() as u64;
+        let total = self.total;
+        let on_progress = self.on_progress.clone();
+        self.throttle.emit(&on_progress, written, total, false);
         Poll::Ready(Ok(buf.len()))
     }
 
@@ -396,7 +421,7 @@ pub(super) struct MediaTransferState {
     channel_image_disk: crate::media::ChannelImageDiskQueue,
     channel_passwords: HashMap<u64, String>,
     channel_image_dirs: HashMap<u64, ChannelImageDirState>,
-    in_flight_channel_images: HashMap<ChannelImageFetchKey, ChannelImageWaiters>,
+    in_flight_channel_images: HashMap<ChannelImageFetchKey, ChannelImageEntry>,
     pending_channel_images: VecDeque<PendingChannelImage>,
     active_channel_image_downloads: usize,
     transfer_aborts: Arc<std::sync::Mutex<HashMap<u64, AbortSignal>>>,
@@ -518,8 +543,8 @@ impl MediaTransferState {
             }
         }
         self.in_flight_channel_icons.shrink_to_fit();
-        for (_, waiters) in self.in_flight_channel_images.drain() {
-            for reply in waiters {
+        for (_, entry) in self.in_flight_channel_images.drain() {
+            for reply in entry.waiters {
                 let _ = reply.send(Err(SessionError::NotConnected));
             }
         }

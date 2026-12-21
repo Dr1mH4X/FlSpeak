@@ -12,7 +12,7 @@ use image::{
     AnimationDecoder, DynamicImage, GenericImageView, ImageDecoder, ImageFormat, ImageReader,
     Limits,
 };
-use reqwest::header::{AUTHORIZATION, CONTENT_TYPE};
+use reqwest::header::{AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE};
 use reqwest::redirect::Policy;
 use reqwest::{Client, Response, StatusCode, Url};
 use serde::{Deserialize, Serialize};
@@ -21,6 +21,7 @@ use zenwebp::{EncodeRequest, LossyConfig, PixelLayout};
 use super::channel_images::raster_image_format;
 use super::image_upload::ImageUploader;
 use super::images::MAX_IMAGE_BYTES;
+use super::progress::{ProgressCallback, chunked_upload_body};
 use crate::SessionError;
 
 /// 云图床单张上传成品及动态图透传上限（5 MiB）。
@@ -481,7 +482,23 @@ pub fn validate_cloud_public_url(
 
 /// 使用官方云图床固定源站预处理并上传图片，返回校验后的公开访问地址。
 pub async fn upload_cloud_image(cdk: &str, bytes: Vec<u8>) -> Result<String, SessionError> {
-    upload_cloud_image_at(CLOUD_API_ORIGIN, CLOUD_PUBLIC_ORIGIN, cdk, bytes).await
+    upload_cloud_image_with_progress(cdk, bytes, None).await
+}
+
+/// 使用官方云图床固定源站预处理并上传图片，并推送上传进度。
+pub async fn upload_cloud_image_with_progress(
+    cdk: &str,
+    bytes: Vec<u8>,
+    on_progress: Option<ProgressCallback>,
+) -> Result<String, SessionError> {
+    upload_cloud_image_at(
+        CLOUD_API_ORIGIN,
+        CLOUD_PUBLIC_ORIGIN,
+        cdk,
+        bytes,
+        on_progress,
+    )
+    .await
 }
 
 async fn upload_cloud_image_at(
@@ -489,12 +506,17 @@ async fn upload_cloud_image_at(
     public_origin: &str,
     cdk: &str,
     bytes: Vec<u8>,
+    on_progress: Option<ProgressCallback>,
 ) -> Result<String, SessionError> {
     let started = Instant::now();
     let token = normalize_cdk(cdk).inspect_err(|_| {
         tracing::warn!(target: "session", code = "cdk_invalid", "cloud image upload rejected");
     })?;
     let (target_url, host) = parse_api_endpoint(api_origin, "/v1/upload")?;
+
+    if let Some(cb) = &on_progress {
+        cb(0, None);
+    }
 
     let (prepared, mime) = tokio::task::spawn_blocking(move || prepare_cloud_image(bytes))
         .await
@@ -514,6 +536,7 @@ async fn upload_cloud_image_at(
         })?;
     let size = prepared.len();
     let client = build_cloud_client(UPLOAD_TIMEOUT)?;
+    let (body, total) = chunked_upload_body(prepared.clone(), on_progress);
 
     tracing::info!(
         target: "session",
@@ -526,7 +549,8 @@ async fn upload_cloud_image_at(
         .put(target_url)
         .header(AUTHORIZATION, format!("Bearer {token}"))
         .header(CONTENT_TYPE, mime)
-        .body(prepared)
+        .header(CONTENT_LENGTH, total.to_string())
+        .body(body)
         .send()
         .await
         .map_err(|err| {
@@ -582,6 +606,7 @@ async fn upload_cloud_image_at(
             "cloud image host returned an unexpected public URL"
         );
     })?;
+    super::images::seed_remote_image_cache(&validated, prepared);
     tracing::info!(
         target: "session",
         host = %host,
@@ -1051,6 +1076,7 @@ mod tests {
             public_origin,
             "FLS-2222-3333-4444-5555",
             png.clone(),
+            None,
         )
         .await
         .unwrap();
@@ -1075,9 +1101,15 @@ mod tests {
         )
         .await;
         assert!(
-            upload_cloud_image_at(&bad_origin, public_origin, "FLS-2222-3333-4444-5555", png)
-                .await
-                .is_err()
+            upload_cloud_image_at(
+                &bad_origin,
+                public_origin,
+                "FLS-2222-3333-4444-5555",
+                png,
+                None
+            )
+            .await
+            .is_err()
         );
         let _ = bad_server.await.unwrap();
 
@@ -1112,6 +1144,7 @@ mod tests {
                 CLOUD_PUBLIC_ORIGIN,
                 "FLS-2222-3333-4444-5555",
                 png.clone(),
+                None,
             )
             .await
             .unwrap_err();
@@ -1174,6 +1207,7 @@ mod tests {
                 CLOUD_PUBLIC_ORIGIN,
                 "FLS-2222-3333-4444-5555",
                 png.clone(),
+                None,
             )
             .await
             .unwrap_err();

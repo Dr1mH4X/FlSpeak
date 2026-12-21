@@ -8,12 +8,16 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 part 'session.freezed.dart';
 
-// These functions are ignored because they are not marked as `pub`: `cancel_events`, `from_snapshot`, `map_avatar_error`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
+// These functions are ignored because they are not marked as `pub`: `cancel_events`, `from_snapshot`, `image_progress_callback`, `map_avatar_error`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
 
 /// 抓取第三方图片 URL。myTS 的 `ts.file.myts` 附件不经过这里。
 Future<Uint8List> fetchImage({required String url}) =>
     RustLib.instance.api.crateApiSessionFetchImage(url: url);
+
+/// 流式抓取第三方图片 URL 并推送字节进度。
+Stream<CoreImageTransferEvent> fetchImageStream({required String url}) =>
+    RustLib.instance.api.crateApiSessionFetchImageStream(url: url);
 
 Future<void> validateImageHost({
   required String uploadBase,
@@ -35,6 +39,19 @@ Future<String> uploadImage({
   bytes: bytes,
 );
 
+/// 流式上传图片至自定义 HTTP PUT 图床并推送字节进度。
+Stream<CoreImageTransferEvent> uploadImageStream({
+  required String uploadBase,
+  required String publicBase,
+  String? token,
+  required List<int> bytes,
+}) => RustLib.instance.api.crateApiSessionUploadImageStream(
+  uploadBase: uploadBase,
+  publicBase: publicBase,
+  token: token,
+  bytes: bytes,
+);
+
 /// 使用云图床兑换码预处理并上传聊天图片。
 Future<String> uploadCloudImage({
   required String cdk,
@@ -44,13 +61,24 @@ Future<String> uploadCloudImage({
   bytes: bytes,
 );
 
+/// 流式预处理并上传图片至云图床，推送字节进度。
+Stream<CoreImageTransferEvent> uploadCloudImageStream({
+  required String cdk,
+  required List<int> bytes,
+}) => RustLib.instance.api.crateApiSessionUploadCloudImageStream(
+  cdk: cdk,
+  bytes: bytes,
+);
+
 /// 查询云图床兑换码状态、有效期与滚动配额。
 Future<CloudImageQuotaView> checkCloudImageQuota({required String cdk}) =>
     RustLib.instance.api.crateApiSessionCheckCloudImageQuota(cdk: cdk);
 
-/// 初始化全局设置单例（幂等，兼容 Flutter Hot Restart）。
-void initSettings({required String storePath}) =>
-    RustLib.instance.api.crateApiSessionInitSettings(storePath: storePath);
+/// 初始化全局设置单例（幂等，兼容 Flutter Hot Restart），并可选登记 OS 媒体缓存目录。
+void initSettings({required String storePath, String? cacheDir}) => RustLib
+    .instance
+    .api
+    .crateApiSessionInitSettings(storePath: storePath, cacheDir: cacheDir);
 
 /// 初始化全局日志（幂等，兼容 Flutter Hot Restart）。
 Future<void> initLogging({required String logDir}) =>
@@ -195,6 +223,12 @@ abstract class CoreSession implements RustOpaqueInterface {
   });
 
   Future<Uint8List> fetchChannelImage({
+    required int channelId,
+    required String remotePath,
+  });
+
+  /// 流式下载频道聊天图片并推送字节进度。
+  Stream<CoreImageTransferEvent> fetchChannelImageStream({
     required int channelId,
     required String remotePath,
   });
@@ -410,6 +444,13 @@ abstract class CoreSession implements RustOpaqueInterface {
   Future<void> uploadAvatar({required List<int> bytes});
 
   Future<String> uploadChannelImage({
+    required int channelId,
+    required List<int> bytes,
+    String? password,
+  });
+
+  /// 流式上传频道聊天图片并推送字节进度。
+  Stream<CoreImageTransferEvent> uploadChannelImageStream({
     required int channelId,
     required List<int> bytes,
     String? password,
@@ -1286,6 +1327,20 @@ sealed class CoreEvent with _$CoreEvent {
   }) = CoreEvent_Log;
   const factory CoreEvent.denied({required String message}) = CoreEvent_Denied;
   const factory CoreEvent.failed({required String message}) = CoreEvent_Failed;
+}
+
+@freezed
+sealed class CoreImageTransferEvent with _$CoreImageTransferEvent {
+  const CoreImageTransferEvent._();
+
+  const factory CoreImageTransferEvent.progress({
+    required int transferred,
+    int? total,
+  }) = CoreImageTransferEvent_Progress;
+  const factory CoreImageTransferEvent.uploaded({required String url}) =
+      CoreImageTransferEvent_Uploaded;
+  const factory CoreImageTransferEvent.downloaded({required Uint8List bytes}) =
+      CoreImageTransferEvent_Downloaded;
 }
 
 enum CoreKickKind { channel, server, ban }

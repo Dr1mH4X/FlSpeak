@@ -3,9 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use tokio::sync::mpsc;
-
-use super::cache::{self, MediaCacheSpec};
+use super::cache::{self, DiskJob, DiskQueue, MediaCacheSpec};
 use super::images::{MAX_IMAGE_BYTES, image_format};
 use crate::SessionError;
 
@@ -235,11 +233,9 @@ enum ChannelImageDiskJob {
         store_path: PathBuf,
         active_server_ids: Vec<String>,
     },
-    #[cfg(test)]
-    Flush(tokio::sync::oneshot::Sender<()>),
 }
 
-impl ChannelImageDiskJob {
+impl DiskJob for ChannelImageDiskJob {
     fn run(self) {
         match self {
             ChannelImageDiskJob::Load {
@@ -294,49 +290,24 @@ impl ChannelImageDiskJob {
                 let refs: Vec<&str> = active_server_ids.iter().map(String::as_str).collect();
                 cache::prune_orphans(&store_path, SPEC, &refs);
             }
-            #[cfg(test)]
-            ChannelImageDiskJob::Flush(reply) => {
-                let _ = reply.send(());
-            }
         }
     }
 }
 
 /// 单一 FIFO 阻塞磁盘线程队列，负责频道图片按服磁盘缓存的读写与清理。
 pub(crate) struct ChannelImageDiskQueue {
-    tx: Option<mpsc::UnboundedSender<ChannelImageDiskJob>>,
+    inner: DiskQueue<ChannelImageDiskJob>,
 }
 
 impl ChannelImageDiskQueue {
     pub(crate) fn new() -> Self {
-        let (tx, mut rx) = mpsc::unbounded_channel::<ChannelImageDiskJob>();
-        match std::thread::Builder::new()
-            .name("flspeak-channel-image-disk".into())
-            .spawn(move || {
-                while let Some(job) = rx.blocking_recv() {
-                    job.run();
-                }
-            }) {
-            Ok(_) => Self { tx: Some(tx) },
-            Err(error) => {
-                tracing::warn!(
-                    target: "session",
-                    error = %error,
-                    "failed to spawn the channel image disk worker; falling back to inline IO"
-                );
-                Self { tx: None }
-            }
+        Self {
+            inner: DiskQueue::new("flspeak-channel-image-disk"),
         }
     }
 
     fn dispatch(&self, job: ChannelImageDiskJob) {
-        if let Some(tx) = &self.tx {
-            if let Err(mpsc::error::SendError(job)) = tx.send(job) {
-                job.run();
-            }
-        } else {
-            job.run();
-        }
+        self.inner.dispatch(job);
     }
 
     pub(crate) fn load(
@@ -397,9 +368,7 @@ impl ChannelImageDiskQueue {
 
     #[cfg(test)]
     pub(crate) async fn flush(&self) {
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        self.dispatch(ChannelImageDiskJob::Flush(tx));
-        let _ = rx.await;
+        self.inner.flush().await;
     }
 }
 

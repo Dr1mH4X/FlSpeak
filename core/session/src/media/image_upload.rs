@@ -5,6 +5,7 @@ use async_trait::async_trait;
 use reqwest::{Client, Request, Url, redirect::Policy};
 
 use super::images::{ImageError, MAX_IMAGE_BYTES, image_format};
+use super::progress::{ProgressCallback, chunked_upload_body};
 use crate::{SessionError, SessionHandle};
 
 /// 聊天图片上传策略抽象：由模式显式路由至 TS 服务器文件、云图床或自定义 HTTP PUT 图床，禁止静默跨后端回退。
@@ -71,6 +72,17 @@ pub async fn upload_image(
     token: Option<&str>,
     bytes: Vec<u8>,
 ) -> Result<String, ImageError> {
+    upload_image_with_progress(upload_base, public_base, token, bytes, None).await
+}
+
+/// 上传图片至自定义 HTTP PUT 图床，并推送节流上传进度与成功后缓存直写。
+pub async fn upload_image_with_progress(
+    upload_base: &str,
+    public_base: &str,
+    token: Option<&str>,
+    bytes: Vec<u8>,
+    on_progress: Option<ProgressCallback>,
+) -> Result<String, ImageError> {
     let host = Url::parse(upload_base.trim())
         .ok()
         .and_then(|url| url.host_str().map(str::to_owned))
@@ -86,21 +98,23 @@ pub async fn upload_image(
             tracing::warn!(target: "session", host = %host, "image upload client could not be built");
             ImageError::Request(err.to_string())
         })?;
-    let (request, public_url) = upload_request(&client, upload_base, public_base, token, bytes)
-        .inspect_err(|err| match err {
-            ImageError::BlockedHost(_) => tracing::warn!(
-                target: "session",
-                host = %host,
-                "image upload blocked: host is not allowed"
-            ),
-            other => tracing::warn!(
-                target: "session",
-                host = %host,
-                bytes = size,
-                reason = %other,
-                "image upload rejected before sending"
-            ),
-        })?;
+    let (request, public_url, cached_bytes) =
+        upload_request(&client, upload_base, public_base, token, bytes, on_progress).inspect_err(
+            |err| match err {
+                ImageError::BlockedHost(_) => tracing::warn!(
+                    target: "session",
+                    host = %host,
+                    "image upload blocked: host is not allowed"
+                ),
+                other => tracing::warn!(
+                    target: "session",
+                    host = %host,
+                    bytes = size,
+                    reason = %other,
+                    "image upload rejected before sending"
+                ),
+            },
+        )?;
     tracing::info!(target: "session", host = %host, bytes = size, "image upload started");
     let response = client.execute(request).await.map_err(|err| {
         // 不记录 reqwest 错误文本，避免带出完整 URL。
@@ -129,6 +143,7 @@ pub async fn upload_image(
             status.as_u16()
         )));
     }
+    super::images::seed_remote_image_cache(public_url.as_str(), cached_bytes);
     tracing::info!(
         target: "session",
         host = %host,
@@ -146,7 +161,8 @@ fn upload_request(
     public_base: &str,
     token: Option<&str>,
     bytes: Vec<u8>,
-) -> Result<(Request, Url), ImageError> {
+    on_progress: Option<ProgressCallback>,
+) -> Result<(Request, Url, Vec<u8>), ImageError> {
     let upload_base = base_url(upload_base)?;
     let public_base = base_url(public_base)?;
     if bytes.len() > MAX_IMAGE_BYTES {
@@ -162,10 +178,12 @@ fn upload_request(
     let public_url = public_base
         .join(&filename)
         .map_err(|err| ImageError::InvalidUrl(err.to_string()))?;
+    let (body, total) = chunked_upload_body(bytes.clone(), on_progress);
     let mut request = client
         .put(target)
         .header(reqwest::header::CONTENT_TYPE, mime)
-        .body(bytes);
+        .header(reqwest::header::CONTENT_LENGTH, total.to_string())
+        .body(body);
     if let Some(token) = token.filter(|token| !token.is_empty()) {
         request = request.bearer_auth(token);
     }
@@ -174,6 +192,7 @@ fn upload_request(
             .build()
             .map_err(|err| ImageError::Request(err.to_string()))?,
         public_url,
+        bytes,
     ))
 }
 
@@ -222,12 +241,13 @@ mod tests {
     #[test]
     fn upload_contract_uses_opaque_names_exact_bytes_and_configured_public_base() {
         let bytes = b"\x89PNG\r\n\x1a\npayload".to_vec();
-        let (request, public) = upload_request(
+        let (request, public, cached) = upload_request(
             &Client::new(),
             "https://upload.example.com/objects",
             "https://media.example.com/photos",
             Some("test-token"),
             bytes.clone(),
+            None,
         )
         .unwrap();
         assert_eq!(request.method(), reqwest::Method::PUT);
@@ -236,10 +256,14 @@ mod tests {
             "image/png"
         );
         assert_eq!(
+            request.headers()[reqwest::header::CONTENT_LENGTH],
+            bytes.len().to_string()
+        );
+        assert_eq!(
             request.headers()[reqwest::header::AUTHORIZATION],
             "Bearer test-token"
         );
-        assert_eq!(request.body().unwrap().as_bytes().unwrap(), bytes);
+        assert_eq!(cached, bytes);
         assert_eq!(
             request.url().path_segments().unwrap().next_back(),
             public.path_segments().unwrap().next_back()
@@ -313,7 +337,8 @@ mod tests {
                 "https://upload.example.com",
                 "https://media.example.com",
                 None,
-                b"not an image".to_vec()
+                b"not an image".to_vec(),
+                None,
             ),
             Err(ImageError::UnsupportedContent(_))
         ));
@@ -323,7 +348,8 @@ mod tests {
                 "https://upload.example.com",
                 "https://media.example.com",
                 None,
-                vec![0; MAX_IMAGE_BYTES + 1]
+                vec![0; MAX_IMAGE_BYTES + 1],
+                None,
             ),
             Err(ImageError::TooLarge)
         ));
