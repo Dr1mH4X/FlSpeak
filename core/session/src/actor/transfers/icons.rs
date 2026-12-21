@@ -16,8 +16,9 @@ impl Actor {
             return;
         }
         let (tx, rx) = oneshot::channel();
-        self.media.enqueue_image(
+        self.media.enqueue_image_with_priority(
             &tsclient_rs::icon_file_name(icon_id),
+            ImagePriority::High,
             tx,
             ICON_PREEMPT_RETRIES,
         );
@@ -143,9 +144,21 @@ impl Actor {
         if let Err(ref err) = result
             && let Some(delay) = channel_icon_retry_delay(attempt, err)
         {
+            let wait = if matches!(
+                err,
+                ImageFetchError::Transient(ImageTransientReason::ServerBusy(_))
+            ) {
+                delay.max(
+                    self.media
+                        .pacer
+                        .remaining_pause(tokio::time::Instant::now()),
+                )
+            } else {
+                delay
+            };
             let signals = self.signals.clone();
             tokio::task::spawn_local(async move {
-                tokio::time::sleep(delay).await;
+                tokio::time::sleep(wait).await;
                 let _ = signals.send(SessionSignal::RetryChannelIcon {
                     epoch,
                     server_id,
@@ -312,7 +325,8 @@ impl Actor {
     }
 
     pub(in crate::actor) fn start_next_image(&mut self) {
-        if !self.media.can_start_next_image() {
+        let now = tokio::time::Instant::now();
+        if !self.media.can_start_next_image(now) {
             return;
         }
         let Some(pending) = self.media.pop_next_image() else {
@@ -348,10 +362,12 @@ impl Actor {
                 }
             }
         };
+        self.media.pacer.record_dispatch(now);
         let remote_path = pending.remote_path;
         let path = remote_path.clone();
         self.media.set_active_image(ActiveImage {
             remote_path,
+            priority: pending.priority,
             reply: pending.reply,
             preempt_retries: pending.preempt_retries,
             negotiation: Box::pin(async move {
@@ -404,13 +420,22 @@ impl Actor {
     }
 
     pub(in crate::actor) fn finish_server_image(
-        &self,
+        &mut self,
         negotiated: Result<NegotiatedImage, ImageFetchError>,
         reply: oneshot::Sender<Result<Vec<u8>, ImageFetchError>>,
     ) {
         let negotiated = match negotiated {
-            Ok(value) => value,
+            Ok(value) => {
+                self.media.pacer.on_success();
+                value
+            }
             Err(error) => {
+                if matches!(
+                    error,
+                    ImageFetchError::Transient(ImageTransientReason::ServerBusy(_))
+                ) {
+                    self.media.pacer.on_flood_524(tokio::time::Instant::now());
+                }
                 let _ = reply.send(Err(error));
                 return;
             }

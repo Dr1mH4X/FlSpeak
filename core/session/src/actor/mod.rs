@@ -652,9 +652,11 @@ impl Actor {
         });
 
         loop {
-            if self.media.can_start_next_image() {
+            let now = tokio::time::Instant::now();
+            if self.media.can_start_next_image(now) {
                 self.start_next_image();
             }
+            let pacer_deadline = self.media.next_pacer_deadline(now);
 
             tokio::select! {
                 command = commands.recv() => {
@@ -672,6 +674,7 @@ impl Actor {
                             );
                             if !is_image_request {
                                 self.media.interrupt_active_image();
+                                self.media.pacer.defer_for_interactive(tokio::time::Instant::now());
                             }
                             if !self.handle(command).await {
                                 break;
@@ -700,6 +703,14 @@ impl Actor {
                 }
                 _ = dm_typing_sweep.tick() => {
                     self.sweep_expired_dm_typing(Instant::now());
+                }
+                _ = async {
+                    match pacer_deadline {
+                        Some(deadline) => tokio::time::sleep_until(deadline).await,
+                        None => std::future::pending::<()>().await,
+                    }
+                } => {
+                    self.pump_channel_image_downloads().await;
                 }
             }
         }

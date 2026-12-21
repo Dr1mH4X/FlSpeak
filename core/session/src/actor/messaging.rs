@@ -170,7 +170,7 @@ impl Actor {
         }
     }
     pub(super) async fn send_text(
-        &self,
+        &mut self,
         target_mode: i32,
         target_id: u64,
         message: String,
@@ -192,6 +192,9 @@ impl Actor {
             tsclient_rs::send_text_message(&client, target_mode, target_id, &chunk)
                 .await
                 .map_err(|err| {
+                    if super::transfers::is_ts_flood_error(&err) {
+                        self.media.pacer.on_flood_524(tokio::time::Instant::now());
+                    }
                     // 只记分片位置与错误码，绝不记录消息正文。
                     tracing::warn!(
                         target: "session",
@@ -247,7 +250,7 @@ impl Actor {
     }
 
     pub(super) async fn move_to_channel(
-        &self,
+        &mut self,
         client_id: i32,
         channel_id: u64,
         password: Option<String>,
@@ -290,6 +293,9 @@ impl Actor {
                 Ok(())
             }
             Err(err) => {
+                if super::transfers::is_ts_flood_error(&err) {
+                    self.media.pacer.on_flood_524(tokio::time::Instant::now());
+                }
                 // 781 频道密码错误、2568 权限不足、频道已满等均带稳定错误码；密码本身不入日志。
                 tracing::warn!(
                     target: "session",

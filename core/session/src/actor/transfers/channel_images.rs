@@ -430,12 +430,17 @@ impl Actor {
                 server_id,
                 channel_id,
                 remote_path,
+                flood_retries: 0,
             });
         self.pump_channel_image_downloads().await;
     }
 
     pub(in crate::actor) async fn pump_channel_image_downloads(&mut self) {
         while self.media.active_channel_image_downloads < MAX_CONCURRENT_CHANNEL_IMAGE_DOWNLOADS {
+            let now = tokio::time::Instant::now();
+            if !self.media.pacer.can_dispatch(now) {
+                break;
+            }
             let Some(request) = self.media.pending_channel_images.pop_front() else {
                 break;
             };
@@ -470,6 +475,7 @@ impl Actor {
             );
 
             let negotiated = if use_s3 {
+                self.media.pacer.record_dispatch(now);
                 match tsclient_rs::init_s3_file_download(
                     &client,
                     request.channel_id,
@@ -483,23 +489,25 @@ impl Actor {
                 {
                     Ok(info) => match validate_s3_presigned_url(&info.url) {
                         Ok(()) => Ok(NegotiatedImage::S3 { info }),
-                        Err(err) => Err(err),
+                        Err(err) => Err((err, false)),
                     },
                     Err(err) => {
+                        let is_flood = is_ts_flood_error(&err);
                         let mapped = crate::channel_tools::file_protocol_error(err);
                         if matches!(mapped, SessionError::ChannelPasswordRequired) {
                             self.media.clear_channel_password(request.channel_id);
                         }
-                        Err(mapped)
+                        Err((mapped, is_flood))
                     }
                 }
             } else {
                 match self.transfer_target.as_ref() {
-                    None => Err(SessionError::NotConnected),
+                    None => Err((SessionError::NotConnected, false)),
                     Some(target) => match proto::check_transfer_host(target, &target.host) {
-                        Err(err) => Err(err.into()),
+                        Err(err) => Err((err.into(), false)),
                         Ok(()) => {
                             let host = target.host.clone();
+                            self.media.pacer.record_dispatch(now);
                             match tsclient_rs::init_file_download(
                                 &client,
                                 request.channel_id,
@@ -526,25 +534,29 @@ impl Actor {
                                             },
                                         )
                                         .await;
-                                        Err(if info.size == 0 {
-                                            SessionError::ImageUnsupportedFormat
-                                        } else {
-                                            SessionError::ImageTooLarge {
-                                                max_bytes: crate::media::MAX_IMAGE_BYTES as u64,
-                                            }
-                                        })
+                                        Err((
+                                            if info.size == 0 {
+                                                SessionError::ImageUnsupportedFormat
+                                            } else {
+                                                SessionError::ImageTooLarge {
+                                                    max_bytes: crate::media::MAX_IMAGE_BYTES as u64,
+                                                }
+                                            },
+                                            false,
+                                        ))
                                     } else if let Err(err) = validate_port(info.port) {
-                                        Err(err)
+                                        Err((err, false))
                                     } else {
                                         Ok(NegotiatedImage::Tcp { host, info })
                                     }
                                 }
                                 Err(err) => {
+                                    let is_flood = is_ts_flood_error(&err);
                                     let mapped = crate::channel_tools::file_protocol_error(err);
                                     if matches!(mapped, SessionError::ChannelPasswordRequired) {
                                         self.media.clear_channel_password(request.channel_id);
                                     }
-                                    Err(mapped)
+                                    Err((mapped, is_flood))
                                 }
                             }
                         }
@@ -553,8 +565,23 @@ impl Actor {
             };
 
             let negotiated = match negotiated {
-                Ok(n) => n,
-                Err(err) => {
+                Ok(n) => {
+                    self.media.pacer.on_success();
+                    n
+                }
+                Err((err, is_flood)) => {
+                    if is_flood {
+                        self.media.pacer.on_flood_524(tokio::time::Instant::now());
+                        if request.flood_retries < MAX_CHANNEL_IMAGE_FLOOD_RETRIES {
+                            self.media
+                                .pending_channel_images
+                                .push_front(PendingChannelImage {
+                                    flood_retries: request.flood_retries + 1,
+                                    ..request
+                                });
+                            break;
+                        }
+                    }
                     log_channel_image_failure("negotiate_channel_image", request.channel_id, &err);
                     self.finish_channel_image_waiters(&key, Err(err));
                     continue;

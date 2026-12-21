@@ -351,10 +351,6 @@ impl VoiceReportState {
     }
 }
 
-fn is_flood_error(err: &tsclient_rs::Error) -> bool {
-    matches!(err, tsclient_rs::Error::ServerError { id, .. } if id == "524")
-}
-
 impl Actor {
     pub(super) fn apply_muted(&mut self, muted: bool) -> Result<(), SessionError> {
         let effective_muted = muted || !self.mic_permitted;
@@ -712,7 +708,10 @@ impl Actor {
                 }
             }
             Err(err) => {
-                let is_flood = is_flood_error(&err);
+                let is_flood = super::transfers::is_ts_flood_error(&err);
+                if is_flood {
+                    self.media.pacer.on_flood_524(tokio::time::Instant::now());
+                }
                 match self
                     .voice_report
                     .record_failure(is_flood, ReportInstant::now())

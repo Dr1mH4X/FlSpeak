@@ -4,8 +4,17 @@ mod avatars;
 mod channel_images;
 mod files;
 mod icons;
+mod pacer;
 #[cfg(test)]
 mod tests;
+
+pub(in crate::actor) use pacer::{ImagePriority, MediaPacer, is_ts_flood_error};
+#[cfg(test)]
+pub(crate) use pacer::{
+    MEDIA_PACER_AIMD_RECOVERY_SUCCESSES, MEDIA_PACER_AIMD_STEP_DOWN, MEDIA_PACER_BASE_INTERVAL,
+    MEDIA_PACER_CONNECT_SETTLE, MEDIA_PACER_FLOOD_BASE_PAUSE, MEDIA_PACER_FLOOD_MAX_PAUSE,
+    MEDIA_PACER_INTERACTIVE_YIELD, MEDIA_PACER_MAX_INTERVAL,
+};
 
 use std::collections::{HashSet, VecDeque};
 use std::pin::Pin;
@@ -52,10 +61,11 @@ pub(crate) const MAX_AVATAR_TRANSIENT_RETRIES: u8 = 5;
 pub(crate) const AVATAR_TRANSIENT_RETRY_DELAY: Duration = Duration::from_millis(500);
 pub(crate) const AVATAR_FAILURE_COOLDOWN: Duration = Duration::from_secs(30);
 pub(crate) const MAX_AVATAR_FAILURE_ATTEMPTS: u8 = 3;
-const IMAGE_QUEUE_CAPACITY: usize = 32;
+const IMAGE_QUEUE_CAPACITY: usize = 256;
 const MAX_SERVER_IMAGE_BYTES: usize = 1024 * 1024;
 const MAX_CONCURRENT_CHANNEL_IMAGE_DOWNLOADS: usize = 3;
 const MAX_PENDING_CHANNEL_IMAGES: usize = 64;
+const MAX_CHANNEL_IMAGE_FLOOD_RETRIES: u8 = 3;
 
 /// 跟踪并自动清理单次传输或批量文件操作的取消句柄。
 pub(super) struct TransferAbortGuard {
@@ -110,6 +120,7 @@ struct PendingChannelImage {
     server_id: String,
     channel_id: u64,
     remote_path: String,
+    flood_retries: u8,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -301,7 +312,7 @@ fn classify_image_protocol_error(err: tsclient_rs::Error) -> ImageFetchError {
         ImageFetchError::PermissionDenied(err.to_string())
     } else if matches!(err, tsclient_rs::Error::CommandTimeout { .. }) {
         ImageFetchError::Transient(ImageTransientReason::Timeout)
-    } else if matches!(err, tsclient_rs::Error::ServerError { ref id, .. } if id == "524") {
+    } else if is_ts_flood_error(&err) {
         ImageFetchError::Transient(ImageTransientReason::ServerBusy(err.to_string()))
     } else {
         ImageFetchError::Permanent(protocol_error(err))
@@ -362,15 +373,25 @@ struct AvatarCooldown {
 
 struct PendingImage {
     remote_path: String,
+    priority: ImagePriority,
     reply: oneshot::Sender<Result<Vec<u8>, ImageFetchError>>,
     preempt_retries: u8,
 }
 
 struct ActiveImage {
     remote_path: String,
+    priority: ImagePriority,
     negotiation: ImageNegotiation,
     reply: oneshot::Sender<Result<Vec<u8>, ImageFetchError>>,
     preempt_retries: u8,
+}
+
+fn insert_by_priority(queue: &mut VecDeque<PendingImage>, item: PendingImage) {
+    let insert_at = queue
+        .iter()
+        .position(|existing| existing.priority < item.priority)
+        .unwrap_or(queue.len());
+    queue.insert(insert_at, item);
 }
 
 const ICON_PREEMPT_RETRIES: u8 = 5;
@@ -424,6 +445,7 @@ pub(super) struct MediaTransferState {
     in_flight_channel_images: HashMap<ChannelImageFetchKey, ChannelImageEntry>,
     pending_channel_images: VecDeque<PendingChannelImage>,
     active_channel_image_downloads: usize,
+    pub(in crate::actor) pacer: MediaPacer,
     transfer_aborts: Arc<std::sync::Mutex<HashMap<u64, AbortSignal>>>,
     tcp_transfer_ids: HashMap<u64, i32>,
 }
@@ -462,6 +484,7 @@ impl MediaTransferState {
             in_flight_channel_images: HashMap::new(),
             pending_channel_images: VecDeque::new(),
             active_channel_image_downloads: 0,
+            pacer: MediaPacer::new(),
             transfer_aborts: Arc::new(std::sync::Mutex::new(HashMap::new())),
             tcp_transfer_ids: HashMap::new(),
         }
@@ -552,6 +575,7 @@ impl MediaTransferState {
         self.pending_channel_images.clear();
         self.pending_channel_images.shrink_to_fit();
         self.active_channel_image_downloads = 0;
+        self.pacer.reset();
         self.channel_passwords.clear();
         self.channel_passwords.shrink_to_fit();
         self.channel_image_dirs.clear();
@@ -615,8 +639,26 @@ impl MediaTransferState {
         }
     }
 
-    pub(super) fn can_start_next_image(&self) -> bool {
-        self.active_image.is_none() && !self.pending_images.is_empty()
+    pub(super) fn can_start_next_image(&self, now: tokio::time::Instant) -> bool {
+        self.active_image.is_none()
+            && !self.pending_images.is_empty()
+            && self.pacer.can_dispatch(now)
+    }
+
+    pub(super) fn next_pacer_deadline(
+        &self,
+        now: tokio::time::Instant,
+    ) -> Option<tokio::time::Instant> {
+        let has_waiting_server_image =
+            self.active_image.is_none() && !self.pending_images.is_empty();
+        let has_waiting_channel_image = self.active_channel_image_downloads
+            < MAX_CONCURRENT_CHANNEL_IMAGE_DOWNLOADS
+            && !self.pending_channel_images.is_empty();
+        if has_waiting_server_image || has_waiting_channel_image {
+            self.pacer.next_ready_at(now)
+        } else {
+            None
+        }
     }
 
     pub(super) async fn poll_active_image(&mut self) -> Result<NegotiatedImage, ImageFetchError> {
@@ -649,27 +691,50 @@ impl MediaTransferState {
         reply: oneshot::Sender<Result<Vec<u8>, ImageFetchError>>,
         preempt_retries: u8,
     ) {
+        self.enqueue_image_with_priority(
+            remote_path,
+            ImagePriority::Normal,
+            reply,
+            preempt_retries,
+        );
+    }
+
+    pub(super) fn enqueue_image_with_priority(
+        &mut self,
+        remote_path: &str,
+        priority: ImagePriority,
+        reply: oneshot::Sender<Result<Vec<u8>, ImageFetchError>>,
+        preempt_retries: u8,
+    ) {
         if self.pending_images.len() >= IMAGE_QUEUE_CAPACITY {
             let _ = reply.send(Err(ImageFetchError::Transient(
                 ImageTransientReason::QueueFull,
             )));
             return;
         }
-        self.pending_images.push_back(PendingImage {
-            remote_path: remote_path.to_owned(),
-            reply,
-            preempt_retries,
-        });
+        insert_by_priority(
+            &mut self.pending_images,
+            PendingImage {
+                remote_path: remote_path.to_owned(),
+                priority,
+                reply,
+                preempt_retries,
+            },
+        );
     }
 
     pub(super) fn interrupt_active_image(&mut self) {
         if let Some(active) = self.active_image.take() {
             if active.preempt_retries > 0 {
-                self.pending_images.push_back(PendingImage {
-                    remote_path: active.remote_path,
-                    reply: active.reply,
-                    preempt_retries: active.preempt_retries - 1,
-                });
+                insert_by_priority(
+                    &mut self.pending_images,
+                    PendingImage {
+                        remote_path: active.remote_path,
+                        priority: active.priority,
+                        reply: active.reply,
+                        preempt_retries: active.preempt_retries - 1,
+                    },
+                );
             } else {
                 let _ = active.reply.send(Err(ImageFetchError::Transient(
                     ImageTransientReason::Interrupted,
