@@ -65,7 +65,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => 1390107095;
+  int get rustContentHash => 1559040939;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -516,6 +516,10 @@ abstract class RustLibApi extends BaseApi {
 
   String crateApiUpdateAppVersion();
 
+  Future<CloudImageQuotaView> crateApiSessionCheckCloudImageQuota({
+    required String cdk,
+  });
+
   Future<UpdateStateView> crateApiUpdateCheckForUpdates();
 
   Future<ClientType> crateApiSessionClientTypeDefault();
@@ -540,6 +544,8 @@ abstract class RustLibApi extends BaseApi {
 
   int crateApiSessionMaxChatImageBytes();
 
+  int crateApiSessionMaxCloudChatImageBytes();
+
   Future<String> crateApiSessionSavePreferencesJson({
     required String uiJson,
     bool? noiseSuppression,
@@ -560,6 +566,11 @@ abstract class RustLibApi extends BaseApi {
   void crateApiSessionUpdateAudioSettingsJson({required String json});
 
   void crateApiSessionUpdateUiSettingsJson({required String json});
+
+  Future<String> crateApiSessionUploadCloudImage({
+    required String cdk,
+    required List<int> bytes,
+  });
 
   Future<String> crateApiSessionUploadImage({
     required String uploadBase,
@@ -3708,6 +3719,39 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "app_version", argNames: []);
 
   @override
+  Future<CloudImageQuotaView> crateApiSessionCheckCloudImageQuota({
+    required String cdk,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(cdk, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 80,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_cloud_image_quota_view,
+          decodeErrorData: sse_decode_core_error,
+        ),
+        constMeta: kCrateApiSessionCheckCloudImageQuotaConstMeta,
+        argValues: [cdk],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSessionCheckCloudImageQuotaConstMeta =>
+      const TaskConstMeta(
+        debugName: "check_cloud_image_quota",
+        argNames: ["cdk"],
+      );
+
+  @override
   Future<UpdateStateView> crateApiUpdateCheckForUpdates() {
     return handler.executeNormal(
       NormalTask(
@@ -3716,7 +3760,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 80,
+            funcId: 81,
             port: port_,
           );
         },
@@ -3743,7 +3787,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 81,
+            funcId: 82,
             port: port_,
           );
         },
@@ -3767,7 +3811,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 82)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 83)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_u_32,
@@ -3796,7 +3840,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 83,
+            funcId: 84,
             port: port_,
           );
         },
@@ -3823,7 +3867,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 84,
+            funcId: 85,
             port: port_,
           );
         },
@@ -3847,7 +3891,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 85)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 86)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_String,
@@ -3869,7 +3913,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 86)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 87)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_bool,
@@ -3891,7 +3935,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 87)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 88)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_CastedPrimitive_u_64,
@@ -3917,7 +3961,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 88,
+            funcId: 89,
             port: port_,
           );
         },
@@ -3942,7 +3986,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(storePath, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 89)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 90)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -3964,7 +4008,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 90)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 91)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_CastedPrimitive_u_64,
@@ -3986,7 +4030,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 91)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 92)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_CastedPrimitive_u_64,
@@ -4003,6 +4047,31 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "max_chat_image_bytes", argNames: []);
 
   @override
+  int crateApiSessionMaxCloudChatImageBytes() {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 93)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_CastedPrimitive_u_64,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSessionMaxCloudChatImageBytesConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSessionMaxCloudChatImageBytesConstMeta =>
+      const TaskConstMeta(
+        debugName: "max_cloud_chat_image_bytes",
+        argNames: [],
+      );
+
+  @override
   Future<String> crateApiSessionSavePreferencesJson({
     required String uiJson,
     bool? noiseSuppression,
@@ -4016,7 +4085,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 92,
+            funcId: 94,
             port: port_,
           );
         },
@@ -4044,7 +4113,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_list_String(servers, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 93)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 95)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -4073,7 +4142,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 94,
+            funcId: 96,
             port: port_,
           );
         },
@@ -4100,7 +4169,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 95,
+            funcId: 97,
             port: port_,
           );
         },
@@ -4127,7 +4196,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 96,
+            funcId: 98,
             port: port_,
           );
         },
@@ -4155,7 +4224,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(sdp, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 97)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 99)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_bool,
@@ -4181,7 +4250,11 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(text, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 98)!;
+          return pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 100,
+          )!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_CastedPrimitive_u_64,
@@ -4204,7 +4277,11 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(json, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 99)!;
+          return pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 101,
+          )!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -4233,7 +4310,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           return pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 100,
+            funcId: 102,
           )!;
         },
         codec: SseCodec(
@@ -4254,6 +4331,41 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<String> crateApiSessionUploadCloudImage({
+    required String cdk,
+    required List<int> bytes,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(cdk, serializer);
+          sse_encode_list_prim_u_8_loose(bytes, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 103,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_String,
+          decodeErrorData: sse_decode_core_error,
+        ),
+        constMeta: kCrateApiSessionUploadCloudImageConstMeta,
+        argValues: [cdk, bytes],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSessionUploadCloudImageConstMeta =>
+      const TaskConstMeta(
+        debugName: "upload_cloud_image",
+        argNames: ["cdk", "bytes"],
+      );
+
+  @override
   Future<String> crateApiSessionUploadImage({
     required String uploadBase,
     required String publicBase,
@@ -4271,7 +4383,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 101,
+            funcId: 104,
             port: port_,
           );
         },
@@ -4305,7 +4417,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 102,
+            funcId: 105,
             port: port_,
           );
         },
@@ -4682,6 +4794,22 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  CloudImageQuotaView dco_decode_cloud_image_quota_view(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 6)
+      throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
+    return CloudImageQuotaView(
+      status: dco_decode_String(arr[0]),
+      expiresAt: dco_decode_CastedPrimitive_u_64(arr[1]),
+      periodResetsAt: dco_decode_CastedPrimitive_u_64(arr[2]),
+      monthlyQuotaBytes: dco_decode_CastedPrimitive_u_64(arr[3]),
+      usedBytes: dco_decode_CastedPrimitive_u_64(arr[4]),
+      maxSingleBytes: dco_decode_CastedPrimitive_u_64(arr[5]),
+    );
+  }
+
+  @protected
   ConnectAuthOptionsView dco_decode_connect_auth_options_view(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
@@ -4761,28 +4889,34 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       case 13:
         return CoreError_ImageUnsupportedFormat();
       case 14:
-        return CoreError_FileAlreadyExists();
+        return CoreError_CloudCdkInvalid();
       case 15:
-        return CoreError_FileNotFound();
+        return CoreError_CloudCdkExpired();
       case 16:
-        return CoreError_FilePermissionDenied();
+        return CoreError_CloudCdkBlocked();
       case 17:
-        return CoreError_FileQuotaExceeded();
+        return CoreError_FileAlreadyExists();
       case 18:
-        return CoreError_FileInvalidPath();
+        return CoreError_FileNotFound();
       case 19:
-        return CoreError_OperationUnsupported();
+        return CoreError_FilePermissionDenied();
       case 20:
-        return CoreError_TransferCancelled();
+        return CoreError_FileQuotaExceeded();
       case 21:
+        return CoreError_FileInvalidPath();
+      case 22:
+        return CoreError_OperationUnsupported();
+      case 23:
+        return CoreError_TransferCancelled();
+      case 24:
         return CoreError_SoundCueTooLarge(
           maxBytes: dco_decode_CastedPrimitive_u_64(raw[1]),
         );
-      case 22:
+      case 25:
         return CoreError_SoundCueTooLong(maxSecs: dco_decode_u_32(raw[1]));
-      case 23:
+      case 26:
         return CoreError_SoundCueUnsupportedFormat();
-      case 24:
+      case 27:
         return CoreError_Internal(message: dco_decode_String(raw[1]));
       default:
         throw Exception("unreachable");
@@ -6093,6 +6227,27 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  CloudImageQuotaView sse_decode_cloud_image_quota_view(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_status = sse_decode_String(deserializer);
+    var var_expiresAt = sse_decode_CastedPrimitive_u_64(deserializer);
+    var var_periodResetsAt = sse_decode_CastedPrimitive_u_64(deserializer);
+    var var_monthlyQuotaBytes = sse_decode_CastedPrimitive_u_64(deserializer);
+    var var_usedBytes = sse_decode_CastedPrimitive_u_64(deserializer);
+    var var_maxSingleBytes = sse_decode_CastedPrimitive_u_64(deserializer);
+    return CloudImageQuotaView(
+      status: var_status,
+      expiresAt: var_expiresAt,
+      periodResetsAt: var_periodResetsAt,
+      monthlyQuotaBytes: var_monthlyQuotaBytes,
+      usedBytes: var_usedBytes,
+      maxSingleBytes: var_maxSingleBytes,
+    );
+  }
+
+  @protected
   ConnectAuthOptionsView sse_decode_connect_auth_options_view(
     SseDeserializer deserializer,
   ) {
@@ -6175,28 +6330,34 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       case 13:
         return CoreError_ImageUnsupportedFormat();
       case 14:
-        return CoreError_FileAlreadyExists();
+        return CoreError_CloudCdkInvalid();
       case 15:
-        return CoreError_FileNotFound();
+        return CoreError_CloudCdkExpired();
       case 16:
-        return CoreError_FilePermissionDenied();
+        return CoreError_CloudCdkBlocked();
       case 17:
-        return CoreError_FileQuotaExceeded();
+        return CoreError_FileAlreadyExists();
       case 18:
-        return CoreError_FileInvalidPath();
+        return CoreError_FileNotFound();
       case 19:
-        return CoreError_OperationUnsupported();
+        return CoreError_FilePermissionDenied();
       case 20:
-        return CoreError_TransferCancelled();
+        return CoreError_FileQuotaExceeded();
       case 21:
+        return CoreError_FileInvalidPath();
+      case 22:
+        return CoreError_OperationUnsupported();
+      case 23:
+        return CoreError_TransferCancelled();
+      case 24:
         var var_maxBytes = sse_decode_CastedPrimitive_u_64(deserializer);
         return CoreError_SoundCueTooLarge(maxBytes: var_maxBytes);
-      case 22:
+      case 25:
         var var_maxSecs = sse_decode_u_32(deserializer);
         return CoreError_SoundCueTooLong(maxSecs: var_maxSecs);
-      case 23:
+      case 26:
         return CoreError_SoundCueUnsupportedFormat();
-      case 24:
+      case 27:
         var var_message = sse_decode_String(deserializer);
         return CoreError_Internal(message: var_message);
       default:
@@ -7794,6 +7955,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_cloud_image_quota_view(
+    CloudImageQuotaView self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.status, serializer);
+    sse_encode_CastedPrimitive_u_64(self.expiresAt, serializer);
+    sse_encode_CastedPrimitive_u_64(self.periodResetsAt, serializer);
+    sse_encode_CastedPrimitive_u_64(self.monthlyQuotaBytes, serializer);
+    sse_encode_CastedPrimitive_u_64(self.usedBytes, serializer);
+    sse_encode_CastedPrimitive_u_64(self.maxSingleBytes, serializer);
+  }
+
+  @protected
   void sse_encode_connect_auth_options_view(
     ConnectAuthOptionsView self,
     SseSerializer serializer,
@@ -7867,30 +8042,36 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         sse_encode_CastedPrimitive_u_64(maxBytes, serializer);
       case CoreError_ImageUnsupportedFormat():
         sse_encode_i_32(13, serializer);
-      case CoreError_FileAlreadyExists():
+      case CoreError_CloudCdkInvalid():
         sse_encode_i_32(14, serializer);
-      case CoreError_FileNotFound():
+      case CoreError_CloudCdkExpired():
         sse_encode_i_32(15, serializer);
-      case CoreError_FilePermissionDenied():
+      case CoreError_CloudCdkBlocked():
         sse_encode_i_32(16, serializer);
-      case CoreError_FileQuotaExceeded():
+      case CoreError_FileAlreadyExists():
         sse_encode_i_32(17, serializer);
-      case CoreError_FileInvalidPath():
+      case CoreError_FileNotFound():
         sse_encode_i_32(18, serializer);
-      case CoreError_OperationUnsupported():
+      case CoreError_FilePermissionDenied():
         sse_encode_i_32(19, serializer);
-      case CoreError_TransferCancelled():
+      case CoreError_FileQuotaExceeded():
         sse_encode_i_32(20, serializer);
-      case CoreError_SoundCueTooLarge(maxBytes: final maxBytes):
+      case CoreError_FileInvalidPath():
         sse_encode_i_32(21, serializer);
+      case CoreError_OperationUnsupported():
+        sse_encode_i_32(22, serializer);
+      case CoreError_TransferCancelled():
+        sse_encode_i_32(23, serializer);
+      case CoreError_SoundCueTooLarge(maxBytes: final maxBytes):
+        sse_encode_i_32(24, serializer);
         sse_encode_CastedPrimitive_u_64(maxBytes, serializer);
       case CoreError_SoundCueTooLong(maxSecs: final maxSecs):
-        sse_encode_i_32(22, serializer);
+        sse_encode_i_32(25, serializer);
         sse_encode_u_32(maxSecs, serializer);
       case CoreError_SoundCueUnsupportedFormat():
-        sse_encode_i_32(23, serializer);
+        sse_encode_i_32(26, serializer);
       case CoreError_Internal(message: final message):
-        sse_encode_i_32(24, serializer);
+        sse_encode_i_32(27, serializer);
         sse_encode_String(message, serializer);
     }
   }

@@ -9,6 +9,7 @@ FlSpeak 只连接用户手动录入的自托管 TeamSpeak 服务器；官方主�
 - **Android DNS 上游**：Android 由宿主 `ConnectivityManager` 经 FFI `set_android_dns_servers` 注入活跃网络 DNS，系统 DNS 缺失或失败时回退内置公共 DNS。
 - **媒体与文件传输**：第三方图片抓取复用官方主机黑名单并执行 SSRF 防护（禁止私网/环回/重定向绕过，见 [images.md](images.md)）；频道文件传输主机必须经 `proto::check_transfer_host` 校验等于会话主机。
 - **版本更新检查例外**：仅允许无重定向请求固定的 `https://api.github.com/repos/Dr1mH4X/FlSpeak/releases`（无内置 token、超时与体积受限、失败静默不覆盖缓存）。
+- **可选云图床例外**：仅当用户显式切换至 `flspeakCloud` 模式并填入兑换码后，才允许请求固定的 `https://api.146514.xyz`（额度查询与上传）并接受固定公开源 `https://i.146514.xyz/` 的图片地址；不设注册登录、不携带 Cookie、遵循系统代理并强制 `Policy::none()` 拒绝任何重定向，返回地址必须精确匹配公开源协议、主机与端口且不含凭据、查询串、片段与路径穿越，相关决策与相似域名/重定向回归要求见 [.agents/notes/implemented/architecture/2026-12-21-flspeak-cloud-image-host.md](../.agents/notes/implemented/architecture/2026-12-21-flspeak-cloud-image-host.md)。
 
 ## 变更治理
 

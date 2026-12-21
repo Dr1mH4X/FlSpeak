@@ -150,6 +150,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ClientView dco_decode_client_view(dynamic raw);
 
   @protected
+  CloudImageQuotaView dco_decode_cloud_image_quota_view(dynamic raw);
+
+  @protected
   ConnectAuthOptionsView dco_decode_connect_auth_options_view(dynamic raw);
 
   @protected
@@ -526,6 +529,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ClientView sse_decode_client_view(SseDeserializer deserializer);
+
+  @protected
+  CloudImageQuotaView sse_decode_cloud_image_quota_view(
+    SseDeserializer deserializer,
+  );
 
   @protected
   ConnectAuthOptionsView sse_decode_connect_auth_options_view(
@@ -989,6 +997,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_client_view(ClientView self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_cloud_image_quota_view(
+    CloudImageQuotaView self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_connect_auth_options_view(

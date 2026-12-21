@@ -40,7 +40,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 1390107095;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 1559040939;
 
 // Section: executor
 
@@ -4762,6 +4762,43 @@ fn wire__crate__api__update__app_version_impl(
         },
     )
 }
+fn wire__crate__api__session__check_cloud_image_quota_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "check_cloud_image_quota",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_cdk = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| async move {
+                transform_result_sse::<_, crate::api::session::CoreError>(
+                    (move || async move {
+                        let output_ok =
+                            crate::api::session::check_cloud_image_quota(api_cdk).await?;
+                        std::result::Result::Ok(output_ok)
+                    })()
+                    .await,
+                )
+            }
+        },
+    )
+}
 fn wire__crate__api__update__check_for_updates_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -5137,6 +5174,35 @@ fn wire__crate__api__session__max_chat_image_bytes_impl(
         },
     )
 }
+fn wire__crate__api__session__max_cloud_chat_image_bytes_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "max_cloud_chat_image_bytes",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            deserializer.end();
+            transform_result_sse::<_, ()>((move || {
+                let output_ok = Ok::<_, ()>(crate::api::session::max_cloud_chat_image_bytes())?;
+                std::result::Result::Ok(output_ok)
+            })())
+        },
+    )
+}
 fn wire__crate__api__session__save_preferences_json_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -5428,6 +5494,44 @@ fn wire__crate__api__session__update_ui_settings_json_impl(
                 let output_ok = crate::api::session::update_ui_settings_json(api_json)?;
                 std::result::Result::Ok(output_ok)
             })())
+        },
+    )
+}
+fn wire__crate__api__session__upload_cloud_image_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "upload_cloud_image",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_cdk = <String>::sse_decode(&mut deserializer);
+            let api_bytes = <Vec<u8>>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| async move {
+                transform_result_sse::<_, crate::api::session::CoreError>(
+                    (move || async move {
+                        let output_ok =
+                            crate::api::session::upload_cloud_image(api_cdk, api_bytes).await?;
+                        std::result::Result::Ok(output_ok)
+                    })()
+                    .await,
+                )
+            }
         },
     )
 }
@@ -5820,6 +5924,26 @@ impl SseDecode for crate::api::session::ClientView {
     }
 }
 
+impl SseDecode for crate::api::session::CloudImageQuotaView {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_status = <String>::sse_decode(deserializer);
+        let mut var_expiresAt = <u64>::sse_decode(deserializer);
+        let mut var_periodResetsAt = <u64>::sse_decode(deserializer);
+        let mut var_monthlyQuotaBytes = <u64>::sse_decode(deserializer);
+        let mut var_usedBytes = <u64>::sse_decode(deserializer);
+        let mut var_maxSingleBytes = <u64>::sse_decode(deserializer);
+        return crate::api::session::CloudImageQuotaView {
+            status: var_status,
+            expires_at: var_expiresAt,
+            period_resets_at: var_periodResetsAt,
+            monthly_quota_bytes: var_monthlyQuotaBytes,
+            used_bytes: var_usedBytes,
+            max_single_bytes: var_maxSingleBytes,
+        };
+    }
+}
+
 impl SseDecode for crate::api::session::ConnectAuthOptionsView {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -5940,42 +6064,51 @@ impl SseDecode for crate::api::session::CoreError {
                 return crate::api::session::CoreError::ImageUnsupportedFormat;
             }
             14 => {
-                return crate::api::session::CoreError::FileAlreadyExists;
+                return crate::api::session::CoreError::CloudCdkInvalid;
             }
             15 => {
-                return crate::api::session::CoreError::FileNotFound;
+                return crate::api::session::CoreError::CloudCdkExpired;
             }
             16 => {
-                return crate::api::session::CoreError::FilePermissionDenied;
+                return crate::api::session::CoreError::CloudCdkBlocked;
             }
             17 => {
-                return crate::api::session::CoreError::FileQuotaExceeded;
+                return crate::api::session::CoreError::FileAlreadyExists;
             }
             18 => {
-                return crate::api::session::CoreError::FileInvalidPath;
+                return crate::api::session::CoreError::FileNotFound;
             }
             19 => {
-                return crate::api::session::CoreError::OperationUnsupported;
+                return crate::api::session::CoreError::FilePermissionDenied;
             }
             20 => {
-                return crate::api::session::CoreError::TransferCancelled;
+                return crate::api::session::CoreError::FileQuotaExceeded;
             }
             21 => {
+                return crate::api::session::CoreError::FileInvalidPath;
+            }
+            22 => {
+                return crate::api::session::CoreError::OperationUnsupported;
+            }
+            23 => {
+                return crate::api::session::CoreError::TransferCancelled;
+            }
+            24 => {
                 let mut var_maxBytes = <u64>::sse_decode(deserializer);
                 return crate::api::session::CoreError::SoundCueTooLarge {
                     max_bytes: var_maxBytes,
                 };
             }
-            22 => {
+            25 => {
                 let mut var_maxSecs = <u32>::sse_decode(deserializer);
                 return crate::api::session::CoreError::SoundCueTooLong {
                     max_secs: var_maxSecs,
                 };
             }
-            23 => {
+            26 => {
                 return crate::api::session::CoreError::SoundCueUnsupportedFormat;
             }
-            24 => {
+            27 => {
                 let mut var_message = <String>::sse_decode(deserializer);
                 return crate::api::session::CoreError::Internal {
                     message: var_message,
@@ -7769,31 +7902,40 @@ fn pde_ffi_dispatcher_primary_impl(
             rust_vec_len,
             data_len,
         ),
-        80 => wire__crate__api__update__check_for_updates_impl(port, ptr, rust_vec_len, data_len),
-        81 => {
+        80 => wire__crate__api__session__check_cloud_image_quota_impl(
+            port,
+            ptr,
+            rust_vec_len,
+            data_len,
+        ),
+        81 => wire__crate__api__update__check_for_updates_impl(port, ptr, rust_vec_len, data_len),
+        82 => {
             wire__crate__api__session__client_type_default_impl(port, ptr, rust_vec_len, data_len)
         }
-        83 => wire__crate__api__session__fetch_image_impl(port, ptr, rust_vec_len, data_len),
-        84 => wire__crate__api__update__force_check_for_updates_impl(
+        84 => wire__crate__api__session__fetch_image_impl(port, ptr, rust_vec_len, data_len),
+        85 => wire__crate__api__update__force_check_for_updates_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        88 => wire__crate__api__session__init_logging_impl(port, ptr, rust_vec_len, data_len),
-        92 => {
+        89 => wire__crate__api__session__init_logging_impl(port, ptr, rust_vec_len, data_len),
+        94 => {
             wire__crate__api__session__save_preferences_json_impl(port, ptr, rust_vec_len, data_len)
         }
-        94 => wire__crate__api__session__set_log_level_impl(port, ptr, rust_vec_len, data_len),
-        95 => wire__crate__api__session__shutdown_logging_impl(port, ptr, rust_vec_len, data_len),
-        96 => wire__crate__api__session__shutdown_persistent_session_impl(
+        96 => wire__crate__api__session__set_log_level_impl(port, ptr, rust_vec_len, data_len),
+        97 => wire__crate__api__session__shutdown_logging_impl(port, ptr, rust_vec_len, data_len),
+        98 => wire__crate__api__session__shutdown_persistent_session_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        101 => wire__crate__api__session__upload_image_impl(port, ptr, rust_vec_len, data_len),
-        102 => {
+        103 => {
+            wire__crate__api__session__upload_cloud_image_impl(port, ptr, rust_vec_len, data_len)
+        }
+        104 => wire__crate__api__session__upload_image_impl(port, ptr, rust_vec_len, data_len),
+        105 => {
             wire__crate__api__session__validate_image_host_impl(port, ptr, rust_vec_len, data_len)
         }
         _ => unreachable!(),
@@ -7817,24 +7959,27 @@ fn pde_ffi_dispatcher_sync_impl(
             wire__crate__api__session__CoreSession_save_ui_context_impl(ptr, rust_vec_len, data_len)
         }
         79 => wire__crate__api__update__app_version_impl(ptr, rust_vec_len, data_len),
-        82 => {
+        83 => {
             wire__crate__api__session__default_max_stream_viewers_impl(ptr, rust_vec_len, data_len)
         }
-        85 => wire__crate__api__session__get_settings_json_impl(ptr, rust_vec_len, data_len),
-        86 => wire__crate__api__session__has_persistent_session_impl(ptr, rust_vec_len, data_len),
-        87 => wire__crate__api__session__history_limit_impl(ptr, rust_vec_len, data_len),
-        89 => wire__crate__api__session__init_settings_impl(ptr, rust_vec_len, data_len),
-        90 => wire__crate__api__session__max_avatar_bytes_impl(ptr, rust_vec_len, data_len),
-        91 => wire__crate__api__session__max_chat_image_bytes_impl(ptr, rust_vec_len, data_len),
-        93 => wire__crate__api__session__set_android_dns_servers_impl(ptr, rust_vec_len, data_len),
-        97 => {
+        86 => wire__crate__api__session__get_settings_json_impl(ptr, rust_vec_len, data_len),
+        87 => wire__crate__api__session__has_persistent_session_impl(ptr, rust_vec_len, data_len),
+        88 => wire__crate__api__session__history_limit_impl(ptr, rust_vec_len, data_len),
+        90 => wire__crate__api__session__init_settings_impl(ptr, rust_vec_len, data_len),
+        91 => wire__crate__api__session__max_avatar_bytes_impl(ptr, rust_vec_len, data_len),
+        92 => wire__crate__api__session__max_chat_image_bytes_impl(ptr, rust_vec_len, data_len),
+        93 => {
+            wire__crate__api__session__max_cloud_chat_image_bytes_impl(ptr, rust_vec_len, data_len)
+        }
+        95 => wire__crate__api__session__set_android_dns_servers_impl(ptr, rust_vec_len, data_len),
+        99 => {
             wire__crate__api__session__stream_offer_fits_command_impl(ptr, rust_vec_len, data_len)
         }
-        98 => wire__crate__api__session__ts_escaped_len_impl(ptr, rust_vec_len, data_len),
-        99 => {
+        100 => wire__crate__api__session__ts_escaped_len_impl(ptr, rust_vec_len, data_len),
+        101 => {
             wire__crate__api__session__update_audio_settings_json_impl(ptr, rust_vec_len, data_len)
         }
-        100 => wire__crate__api__session__update_ui_settings_json_impl(ptr, rust_vec_len, data_len),
+        102 => wire__crate__api__session__update_ui_settings_json_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -8146,6 +8291,31 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::session::ClientView>
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::session::CloudImageQuotaView {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.status.into_into_dart().into_dart(),
+            self.expires_at.into_into_dart().into_dart(),
+            self.period_resets_at.into_into_dart().into_dart(),
+            self.monthly_quota_bytes.into_into_dart().into_dart(),
+            self.used_bytes.into_into_dart().into_dart(),
+            self.max_single_bytes.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::session::CloudImageQuotaView
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::session::CloudImageQuotaView>
+    for crate::api::session::CloudImageQuotaView
+{
+    fn into_into_dart(self) -> crate::api::session::CloudImageQuotaView {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for crate::api::session::ConnectAuthOptionsView {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
@@ -8251,24 +8421,27 @@ impl flutter_rust_bridge::IntoDart for crate::api::session::CoreError {
                 [12.into_dart(), max_bytes.into_into_dart().into_dart()].into_dart()
             }
             crate::api::session::CoreError::ImageUnsupportedFormat => [13.into_dart()].into_dart(),
-            crate::api::session::CoreError::FileAlreadyExists => [14.into_dart()].into_dart(),
-            crate::api::session::CoreError::FileNotFound => [15.into_dart()].into_dart(),
-            crate::api::session::CoreError::FilePermissionDenied => [16.into_dart()].into_dart(),
-            crate::api::session::CoreError::FileQuotaExceeded => [17.into_dart()].into_dart(),
-            crate::api::session::CoreError::FileInvalidPath => [18.into_dart()].into_dart(),
-            crate::api::session::CoreError::OperationUnsupported => [19.into_dart()].into_dart(),
-            crate::api::session::CoreError::TransferCancelled => [20.into_dart()].into_dart(),
+            crate::api::session::CoreError::CloudCdkInvalid => [14.into_dart()].into_dart(),
+            crate::api::session::CoreError::CloudCdkExpired => [15.into_dart()].into_dart(),
+            crate::api::session::CoreError::CloudCdkBlocked => [16.into_dart()].into_dart(),
+            crate::api::session::CoreError::FileAlreadyExists => [17.into_dart()].into_dart(),
+            crate::api::session::CoreError::FileNotFound => [18.into_dart()].into_dart(),
+            crate::api::session::CoreError::FilePermissionDenied => [19.into_dart()].into_dart(),
+            crate::api::session::CoreError::FileQuotaExceeded => [20.into_dart()].into_dart(),
+            crate::api::session::CoreError::FileInvalidPath => [21.into_dart()].into_dart(),
+            crate::api::session::CoreError::OperationUnsupported => [22.into_dart()].into_dart(),
+            crate::api::session::CoreError::TransferCancelled => [23.into_dart()].into_dart(),
             crate::api::session::CoreError::SoundCueTooLarge { max_bytes } => {
-                [21.into_dart(), max_bytes.into_into_dart().into_dart()].into_dart()
+                [24.into_dart(), max_bytes.into_into_dart().into_dart()].into_dart()
             }
             crate::api::session::CoreError::SoundCueTooLong { max_secs } => {
-                [22.into_dart(), max_secs.into_into_dart().into_dart()].into_dart()
+                [25.into_dart(), max_secs.into_into_dart().into_dart()].into_dart()
             }
             crate::api::session::CoreError::SoundCueUnsupportedFormat => {
-                [23.into_dart()].into_dart()
+                [26.into_dart()].into_dart()
             }
             crate::api::session::CoreError::Internal { message } => {
-                [24.into_dart(), message.into_into_dart().into_dart()].into_dart()
+                [27.into_dart(), message.into_into_dart().into_dart()].into_dart()
             }
             _ => {
                 unimplemented!("");
@@ -9460,6 +9633,18 @@ impl SseEncode for crate::api::session::ClientView {
     }
 }
 
+impl SseEncode for crate::api::session::CloudImageQuotaView {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.status, serializer);
+        <u64>::sse_encode(self.expires_at, serializer);
+        <u64>::sse_encode(self.period_resets_at, serializer);
+        <u64>::sse_encode(self.monthly_quota_bytes, serializer);
+        <u64>::sse_encode(self.used_bytes, serializer);
+        <u64>::sse_encode(self.max_single_bytes, serializer);
+    }
+}
+
 impl SseEncode for crate::api::session::ConnectAuthOptionsView {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -9551,40 +9736,49 @@ impl SseEncode for crate::api::session::CoreError {
             crate::api::session::CoreError::ImageUnsupportedFormat => {
                 <i32>::sse_encode(13, serializer);
             }
-            crate::api::session::CoreError::FileAlreadyExists => {
+            crate::api::session::CoreError::CloudCdkInvalid => {
                 <i32>::sse_encode(14, serializer);
             }
-            crate::api::session::CoreError::FileNotFound => {
+            crate::api::session::CoreError::CloudCdkExpired => {
                 <i32>::sse_encode(15, serializer);
             }
-            crate::api::session::CoreError::FilePermissionDenied => {
+            crate::api::session::CoreError::CloudCdkBlocked => {
                 <i32>::sse_encode(16, serializer);
             }
-            crate::api::session::CoreError::FileQuotaExceeded => {
+            crate::api::session::CoreError::FileAlreadyExists => {
                 <i32>::sse_encode(17, serializer);
             }
-            crate::api::session::CoreError::FileInvalidPath => {
+            crate::api::session::CoreError::FileNotFound => {
                 <i32>::sse_encode(18, serializer);
             }
-            crate::api::session::CoreError::OperationUnsupported => {
+            crate::api::session::CoreError::FilePermissionDenied => {
                 <i32>::sse_encode(19, serializer);
             }
-            crate::api::session::CoreError::TransferCancelled => {
+            crate::api::session::CoreError::FileQuotaExceeded => {
                 <i32>::sse_encode(20, serializer);
             }
-            crate::api::session::CoreError::SoundCueTooLarge { max_bytes } => {
+            crate::api::session::CoreError::FileInvalidPath => {
                 <i32>::sse_encode(21, serializer);
+            }
+            crate::api::session::CoreError::OperationUnsupported => {
+                <i32>::sse_encode(22, serializer);
+            }
+            crate::api::session::CoreError::TransferCancelled => {
+                <i32>::sse_encode(23, serializer);
+            }
+            crate::api::session::CoreError::SoundCueTooLarge { max_bytes } => {
+                <i32>::sse_encode(24, serializer);
                 <u64>::sse_encode(max_bytes, serializer);
             }
             crate::api::session::CoreError::SoundCueTooLong { max_secs } => {
-                <i32>::sse_encode(22, serializer);
+                <i32>::sse_encode(25, serializer);
                 <u32>::sse_encode(max_secs, serializer);
             }
             crate::api::session::CoreError::SoundCueUnsupportedFormat => {
-                <i32>::sse_encode(23, serializer);
+                <i32>::sse_encode(26, serializer);
             }
             crate::api::session::CoreError::Internal { message } => {
-                <i32>::sse_encode(24, serializer);
+                <i32>::sse_encode(27, serializer);
                 <String>::sse_encode(message, serializer);
             }
             _ => {

@@ -7,7 +7,7 @@ use reqwest::{Client, Request, Url, redirect::Policy};
 use super::images::{ImageError, MAX_IMAGE_BYTES, image_format};
 use crate::{SessionError, SessionHandle};
 
-/// 聊天图片上传策略抽象：由模式显式路由至 TS 服务器文件或自定义 HTTP PUT 图床，禁止静默跨后端回退。
+/// 聊天图片上传策略抽象：由模式显式路由至 TS 服务器文件、云图床或自定义 HTTP PUT 图床，禁止静默跨后端回退。
 #[async_trait]
 pub trait ImageUploader: Send + Sync {
     async fn upload(&self, bytes: Vec<u8>) -> Result<String, SessionError>;

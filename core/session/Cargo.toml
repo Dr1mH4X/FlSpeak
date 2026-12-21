@@ -28,6 +28,8 @@ tracing.workspace = true
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json", "chrono"] }
 tracing-appender = "0.2"
 zeroize.workspace = true
+image.workspace = true
+zenwebp.workspace = true
 
 [target.'cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))'.dependencies]
 sysproxy = { workspace = true }

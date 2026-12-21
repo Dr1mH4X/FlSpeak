@@ -9,7 +9,7 @@ import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 part 'session.freezed.dart';
 
 // These functions are ignored because they are not marked as `pub`: `cancel_events`, `from_snapshot`, `map_avatar_error`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
 
 /// 抓取第三方图片 URL。myTS 的 `ts.file.myts` 附件不经过这里。
 Future<Uint8List> fetchImage({required String url}) =>
@@ -34,6 +34,19 @@ Future<String> uploadImage({
   token: token,
   bytes: bytes,
 );
+
+/// 使用云图床兑换码预处理并上传聊天图片。
+Future<String> uploadCloudImage({
+  required String cdk,
+  required List<int> bytes,
+}) => RustLib.instance.api.crateApiSessionUploadCloudImage(
+  cdk: cdk,
+  bytes: bytes,
+);
+
+/// 查询云图床兑换码状态、有效期与滚动配额。
+Future<CloudImageQuotaView> checkCloudImageQuota({required String cdk}) =>
+    RustLib.instance.api.crateApiSessionCheckCloudImageQuota(cdk: cdk);
 
 /// 初始化全局设置单例（幂等，兼容 Flutter Hot Restart）。
 void initSettings({required String storePath}) =>
@@ -98,6 +111,10 @@ int maxAvatarBytes() => RustLib.instance.api.crateApiSessionMaxAvatarBytes();
 /// 聊天图片大小安全上限（字节）。
 int maxChatImageBytes() =>
     RustLib.instance.api.crateApiSessionMaxChatImageBytes();
+
+/// 云图床单张聊天图片上传上限（字节）。
+int maxCloudChatImageBytes() =>
+    RustLib.instance.api.crateApiSessionMaxCloudChatImageBytes();
 
 /// 每个会话在内存与本地历史中保留的最大聊天消息条数。
 int historyLimit() => RustLib.instance.api.crateApiSessionHistoryLimit();
@@ -895,6 +912,45 @@ class ClientView {
           botCommandPrefix == other.botCommandPrefix;
 }
 
+class CloudImageQuotaView {
+  final String status;
+  final int expiresAt;
+  final int periodResetsAt;
+  final int monthlyQuotaBytes;
+  final int usedBytes;
+  final int maxSingleBytes;
+
+  const CloudImageQuotaView({
+    required this.status,
+    required this.expiresAt,
+    required this.periodResetsAt,
+    required this.monthlyQuotaBytes,
+    required this.usedBytes,
+    required this.maxSingleBytes,
+  });
+
+  @override
+  int get hashCode =>
+      status.hashCode ^
+      expiresAt.hashCode ^
+      periodResetsAt.hashCode ^
+      monthlyQuotaBytes.hashCode ^
+      usedBytes.hashCode ^
+      maxSingleBytes.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CloudImageQuotaView &&
+          runtimeType == other.runtimeType &&
+          status == other.status &&
+          expiresAt == other.expiresAt &&
+          periodResetsAt == other.periodResetsAt &&
+          monthlyQuotaBytes == other.monthlyQuotaBytes &&
+          usedBytes == other.usedBytes &&
+          maxSingleBytes == other.maxSingleBytes;
+}
+
 class ConnectAuthOptionsView {
   final String? serverPassword;
   final String? defaultChannelPassword;
@@ -1007,6 +1063,15 @@ sealed class CoreError with _$CoreError implements FrbException {
   /// 聊天图片不是受支持的 PNG / JPEG / GIF / WebP 格式。
   const factory CoreError.imageUnsupportedFormat() =
       CoreError_ImageUnsupportedFormat;
+
+  /// 云图床兑换码无效或格式错误。
+  const factory CoreError.cloudCdkInvalid() = CoreError_CloudCdkInvalid;
+
+  /// 云图床兑换码已过期。
+  const factory CoreError.cloudCdkExpired() = CoreError_CloudCdkExpired;
+
+  /// 云图床兑换码已被停用。
+  const factory CoreError.cloudCdkBlocked() = CoreError_CloudCdkBlocked;
 
   /// 目标文件或目录已存在。
   const factory CoreError.fileAlreadyExists() = CoreError_FileAlreadyExists;

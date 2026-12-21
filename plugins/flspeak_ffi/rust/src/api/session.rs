@@ -570,6 +570,12 @@ pub enum CoreError {
     },
     /// 聊天图片不是受支持的 PNG / JPEG / GIF / WebP 格式。
     ImageUnsupportedFormat,
+    /// 云图床兑换码无效或格式错误。
+    CloudCdkInvalid,
+    /// 云图床兑换码已过期。
+    CloudCdkExpired,
+    /// 云图床兑换码已被停用。
+    CloudCdkBlocked,
     /// 目标文件或目录已存在。
     FileAlreadyExists,
     /// 远端文件或目录不存在。
@@ -1565,6 +1571,29 @@ pub fn validate_image_host(upload_base: String, public_base: String) -> Result<(
     Ok(session::validate_image_host(&upload_base, &public_base)?)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CloudImageQuotaView {
+    pub status: String,
+    pub expires_at: u64,
+    pub period_resets_at: u64,
+    pub monthly_quota_bytes: u64,
+    pub used_bytes: u64,
+    pub max_single_bytes: u64,
+}
+
+impl From<session::CloudQuotaStatus> for CloudImageQuotaView {
+    fn from(status: session::CloudQuotaStatus) -> Self {
+        Self {
+            status: status.status,
+            expires_at: status.expires_at,
+            period_resets_at: status.period_resets_at,
+            monthly_quota_bytes: status.monthly_quota_bytes,
+            used_bytes: status.used_bytes,
+            max_single_bytes: status.max_single_bytes,
+        }
+    }
+}
+
 pub async fn upload_image(
     upload_base: String,
     public_base: String,
@@ -1572,6 +1601,16 @@ pub async fn upload_image(
     bytes: Vec<u8>,
 ) -> Result<String, CoreError> {
     Ok(session::upload_image(&upload_base, &public_base, token.as_deref(), bytes).await?)
+}
+
+/// 使用云图床兑换码预处理并上传聊天图片。
+pub async fn upload_cloud_image(cdk: String, bytes: Vec<u8>) -> Result<String, CoreError> {
+    Ok(session::upload_cloud_image(&cdk, bytes).await?)
+}
+
+/// 查询云图床兑换码状态、有效期与滚动配额。
+pub async fn check_cloud_image_quota(cdk: String) -> Result<CloudImageQuotaView, CoreError> {
+    Ok(session::check_cloud_image_quota(&cdk).await?.into())
 }
 
 impl From<session::ImageError> for CoreError {
@@ -2276,6 +2315,9 @@ impl From<SessionError> for CoreError {
             SessionError::AvatarUnavailable => CoreError::AvatarUnavailable,
             SessionError::ImageTooLarge { max_bytes } => CoreError::ImageTooLarge { max_bytes },
             SessionError::ImageUnsupportedFormat => CoreError::ImageUnsupportedFormat,
+            SessionError::CloudCdkInvalid => CoreError::CloudCdkInvalid,
+            SessionError::CloudCdkExpired => CoreError::CloudCdkExpired,
+            SessionError::CloudCdkBlocked => CoreError::CloudCdkBlocked,
             SessionError::FileAlreadyExists => CoreError::FileAlreadyExists,
             SessionError::FileNotFound => CoreError::FileNotFound,
             SessionError::FilePermissionDenied => CoreError::FilePermissionDenied,
@@ -2436,6 +2478,12 @@ pub fn max_avatar_bytes() -> u64 {
 #[frb(sync)]
 pub fn max_chat_image_bytes() -> u64 {
     session::MAX_IMAGE_BYTES as u64
+}
+
+/// 云图床单张聊天图片上传上限（字节）。
+#[frb(sync)]
+pub fn max_cloud_chat_image_bytes() -> u64 {
+    session::CLOUD_MAX_IMAGE_BYTES as u64
 }
 
 /// 每个会话在内存与本地历史中保留的最大聊天消息条数。
@@ -2652,6 +2700,30 @@ mod tests {
         ));
         assert_eq!(max_avatar_bytes(), 1_048_576);
         assert_eq!(max_chat_image_bytes(), 20_971_520);
+        assert_eq!(max_cloud_chat_image_bytes(), 5_242_880);
+        assert!(matches!(
+            CoreError::from(SessionError::CloudCdkInvalid),
+            CoreError::CloudCdkInvalid
+        ));
+        assert!(matches!(
+            CoreError::from(SessionError::CloudCdkExpired),
+            CoreError::CloudCdkExpired
+        ));
+        assert!(matches!(
+            CoreError::from(SessionError::CloudCdkBlocked),
+            CoreError::CloudCdkBlocked
+        ));
+        let quota_view = CloudImageQuotaView::from(session::CloudQuotaStatus {
+            status: "active".into(),
+            expires_at: 2_000_000_000,
+            period_resets_at: 1_900_000_000,
+            monthly_quota_bytes: 2_147_483_648,
+            used_bytes: 512,
+            max_single_bytes: 5_242_880,
+        });
+        assert_eq!(quota_view.status, "active");
+        assert_eq!(quota_view.used_bytes, 512);
+        assert_eq!(quota_view.max_single_bytes, 5_242_880);
         assert_eq!(history_limit(), 500);
         assert_eq!(default_max_stream_viewers(), 0);
         assert_eq!(ts_escaped_len("a b\x07".into()), 5);

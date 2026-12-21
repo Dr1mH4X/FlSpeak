@@ -1,12 +1,18 @@
 mod avatars;
 mod cache;
 mod channel_images;
+mod cloud_image;
 mod icons;
 mod image_upload;
 mod images;
 mod self_avatar;
 
 pub use avatars::MAX_AVATAR_BYTES;
+pub use cloud_image::{
+    CLOUD_API_ORIGIN, CLOUD_MAX_EDGE_PX, CLOUD_MAX_IMAGE_BYTES, CLOUD_PUBLIC_ORIGIN,
+    CLOUD_WEBP_QUALITY, CloudImageUploader, CloudQuotaStatus, check_cloud_image_quota,
+    prepare_cloud_image, upload_cloud_image, validate_cloud_public_url,
+};
 pub use image_upload::{
     HttpPutUploader, ImageUploader, TsServerUploader, upload_image, validate_image_host,
 };

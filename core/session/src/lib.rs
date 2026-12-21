@@ -45,8 +45,11 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::LocalSet;
 
 pub use media::{
-    HttpPutUploader, ImageError, ImageUploader, MAX_AVATAR_BYTES, MAX_IMAGE_BYTES,
-    TsServerUploader, fetch_image, upload_image, validate_image_host,
+    CLOUD_API_ORIGIN, CLOUD_MAX_EDGE_PX, CLOUD_MAX_IMAGE_BYTES, CLOUD_PUBLIC_ORIGIN,
+    CLOUD_WEBP_QUALITY, CloudImageUploader, CloudQuotaStatus, HttpPutUploader, ImageError,
+    ImageUploader, MAX_AVATAR_BYTES, MAX_IMAGE_BYTES, TsServerUploader, check_cloud_image_quota,
+    fetch_image, prepare_cloud_image, upload_cloud_image, upload_image, validate_cloud_public_url,
+    validate_image_host,
 };
 pub use proto::ConnectError;
 pub use streams::DEFAULT_MAX_STREAM_VIEWERS;
@@ -936,6 +939,15 @@ pub enum SessionError {
 
     #[error("unsupported image format")]
     ImageUnsupportedFormat,
+
+    #[error("invalid cloud image redemption code")]
+    CloudCdkInvalid,
+
+    #[error("cloud image redemption code has expired")]
+    CloudCdkExpired,
+
+    #[error("cloud image redemption code has been disabled")]
+    CloudCdkBlocked,
 
     #[error("avatar is too large (limit: {max_bytes:?})")]
     AvatarTooLarge { max_bytes: Option<u64> },

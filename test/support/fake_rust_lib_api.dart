@@ -11,6 +11,7 @@ import 'package:flutter_test/flutter_test.dart';
 class FakeRustLibApi extends Fake implements RustLibApi {
   static const int maxAvatarBytes = 1024 * 1024;
   static const int maxChatImageBytes = 20 * 1024 * 1024;
+  static const int maxCloudChatImageBytes = 5 * 1024 * 1024;
   static const int historyLimit = 500;
   static const int defaultMaxStreamViewers = 0;
   static const int maxCommandLineBytes = 9150;
@@ -34,6 +35,9 @@ class FakeRustLibApi extends Fake implements RustLibApi {
 
   @override
   int crateApiSessionMaxChatImageBytes() => maxChatImageBytes;
+
+  @override
+  int crateApiSessionMaxCloudChatImageBytes() => maxCloudChatImageBytes;
 
   @override
   int crateApiSessionHistoryLimit() => historyLimit;

@@ -22,6 +22,7 @@ void main() {
   test('default FakeRustLibApi mirrors the synchronous Rust FFI contract boundaries', () {
     expect(maxAvatarBytes(), 1048576);
     expect(maxChatImageBytes(), 20971520);
+    expect(maxCloudChatImageBytes(), 5242880);
     expect(historyLimit(), 500);
     expect(defaultMaxStreamViewers(), 0);
 
