@@ -9,7 +9,7 @@ import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 part 'session.freezed.dart';
 
 // These functions are ignored because they are not marked as `pub`: `cancel_events`, `from_snapshot`, `image_progress_callback`, `map_avatar_error`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
 
 /// 抓取第三方图片 URL。myTS 的 `ts.file.myts` 附件不经过这里。
 Future<Uint8List> fetchImage({required String url}) =>
@@ -18,6 +18,17 @@ Future<Uint8List> fetchImage({required String url}) =>
 /// 流式抓取第三方图片 URL 并推送字节进度。
 Stream<CoreImageTransferEvent> fetchImageStream({required String url}) =>
     RustLib.instance.api.crateApiSessionFetchImageStream(url: url);
+
+/// 从内存快照读取当前图片上传设置（零磁盘 IO、零钥匙串访问）。
+CoreImageUploadSettings getImageUploadSettings() =>
+    RustLib.instance.api.crateApiSessionGetImageUploadSettings();
+
+/// 原子保存图片上传设置：凭据写入 `SecretStore`，非敏感字段写入 `preferences.json`。
+Future<CoreImageUploadSettings> saveImageUploadSettings({
+  required CoreImageUploadSettings settings,
+}) => RustLib.instance.api.crateApiSessionSaveImageUploadSettings(
+  settings: settings,
+);
 
 Future<void> validateImageHost({
   required String uploadBase,
@@ -1341,6 +1352,49 @@ sealed class CoreImageTransferEvent with _$CoreImageTransferEvent {
       CoreImageTransferEvent_Uploaded;
   const factory CoreImageTransferEvent.downloaded({required Uint8List bytes}) =
       CoreImageTransferEvent_Downloaded;
+}
+
+/// 聊天图片上传模式。
+enum CoreImageUploadMode { tsServer, flspeakCloud, customHttpPut }
+
+/// 跨 FFI 传递的图片上传设置（非敏感配置与受保护凭据的统一视图）。
+class CoreImageUploadSettings {
+  final CoreImageUploadMode mode;
+  final bool modeExplicit;
+  final String? httpPutUploadBase;
+  final String? httpPutPublicBase;
+  final String? httpPutToken;
+  final String? cloudCdk;
+
+  const CoreImageUploadSettings({
+    required this.mode,
+    required this.modeExplicit,
+    this.httpPutUploadBase,
+    this.httpPutPublicBase,
+    this.httpPutToken,
+    this.cloudCdk,
+  });
+
+  @override
+  int get hashCode =>
+      mode.hashCode ^
+      modeExplicit.hashCode ^
+      httpPutUploadBase.hashCode ^
+      httpPutPublicBase.hashCode ^
+      httpPutToken.hashCode ^
+      cloudCdk.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CoreImageUploadSettings &&
+          runtimeType == other.runtimeType &&
+          mode == other.mode &&
+          modeExplicit == other.modeExplicit &&
+          httpPutUploadBase == other.httpPutUploadBase &&
+          httpPutPublicBase == other.httpPutPublicBase &&
+          httpPutToken == other.httpPutToken &&
+          cloudCdk == other.cloudCdk;
 }
 
 enum CoreKickKind { channel, server, ban }

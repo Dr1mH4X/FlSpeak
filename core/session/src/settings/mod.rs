@@ -4,10 +4,11 @@ pub mod secrets;
 
 pub use manager::SettingsManager;
 pub use schema::{
-    AppSettings, AudioSettings, HotkeyBinding, MemberAudioOverride, NetworkSettings,
-    SoundCueEventToggles, SoundCuesSettings, UiSettings,
+    AppSettings, AudioSettings, HotkeyBinding, ImageUploadMode, ImageUploadSettings,
+    MemberAudioOverride, NetworkSettings, ResolvedImageUploadSettings, SoundCueEventToggles,
+    SoundCuesSettings, UiSettings,
 };
 pub use secrets::{
-    KeyWrapProvider, KeychainProvider, SecretStoreError, ServerSecrets,
+    ImageHostSecrets, KeyWrapProvider, KeychainProvider, SecretStoreError, ServerSecrets,
     register_android_keystore_bridge,
 };

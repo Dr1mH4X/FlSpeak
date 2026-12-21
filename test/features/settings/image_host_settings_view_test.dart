@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 
 import 'package:flspeak/core/image_host.dart';
 import 'package:flspeak/core/models.dart';
@@ -15,7 +14,6 @@ import 'package:flspeak/localization.dart';
 import 'package:flspeak/theme/app_theme.dart';
 import 'package:flspeak/widgets/prism.dart';
 import 'package:flspeak_ffi/flspeak_ffi.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart'
@@ -82,14 +80,17 @@ class _FakeApi extends FakeRustLibApi {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   final api = _FakeApi();
-  late Map<String, String> storage;
   late List<String> openedUrls;
 
   setUpAll(() => overrideRustLibApi(api));
 
   setUp(() {
-    storage = <String, String>{};
     openedUrls = <String>[];
+    api.imageUploadSettings = const CoreImageUploadSettings(
+      mode: CoreImageUploadMode.flspeakCloud,
+      modeExplicit: false,
+    );
+    api.imageUploadSaveError = null;
     api.quota = CloudImageQuotaView(
       status: 'active',
       expiresAt: DateTime.utc(2027, 1, 20, 12).millisecondsSinceEpoch ~/ 1000,
@@ -103,31 +104,6 @@ void main() {
     api.quotaCalls = 0;
     api.validateCalls = 0;
     api.pendingQuota = null;
-
-    const channel = MethodChannel(
-      'plugins.it_nomads.com/flutter_secure_storage',
-    );
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(channel, (call) async {
-          final args = call.arguments as Map;
-          final key = args['key'] as String;
-          return switch (call.method) {
-            'read' => storage[key],
-            'write' => (() {
-              storage[key] = args['value'] as String;
-              return null;
-            })(),
-            'delete' => (() {
-              storage.remove(key);
-              return null;
-            })(),
-            _ => throw StateError('Unexpected method: ${call.method}'),
-          };
-        });
-    addTearDown(
-      () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(channel, null),
-    );
   });
 
   Future<ProviderContainer> pumpSettings(
@@ -248,10 +224,8 @@ void main() {
       await tester.tap(find.text('服务器文件').last);
       await tester.pumpAndSettle();
       expect(find.byType(ListHeader), findsNothing);
-      expect(
-        (jsonDecode(storage['flspeak.image-host']!) as Map)['mode'],
-        'tsServer',
-      );
+      expect(api.imageUploadSettings.mode, CoreImageUploadMode.tsServer);
+      expect(api.imageUploadSettings.modeExplicit, isTrue);
 
       final backBtn = find.bySemanticsLabel(
         MaterialLocalizations.of(tester.element(find.byType(SettingsPage).last))
@@ -275,15 +249,14 @@ void main() {
     'popup selector renders only selected mode section and tsServer persists immediately',
     (tester) async {
       const cdk = 'FLS-2345-6789-ABCD-EFGH';
-      storage['flspeak.image-host'] = jsonEncode({
-        'mode': 'flspeakCloud',
-        'cloudCdk': cdk,
-        'httpPut': {
-          'uploadBase': 'https://upload.example.com/',
-          'publicBase': 'https://images.example.com/',
-          'token': 'keep-me',
-        },
-      });
+      api.imageUploadSettings = const CoreImageUploadSettings(
+        mode: CoreImageUploadMode.flspeakCloud,
+        modeExplicit: true,
+        cloudCdk: cdk,
+        httpPutUploadBase: 'https://upload.example.com/',
+        httpPutPublicBase: 'https://images.example.com/',
+        httpPutToken: 'keep-me',
+      );
 
       await pumpSettings(tester);
       await openImageUploadSubpage(tester);
@@ -324,11 +297,9 @@ void main() {
       expect(api.quotaCalls, 1);
       expect(api.validateCalls, 0);
 
-      final saved =
-          jsonDecode(storage['flspeak.image-host']!) as Map<String, dynamic>;
-      expect(saved['mode'], 'tsServer');
-      expect(saved['cloudCdk'], cdk);
-      expect((saved['httpPut'] as Map)['token'], 'keep-me');
+      expect(api.imageUploadSettings.mode, CoreImageUploadMode.tsServer);
+      expect(api.imageUploadSettings.cloudCdk, cdk);
+      expect(api.imageUploadSettings.httpPutToken, 'keep-me');
     },
   );
 
@@ -376,10 +347,7 @@ void main() {
       await tester.testTextInput.receiveAction(TextInputAction.done);
       await tester.pumpAndSettle();
       expect(api.quotaCalls, 2);
-      expect(
-        (jsonDecode(storage['flspeak.image-host']!) as Map)['cloudCdk'],
-        enterCode,
-      );
+      expect(api.imageUploadSettings.cloudCdk, enterCode);
     },
   );
 
@@ -422,10 +390,11 @@ void main() {
     'expired status and invalid CDK errors render inline without popping',
     (tester) async {
       const cdk = 'FLS-2345-6789-ABCD-EFGH';
-      storage['flspeak.image-host'] = jsonEncode({
-        'mode': 'flspeakCloud',
-        'cloudCdk': cdk,
-      });
+      api.imageUploadSettings = const CoreImageUploadSettings(
+        mode: CoreImageUploadMode.flspeakCloud,
+        modeExplicit: true,
+        cloudCdk: cdk,
+      );
       api.quota = CloudImageQuotaView(
         status: 'expired',
         expiresAt: DateTime.utc(2026, 1, 15, 12).millisecondsSinceEpoch ~/ 1000,
@@ -459,10 +428,11 @@ void main() {
   );
 
   testWidgets('ignores late quota reply after navigating back', (tester) async {
-    storage['flspeak.image-host'] = jsonEncode({
-      'mode': 'flspeakCloud',
-      'cloudCdk': 'FLS-2345-6789-ABCD-EFGH',
-    });
+    api.imageUploadSettings = const CoreImageUploadSettings(
+      mode: CoreImageUploadMode.flspeakCloud,
+      modeExplicit: true,
+      cloudCdk: 'FLS-2345-6789-ABCD-EFGH',
+    );
     final pending = Completer<CloudImageQuotaView>();
     api.pendingQuota = pending;
 
@@ -502,15 +472,14 @@ void main() {
   testWidgets(
     'inline clear removes cloudCdk, preserves httpPut, and stays on cloud host with empty field',
     (tester) async {
-      storage['flspeak.image-host'] = jsonEncode({
-        'mode': 'flspeakCloud',
-        'cloudCdk': 'FLS-2345-6789-ABCD-EFGH',
-        'httpPut': {
-          'uploadBase': 'https://upload.example.com/',
-          'publicBase': 'https://images.example.com/',
-          'token': 'keep-me',
-        },
-      });
+      api.imageUploadSettings = const CoreImageUploadSettings(
+        mode: CoreImageUploadMode.flspeakCloud,
+        modeExplicit: true,
+        cloudCdk: 'FLS-2345-6789-ABCD-EFGH',
+        httpPutUploadBase: 'https://upload.example.com/',
+        httpPutPublicBase: 'https://images.example.com/',
+        httpPutToken: 'keep-me',
+      );
 
       await pumpSettings(tester);
       await openImageUploadSubpage(tester);
@@ -524,26 +493,23 @@ void main() {
         isEmpty,
       );
       expect(find.widgetWithText(TonalChip, '有效'), findsNothing);
-      final decoded =
-          jsonDecode(storage['flspeak.image-host']!) as Map<String, dynamic>;
-      expect(decoded['mode'], 'tsServer');
-      expect(decoded.containsKey('cloudCdk'), isFalse);
-      expect((decoded['httpPut'] as Map)['token'], 'keep-me');
+      expect(api.imageUploadSettings.mode, CoreImageUploadMode.flspeakCloud);
+      expect(api.imageUploadSettings.cloudCdk, isNull);
+      expect(api.imageUploadSettings.httpPutToken, 'keep-me');
     },
   );
 
   testWidgets(
     'clearing HTTP PUT preserves cloudCdk and stays on page in tsServer mode',
     (tester) async {
-      storage['flspeak.image-host'] = jsonEncode({
-        'mode': 'customHttpPut',
-        'cloudCdk': 'FLS-2345-6789-ABCD-EFGH',
-        'httpPut': {
-          'uploadBase': 'https://upload.example.com/',
-          'publicBase': 'https://images.example.com/',
-          'token': 'remove-me',
-        },
-      });
+      api.imageUploadSettings = const CoreImageUploadSettings(
+        mode: CoreImageUploadMode.customHttpPut,
+        modeExplicit: true,
+        cloudCdk: 'FLS-2345-6789-ABCD-EFGH',
+        httpPutUploadBase: 'https://upload.example.com/',
+        httpPutPublicBase: 'https://images.example.com/',
+        httpPutToken: 'remove-me',
+      );
 
       await pumpSettings(tester);
       await openImageUploadSubpage(tester);
@@ -552,21 +518,22 @@ void main() {
 
       expect(find.byType(ImageHostSettingsView), findsOneWidget);
       expect(find.text('HTTP PUT 上传地址'), findsNothing);
-      final decoded =
-          jsonDecode(storage['flspeak.image-host']!) as Map<String, dynamic>;
-      expect(decoded['mode'], 'tsServer');
-      expect(decoded['cloudCdk'], 'FLS-2345-6789-ABCD-EFGH');
-      expect(decoded.containsKey('httpPut'), isFalse);
+      expect(api.imageUploadSettings.mode, CoreImageUploadMode.tsServer);
+      expect(api.imageUploadSettings.cloudCdk, 'FLS-2345-6789-ABCD-EFGH');
+      expect(api.imageUploadSettings.httpPutUploadBase, isNull);
+      expect(api.imageUploadSettings.httpPutPublicBase, isNull);
+      expect(api.imageUploadSettings.httpPutToken, isNull);
     },
   );
 
   testWidgets('renders cleanly in dark and light themes with English locale', (
     tester,
   ) async {
-    storage['flspeak.image-host'] = jsonEncode({
-      'mode': 'flspeakCloud',
-      'cloudCdk': 'FLS-2345-6789-ABCD-EFGH',
-    });
+    api.imageUploadSettings = const CoreImageUploadSettings(
+      mode: CoreImageUploadMode.flspeakCloud,
+      modeExplicit: true,
+      cloudCdk: 'FLS-2345-6789-ABCD-EFGH',
+    );
 
     await pumpSettings(
       tester,
@@ -592,4 +559,43 @@ void main() {
     expect(find.widgetWithText(TonalChip, 'Active'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'selecting Cloud host without CDK persists mode offline and emits NoticeCenter guidance',
+    (tester) async {
+      final container = await pumpSettings(tester);
+      await openImageUploadSubpage(tester);
+
+      // Move to Server files first so we can explicitly select Cloud host with no CDK.
+      await selectMode(tester, '服务器文件');
+      expect(api.imageUploadSettings.mode, CoreImageUploadMode.tsServer);
+      await selectMode(tester, '云图床');
+      expect(api.quotaCalls, 0);
+      expect(api.imageUploadSettings.mode, CoreImageUploadMode.flspeakCloud);
+      expect(api.imageUploadSettings.modeExplicit, isTrue);
+      final guide = container.read(noticeCenterProvider).first;
+      expect(guide.tone, NoticeTone.info);
+      expect(guide.message, '尚未填写兑换码，填写后即可使用云图床');
+    },
+  );
+
+  testWidgets(
+    'switching Server files back to Cloud host with a saved CDK persists mode',
+    (tester) async {
+      const cdk = 'FLS-2345-6789-ABCD-EFGH';
+      api.imageUploadSettings = const CoreImageUploadSettings(
+        mode: CoreImageUploadMode.tsServer,
+        modeExplicit: true,
+        cloudCdk: cdk,
+      );
+      await pumpSettings(tester);
+      await openImageUploadSubpage(tester);
+      await selectMode(tester, '云图床');
+      expect(api.quotaCalls, 1);
+      expect(api.imageUploadSettings.mode, CoreImageUploadMode.flspeakCloud);
+      expect(api.imageUploadSettings.modeExplicit, isTrue);
+      expect(api.imageUploadSettings.cloudCdk, cdk);
+      expect(find.widgetWithText(TonalChip, '有效'), findsOneWidget);
+    },
+  );
 }

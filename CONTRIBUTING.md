@@ -32,7 +32,7 @@ When opening your PR on GitHub, make sure the **base branch** is set to `dev`.
 - **just**: command runner (`cargo install just` or `brew install just`)
 - **Platform Dependencies**:
   - macOS: `pkg-config` (recommended: `brew install pkgconf`)
-  - Linux: `libsecret-1-dev`, `libasound2-dev`
+  - Linux: `libasound2-dev`
 
 ### Development Commands
 

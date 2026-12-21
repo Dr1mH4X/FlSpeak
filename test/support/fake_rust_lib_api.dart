@@ -17,6 +17,47 @@ class FakeRustLibApi extends Fake implements RustLibApi {
   static const int maxCommandLineBytes = 9150;
   static const int streamOfferCommandOverheadBytes = 160;
 
+  CoreImageUploadSettings imageUploadSettings = const CoreImageUploadSettings(
+    mode: CoreImageUploadMode.flspeakCloud,
+    modeExplicit: false,
+  );
+  CoreError? imageUploadSaveError;
+
+  static CoreImageUploadSettings _normalizeImageUploadSettings(
+    CoreImageUploadSettings settings,
+  ) {
+    final cloudCdk = settings.cloudCdk?.trim();
+    final uploadBase = settings.httpPutUploadBase?.trim();
+    final publicBase = settings.httpPutPublicBase?.trim();
+    final hasHttpPut =
+        uploadBase != null &&
+        uploadBase.isNotEmpty &&
+        publicBase != null &&
+        publicBase.isNotEmpty;
+    final token = hasHttpPut ? settings.httpPutToken?.trim() : null;
+    return CoreImageUploadSettings(
+      mode: settings.mode,
+      modeExplicit: settings.modeExplicit,
+      httpPutUploadBase: hasHttpPut ? uploadBase : null,
+      httpPutPublicBase: hasHttpPut ? publicBase : null,
+      httpPutToken: (token == null || token.isEmpty) ? null : token,
+      cloudCdk: (cloudCdk == null || cloudCdk.isEmpty) ? null : cloudCdk,
+    );
+  }
+
+  @override
+  CoreImageUploadSettings crateApiSessionGetImageUploadSettings() =>
+      imageUploadSettings;
+
+  @override
+  Future<CoreImageUploadSettings> crateApiSessionSaveImageUploadSettings({
+    required CoreImageUploadSettings settings,
+  }) async {
+    if (imageUploadSaveError != null) throw imageUploadSaveError!;
+    imageUploadSettings = _normalizeImageUploadSettings(settings);
+    return imageUploadSettings;
+  }
+
   static const Set<int> _escapedBytes = <int>{
     0x20, // ' '
     0x2f, // '/'

@@ -3632,8 +3632,14 @@ abstract class AppLocalizations {
   /// No description provided for @cloudImageCdkRequired.
   ///
   /// In en, this message translates to:
-  /// **'Enter a redemption code in Image uploads first'**
+  /// **'Cloud host needs a redemption code — tap to open settings'**
   String get cloudImageCdkRequired;
+
+  /// No description provided for @cloudImageCdkMissingGuide.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter a redemption code to start using Cloud host'**
+  String get cloudImageCdkMissingGuide;
 
   /// No description provided for @cloudImageGetCode.
   ///

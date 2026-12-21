@@ -1666,6 +1666,122 @@ pub fn fetch_image_stream(
     Ok(())
 }
 
+/// 聊天图片上传模式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CoreImageUploadMode {
+    TsServer,
+    FlspeakCloud,
+    CustomHttpPut,
+}
+
+impl From<session::ImageUploadMode> for CoreImageUploadMode {
+    fn from(mode: session::ImageUploadMode) -> Self {
+        match mode {
+            session::ImageUploadMode::TsServer => Self::TsServer,
+            session::ImageUploadMode::FlspeakCloud => Self::FlspeakCloud,
+            session::ImageUploadMode::CustomHttpPut => Self::CustomHttpPut,
+        }
+    }
+}
+
+impl From<CoreImageUploadMode> for session::ImageUploadMode {
+    fn from(mode: CoreImageUploadMode) -> Self {
+        match mode {
+            CoreImageUploadMode::TsServer => Self::TsServer,
+            CoreImageUploadMode::FlspeakCloud => Self::FlspeakCloud,
+            CoreImageUploadMode::CustomHttpPut => Self::CustomHttpPut,
+        }
+    }
+}
+
+/// 跨 FFI 传递的图片上传设置（非敏感配置与受保护凭据的统一视图）。
+#[derive(Clone, PartialEq, Eq)]
+pub struct CoreImageUploadSettings {
+    pub mode: CoreImageUploadMode,
+    pub mode_explicit: bool,
+    pub http_put_upload_base: Option<String>,
+    pub http_put_public_base: Option<String>,
+    pub http_put_token: Option<String>,
+    pub cloud_cdk: Option<String>,
+}
+
+impl std::fmt::Debug for CoreImageUploadSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mark = |opt: &Option<String>| {
+            if opt.as_deref().is_some_and(|v| !v.is_empty()) {
+                "[redacted]"
+            } else {
+                "None"
+            }
+        };
+        f.debug_struct("CoreImageUploadSettings")
+            .field("mode", &self.mode)
+            .field("mode_explicit", &self.mode_explicit)
+            .field("http_put_upload_base", &self.http_put_upload_base)
+            .field("http_put_public_base", &self.http_put_public_base)
+            .field("http_put_token", &mark(&self.http_put_token))
+            .field("cloud_cdk", &mark(&self.cloud_cdk))
+            .finish()
+    }
+}
+
+impl From<session::ResolvedImageUploadSettings> for CoreImageUploadSettings {
+    fn from(settings: session::ResolvedImageUploadSettings) -> Self {
+        Self {
+            mode: settings.mode.into(),
+            mode_explicit: settings.mode_explicit,
+            http_put_upload_base: settings.http_put_upload_base,
+            http_put_public_base: settings.http_put_public_base,
+            http_put_token: settings.http_put_token,
+            cloud_cdk: settings.cloud_cdk,
+        }
+    }
+}
+
+impl From<CoreImageUploadSettings> for session::ResolvedImageUploadSettings {
+    fn from(settings: CoreImageUploadSettings) -> Self {
+        Self {
+            mode: settings.mode.into(),
+            mode_explicit: settings.mode_explicit,
+            http_put_upload_base: settings.http_put_upload_base,
+            http_put_public_base: settings.http_put_public_base,
+            http_put_token: settings.http_put_token,
+            cloud_cdk: settings.cloud_cdk,
+        }
+    }
+}
+
+/// 从内存快照读取当前图片上传设置（零磁盘 IO、零钥匙串访问）。
+#[frb(sync)]
+pub fn get_image_upload_settings() -> Result<CoreImageUploadSettings, CoreError> {
+    session::SettingsManager::get_image_upload_settings()
+        .map(CoreImageUploadSettings::from)
+        .map_err(|e| CoreError::Internal {
+            message: format!("get_image_upload_settings failed: {e}"),
+        })
+}
+
+/// 原子保存图片上传设置：凭据写入 `SecretStore`，非敏感字段写入 `preferences.json`。
+pub async fn save_image_upload_settings(
+    settings: CoreImageUploadSettings,
+) -> Result<CoreImageUploadSettings, CoreError> {
+    let resolved: session::ResolvedImageUploadSettings = settings.into();
+    let saved = tokio::task::spawn_blocking(move || {
+        session::SettingsManager::save_image_upload_settings(resolved)
+    })
+    .await
+    .map_err(|e| CoreError::Internal {
+        message: format!("save_image_upload_settings join failed: {e}"),
+    })?
+    .map_err(|e| match e {
+        session::SecretStoreError::Locked(message) => CoreError::SecretsLocked { message },
+        other => CoreError::Internal {
+            message: format!("save_image_upload_settings failed: {other}"),
+        },
+    })?;
+    Ok(saved.into())
+}
+
 pub fn validate_image_host(upload_base: String, public_base: String) -> Result<(), CoreError> {
     Ok(session::validate_image_host(&upload_base, &public_base)?)
 }
@@ -2886,6 +3002,25 @@ mod tests {
         assert_eq!(quota_view.status, "active");
         assert_eq!(quota_view.used_bytes, 512);
         assert_eq!(quota_view.max_single_bytes, 5_242_880);
+        let core_image_settings =
+            CoreImageUploadSettings::from(session::ResolvedImageUploadSettings {
+                mode: session::ImageUploadMode::FlspeakCloud,
+                mode_explicit: true,
+                http_put_upload_base: Some("https://upload.example.com/".into()),
+                http_put_public_base: Some("https://images.example.com/".into()),
+                http_put_token: Some("tok-secret".into()),
+                cloud_cdk: Some("cdk-secret".into()),
+            });
+        let redacted = format!("{core_image_settings:?}");
+        assert!(!redacted.contains("tok-secret"));
+        assert!(!redacted.contains("cdk-secret"));
+        assert!(redacted.contains("[redacted]"));
+        let round_tripped: session::ResolvedImageUploadSettings =
+            core_image_settings.clone().into();
+        assert_eq!(
+            CoreImageUploadSettings::from(round_tripped),
+            core_image_settings
+        );
         assert_eq!(history_limit(), 500);
         assert_eq!(default_max_stream_viewers(), 0);
         assert_eq!(ts_escaped_len("a b\x07".into()), 5);

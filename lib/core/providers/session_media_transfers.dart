@@ -51,14 +51,21 @@ mixin _SessionMediaTransfersMixin on _SessionControllerBase {
         case ImageUploadMode.flspeakCloud:
           final cdk = settings.cloudCdk?.trim() ?? '';
           if (cdk.isEmpty) {
-            _notify(l10n.cloudImageCdkRequired);
+            _notify(
+              l10n.cloudImageCdkRequired,
+              tone: NoticeTone.info,
+              action: NoticeAction.openImageUploadSettings,
+            );
             return null;
           }
           uploader = CloudChatImageUploader(cdk);
         case ImageUploadMode.customHttpPut:
           final config = settings.httpPut;
           if (config == null) {
-            _notify(l10n.imageHostRequired);
+            _notify(
+              l10n.imageHostRequired,
+              action: NoticeAction.openImageUploadSettings,
+            );
             return null;
           }
           uploader = HttpPutChatImageUploader(config);
@@ -116,13 +123,20 @@ mixin _SessionMediaTransfersMixin on _SessionControllerBase {
           return true;
         case ImageUploadMode.flspeakCloud:
           if ((settings.cloudCdk?.trim() ?? '').isEmpty) {
-            _notify(l10n.cloudImageCdkRequired);
+            _notify(
+              l10n.cloudImageCdkRequired,
+              tone: NoticeTone.info,
+              action: NoticeAction.openImageUploadSettings,
+            );
             return false;
           }
           return true;
         case ImageUploadMode.customHttpPut:
           if (settings.httpPut == null) {
-            _notify(l10n.imageHostRequired);
+            _notify(
+              l10n.imageHostRequired,
+              action: NoticeAction.openImageUploadSettings,
+            );
             return false;
           }
           return true;

@@ -1,5 +1,3 @@
-import 'dart:convert';
-import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:file_selector/file_selector.dart';
@@ -7,12 +5,10 @@ import 'package:flspeak_ffi/flspeak_ffi.dart';
 import 'package:flutter/foundation.dart' show immutable;
 import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:pasteboard/pasteboard.dart';
 
 import 'logging/logger.dart';
 
-const _storageKey = 'flspeak.image-host';
 const flspeakSponsorUrl = 'https://flspeak.dreamhax.cc/#/sponsor';
 
 /// 聊天图片上传模式：默认使用已连接 TS 服务器的频道文件（自动识别 S3/TCP），
@@ -46,7 +42,7 @@ class ImageHostConfiguration {
 @immutable
 class ImageUploadSettings {
   const ImageUploadSettings({
-    this.mode = ImageUploadMode.tsServer,
+    this.mode = ImageUploadMode.flspeakCloud,
     this.httpPut,
     this.cloudCdk,
     this.modeExplicit = false,
@@ -283,34 +279,51 @@ TsFileImageRef? parseTsFileImageRef(String raw) {
   );
 }
 
-final imageHostStorageProvider = Provider<FlutterSecureStorage>(
-  (ref) => Platform.isMacOS
-      ? const FlutterSecureStorage(
-          mOptions: MacOsOptions(usesDataProtectionKeychain: false),
-        )
-      : const FlutterSecureStorage(),
-);
-
 final imageUploadSettingsProvider =
     AsyncNotifierProvider<ImageUploadSettingsController, ImageUploadSettings>(
       ImageUploadSettingsController.new,
     );
 
-ImageHostConfiguration? _parseHttpPutMap(Object? raw) {
-  if (raw is! Map) return null;
-  final uploadBase = raw['uploadBase'];
-  final publicBase = raw['publicBase'];
-  final token = raw['token'];
-  if (uploadBase is! String ||
-      publicBase is! String ||
-      uploadBase.trim().isEmpty ||
-      publicBase.trim().isEmpty) {
-    return null;
-  }
-  return ImageHostConfiguration(
-    uploadBase: uploadBase,
-    publicBase: publicBase,
-    token: token is String ? token : '',
+CoreImageUploadMode _toCoreMode(ImageUploadMode mode) => switch (mode) {
+  ImageUploadMode.tsServer => CoreImageUploadMode.tsServer,
+  ImageUploadMode.flspeakCloud => CoreImageUploadMode.flspeakCloud,
+  ImageUploadMode.customHttpPut => CoreImageUploadMode.customHttpPut,
+};
+
+ImageUploadMode _fromCoreMode(CoreImageUploadMode mode) => switch (mode) {
+  CoreImageUploadMode.tsServer => ImageUploadMode.tsServer,
+  CoreImageUploadMode.flspeakCloud => ImageUploadMode.flspeakCloud,
+  CoreImageUploadMode.customHttpPut => ImageUploadMode.customHttpPut,
+};
+
+CoreImageUploadSettings _toCoreSettings(ImageUploadSettings settings) {
+  final httpPut = settings.httpPut;
+  final token = httpPut?.token.trim();
+  return CoreImageUploadSettings(
+    mode: _toCoreMode(settings.mode),
+    modeExplicit: settings.modeExplicit,
+    httpPutUploadBase: httpPut?.uploadBase,
+    httpPutPublicBase: httpPut?.publicBase,
+    httpPutToken: (token == null || token.isEmpty) ? null : token,
+    cloudCdk: _normalizeCloudCdk(settings.cloudCdk),
+  );
+}
+
+ImageUploadSettings _fromCoreSettings(CoreImageUploadSettings settings) {
+  final uploadBase = settings.httpPutUploadBase?.trim() ?? '';
+  final publicBase = settings.httpPutPublicBase?.trim() ?? '';
+  final httpPut = (uploadBase.isNotEmpty && publicBase.isNotEmpty)
+      ? ImageHostConfiguration(
+          uploadBase: uploadBase,
+          publicBase: publicBase,
+          token: settings.httpPutToken ?? '',
+        )
+      : null;
+  return ImageUploadSettings(
+    mode: _fromCoreMode(settings.mode),
+    httpPut: httpPut,
+    cloudCdk: _normalizeCloudCdk(settings.cloudCdk),
+    modeExplicit: settings.modeExplicit,
   );
 }
 
@@ -322,38 +335,8 @@ String? _normalizeCloudCdk(Object? raw) {
 
 class ImageUploadSettingsController extends AsyncNotifier<ImageUploadSettings> {
   @override
-  Future<ImageUploadSettings> build() async {
-    final raw = await ref.read(imageHostStorageProvider).read(key: _storageKey);
-    if (raw == null || raw.trim().isEmpty) {
-      return const ImageUploadSettings();
-    }
-    final decoded = jsonDecode(raw);
-    if (decoded is! Map<String, dynamic>) {
-      return const ImageUploadSettings();
-    }
-    final httpPut =
-        _parseHttpPutMap(decoded['httpPut']) ?? _parseHttpPutMap(decoded);
-    final cloudCdk = _normalizeCloudCdk(decoded['cloudCdk']);
-    final rawMode = decoded['mode'];
-    final (mode, modeExplicit) = switch (rawMode) {
-      'tsServer' => (ImageUploadMode.tsServer, true),
-      'flspeakCloud' => (ImageUploadMode.flspeakCloud, true),
-      'customHttpPut' => (ImageUploadMode.customHttpPut, true),
-      // 无 mode 字段的旧配置：已有合法图床时自动无损迁移至自定义 HTTP PUT，否则默认服务器文件。
-      _ => (
-        httpPut != null
-            ? ImageUploadMode.customHttpPut
-            : ImageUploadMode.tsServer,
-        false,
-      ),
-    };
-    return ImageUploadSettings(
-      mode: mode,
-      httpPut: httpPut,
-      cloudCdk: cloudCdk,
-      modeExplicit: modeExplicit,
-    );
-  }
+  Future<ImageUploadSettings> build() async =>
+      _fromCoreSettings(getImageUploadSettings());
 
   Future<void> saveSettings(ImageUploadSettings next) async {
     final normalizedCdk = _normalizeCloudCdk(next.cloudCdk);
@@ -393,41 +376,26 @@ class ImageUploadSettingsController extends AsyncNotifier<ImageUploadSettings> {
         );
         if (!ref.mounted) return;
     }
-    final storage = ref.read(imageHostStorageProvider);
-    final isEmpty =
-        !sanitized.modeExplicit &&
-        sanitized.mode == ImageUploadMode.tsServer &&
-        sanitized.httpPut == null &&
-        normalizedCdk == null;
-    if (isEmpty) {
-      await storage.delete(key: _storageKey);
-    } else {
-      final modeKey = switch (sanitized.mode) {
-        ImageUploadMode.tsServer => 'tsServer',
-        ImageUploadMode.flspeakCloud => 'flspeakCloud',
-        ImageUploadMode.customHttpPut => 'customHttpPut',
-      };
-      await storage.write(
-        key: _storageKey,
-        value: jsonEncode({
-          'mode': modeKey,
-          'cloudCdk': ?normalizedCdk,
-          if (sanitized.httpPut != null)
-            'httpPut': {
-              'uploadBase': sanitized.httpPut!.uploadBase,
-              'publicBase': sanitized.httpPut!.publicBase,
-              'token': sanitized.httpPut!.token,
-            },
-        }),
-      );
-    }
-    if (ref.mounted) state = AsyncData(sanitized);
+    final saved = _fromCoreSettings(
+      await saveImageUploadSettings(settings: _toCoreSettings(sanitized)),
+    );
+    if (ref.mounted) state = AsyncData(saved);
   }
 
   /// 仅切换上传模式；保留已填写的云图床兑换码与 HTTP PUT 配置不丢失。
+  /// 未填兑换码而显式切到云图床时直接持久化模式，不发起外部额度查询。
   Future<void> setMode(ImageUploadMode mode) async {
     final current = state.value ?? await future;
-    await saveSettings(current.copyWith(mode: mode, modeExplicit: true));
+    final next = current.copyWith(mode: mode, modeExplicit: true);
+    if (mode == ImageUploadMode.flspeakCloud &&
+        _normalizeCloudCdk(current.cloudCdk) == null) {
+      final saved = _fromCoreSettings(
+        await saveImageUploadSettings(settings: _toCoreSettings(next)),
+      );
+      if (ref.mounted) state = AsyncData(saved);
+      return;
+    }
+    await saveSettings(next);
   }
 
   /// 校验并热保存云图床兑换码：仅查询一次额度，成功后切换至云图床模式并持久化。
@@ -453,39 +421,31 @@ class ImageUploadSettingsController extends AsyncNotifier<ImageUploadSettings> {
       cloudCdk: normalized,
       modeExplicit: true,
     );
-    await ref
-        .read(imageHostStorageProvider)
-        .write(
-          key: _storageKey,
-          value: jsonEncode({
-            'mode': 'flspeakCloud',
-            'cloudCdk': normalized,
-            if (next.httpPut != null)
-              'httpPut': {
-                'uploadBase': next.httpPut!.uploadBase,
-                'publicBase': next.httpPut!.publicBase,
-                'token': next.httpPut!.token,
-              },
-          }),
-        );
-    if (ref.mounted) state = AsyncData(next);
+    final saved = _fromCoreSettings(
+      await saveImageUploadSettings(settings: _toCoreSettings(next)),
+    );
+    if (ref.mounted) state = AsyncData(saved);
     return quota;
   }
 
-  /// 仅清除云图床兑换码并保留自定义 HTTP PUT 配置；若当前处于云图床模式则切回服务器文件。
+  /// 仅清除云图床兑换码并保留当前上传模式与自定义 HTTP PUT 配置；不发起外部额度查询。
   Future<void> clearCloudCdk() async {
     final current = state.value ?? await future;
-    final nextMode = current.mode == ImageUploadMode.flspeakCloud
-        ? ImageUploadMode.tsServer
-        : current.mode;
     final hasOther = current.httpPut != null;
-    await saveSettings(
-      current.copyWith(
-        mode: nextMode,
-        clearCloudCdk: true,
-        modeExplicit: hasOther ? current.modeExplicit : false,
-      ),
+    final next = current.copyWith(
+      clearCloudCdk: true,
+      modeExplicit: current.mode == ImageUploadMode.flspeakCloud && !hasOther
+          ? false
+          : current.modeExplicit,
     );
+    if (next.mode == ImageUploadMode.flspeakCloud) {
+      final saved = _fromCoreSettings(
+        await saveImageUploadSettings(settings: _toCoreSettings(next)),
+      );
+      if (ref.mounted) state = AsyncData(saved);
+      return;
+    }
+    await saveSettings(next);
   }
 
   /// 兼容辅助：保存或清除自定义 HTTP PUT 配置，不影响已保存的云图床兑换码。
@@ -496,13 +456,19 @@ class ImageUploadSettingsController extends AsyncNotifier<ImageUploadSettings> {
           ? ImageUploadMode.tsServer
           : current.mode;
       final hasOther = _normalizeCloudCdk(current.cloudCdk) != null;
-      await saveSettings(
-        current.copyWith(
-          mode: nextMode,
-          clearHttpPut: true,
-          modeExplicit: hasOther ? current.modeExplicit : false,
-        ),
+      final next = current.copyWith(
+        mode: nextMode,
+        clearHttpPut: true,
+        modeExplicit: hasOther ? current.modeExplicit : false,
       );
+      if (next.mode == ImageUploadMode.flspeakCloud && !hasOther) {
+        final saved = _fromCoreSettings(
+          await saveImageUploadSettings(settings: _toCoreSettings(next)),
+        );
+        if (ref.mounted) state = AsyncData(saved);
+        return;
+      }
+      await saveSettings(next);
       return;
     }
     await saveSettings(

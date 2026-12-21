@@ -244,37 +244,6 @@ final channelIconProvider = FutureProvider.autoDispose.family<Uint8List, int>((
   return ref.read(coreSessionProvider).fetchIcon(iconId: iconId);
 }, retry: (retryCount, error) => null);
 
-typedef ChannelImageKey = ({
-  String? serverId,
-  int connectionEpoch,
-  int channelId,
-  String remotePath,
-});
-
-/// 频道内 `tsfile://` 图片按服务器与连接周期缓存；切服、重连或离开视图时释放。
-final channelImageProvider = FutureProvider.autoDispose
-    .family<Uint8List, ChannelImageKey>((ref, key) async {
-      final connected = ref.watch(
-        sessionViewProvider.select(
-          (view) =>
-              view.connected &&
-              view.activeServerId == key.serverId &&
-              view.connectionEpoch == key.connectionEpoch,
-        ),
-      );
-      if (!connected) {
-        throw const CoreError.connection(
-          message: 'Channel image requires an active connection',
-        );
-      }
-      return ref
-          .read(coreSessionProvider)
-          .fetchChannelImage(
-            channelId: key.channelId,
-            remotePath: key.remotePath,
-          );
-    }, retry: (retryCount, error) => null);
-
 typedef _TransferReply = ({bool ok, bool cancelled});
 
 Set<String> _clearPeerUnread(Set<String> peers, String? uid) {
@@ -349,8 +318,14 @@ abstract class _SessionControllerBase extends Notifier<SessionView> {
     }
   }
 
-  void _notify(String message, {NoticeTone tone = NoticeTone.error}) {
-    ref.read(noticeCenterProvider.notifier).show(message, tone: tone);
+  void _notify(
+    String message, {
+    NoticeTone tone = NoticeTone.error,
+    NoticeAction? action,
+  }) {
+    ref
+        .read(noticeCenterProvider.notifier)
+        .show(message, tone: tone, action: action);
   }
 
   /// 连接失败或被拒：除了提示，还要给连接页一个可以监听的序号。

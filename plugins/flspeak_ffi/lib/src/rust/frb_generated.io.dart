@@ -87,6 +87,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  CoreImageUploadSettings dco_decode_box_autoadd_core_image_upload_settings(
+    dynamic raw,
+  );
+
+  @protected
   CoreSessionState dco_decode_box_autoadd_core_session_state(dynamic raw);
 
   @protected
@@ -171,6 +176,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   CoreImageTransferEvent dco_decode_core_image_transfer_event(dynamic raw);
+
+  @protected
+  CoreImageUploadMode dco_decode_core_image_upload_mode(dynamic raw);
+
+  @protected
+  CoreImageUploadSettings dco_decode_core_image_upload_settings(dynamic raw);
 
   @protected
   CoreKickKind dco_decode_core_kick_kind(dynamic raw);
@@ -463,6 +474,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  CoreImageUploadSettings sse_decode_box_autoadd_core_image_upload_settings(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   CoreSessionState sse_decode_box_autoadd_core_session_state(
     SseDeserializer deserializer,
   );
@@ -569,6 +585,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   CoreImageTransferEvent sse_decode_core_image_transfer_event(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  CoreImageUploadMode sse_decode_core_image_upload_mode(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  CoreImageUploadSettings sse_decode_core_image_upload_settings(
     SseDeserializer deserializer,
   );
 
@@ -928,6 +954,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_core_image_upload_settings(
+    CoreImageUploadSettings self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_core_session_state(
     CoreSessionState self,
     SseSerializer serializer,
@@ -1053,6 +1085,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_core_image_transfer_event(
     CoreImageTransferEvent self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_core_image_upload_mode(
+    CoreImageUploadMode self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_core_image_upload_settings(
+    CoreImageUploadSettings self,
     SseSerializer serializer,
   );
 

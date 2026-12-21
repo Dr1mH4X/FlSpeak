@@ -11,7 +11,7 @@
 ## 目录同步、凭据存储、重连与身份升级
 
 - 频道目录接入 `tsclient-rs` 实时频道创建、编辑、移动、删除、描述变更与密码状态变更通知：纯频道变更经独立事件下发且不触发权限探针缓存失效，删除父频道时按整棵子树级联清理订阅与前端描述缓存；`ViewStore` 就绪后周期兜底校对降频至 5 分钟（未就绪时保持 30 秒），服务端拒绝显式列表命令时回退至 `ViewStore` 内存快照，且内容未变时跳过广播。
-- 服务器密码、默认频道密码与一次性权限密钥独立于 `preferences.json` 加密保存：Windows / macOS / iOS 由系统钥匙串保管 32 字节主密钥并加密 `secrets.enc`（`FLS1`），Android 通过 Keystore AES-256-GCM 封装主密钥存入 `secrets.enc` 文件头（`FLSA`）并在系统备份规则中排除该文件，Linux 使用独立 `0600` 文件 `secrets.json`（非 Linux 平台严禁读取明文）。读取或解密失败时进入显式锁定态阻断写入且不覆盖旧文件，经前端重置入口归档 `.bak` 后重建主密钥；通过 FFI 仅向界面暴露 `has_*` 布尔位与非敏感字段，一次性权限密钥在 `initserver` 成功后自动清除且自动重连不重发。
+- 服务器密码、默认频道密码、一次性权限密钥与图片上传凭据（云图床兑换码、自定义 HTTP PUT Bearer token）独立于 `preferences.json` 统一由 Rust `SecretStore` 保管：Windows / iOS / 具备签名 entitlement 的 macOS 由系统钥匙串（Apple 平台使用 Data Protection Keychain）保管 32 字节主密钥并加密 `secrets.enc`（`FLS1`）；macOS ad-hoc 签名构建在 Data Protection Keychain 返回 `-34018` 时自动回退至 App Sandbox 内独立 `0600` 文件 `secrets.json`（不访问旧版登录钥匙串，若发现旧版 `secrets.enc` 则一次性迁移清理）；Android 通过 Keystore AES-256-GCM 封装主密钥存入 `secrets.enc` 文件头（`FLSA`）并在系统备份规则中排除该文件；Linux 使用独立 `0600` 文件 `secrets.json`。读取或解密失败时进入显式锁定态阻断凭据写入且不覆盖旧文件，经前端重置入口归档 `.bak` 后重建主密钥；服务器凭据通过 FFI 仅向界面暴露 `has_*` 布尔位与非敏感字段，一次性权限密钥在 `initserver` 成功后自动清除且自动重连不重发。
 - 自动重连仅在非用户主动断开且此前处于已连接状态的异常断线时触发；手动连接/断开递增连接代次，旧重连定时任务失效；自动重连遇到服务器密码（`1028`）或默认频道密码（`781`）错误时立即中止重连并转交前端弹窗输入。
 - 连续 3 次建连握手超时触发身份等级提升；挖矿跑在独立 OS 线程，不阻塞 Actor 且支持取消；身份、档案、凭据库与压缩历史通过同目录临时文件 + `sync_all` + 原子 rename 写入，Unix 权限严格为 `0600`。
 

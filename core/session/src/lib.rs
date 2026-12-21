@@ -18,8 +18,9 @@ mod streams;
 mod updates;
 
 pub use settings::{
-    AppSettings, AudioSettings, HotkeyBinding, MemberAudioOverride, NetworkSettings,
-    SettingsManager, SoundCueEventToggles, SoundCuesSettings, UiSettings,
+    AppSettings, AudioSettings, HotkeyBinding, ImageHostSecrets, ImageUploadMode,
+    ImageUploadSettings, MemberAudioOverride, NetworkSettings, ResolvedImageUploadSettings,
+    SecretStoreError, SettingsManager, SoundCueEventToggles, SoundCuesSettings, UiSettings,
 };
 pub use streams::{PublisherSignal, StreamEndReason, StreamView};
 

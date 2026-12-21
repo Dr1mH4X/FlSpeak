@@ -1,8 +1,9 @@
-//! 跨平台加密凭据存储：由 Rust 独占服务器密码、默认频道密码与待兑换权限密钥的持久化。
+//! 跨平台加密凭据存储：由 Rust 独占服务器密码、默认频道密码、待兑换权限密钥与图片上传凭据的持久化。
 //!
-//! - Windows / macOS / iOS：系统钥匙串仅保存一把 32 字节主密钥，启动时读取一次并用 AES-256-GCM 加解密 `secrets.enc`（`FLS1` 魔数）。
+//! - Windows / iOS / 具备签名 entitlement 的 macOS：系统钥匙串仅保存一把 32 字节主密钥，启动时读取一次并用 AES-256-GCM 加解密 `secrets.enc`（`FLS1` 魔数）；Apple 平台使用 Data Protection Keychain。
+//! - macOS ad-hoc 签名构建（Data Protection Keychain 返回 `-34018`）：跳过旧版登录钥匙串，在 App Sandbox 目录内使用独立 `0600` 文件 `secrets.json`；若发现旧版 `secrets.enc` 则尝试一次性迁移并归档清理。
 //! - Android：通过 Kotlin Android Keystore JNI 桥接包装 32 字节主密钥，包装后的主密钥直接写入 `secrets.enc` 文件头（`FLSA` 魔数）。
-//! - Linux：跳过系统钥匙串，使用独立文件名 `secrets.json` 做 `0600` 原子写入；非 Linux 平台严禁读取 `secrets.json` 或解析明文。
+//! - Linux：跳过系统钥匙串，使用独立文件名 `secrets.json` 做 `0600` 原子写入；启用 `Keychain` 驱动的平台严禁将 `secrets.enc` 解析为明文。
 //! - 读取钥匙串或解密失败时进入显式 `Locked` 状态：阻断一切凭据写入以保护原文件，仅支持显式归档 `.bak` 后重建主密钥解锁。
 
 use std::collections::BTreeMap;
@@ -138,6 +139,62 @@ impl fmt::Debug for ServerSecrets {
     }
 }
 
+/// 聊天图片上传敏感凭据（云图床兑换码与自定义 HTTP PUT Bearer token）。
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ImageHostSecrets {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud_cdk: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_put_token: Option<String>,
+}
+
+impl ImageHostSecrets {
+    pub fn normalize(&mut self) {
+        self.cloud_cdk = self
+            .cloud_cdk
+            .take()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty());
+        self.http_put_token = self
+            .http_put_token
+            .take()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty());
+    }
+
+    pub fn normalized(mut self) -> Self {
+        self.normalize();
+        self
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.cloud_cdk
+            .as_deref()
+            .is_none_or(|v| v.trim().is_empty())
+            && self
+                .http_put_token
+                .as_deref()
+                .is_none_or(|v| v.trim().is_empty())
+    }
+}
+
+impl fmt::Debug for ImageHostSecrets {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mark = |opt: &Option<String>| {
+            if opt.as_deref().is_some_and(|v| !v.is_empty()) {
+                "[redacted]"
+            } else {
+                "None"
+            }
+        };
+        f.debug_struct("ImageHostSecrets")
+            .field("cloud_cdk", &mark(&self.cloud_cdk))
+            .field("http_put_token", &mark(&self.http_put_token))
+            .finish()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SecretStoreError {
     #[error("local secret store is locked: {0}")]
@@ -165,6 +222,21 @@ struct SecretPayload {
     version: u32,
     #[serde(default)]
     servers: BTreeMap<String, ServerSecrets>,
+    #[serde(default, skip_serializing_if = "ImageHostSecrets::is_empty")]
+    image_host: ImageHostSecrets,
+}
+
+impl SecretPayload {
+    fn normalized(mut self) -> Self {
+        self.version = PLAIN_SCHEMA_VERSION;
+        self.servers = prune_empty(self.servers);
+        self.image_host.normalize();
+        self
+    }
+
+    fn is_empty(&self) -> bool {
+        self.servers.is_empty() && self.image_host.is_empty()
+    }
 }
 
 fn plain_schema_version() -> u32 {
@@ -177,6 +249,9 @@ pub trait KeychainProvider: Send + Sync {
     fn store_master_key(&self, key: &[u8; MASTER_KEY_LEN]) -> Result<(), String>;
     fn delete_master_key(&self) -> Result<(), String>;
 }
+
+#[cfg(any(target_os = "macos", test))]
+type KeychainProbeResult = Result<Option<Zeroizing<[u8; MASTER_KEY_LEN]>>, (Option<i32>, String)>;
 
 /// Android Keystore 包装/解包主密钥抽象（由 `flspeak_ffi` 经 JNI 绑定 Kotlin 实现）。
 pub trait KeyWrapProvider: Send + Sync {
@@ -206,25 +281,22 @@ pub(crate) enum SecretDriver {
         cached_key: Option<(Zeroizing<[u8; MASTER_KEY_LEN]>, Vec<u8>)>,
     },
     #[cfg(any(
+        target_os = "macos",
         target_os = "linux",
-        not(any(
-            target_os = "macos",
-            target_os = "ios",
-            target_os = "windows",
-            target_os = "android"
-        )),
+        not(any(target_os = "ios", target_os = "windows", target_os = "android")),
         test
     ))]
-    LinuxPlain,
+    LocalFile0600,
 }
 
 impl SecretDriver {
+    #[cfg(any(not(target_os = "macos"), test))]
     pub(crate) fn for_current_platform() -> Self {
         #[cfg(test)]
         {
             #[cfg(target_os = "linux")]
             {
-                Self::LinuxPlain
+                Self::LocalFile0600
             }
             #[cfg(not(target_os = "linux"))]
             {
@@ -236,7 +308,7 @@ impl SecretDriver {
         }
         #[cfg(not(test))]
         {
-            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            #[cfg(target_os = "ios")]
             {
                 Self::Keychain {
                     provider: Arc::new(AppleKeychainProvider),
@@ -263,7 +335,7 @@ impl SecretDriver {
             }
             #[cfg(target_os = "linux")]
             {
-                Self::LinuxPlain
+                Self::LocalFile0600
             }
             #[cfg(not(any(
                 target_os = "macos",
@@ -273,7 +345,7 @@ impl SecretDriver {
                 target_os = "linux"
             )))]
             {
-                Self::LinuxPlain
+                Self::LocalFile0600
             }
         }
     }
@@ -285,16 +357,12 @@ impl SecretDriver {
             #[cfg(any(target_os = "android", test))]
             Self::AndroidWrapped { .. } => ENCRYPTED_SECRETS_FILE,
             #[cfg(any(
+                target_os = "macos",
                 target_os = "linux",
-                not(any(
-                    target_os = "macos",
-                    target_os = "ios",
-                    target_os = "windows",
-                    target_os = "android"
-                )),
+                not(any(target_os = "ios", target_os = "windows", target_os = "android")),
                 test
             ))]
-            Self::LinuxPlain => LINUX_PLAIN_SECRETS_FILE,
+            Self::LocalFile0600 => LINUX_PLAIN_SECRETS_FILE,
         }
     }
 }
@@ -305,18 +373,193 @@ pub struct SecretStore {
     driver: SecretDriver,
     status: SecretStoreStatus,
     secrets: BTreeMap<String, ServerSecrets>,
+    image_host: ImageHostSecrets,
 }
 
 impl SecretStore {
+    pub(crate) fn open_for_current_platform(dir: PathBuf) -> Self {
+        #[cfg(all(target_os = "macos", not(test)))]
+        {
+            let dp_provider: Arc<dyn KeychainProvider> = Arc::new(AppleKeychainProvider);
+            let legacy_provider: Arc<dyn KeychainProvider> = Arc::new(AppleLegacyKeychainProvider);
+            let dp_probe = AppleKeychainProvider::load_master_key_with_status();
+            Self::open_macos_with_probe(dir, dp_provider, dp_probe, legacy_provider)
+        }
+        #[cfg(any(not(target_os = "macos"), test))]
+        {
+            Self::open(dir, SecretDriver::for_current_platform())
+        }
+    }
+
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn open_macos_with_probe(
+        dir: PathBuf,
+        dp_provider: Arc<dyn KeychainProvider>,
+        dp_probe: KeychainProbeResult,
+        legacy_provider: Arc<dyn KeychainProvider>,
+    ) -> Self {
+        match dp_probe {
+            Ok(cached_key) => {
+                let enc_path = dir.join(ENCRYPTED_SECRETS_FILE);
+                let plain_path = dir.join(LINUX_PLAIN_SECRETS_FILE);
+                let mut driver = SecretDriver::Keychain {
+                    provider: dp_provider,
+                    cached_key,
+                };
+                if !enc_path.exists() && plain_path.exists() {
+                    let mut plain_driver = SecretDriver::LocalFile0600;
+                    match read_and_decode(&plain_path, &mut plain_driver) {
+                        Ok(payload) => match encode_payload(&payload, &mut driver)
+                            .and_then(|encoded| write_atomic_0600(&enc_path, &encoded))
+                            .and_then(|()| read_and_decode(&enc_path, &mut driver))
+                        {
+                            Ok(verified) if verified == payload => {
+                                let _ = std::fs::remove_file(&plain_path);
+                                tracing::info!(
+                                    target: "session",
+                                    "migrated sandbox secrets.json into Data Protection Keychain secrets.enc"
+                                );
+                                return Self {
+                                    dir,
+                                    driver,
+                                    status: SecretStoreStatus::Unlocked,
+                                    secrets: verified.servers,
+                                    image_host: verified.image_host,
+                                };
+                            }
+                            Ok(_) => {
+                                tracing::warn!(
+                                    target: "session",
+                                    "verification mismatch migrating secrets.json to secrets.enc; keeping secrets.json"
+                                );
+                            }
+                            Err(err) => {
+                                tracing::warn!(
+                                    target: "session",
+                                    error = %err,
+                                    "failed to migrate secrets.json into Data Protection Keychain; keeping secrets.json"
+                                );
+                            }
+                        },
+                        Err(err) => {
+                            tracing::warn!(
+                                target: "session",
+                                error = %err,
+                                "failed to read secrets.json for Data Protection Keychain upgrade"
+                            );
+                        }
+                    }
+                    let _ = std::fs::remove_file(&enc_path);
+                }
+                Self::open(dir, driver)
+            }
+            Err((code, _reason)) if code == Some(ERR_SEC_MISSING_ENTITLEMENT_VALUE) => {
+                let enc_path = dir.join(ENCRYPTED_SECRETS_FILE);
+                let plain_path = dir.join(LINUX_PLAIN_SECRETS_FILE);
+                if plain_path.exists() || !enc_path.exists() {
+                    return Self::open(dir, SecretDriver::LocalFile0600);
+                }
+                let mut legacy_driver = SecretDriver::Keychain {
+                    provider: Arc::clone(&legacy_provider),
+                    cached_key: None,
+                };
+                match read_and_decode(&enc_path, &mut legacy_driver) {
+                    Ok(payload) => {
+                        let mut file_driver = SecretDriver::LocalFile0600;
+                        match encode_payload(&payload, &mut file_driver)
+                            .and_then(|encoded| write_atomic_0600(&plain_path, &encoded))
+                            .and_then(|()| read_and_decode(&plain_path, &mut file_driver))
+                        {
+                            Ok(verified) if verified == payload => {
+                                let _ = std::fs::remove_file(&enc_path);
+                                if let Err(err) = legacy_provider.delete_master_key() {
+                                    tracing::warn!(
+                                        target: "session",
+                                        error = %err,
+                                        "failed to remove migrated legacy keychain master key"
+                                    );
+                                }
+                                tracing::info!(
+                                    target: "session",
+                                    "migrated legacy macOS secrets.enc into sandbox 0600 secrets.json"
+                                );
+                                Self {
+                                    dir,
+                                    driver: file_driver,
+                                    status: SecretStoreStatus::Unlocked,
+                                    secrets: verified.servers,
+                                    image_host: verified.image_host,
+                                }
+                            }
+                            Ok(_) => Self {
+                                dir,
+                                driver: file_driver,
+                                status: SecretStoreStatus::Locked {
+                                    reason: "legacy secret migration verification mismatch"
+                                        .to_string(),
+                                },
+                                secrets: BTreeMap::new(),
+                                image_host: ImageHostSecrets::default(),
+                            },
+                            Err(err) => Self {
+                                dir,
+                                driver: file_driver,
+                                status: SecretStoreStatus::Locked {
+                                    reason: err.to_string(),
+                                },
+                                secrets: BTreeMap::new(),
+                                image_host: ImageHostSecrets::default(),
+                            },
+                        }
+                    }
+                    Err(err) => {
+                        tracing::warn!(
+                            target: "session",
+                            error = %err,
+                            "failed to migrate legacy macOS secrets.enc; preserving original file in locked state"
+                        );
+                        Self {
+                            dir,
+                            driver: SecretDriver::LocalFile0600,
+                            status: SecretStoreStatus::Locked {
+                                reason: err.to_string(),
+                            },
+                            secrets: BTreeMap::new(),
+                            image_host: ImageHostSecrets::default(),
+                        }
+                    }
+                }
+            }
+            Err((_, reason)) => {
+                tracing::warn!(
+                    target: "session",
+                    error = %reason,
+                    "failed to access macOS Data Protection Keychain; locking secret store"
+                );
+                Self {
+                    dir,
+                    driver: SecretDriver::Keychain {
+                        provider: dp_provider,
+                        cached_key: None,
+                    },
+                    status: SecretStoreStatus::Locked { reason },
+                    secrets: BTreeMap::new(),
+                    image_host: ImageHostSecrets::default(),
+                }
+            }
+        }
+    }
+
     pub(crate) fn open(dir: PathBuf, mut driver: SecretDriver) -> Self {
         let path = dir.join(driver.file_name());
         if path.exists() {
             match read_and_decode(&path, &mut driver) {
-                Ok(secrets) => Self {
+                Ok(payload) => Self {
                     dir,
                     driver,
                     status: SecretStoreStatus::Unlocked,
-                    secrets,
+                    secrets: payload.servers,
+                    image_host: payload.image_host,
                 },
                 Err(err) => {
                     tracing::warn!(
@@ -332,6 +575,7 @@ impl SecretStore {
                             reason: err.to_string(),
                         },
                         secrets: BTreeMap::new(),
+                        image_host: ImageHostSecrets::default(),
                     }
                 }
             }
@@ -342,7 +586,7 @@ impl SecretStore {
                 SecretDriver::Keychain {
                     provider,
                     cached_key,
-                } => match provider.load_master_key() {
+                } if cached_key.is_none() => match provider.load_master_key() {
                     Ok(Some(key)) => *cached_key = Some(key),
                     Ok(None) => {}
                     Err(reason) => {
@@ -356,6 +600,7 @@ impl SecretStore {
                             driver,
                             status: SecretStoreStatus::Locked { reason },
                             secrets: BTreeMap::new(),
+                            image_host: ImageHostSecrets::default(),
                         };
                     }
                 },
@@ -367,6 +612,7 @@ impl SecretStore {
                 driver,
                 status: SecretStoreStatus::Unlocked,
                 secrets: BTreeMap::new(),
+                image_host: ImageHostSecrets::default(),
             }
         }
     }
@@ -394,22 +640,13 @@ impl SecretStore {
         &self.secrets
     }
 
-    /// 原子替换全部凭据并在返回前读回校验；若处于 `Locked` 状态则立即阻断写入。
-    pub fn replace_all(
-        &mut self,
-        next: BTreeMap<String, ServerSecrets>,
-    ) -> Result<(), SecretStoreError> {
-        if let SecretStoreStatus::Locked { reason } = &self.status {
-            return Err(SecretStoreError::Locked(reason.clone()));
-        }
+    pub fn image_host(&self) -> &ImageHostSecrets {
+        &self.image_host
+    }
 
-        let cleaned = prune_empty(next);
+    fn write_and_verify(&mut self, payload: &SecretPayload) -> Result<(), SecretStoreError> {
         let path = self.file_path();
-        if cleaned == self.secrets && (!cleaned.is_empty() || !path.exists()) {
-            return Ok(());
-        }
-
-        let encoded = encode_payload(&cleaned, &mut self.driver).inspect_err(|err| {
+        let encoded = encode_payload(payload, &mut self.driver).inspect_err(|err| {
             tracing::warn!(
                 target: "session",
                 error = %err,
@@ -427,7 +664,7 @@ impl SecretStore {
                 "failed to read back secret store after write"
             );
         })?;
-        if verified != cleaned {
+        if verified != *payload {
             tracing::warn!(
                 target: "session",
                 path = %path.display(),
@@ -437,7 +674,61 @@ impl SecretStore {
                 "secret store verification mismatch after write".to_string(),
             ));
         }
-        self.secrets = cleaned;
+        Ok(())
+    }
+
+    /// 原子替换全部服务器凭据（保留图片上传凭据）并在返回前读回校验；若处于 `Locked` 状态则立即阻断写入。
+    pub fn replace_all(
+        &mut self,
+        next: BTreeMap<String, ServerSecrets>,
+    ) -> Result<(), SecretStoreError> {
+        if let SecretStoreStatus::Locked { reason } = &self.status {
+            return Err(SecretStoreError::Locked(reason.clone()));
+        }
+
+        let cleaned = prune_empty(next);
+        let path = self.file_path();
+        if cleaned == self.secrets
+            && (!cleaned.is_empty() || !self.image_host.is_empty() || !path.exists())
+        {
+            return Ok(());
+        }
+
+        let payload = SecretPayload {
+            version: PLAIN_SCHEMA_VERSION,
+            servers: cleaned,
+            image_host: self.image_host.clone(),
+        }
+        .normalized();
+        self.write_and_verify(&payload)?;
+        self.secrets = payload.servers;
+        self.image_host = payload.image_host;
+        Ok(())
+    }
+
+    /// 原子替换图片上传凭据（保留服务器凭据）并在返回前读回校验；若处于 `Locked` 状态则立即阻断写入。
+    pub fn set_image_host(&mut self, next: ImageHostSecrets) -> Result<(), SecretStoreError> {
+        if let SecretStoreStatus::Locked { reason } = &self.status {
+            return Err(SecretStoreError::Locked(reason.clone()));
+        }
+
+        let normalized = next.normalized();
+        let path = self.file_path();
+        if normalized == self.image_host
+            && (!normalized.is_empty() || !self.secrets.is_empty() || !path.exists())
+        {
+            return Ok(());
+        }
+
+        let payload = SecretPayload {
+            version: PLAIN_SCHEMA_VERSION,
+            servers: self.secrets.clone(),
+            image_host: normalized,
+        }
+        .normalized();
+        self.write_and_verify(&payload)?;
+        self.secrets = payload.servers;
+        self.image_host = payload.image_host;
         Ok(())
     }
 
@@ -472,24 +763,21 @@ impl SecretStore {
     /// 显式重置本地凭据库：先将旧文件归档为 `.bak`，再重建主密钥并写入校验后的空库以解除 `Locked`。
     pub fn reset(&mut self) -> Result<Option<PathBuf>, SecretStoreError> {
         let path = self.file_path();
-        let backup = if path.exists() {
-            let backup_path = next_backup_path(&path);
-            std::fs::rename(&path, &backup_path).map_err(|err| {
-                tracing::warn!(
-                    target: "session",
-                    error = %err,
-                    backup = %backup_path.display(),
-                    "failed to archive existing secret store"
-                );
-                SecretStoreError::Io(format!(
-                    "failed to archive existing secret store to {}: {err}",
-                    backup_path.display()
-                ))
-            })?;
-            Some(backup_path)
+        let mut backup = if path.exists() {
+            Some(archive_file(&path)?)
         } else {
             None
         };
+        #[cfg(any(target_os = "macos", test))]
+        {
+            let enc_path = self.dir.join(ENCRYPTED_SECRETS_FILE);
+            if path != enc_path && enc_path.exists() {
+                let enc_backup = archive_file(&enc_path)?;
+                if backup.is_none() {
+                    backup = Some(enc_backup);
+                }
+            }
+        }
 
         match &mut self.driver {
             #[cfg(any(target_os = "macos", target_os = "ios", target_os = "windows", test))]
@@ -546,19 +834,15 @@ impl SecretStore {
                 *cached_key = Some((fresh_key, wrapped));
             }
             #[cfg(any(
+                target_os = "macos",
                 target_os = "linux",
-                not(any(
-                    target_os = "macos",
-                    target_os = "ios",
-                    target_os = "windows",
-                    target_os = "android"
-                )),
+                not(any(target_os = "ios", target_os = "windows", target_os = "android")),
                 test
             ))]
-            SecretDriver::LinuxPlain => {}
+            SecretDriver::LocalFile0600 => {}
         }
 
-        let empty = BTreeMap::new();
+        let empty = SecretPayload::default().normalized();
         let encoded = encode_payload(&empty, &mut self.driver)?;
         write_atomic_0600(&path, &encoded)?;
         let verified = read_and_decode(&path, &mut self.driver)?;
@@ -569,9 +853,27 @@ impl SecretStore {
         }
 
         self.secrets.clear();
+        self.image_host = ImageHostSecrets::default();
         self.status = SecretStoreStatus::Unlocked;
         Ok(backup)
     }
+}
+
+fn archive_file(path: &Path) -> Result<PathBuf, SecretStoreError> {
+    let backup_path = next_backup_path(path);
+    std::fs::rename(path, &backup_path).map_err(|err| {
+        tracing::warn!(
+            target: "session",
+            error = %err,
+            backup = %backup_path.display(),
+            "failed to archive existing secret store"
+        );
+        SecretStoreError::Io(format!(
+            "failed to archive existing secret store to {}: {err}",
+            backup_path.display()
+        ))
+    })?;
+    Ok(backup_path)
 }
 
 fn prune_empty(map: BTreeMap<String, ServerSecrets>) -> BTreeMap<String, ServerSecrets> {
@@ -678,13 +980,10 @@ fn aes_gcm_decrypt(
 }
 
 fn encode_payload(
-    secrets: &BTreeMap<String, ServerSecrets>,
+    payload: &SecretPayload,
     driver: &mut SecretDriver,
 ) -> Result<Vec<u8>, SecretStoreError> {
-    let payload = SecretPayload {
-        version: PLAIN_SCHEMA_VERSION,
-        servers: secrets.clone(),
-    };
+    let payload = payload.clone().normalized();
     #[cfg(any(
         target_os = "macos",
         target_os = "ios",
@@ -791,16 +1090,12 @@ fn encode_payload(
             Ok(out)
         }
         #[cfg(any(
+            target_os = "macos",
             target_os = "linux",
-            not(any(
-                target_os = "macos",
-                target_os = "ios",
-                target_os = "windows",
-                target_os = "android"
-            )),
+            not(any(target_os = "ios", target_os = "windows", target_os = "android")),
             test
         ))]
-        SecretDriver::LinuxPlain => serde_json::to_vec_pretty(&payload)
+        SecretDriver::LocalFile0600 => serde_json::to_vec_pretty(&payload)
             .map_err(|err| SecretStoreError::InvalidFormat(format!("serialize secrets: {err}"))),
     }
 }
@@ -808,7 +1103,7 @@ fn encode_payload(
 fn read_and_decode(
     path: &Path,
     driver: &mut SecretDriver,
-) -> Result<BTreeMap<String, ServerSecrets>, SecretStoreError> {
+) -> Result<SecretPayload, SecretStoreError> {
     let raw = std::fs::read(path)
         .map_err(|err| SecretStoreError::Io(format!("read {}: {err}", path.display())))?;
 
@@ -887,22 +1182,18 @@ fn read_and_decode(
             plain
         }
         #[cfg(any(
+            target_os = "macos",
             target_os = "linux",
-            not(any(
-                target_os = "macos",
-                target_os = "ios",
-                target_os = "windows",
-                target_os = "android"
-            )),
+            not(any(target_os = "ios", target_os = "windows", target_os = "android")),
             test
         ))]
-        SecretDriver::LinuxPlain => Zeroizing::new(raw),
+        SecretDriver::LocalFile0600 => Zeroizing::new(raw),
     };
 
     let payload: SecretPayload = serde_json::from_slice(&plaintext).map_err(|err| {
         SecretStoreError::InvalidFormat(format!("invalid secret store JSON payload: {err}"))
     })?;
-    Ok(prune_empty(payload.servers))
+    Ok(payload.normalized())
 }
 
 pub(crate) fn write_atomic_0600(path: &Path, bytes: &[u8]) -> Result<(), SecretStoreError> {
@@ -920,16 +1211,52 @@ pub(crate) fn write_atomic_0600(path: &Path, bytes: &[u8]) -> Result<(), SecretS
 
 // ── 平台原语实现 ────────────────────────────────────────────────────────────
 
+#[cfg(any(target_os = "macos", test))]
+const ERR_SEC_MISSING_ENTITLEMENT_VALUE: i32 = -34018;
+
 #[cfg(all(any(target_os = "macos", target_os = "ios"), not(test)))]
 struct AppleKeychainProvider;
 
 #[cfg(all(any(target_os = "macos", target_os = "ios"), not(test)))]
-impl KeychainProvider for AppleKeychainProvider {
-    fn load_master_key(&self) -> Result<Option<Zeroizing<[u8; MASTER_KEY_LEN]>>, String> {
-        match security_framework::passwords::get_generic_password(
+impl AppleKeychainProvider {
+    fn protected_options() -> security_framework::passwords::PasswordOptions {
+        let mut options = security_framework::passwords::PasswordOptions::new_generic_password(
             APPLE_KEYCHAIN_SERVICE,
             APPLE_KEYCHAIN_ACCOUNT,
-        ) {
+        );
+        options.use_protected_keychain();
+        options
+    }
+
+    #[cfg(target_os = "macos")]
+    fn load_master_key_with_status() -> KeychainProbeResult {
+        match security_framework::passwords::generic_password(Self::protected_options()) {
+            Ok(bytes) => {
+                let bytes = Zeroizing::new(bytes);
+                let arr: [u8; MASTER_KEY_LEN] = bytes.as_slice().try_into().map_err(|_| {
+                    (
+                        None,
+                        "stored keychain master key has unexpected length".to_string(),
+                    )
+                })?;
+                Ok(Some(Zeroizing::new(arr)))
+            }
+            Err(err) if err.code() == ERR_SEC_ITEM_NOT_FOUND => Ok(None),
+            Err(err) => Err((
+                Some(err.code()),
+                format!(
+                    "Apple Keychain read failed (OSStatus={}): {err}",
+                    err.code()
+                ),
+            )),
+        }
+    }
+}
+
+#[cfg(all(any(target_os = "macos", target_os = "ios"), not(test)))]
+impl KeychainProvider for AppleKeychainProvider {
+    fn load_master_key(&self) -> Result<Option<Zeroizing<[u8; MASTER_KEY_LEN]>>, String> {
+        match security_framework::passwords::generic_password(Self::protected_options()) {
             Ok(bytes) => {
                 let bytes = Zeroizing::new(bytes);
                 let arr: [u8; MASTER_KEY_LEN] = bytes
@@ -947,17 +1274,56 @@ impl KeychainProvider for AppleKeychainProvider {
     }
 
     fn store_master_key(&self, key: &[u8; MASTER_KEY_LEN]) -> Result<(), String> {
-        security_framework::passwords::set_generic_password(
+        security_framework::passwords::set_generic_password_options(key, Self::protected_options())
+            .map_err(|err| {
+                format!(
+                    "Apple Keychain write failed (OSStatus={}): {err}",
+                    err.code()
+                )
+            })
+    }
+
+    fn delete_master_key(&self) -> Result<(), String> {
+        match security_framework::passwords::delete_generic_password_options(
+            Self::protected_options(),
+        ) {
+            Ok(()) => Ok(()),
+            Err(err) if err.code() == ERR_SEC_ITEM_NOT_FOUND => Ok(()),
+            Err(err) => Err(format!(
+                "Apple Keychain delete failed (OSStatus={}): {err}",
+                err.code()
+            )),
+        }
+    }
+}
+
+#[cfg(all(target_os = "macos", not(test)))]
+struct AppleLegacyKeychainProvider;
+
+#[cfg(all(target_os = "macos", not(test)))]
+impl KeychainProvider for AppleLegacyKeychainProvider {
+    fn load_master_key(&self) -> Result<Option<Zeroizing<[u8; MASTER_KEY_LEN]>>, String> {
+        match security_framework::passwords::get_generic_password(
             APPLE_KEYCHAIN_SERVICE,
             APPLE_KEYCHAIN_ACCOUNT,
-            key,
-        )
-        .map_err(|err| {
-            format!(
-                "Apple Keychain write failed (OSStatus={}): {err}",
+        ) {
+            Ok(bytes) => {
+                let bytes = Zeroizing::new(bytes);
+                let arr: [u8; MASTER_KEY_LEN] = bytes.as_slice().try_into().map_err(|_| {
+                    "stored legacy keychain master key has unexpected length".to_string()
+                })?;
+                Ok(Some(Zeroizing::new(arr)))
+            }
+            Err(err) if err.code() == ERR_SEC_ITEM_NOT_FOUND => Ok(None),
+            Err(err) => Err(format!(
+                "Apple legacy Keychain read failed (OSStatus={}): {err}",
                 err.code()
-            )
-        })
+            )),
+        }
+    }
+
+    fn store_master_key(&self, _key: &[u8; MASTER_KEY_LEN]) -> Result<(), String> {
+        Err("Apple legacy Keychain writes are disabled".to_string())
     }
 
     fn delete_master_key(&self) -> Result<(), String> {
@@ -968,7 +1334,7 @@ impl KeychainProvider for AppleKeychainProvider {
             Ok(()) => Ok(()),
             Err(err) if err.code() == ERR_SEC_ITEM_NOT_FOUND => Ok(()),
             Err(err) => Err(format!(
-                "Apple Keychain delete failed (OSStatus={}): {err}",
+                "Apple legacy Keychain delete failed (OSStatus={}): {err}",
                 err.code()
             )),
         }
@@ -1375,7 +1741,7 @@ mod tests {
     #[test]
     fn linux_plain_store_uses_distinct_secrets_json_with_0600() {
         let dir = temp_dir("linux");
-        let mut store = SecretStore::open(dir.clone(), SecretDriver::LinuxPlain);
+        let mut store = SecretStore::open(dir.clone(), SecretDriver::LocalFile0600);
         assert_eq!(store.file_path(), dir.join(LINUX_PLAIN_SECRETS_FILE));
         store.replace_all(sample_map()).unwrap();
         assert!(dir.join(LINUX_PLAIN_SECRETS_FILE).exists());
@@ -1392,8 +1758,273 @@ mod tests {
             assert_eq!(mode, 0o600);
         }
 
-        let reopened = SecretStore::open(dir.clone(), SecretDriver::LinuxPlain);
+        let reopened = SecretStore::open(dir.clone(), SecretDriver::LocalFile0600);
         assert_eq!(reopened.all(), &sample_map());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn image_host_secrets_redact_debug_and_coexist_with_server_secrets() {
+        let dir = temp_dir("image-host");
+        let keychain = Arc::new(InMemoryKeychain::default());
+        let mut store = SecretStore::open(
+            dir.clone(),
+            SecretDriver::Keychain {
+                provider: Arc::clone(&keychain) as Arc<dyn KeychainProvider>,
+                cached_key: None,
+            },
+        );
+
+        let image_secrets = ImageHostSecrets {
+            cloud_cdk: Some("  FLS-SECRET-CDK  ".into()),
+            http_put_token: Some("  bearer-secret  ".into()),
+        };
+        let debug_text = format!("{image_secrets:?}");
+        assert!(!debug_text.contains("FLS-SECRET-CDK"));
+        assert!(!debug_text.contains("bearer-secret"));
+        assert!(debug_text.contains("[redacted]"));
+
+        store.replace_all(sample_map()).unwrap();
+        store.set_image_host(image_secrets).unwrap();
+        assert_eq!(store.all(), &sample_map());
+        assert_eq!(
+            store.image_host().cloud_cdk.as_deref(),
+            Some("FLS-SECRET-CDK")
+        );
+        assert_eq!(
+            store.image_host().http_put_token.as_deref(),
+            Some("bearer-secret")
+        );
+
+        // Updating server secrets must preserve image host secrets.
+        let mut updated_servers = sample_map();
+        updated_servers.insert(
+            "other.example.com:9987".into(),
+            ServerSecrets {
+                server_password: Some("other-pw".into()),
+                ..ServerSecrets::default()
+            },
+        );
+        store.replace_all(updated_servers.clone()).unwrap();
+        assert_eq!(
+            store.image_host().cloud_cdk.as_deref(),
+            Some("FLS-SECRET-CDK")
+        );
+        assert_eq!(
+            store.image_host().http_put_token.as_deref(),
+            Some("bearer-secret")
+        );
+
+        let reopened = SecretStore::open(
+            dir.clone(),
+            SecretDriver::Keychain {
+                provider: Arc::clone(&keychain) as Arc<dyn KeychainProvider>,
+                cached_key: None,
+            },
+        );
+        assert_eq!(reopened.all(), &updated_servers);
+        assert_eq!(
+            reopened.image_host().cloud_cdk.as_deref(),
+            Some("FLS-SECRET-CDK")
+        );
+        assert_eq!(
+            reopened.image_host().http_put_token.as_deref(),
+            Some("bearer-secret")
+        );
+
+        // Reset clears both server and image host secrets.
+        store.reset().unwrap();
+        assert!(store.all().is_empty());
+        assert!(store.image_host().is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    struct TrackingKeychain {
+        inner: InMemoryKeychain,
+        calls: std::sync::atomic::AtomicUsize,
+        deleted: std::sync::atomic::AtomicBool,
+    }
+
+    impl TrackingKeychain {
+        fn new() -> Self {
+            Self {
+                inner: InMemoryKeychain::default(),
+                calls: std::sync::atomic::AtomicUsize::new(0),
+                deleted: std::sync::atomic::AtomicBool::new(false),
+            }
+        }
+    }
+
+    impl KeychainProvider for TrackingKeychain {
+        fn load_master_key(&self) -> Result<Option<Zeroizing<[u8; MASTER_KEY_LEN]>>, String> {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.inner.load_master_key()
+        }
+
+        fn store_master_key(&self, key: &[u8; MASTER_KEY_LEN]) -> Result<(), String> {
+            self.inner.store_master_key(key)
+        }
+
+        fn delete_master_key(&self) -> Result<(), String> {
+            self.deleted
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            self.inner.delete_master_key()
+        }
+    }
+
+    #[test]
+    fn macos_adhoc_fallback_skips_legacy_keychain_when_no_encrypted_file() {
+        let dir = temp_dir("macos-adhoc-fresh");
+        let dp = Arc::new(InMemoryKeychain::default());
+        let legacy = Arc::new(TrackingKeychain::new());
+
+        let mut store = SecretStore::open_macos_with_probe(
+            dir.clone(),
+            dp,
+            Err((
+                Some(ERR_SEC_MISSING_ENTITLEMENT_VALUE),
+                "missing entitlement".into(),
+            )),
+            Arc::clone(&legacy) as Arc<dyn KeychainProvider>,
+        );
+        assert!(!store.is_locked());
+        assert_eq!(store.file_path(), dir.join(LINUX_PLAIN_SECRETS_FILE));
+        assert_eq!(legacy.calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        store
+            .set_image_host(ImageHostSecrets {
+                cloud_cdk: Some("FLS-ADHOC".into()),
+                http_put_token: None,
+            })
+            .unwrap();
+        assert!(dir.join(LINUX_PLAIN_SECRETS_FILE).exists());
+        assert!(!dir.join(ENCRYPTED_SECRETS_FILE).exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn macos_adhoc_fallback_migrates_legacy_encrypted_store_once() {
+        let dir = temp_dir("macos-adhoc-migrate");
+        let legacy = Arc::new(TrackingKeychain::new());
+        let mut old_store = SecretStore::open(
+            dir.clone(),
+            SecretDriver::Keychain {
+                provider: Arc::clone(&legacy) as Arc<dyn KeychainProvider>,
+                cached_key: None,
+            },
+        );
+        old_store.replace_all(sample_map()).unwrap();
+        old_store
+            .set_image_host(ImageHostSecrets {
+                cloud_cdk: Some("FLS-MIGRATE".into()),
+                http_put_token: Some("tok-mig".into()),
+            })
+            .unwrap();
+        assert!(dir.join(ENCRYPTED_SECRETS_FILE).exists());
+
+        let dp = Arc::new(InMemoryKeychain::default());
+        let migrated = SecretStore::open_macos_with_probe(
+            dir.clone(),
+            dp,
+            Err((
+                Some(ERR_SEC_MISSING_ENTITLEMENT_VALUE),
+                "missing entitlement".into(),
+            )),
+            Arc::clone(&legacy) as Arc<dyn KeychainProvider>,
+        );
+        assert!(!migrated.is_locked());
+        assert_eq!(migrated.file_path(), dir.join(LINUX_PLAIN_SECRETS_FILE));
+        assert_eq!(migrated.all(), &sample_map());
+        assert_eq!(
+            migrated.image_host().cloud_cdk.as_deref(),
+            Some("FLS-MIGRATE")
+        );
+        assert_eq!(
+            migrated.image_host().http_put_token.as_deref(),
+            Some("tok-mig")
+        );
+        assert!(dir.join(LINUX_PLAIN_SECRETS_FILE).exists());
+        assert!(!dir.join(ENCRYPTED_SECRETS_FILE).exists());
+        assert!(legacy.deleted.load(std::sync::atomic::Ordering::SeqCst));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn macos_adhoc_fallback_locks_on_legacy_failure_and_reset_archives_enc() {
+        let dir = temp_dir("macos-adhoc-locked");
+        let original_legacy = Arc::new(InMemoryKeychain::default());
+        let mut old_store = SecretStore::open(
+            dir.clone(),
+            SecretDriver::Keychain {
+                provider: original_legacy,
+                cached_key: None,
+            },
+        );
+        old_store.replace_all(sample_map()).unwrap();
+        let raw_enc = std::fs::read(dir.join(ENCRYPTED_SECRETS_FILE)).unwrap();
+
+        let failing_legacy = Arc::new(InMemoryKeychain::with_error("user denied"));
+        let dp = Arc::new(InMemoryKeychain::default());
+        let mut locked = SecretStore::open_macos_with_probe(
+            dir.clone(),
+            dp,
+            Err((
+                Some(ERR_SEC_MISSING_ENTITLEMENT_VALUE),
+                "missing entitlement".into(),
+            )),
+            failing_legacy,
+        );
+        assert!(locked.is_locked());
+        assert_eq!(
+            std::fs::read(dir.join(ENCRYPTED_SECRETS_FILE)).unwrap(),
+            raw_enc
+        );
+
+        let backup = locked.reset().unwrap().unwrap();
+        assert_eq!(backup, dir.join("secrets.enc.bak"));
+        assert_eq!(std::fs::read(&backup).unwrap(), raw_enc);
+        assert!(!locked.is_locked());
+        assert!(dir.join(LINUX_PLAIN_SECRETS_FILE).exists());
+        assert!(!dir.join(ENCRYPTED_SECRETS_FILE).exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn macos_entitled_data_protection_upgrades_sandbox_secrets_json_to_enc() {
+        let dir = temp_dir("macos-dp-upgrade");
+        let mut plain_store = SecretStore::open(dir.clone(), SecretDriver::LocalFile0600);
+        plain_store.replace_all(sample_map()).unwrap();
+        plain_store
+            .set_image_host(ImageHostSecrets {
+                cloud_cdk: Some("FLS-UPGRADE".into()),
+                http_put_token: None,
+            })
+            .unwrap();
+        assert!(dir.join(LINUX_PLAIN_SECRETS_FILE).exists());
+
+        let dp = Arc::new(InMemoryKeychain::default());
+        let legacy = Arc::new(TrackingKeychain::new());
+        let upgraded = SecretStore::open_macos_with_probe(
+            dir.clone(),
+            Arc::clone(&dp) as Arc<dyn KeychainProvider>,
+            Ok(None),
+            Arc::clone(&legacy) as Arc<dyn KeychainProvider>,
+        );
+        assert!(!upgraded.is_locked());
+        assert_eq!(upgraded.file_path(), dir.join(ENCRYPTED_SECRETS_FILE));
+        assert_eq!(upgraded.all(), &sample_map());
+        assert_eq!(
+            upgraded.image_host().cloud_cdk.as_deref(),
+            Some("FLS-UPGRADE")
+        );
+        assert!(dir.join(ENCRYPTED_SECRETS_FILE).exists());
+        assert!(!dir.join(LINUX_PLAIN_SECRETS_FILE).exists());
+        assert_eq!(legacy.calls.load(std::sync::atomic::Ordering::SeqCst), 0);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

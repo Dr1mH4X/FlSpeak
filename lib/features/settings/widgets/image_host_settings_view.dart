@@ -350,6 +350,15 @@ class _ImageHostSettingsViewState extends ConsumerState<ImageHostSettingsView> {
                   modeExplicit: true,
                 ),
               );
+        } on CoreError catch (error) {
+          if (mounted) {
+            setState(() => _mode = previous);
+            ref
+                .read(noticeCenterProvider.notifier)
+                .show(
+                  _describeImageHostError(error, AppLocalizations.of(context)),
+                );
+          }
         } on Exception {
           if (mounted) {
             setState(() => _mode = previous);
@@ -361,16 +370,62 @@ class _ImageHostSettingsViewState extends ConsumerState<ImageHostSettingsView> {
           if (mounted) setState(() => _busy = false);
         }
       case ImageUploadMode.flspeakCloud:
+        _cdkDebounce?.cancel();
+        _cloudSaveSeq++;
+        final previous = _mode;
+        final saved = _savedCloudCdk?.trim();
         setState(() {
           _mode = ImageUploadMode.flspeakCloud;
           _error = null;
+          _busy = true;
         });
-        final saved = _savedCloudCdk;
-        if (saved != null &&
-            saved.isNotEmpty &&
-            _quota == null &&
-            !_quotaLoading) {
-          unawaited(_loadQuota(saved));
+        try {
+          if (saved == null || saved.isEmpty) {
+            await ref
+                .read(imageUploadSettingsProvider.notifier)
+                .setMode(ImageUploadMode.flspeakCloud);
+            if (!mounted) return;
+            ref
+                .read(noticeCenterProvider.notifier)
+                .show(
+                  AppLocalizations.of(context).cloudImageCdkMissingGuide,
+                  tone: NoticeTone.info,
+                );
+          } else {
+            final quota = await ref
+                .read(imageUploadSettingsProvider.notifier)
+                .saveCloudCdk(saved);
+            if (!mounted) return;
+            setState(() {
+              _quota = quota;
+              _quotaError = null;
+              _quotaLoading = false;
+            });
+          }
+        } on CoreError catch (error) {
+          if (!mounted) return;
+          final message = _describeImageHostError(
+            error,
+            AppLocalizations.of(context),
+          );
+          if (saved != null &&
+              saved.isNotEmpty &&
+              (error is CoreError_CloudCdkInvalid ||
+                  error is CoreError_CloudCdkExpired ||
+                  error is CoreError_CloudCdkBlocked)) {
+            setState(() => _error = message);
+          } else {
+            setState(() => _mode = previous);
+            ref.read(noticeCenterProvider.notifier).show(message);
+          }
+        } on Exception {
+          if (!mounted) return;
+          setState(() => _mode = previous);
+          ref
+              .read(noticeCenterProvider.notifier)
+              .show(AppLocalizations.of(context).imageHostStorageFailed);
+        } finally {
+          if (mounted) setState(() => _busy = false);
         }
       case ImageUploadMode.customHttpPut:
         _cdkDebounce?.cancel();
@@ -814,13 +869,7 @@ class _ImageHostSettingsViewState extends ConsumerState<ImageHostSettingsView> {
       data: (value) {
         if (!_loaded) {
           _loaded = true;
-          _mode =
-              (!value.modeExplicit &&
-                  value.mode == ImageUploadMode.tsServer &&
-                  value.httpPut == null &&
-                  value.cloudCdk == null)
-              ? ImageUploadMode.flspeakCloud
-              : value.mode;
+          _mode = value.mode;
           _savedHttpPut = value.httpPut;
           _savedCloudCdk = value.cloudCdk;
           _upload.text = value.httpPut?.uploadBase ?? '';

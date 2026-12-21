@@ -1878,7 +1878,10 @@ class AppLocalizationsZh extends AppLocalizations {
   String get cloudImageCdkHint => 'FLS-XXXX-XXXX-XXXX-XXXX';
 
   @override
-  String get cloudImageCdkRequired => '请先在图片上传设置中填写兑换码';
+  String get cloudImageCdkRequired => '云图床未填写兑换码，点击前往设置';
+
+  @override
+  String get cloudImageCdkMissingGuide => '尚未填写兑换码，填写后即可使用云图床';
 
   @override
   String get cloudImageGetCode => '获取兑换码';

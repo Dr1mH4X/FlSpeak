@@ -22,6 +22,7 @@ import 'package:flspeak/core/logging/logger.dart';
 import 'package:flspeak/core/hotkey_runtime.dart';
 import 'package:flspeak/core/hotkeys.dart';
 import 'package:flspeak/features/settings/settings_page.dart';
+import 'package:flspeak/features/settings/widgets/image_host_settings_view.dart';
 import 'package:flspeak/theme/app_theme.dart';
 import 'package:flspeak/core/models.dart';
 import 'package:flspeak/core/notices.dart';
@@ -1331,6 +1332,62 @@ void main() {
       final topBannerY = tester.getTopLeft(find.text('连接失败')).dy;
       expect(topBannerY, greaterThanOrEqualTo(32 + Sizes.header + 8));
       expect(topBannerY, lessThan(32 + 32 + Sizes.header + 8));
+    },
+  );
+
+  testWidgets(
+    'tapping a NoticeCenter banner with openImageUploadSettings opens ImageHostSettingsView and pops cleanly',
+    (tester) async {
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(_PttCore()),
+          storePathProvider.overrideWithValue(
+            '/tmp/flspeak-test/preferences.json',
+          ),
+          sessionViewProvider.overrideWith(_PttSession.new),
+          preferencesStoreProvider.overrideWithValue(
+            PreferencesStore.inMemory(
+              preferences: const SessionPreferences(
+                nickname: 'Test',
+                locale: 'zh',
+              ),
+            ),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const TsClientApp(),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      container
+          .read(noticeCenterProvider.notifier)
+          .show(
+            '云图床未填写兑换码，点击前往设置',
+            tone: NoticeTone.info,
+            action: NoticeAction.openImageUploadSettings,
+          );
+      await tester.pumpAndSettle();
+
+      final bannerText = find.text('云图床未填写兑换码，点击前往设置');
+      expect(bannerText, findsOneWidget);
+      await tester.tap(bannerText);
+      await tester.pumpAndSettle();
+
+      expect(find.byType(ImageHostSettingsView), findsOneWidget);
+
+      final backBtn = find.bySemanticsLabel(
+        MaterialLocalizations.of(tester.element(find.byType(SettingsPage).last))
+            .backButtonTooltip,
+      );
+      await tester.tap(backBtn);
+      await tester.pumpAndSettle();
+      expect(find.byType(ImageHostSettingsView), findsNothing);
     },
   );
 

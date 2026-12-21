@@ -14,11 +14,11 @@ TS6 官方图片消息是含 `msg_type: "ts.file.myts"` 与 `file_id` 的 JSON �
 
 ## 聊天图片上传（三模式与预处理管线）
 
-- 图片上传提供 `tsServer`、`flspeakCloud` 与 `customHttpPut` 三种显式模式，默认 `tsServer` 使用当前已连接 TeamSpeak 服务器的频道文件目录（TS6 S3 服务器自动走 S3 预签名上传，TS3 走 TCP 传输）；切换模式时保留已保存的兑换码与自定义 HTTP PUT 配置，清除单项配置不影响另一项，任何模式失败均不跨模式静默回退。
+- 图片上传提供 `flspeakCloud`、`tsServer` 与 `customHttpPut` 三种模式，默认 `flspeakCloud`（未填写兑换码时零外连并在聊天选图/粘贴/上传时通过 `NoticeCenter` 可点击横幅引导前往设置）；可在设置中切换为 `tsServer` 使用当前已连接 TeamSpeak 服务器的频道文件目录（TS6 S3 服务器自动走 S3 预签名上传，TS3 走 TCP 传输）或 `customHttpPut` 自定义图床；切换模式时保留已保存的兑换码与自定义 HTTP PUT 配置，清除单项配置不影响另一项且保持当前模式，任何模式失败均不跨模式静默回退。
 - `tsServer` 模式仅支持当前所在频道的频道聊天，图片以 UTC 时间戳前缀写入 `/flspeak-images/<YYYYMMDD-HHMMSS>-<8hex>.<ext>`（无建目录权限时每连接回退一次至根目录）并发送 `![](<tsfile://<cid><percent-encoded-path>>)`；读取侧严格以消息自身 `target_id` 钉死频道权限、校验 20 MiB 双阶段上限与 PNG/JPEG/GIF/WebP 魔数白名单，并通过 singleflight 去重、每服务器磁盘 LRU 缓存与单连接并发上限控制开销，频道加锁或失败时在图片卡片原位降级提示并提供重试。
-- `flspeakCloud` 模式面向跨频道发图（支持私聊、频道聊天与服务器广播），需用户显式启用并填写兑换码（存储于操作系统安全存储，绝不写入日志）；固定请求 `https://api.146514.xyz` 且禁止重定向、遵循系统代理，返回公开 URL 强制精确匹配 `https://i.146514.xyz/` 源与安全路径，边界例外见 [connection-boundary.md](connection-boundary.md)。
+- `flspeakCloud` 模式面向跨频道发图（支持私聊、频道聊天与服务器广播），需填写有效兑换码后才会发起外连（由 Rust `SecretStore` 统一持久化并于启动时一次性加载至内存，发图期间不访问系统钥匙串，绝不写入日志）；固定请求 `https://api.146514.xyz` 且禁止重定向、遵循系统代理，返回公开 URL 强制精确匹配 `https://i.146514.xyz/` 源与安全路径，边界例外见 [connection-boundary.md](connection-boundary.md)。
 - `flspeakCloud` 上传前在 Rust 侧执行客户端预处理：仅接受 `PNG`/`JPEG`/`GIF`/`WebP` 魔数（拒绝 `AVIF`/`SVG` 等）；输入上限 `20 MiB`；多帧动态 GIF 与含动画标识的 WebP 不重编码直接透传（上限 `5 MiB`）；静态图按安全像素上限解码并在丢弃 EXIF 元数据前应用 EXIF 方向，长边超过 `2560px` 时以 `CatmullRom` 等比缩放，经纯安全 Rust `zenwebp` 编码为 `q=80` 的 WebP（保留透明通道，成品上限 `5 MiB`）。
-- `customHttpPut` 自定义 HTTP PUT 图床配置（上传根地址、公开访问根地址、可选 Bearer token）存于操作系统安全存储（Secure Storage），不落盘至普通偏好或聊天历史；根地址仅接受无凭据/查询/片段的 HTTPS URL（本地回环开发允许 HTTP）并校验官方主机黑名单，旧版已有合法图床配置自动无损迁移至自定义图床模式；上传成功仅凭 2xx 状态码并以公开访问根地址与本地生成的随机文件名拼装 URL，不信任或解析服务端响应正文与重定向；上传失败保留草稿供重试。
+- `customHttpPut` 自定义 HTTP PUT 图床的非敏感配置（模式、上传根地址、公开访问根地址）存于 Rust `preferences.json`，可选 Bearer token 与云图床兑换码一同存于 Rust `SecretStore`（不落盘至普通偏好或聊天历史，发图期间不访问系统钥匙串）；根地址仅接受无凭据/查询/片段的 HTTPS URL（本地回环开发允许 HTTP）并校验官方主机黑名单；上传成功仅凭 2xx 状态码并以公开访问根地址与本地生成的随机文件名拼装 URL，不信任或解析服务端响应正文与重定向；上传失败保留草稿供重试。
 - `flspeakCloud` 与 `customHttpPut` 上传时均经 `32 KiB` 分块流式请求体携带显式 `CONTENT_LENGTH` 上报节流进度，并在 `2xx` 成功后将已校验成品直写 `remote-images/` 缓存，避免发送方二次回拉。
 - 跨客户端线协议：发送侧 HTTP/HTTPS 图片输出裸 `[url]<url>[/url]`，`tsfile://` 保持 `[img]...[/img]`；接收侧将无标签裸 `[url]<http(s)-image-url>[/url]`（剥离查询串与片段后扩展名为 `.png`/`.jpg`/`.jpeg`/`.gif`/`.webp`/`.avif`）还原为 `![image](<url>)`，保留 `[url=href]label[/url]` 为普通链接并继续兼容 `[img]...[/img]`。
 - 全屏媒体查看器支持复用跨平台导出保存当前图片、双指/滚轮/双击缩放平移以及桌面端方向键切换与 `Esc` 关闭，并遵循系统减弱动态效果设置。

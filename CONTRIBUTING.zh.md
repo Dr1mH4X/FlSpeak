@@ -32,7 +32,7 @@ git checkout -b feat/your-feature-name
 - **just**：命令执行器（可通过 `cargo install just` 或 `brew install just` 安装）
 - **平台系统依赖**：
   - macOS：`pkg-config`（推荐使用 `brew install pkgconf`）
-  - Linux：`libsecret-1-dev`、`libasound2-dev`
+  - Linux：`libasound2-dev`
 
 ### 常用开发命令
 

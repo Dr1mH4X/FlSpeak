@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:ui';
 
 import 'package:flspeak_ffi/flspeak_ffi.dart';
@@ -9,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:flspeak/core/image_host.dart';
 import 'package:flspeak/core/models.dart';
+import 'package:flspeak/core/notices.dart';
 import 'package:flspeak/core/providers.dart';
 import 'package:flspeak/features/workspace/widgets/message_content.dart';
 import 'package:flspeak/l10n/app_localizations.dart';
@@ -125,35 +125,14 @@ class _ConnectedSessionController extends SessionController {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   final api = _Api();
-  late Map<String, String> values;
 
   setUpAll(() => overrideRustLibApi(api));
   setUp(() {
-    values = <String, String>{};
-    const channel = MethodChannel(
-      'plugins.it_nomads.com/flutter_secure_storage',
+    api.imageUploadSettings = const CoreImageUploadSettings(
+      mode: CoreImageUploadMode.flspeakCloud,
+      modeExplicit: false,
     );
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(channel, (call) async {
-          final args = call.arguments as Map;
-          final key = args['key'] as String;
-          switch (call.method) {
-            case 'read':
-              return values[key];
-            case 'write':
-              values[key] = args['value'] as String;
-              return null;
-            case 'delete':
-              values.remove(key);
-              return null;
-            default:
-              throw StateError('Unexpected storage method: ${call.method}');
-          }
-        });
-    addTearDown(
-      () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(channel, null),
-    );
+    api.imageUploadSaveError = null;
     api.reject = false;
     api.validation = null;
     api.httpPutUploads = 0;
@@ -194,16 +173,16 @@ void main() {
       final reopened = ProviderContainer();
       addTearDown(reopened.dispose);
       final loaded = await reopened.read(imageUploadSettingsProvider.future);
-      expect(loaded.mode, ImageUploadMode.tsServer);
+      expect(loaded.mode, ImageUploadMode.flspeakCloud);
       expect(loaded.httpPut, isNull);
     },
   );
 
-  test('fresh installs default to TS server mode and mode switching preserves HTTP PUT config', () async {
+  test('fresh installs default to Cloud host mode and mode switching preserves HTTP PUT config', () async {
     final first = ProviderContainer();
     addTearDown(first.dispose);
     final initial = await first.read(imageUploadSettingsProvider.future);
-    expect(initial.mode, ImageUploadMode.tsServer);
+    expect(initial.mode, ImageUploadMode.flspeakCloud);
     expect(initial.modeExplicit, isFalse);
     expect(initial.httpPut, isNull);
     expect(flspeakSponsorUrl, 'https://flspeak.dreamhax.cc/#/sponsor');
@@ -262,37 +241,53 @@ void main() {
     expect(cleared.mode, ImageUploadMode.tsServer);
     expect(cleared.modeExplicit, isFalse);
     expect(cleared.httpPut, isNull);
-    expect(values.containsKey('flspeak.image-host'), isFalse);
+    expect(api.imageUploadSettings.httpPutUploadBase, isNull);
+    expect(api.imageUploadSettings.httpPutPublicBase, isNull);
+    expect(api.imageUploadSettings.httpPutToken, isNull);
+    expect(api.imageUploadSettings.modeExplicit, isFalse);
   });
 
-  test('legacy secure storage JSON without mode migrates losslessly to custom HTTP PUT', () async {
-    values['flspeak.image-host'] = jsonEncode({
-      'uploadBase': 'https://legacy.example.com/upload/',
-      'publicBase': 'https://legacy.example.com/files/',
-      'token': 'legacy-token',
-    });
-    final container = ProviderContainer();
-    addTearDown(container.dispose);
-    final migrated = await container.read(imageUploadSettingsProvider.future);
-    expect(migrated.mode, ImageUploadMode.customHttpPut);
-    expect(migrated.modeExplicit, isFalse);
-    expect(migrated.httpPut, isNotNull);
-    expect(migrated.httpPut!.uploadBase, 'https://legacy.example.com/upload/');
-    expect(migrated.httpPut!.publicBase, 'https://legacy.example.com/files/');
-    expect(migrated.httpPut!.token, 'legacy-token');
-  });
+  test(
+    'saveSettings surfaces SecretsLocked without mutating cached state',
+    () async {
+      const cdk = 'FLS-2345-6789-ABCD-EFGH';
+      api.imageUploadSettings = const CoreImageUploadSettings(
+        mode: CoreImageUploadMode.flspeakCloud,
+        modeExplicit: true,
+        cloudCdk: cdk,
+      );
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+      final loaded = await container.read(imageUploadSettingsProvider.future);
+      expect(loaded.cloudCdk, cdk);
+
+      api.imageUploadSaveError = const CoreError.secretsLocked(
+        message: 'secret store locked',
+      );
+      await expectLater(
+        container
+            .read(imageUploadSettingsProvider.notifier)
+            .saveCloudCdk('FLS-9999-9999-9999-9999'),
+        throwsA(isA<CoreError_SecretsLocked>()),
+      );
+      expect(
+        container.read(imageUploadSettingsProvider).requireValue.cloudCdk,
+        cdk,
+      );
+      expect(api.imageUploadSettings.cloudCdk, cdk);
+    },
+  );
 
   test(
     'TS server upload failure never silently falls back to saved HTTP PUT host',
     () async {
-      values['flspeak.image-host'] = jsonEncode({
-        'mode': 'tsServer',
-        'httpPut': {
-          'uploadBase': 'https://upload.example.com/',
-          'publicBase': 'https://images.example.com/',
-          'token': 'secret',
-        },
-      });
+      api.imageUploadSettings = const CoreImageUploadSettings(
+        mode: CoreImageUploadMode.tsServer,
+        modeExplicit: true,
+        httpPutUploadBase: 'https://upload.example.com/',
+        httpPutPublicBase: 'https://images.example.com/',
+        httpPutToken: 'secret',
+      );
       final core = _FakeCoreSession()
         ..tsUploadError = const CoreError.filePermissionDenied();
       final container = ProviderContainer(
@@ -322,6 +317,10 @@ void main() {
   test(
     'TS server mode rejects direct and server chat scopes without falling back',
     () async {
+      api.imageUploadSettings = const CoreImageUploadSettings(
+        mode: CoreImageUploadMode.tsServer,
+        modeExplicit: true,
+      );
       final core = _FakeCoreSession();
       final container = ProviderContainer(
         overrides: [
@@ -443,7 +442,7 @@ void main() {
     expect(httpCleared.mode, ImageUploadMode.tsServer);
     expect(httpCleared.httpPut, isNull);
     expect(httpCleared.cloudCdk, cdk);
-    expect(values.containsKey('flspeak.image-host'), isTrue);
+    expect(api.imageUploadSettings.cloudCdk, cdk);
 
     // Re-save HTTP PUT, switch to cloud, then clear only cloudCdk.
     final c = afterClearHttp.read(imageUploadSettingsProvider.notifier);
@@ -455,16 +454,19 @@ void main() {
     final cloudCleared = await afterClearCloud.read(
       imageUploadSettingsProvider.future,
     );
-    expect(cloudCleared.mode, ImageUploadMode.tsServer);
+    expect(cloudCleared.mode, ImageUploadMode.flspeakCloud);
     expect(cloudCleared.cloudCdk, isNull);
     expect(cloudCleared.httpPut, httpPut);
-    expect(values.containsKey('flspeak.image-host'), isTrue);
+    expect(api.imageUploadSettings.mode, CoreImageUploadMode.flspeakCloud);
+    expect(api.imageUploadSettings.httpPutToken, 'http-token');
 
-    // Deleting the last remaining config removes the secure storage key.
+    // Deleting the last remaining config clears persisted fields and modeExplicit.
     await afterClearCloud
         .read(imageUploadSettingsProvider.notifier)
         .saveHttpPut(null);
-    expect(values.containsKey('flspeak.image-host'), isFalse);
+    expect(api.imageUploadSettings.cloudCdk, isNull);
+    expect(api.imageUploadSettings.httpPutUploadBase, isNull);
+    expect(api.imageUploadSettings.modeExplicit, isFalse);
 
     // Explicitly selecting tsServer persists modeExplicit: true.
     await afterClearCloud
@@ -477,10 +479,7 @@ void main() {
     );
     expect(explicit.mode, ImageUploadMode.tsServer);
     expect(explicit.modeExplicit, isTrue);
-    expect(
-      (jsonDecode(values['flspeak.image-host']!) as Map)['mode'],
-      'tsServer',
-    );
+    expect(api.imageUploadSettings.mode, CoreImageUploadMode.tsServer);
   });
 
   test(
@@ -514,11 +513,9 @@ void main() {
       expect(stored.cloudCdk, cdk);
       expect(stored.httpPut, httpPut);
 
-      final decoded =
-          jsonDecode(values['flspeak.image-host']!) as Map<String, dynamic>;
-      expect(decoded['mode'], 'flspeakCloud');
-      expect(decoded['cloudCdk'], cdk);
-      expect((decoded['httpPut'] as Map)['token'], 'keep-http');
+      expect(api.imageUploadSettings.mode, CoreImageUploadMode.flspeakCloud);
+      expect(api.imageUploadSettings.cloudCdk, cdk);
+      expect(api.imageUploadSettings.httpPutToken, 'keep-http');
 
       api.cloudQuota = const CloudImageQuotaView(
         status: 'expired',
@@ -608,20 +605,20 @@ void main() {
       ),
       throwsA(isA<CoreError_CloudCdkBlocked>()),
     );
-    expect(values.containsKey('flspeak.image-host'), isFalse);
+    expect(api.imageUploadSettings.cloudCdk, isNull);
+    expect(api.imageUploadSettings.modeExplicit, isFalse);
   });
 
   test('flspeakCloud supports direct, channel, and server scopes without falling back', () async {
     const cdk = 'FLS-2345-6789-ABCD-EFGH';
-    values['flspeak.image-host'] = jsonEncode({
-      'mode': 'flspeakCloud',
-      'cloudCdk': cdk,
-      'httpPut': {
-        'uploadBase': 'https://upload.example.com/',
-        'publicBase': 'https://images.example.com/',
-        'token': 'secret',
-      },
-    });
+    api.imageUploadSettings = const CoreImageUploadSettings(
+      mode: CoreImageUploadMode.flspeakCloud,
+      modeExplicit: true,
+      cloudCdk: cdk,
+      httpPutUploadBase: 'https://upload.example.com/',
+      httpPutPublicBase: 'https://images.example.com/',
+      httpPutToken: 'secret',
+    );
     final core = _FakeCoreSession();
     for (final scope in ChatScope.values) {
       final container = ProviderContainer(
@@ -675,11 +672,90 @@ void main() {
     expect(core.tsUploadCalls, 0);
   });
 
+  test('fresh install and cleared Cloud CDK emit clickable NoticeCenter guidance with zero outbound calls', () async {
+    final core = _FakeCoreSession();
+    final container = ProviderContainer(
+      overrides: [
+        coreSessionProvider.overrideWithValue(core),
+        sessionViewProvider.overrideWith(
+          () => _ConnectedSessionController(
+            const SessionView(
+              state: CoreSessionState.connected(clientId: 1, channelId: 5),
+              chatScope: ChatScope.channel,
+            ),
+          ),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    // Fresh install (never opened Settings) already defaults to flspeakCloud with no CDK.
+    final session = container.read(sessionViewProvider.notifier);
+    expect(await session.pickChatImage(), isNull);
+    final freshPick = container.read(noticeCenterProvider).first;
+    expect(freshPick.tone, NoticeTone.info);
+    expect(freshPick.action, NoticeAction.openImageUploadSettings);
+    expect(
+      freshPick.message,
+      'Cloud host needs a redemption code — tap to open settings',
+    );
+    expect(api.cloudQuotaChecks, 0);
+
+    // Configure a CDK, then clear it; mode stays flspeakCloud with zero quota calls.
+    await container
+        .read(imageUploadSettingsProvider.notifier)
+        .saveCloudCdk('FLS-2345-6789-ABCD-EFGH');
+    expect(api.cloudQuotaChecks, 1);
+    await container.read(imageUploadSettingsProvider.notifier).clearCloudCdk();
+    expect(api.cloudQuotaChecks, 1);
+    expect(api.imageUploadSettings.mode, CoreImageUploadMode.flspeakCloud);
+    expect(api.imageUploadSettings.cloudCdk, isNull);
+
+    // 1. pickChatImage
+    expect(await session.pickChatImage(), isNull);
+    final pickNotice = container.read(noticeCenterProvider).first;
+    expect(pickNotice.tone, NoticeTone.info);
+    expect(pickNotice.action, NoticeAction.openImageUploadSettings);
+    expect(pickNotice.id, greaterThan(freshPick.id));
+
+    // 2. pasteChatImage with clipboard bytes
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(const MethodChannel('pasteboard'), (
+          call,
+        ) async {
+          return Uint8List.fromList([1, 2, 3]);
+        });
+    addTearDown(
+      () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(const MethodChannel('pasteboard'), null),
+    );
+    final paste = await session.pasteChatImage();
+    expect(paste.handled, isTrue);
+    expect(paste.image, isNull);
+    final pasteNotice = container.read(noticeCenterProvider).first;
+    expect(pasteNotice.tone, NoticeTone.info);
+    expect(pasteNotice.action, NoticeAction.openImageUploadSettings);
+    expect(pasteNotice.id, greaterThan(pickNotice.id));
+
+    // 3. uploadChatImage
+    expect(
+      await session.uploadChatImage(Uint8List.fromList([1, 2, 3])),
+      isNull,
+    );
+    final uploadNotice = container.read(noticeCenterProvider).first;
+    expect(uploadNotice.tone, NoticeTone.info);
+    expect(uploadNotice.action, NoticeAction.openImageUploadSettings);
+    expect(uploadNotice.id, greaterThan(pasteNotice.id));
+    expect(api.cloudUploads, 0);
+    expect(core.tsUploadCalls, 0);
+  });
+
   test('uploadChatImage propagates streamed upload progress ratios', () async {
-    values['flspeak.image-host'] = jsonEncode({
-      'mode': 'flspeakCloud',
-      'cloudCdk': 'FLS-2345-6789-ABCD-EFGH',
-    });
+    api.imageUploadSettings = const CoreImageUploadSettings(
+      mode: CoreImageUploadMode.flspeakCloud,
+      modeExplicit: true,
+      cloudCdk: 'FLS-2345-6789-ABCD-EFGH',
+    );
     api.cloudUploadStreamHandler = () async* {
       yield const CoreImageTransferEvent.progress(transferred: 0, total: null);
       yield const CoreImageTransferEvent.progress(transferred: 25, total: 100);

@@ -1938,7 +1938,11 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get cloudImageCdkRequired =>
-      'Enter a redemption code in Image uploads first';
+      'Cloud host needs a redemption code — tap to open settings';
+
+  @override
+  String get cloudImageCdkMissingGuide =>
+      'Enter a redemption code to start using Cloud host';
 
   @override
   String get cloudImageGetCode => 'Get redemption code';

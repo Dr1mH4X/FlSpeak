@@ -27,6 +27,7 @@ import 'core/providers.dart';
 import 'core/session_bootstrap.dart';
 import 'core/update_check.dart';
 import 'features/connect/widgets/connect_auth_dialog.dart';
+import 'features/settings/settings_page.dart';
 import 'l10n/app_localizations.dart';
 import 'localization.dart';
 import 'router.dart';
@@ -976,6 +977,27 @@ class _NoticeBannerBridge extends ConsumerStatefulWidget {
 
 class _NoticeBannerBridgeState extends ConsumerState<_NoticeBannerBridge> {
   var _lastForwardedId = -1;
+  bool _openingImageUploadSettings = false;
+
+  void _openImageUploadSettings() {
+    if (_openingImageUploadSettings) return;
+    final navContext = ref.read(rootNavigatorKeyProvider).currentContext;
+    if (navContext == null || !navContext.mounted) return;
+    _openingImageUploadSettings = true;
+    unawaited(
+      showExtend<void>(
+        navContext,
+        props: const ExtendProps(forceFull: true),
+        builder: (_) => const SettingsPage(
+          initialCategory: SettingsCategory.general,
+          initialGeneralSubcategory: GeneralSubcategory.imageUpload,
+          asDetail: true,
+        ),
+      ).whenComplete(() {
+        _openingImageUploadSettings = false;
+      }),
+    );
+  }
 
   @override
   void initState() {
@@ -1019,12 +1041,17 @@ class _NoticeBannerBridgeState extends ConsumerState<_NoticeBannerBridge> {
       if (message.isEmpty) {
         continue;
       }
+      final VoidCallback? onTap = switch (notice.action) {
+        NoticeAction.openImageUploadSettings => _openImageUploadSettings,
+        null => null,
+      };
       host.show(
         message,
         level: switch (notice.tone) {
           NoticeTone.error => BannerLevel.error,
           NoticeTone.info => BannerLevel.info,
         },
+        onTap: onTap,
       );
     }
     ref.read(noticeCenterProvider.notifier).markForwarded(_lastForwardedId);
