@@ -1867,4 +1867,75 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get soundCueUnsupportedFormat => '不支持的音频格式或文件无法读取。';
+
+  @override
+  String get imageUploadModeCloud => '云图床';
+
+  @override
+  String get cloudImageCdkLabel => '兑换码';
+
+  @override
+  String get cloudImageCdkHint => 'FLS-XXXX-XXXX-XXXX-XXXX';
+
+  @override
+  String get cloudImageCdkRequired => '请先在图片上传设置中填写兑换码';
+
+  @override
+  String get cloudImageGetCode => '获取兑换码';
+
+  @override
+  String get cloudImageErrorInvalid => '兑换码无效。';
+
+  @override
+  String get cloudImageErrorExpired => '兑换码已过期。';
+
+  @override
+  String get cloudImageErrorBlocked => '兑换码已停用。';
+
+  @override
+  String get cloudImageStatusActive => '有效';
+
+  @override
+  String get cloudImageStatusExpired => '已过期';
+
+  @override
+  String get cloudImageStatusBlocked => '已停用';
+
+  @override
+  String cloudImageExpiresAt(String date) {
+    return '有效期至 $date';
+  }
+
+  @override
+  String cloudImageQuotaUsage(String used, String total) {
+    return '$used / $total';
+  }
+
+  @override
+  String cloudImageQuotaRemaining(String remaining) {
+    return '剩余额度 $remaining';
+  }
+
+  @override
+  String cloudImageQuotaResetsAt(String date) {
+    return '重置于 $date';
+  }
+
+  @override
+  String get cloudImageQuotaRefresh => '刷新额度';
+
+  @override
+  String get cloudImageQuotaUnavailable => '暂时无法查询额度';
+
+  @override
+  String get imageUploadModeLabel => '上传方式';
+
+  @override
+  String get imageHostSaved => '图片上传设置已保存';
+
+  @override
+  String get cloudImageShowCode => '显示兑换码';
+
+  @override
+  String get cloudImageHideCode => '隐藏兑换码';
 }

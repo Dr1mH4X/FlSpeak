@@ -19,6 +19,19 @@ class _Api extends FakeRustLibApi {
   bool reject = false;
   Completer<void>? validation;
   int httpPutUploads = 0;
+  int cloudUploads = 0;
+  int cloudQuotaChecks = 0;
+  String? lastCloudCdk;
+  CoreError? cloudUploadError;
+  CoreError? cloudQuotaError;
+  CloudImageQuotaView cloudQuota = const CloudImageQuotaView(
+    status: 'active',
+    expiresAt: 1800446400,
+    periodResetsAt: 1799236800,
+    monthlyQuotaBytes: 2147483648,
+    usedBytes: 536870912,
+    maxSingleBytes: 5242880,
+  );
 
   @override
   Future<void> crateApiSessionValidateImageHost({
@@ -38,6 +51,27 @@ class _Api extends FakeRustLibApi {
   }) async {
     httpPutUploads++;
     return '${publicBase}uploaded.png';
+  }
+
+  @override
+  Future<CloudImageQuotaView> crateApiSessionCheckCloudImageQuota({
+    required String cdk,
+  }) async {
+    cloudQuotaChecks++;
+    lastCloudCdk = cdk;
+    if (cloudQuotaError != null) throw cloudQuotaError!;
+    return cloudQuota;
+  }
+
+  @override
+  Future<String> crateApiSessionUploadCloudImage({
+    required String cdk,
+    required List<int> bytes,
+  }) async {
+    cloudUploads++;
+    lastCloudCdk = cdk;
+    if (cloudUploadError != null) throw cloudUploadError!;
+    return 'https://i.146514.xyz/202612/deadbeef.webp';
   }
 }
 
@@ -106,6 +140,19 @@ void main() {
     api.reject = false;
     api.validation = null;
     api.httpPutUploads = 0;
+    api.cloudUploads = 0;
+    api.cloudQuotaChecks = 0;
+    api.lastCloudCdk = null;
+    api.cloudUploadError = null;
+    api.cloudQuotaError = null;
+    api.cloudQuota = const CloudImageQuotaView(
+      status: 'active',
+      expiresAt: 1800446400,
+      periodResetsAt: 1799236800,
+      monthlyQuotaBytes: 2147483648,
+      usedBytes: 536870912,
+      maxSingleBytes: 5242880,
+    );
   });
 
   test(
@@ -139,7 +186,9 @@ void main() {
     addTearDown(first.dispose);
     final initial = await first.read(imageUploadSettingsProvider.future);
     expect(initial.mode, ImageUploadMode.tsServer);
+    expect(initial.modeExplicit, isFalse);
     expect(initial.httpPut, isNull);
+    expect(flspeakSponsorUrl, 'https://flspeak.dreamhax.cc/#/sponsor');
 
     await first
         .read(imageUploadSettingsProvider.notifier)
@@ -193,7 +242,9 @@ void main() {
     addTearDown(fourth.dispose);
     final cleared = await fourth.read(imageUploadSettingsProvider.future);
     expect(cleared.mode, ImageUploadMode.tsServer);
+    expect(cleared.modeExplicit, isFalse);
     expect(cleared.httpPut, isNull);
+    expect(values.containsKey('flspeak.image-host'), isFalse);
   });
 
   test('legacy secure storage JSON without mode migrates losslessly to custom HTTP PUT', () async {
@@ -206,6 +257,7 @@ void main() {
     addTearDown(container.dispose);
     final migrated = await container.read(imageUploadSettingsProvider.future);
     expect(migrated.mode, ImageUploadMode.customHttpPut);
+    expect(migrated.modeExplicit, isFalse);
     expect(migrated.httpPut, isNotNull);
     expect(migrated.httpPut!.uploadBase, 'https://legacy.example.com/upload/');
     expect(migrated.httpPut!.publicBase, 'https://legacy.example.com/files/');
@@ -331,6 +383,280 @@ void main() {
     },
   );
 
+  test('3-mode switching preserves both cloudCdk and httpPut, and clearing one keeps the other', () async {
+    const httpPut = ImageHostConfiguration(
+      uploadBase: 'https://upload.example.com/',
+      publicBase: 'https://images.example.com/',
+      token: 'http-token',
+    );
+    const cdk = 'FLS-2345-6789-ABCD-EFGH';
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    final controller = container.read(imageUploadSettingsProvider.notifier);
+    await container.read(imageUploadSettingsProvider.future);
+
+    await controller.saveHttpPut(httpPut);
+    await controller.saveSettings(
+      const ImageUploadSettings(
+        mode: ImageUploadMode.flspeakCloud,
+        httpPut: httpPut,
+        cloudCdk: '  $cdk  ',
+      ),
+    );
+    expect(api.lastCloudCdk, cdk);
+    expect(api.cloudQuotaChecks, 1);
+
+    await controller.setMode(ImageUploadMode.tsServer);
+    final reloaded = ProviderContainer();
+    addTearDown(reloaded.dispose);
+    final loaded = await reloaded.read(imageUploadSettingsProvider.future);
+    expect(loaded.mode, ImageUploadMode.tsServer);
+    expect(loaded.modeExplicit, isTrue);
+    expect(loaded.cloudCdk, cdk);
+    expect(loaded.httpPut, httpPut);
+
+    // Clearing HTTP PUT preserves cloudCdk and keeps storage entry.
+    await reloaded.read(imageUploadSettingsProvider.notifier).saveHttpPut(null);
+    final afterClearHttp = ProviderContainer();
+    addTearDown(afterClearHttp.dispose);
+    final httpCleared = await afterClearHttp.read(
+      imageUploadSettingsProvider.future,
+    );
+    expect(httpCleared.mode, ImageUploadMode.tsServer);
+    expect(httpCleared.httpPut, isNull);
+    expect(httpCleared.cloudCdk, cdk);
+    expect(values.containsKey('flspeak.image-host'), isTrue);
+
+    // Re-save HTTP PUT, switch to cloud, then clear only cloudCdk.
+    final c = afterClearHttp.read(imageUploadSettingsProvider.notifier);
+    await c.saveHttpPut(httpPut);
+    await c.setMode(ImageUploadMode.flspeakCloud);
+    await c.clearCloudCdk();
+    final afterClearCloud = ProviderContainer();
+    addTearDown(afterClearCloud.dispose);
+    final cloudCleared = await afterClearCloud.read(
+      imageUploadSettingsProvider.future,
+    );
+    expect(cloudCleared.mode, ImageUploadMode.tsServer);
+    expect(cloudCleared.cloudCdk, isNull);
+    expect(cloudCleared.httpPut, httpPut);
+    expect(values.containsKey('flspeak.image-host'), isTrue);
+
+    // Deleting the last remaining config removes the secure storage key.
+    await afterClearCloud
+        .read(imageUploadSettingsProvider.notifier)
+        .saveHttpPut(null);
+    expect(values.containsKey('flspeak.image-host'), isFalse);
+
+    // Explicitly selecting tsServer persists modeExplicit: true.
+    await afterClearCloud
+        .read(imageUploadSettingsProvider.notifier)
+        .setMode(ImageUploadMode.tsServer);
+    final explicitReload = ProviderContainer();
+    addTearDown(explicitReload.dispose);
+    final explicit = await explicitReload.read(
+      imageUploadSettingsProvider.future,
+    );
+    expect(explicit.mode, ImageUploadMode.tsServer);
+    expect(explicit.modeExplicit, isTrue);
+    expect(
+      (jsonDecode(values['flspeak.image-host']!) as Map)['mode'],
+      'tsServer',
+    );
+  });
+
+  test(
+    'saveCloudCdk validates once, persists modeExplicit and preserves httpPut',
+    () async {
+      const httpPut = ImageHostConfiguration(
+        uploadBase: 'https://upload.example.com/',
+        publicBase: 'https://images.example.com/',
+        token: 'keep-http',
+      );
+      const cdk = 'FLS-2345-6789-ABCD-EFGH';
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+      final controller = container.read(imageUploadSettingsProvider.notifier);
+      await container.read(imageUploadSettingsProvider.future);
+      await controller.saveHttpPut(httpPut);
+
+      await expectLater(
+        controller.saveCloudCdk('   '),
+        throwsA(isA<CoreError_CloudCdkInvalid>()),
+      );
+      expect(api.cloudQuotaChecks, 0);
+
+      final quota = await controller.saveCloudCdk('  $cdk  ');
+      expect(quota.status, 'active');
+      expect(api.cloudQuotaChecks, 1);
+      expect(api.lastCloudCdk, cdk);
+      final stored = container.read(imageUploadSettingsProvider).requireValue;
+      expect(stored.mode, ImageUploadMode.flspeakCloud);
+      expect(stored.modeExplicit, isTrue);
+      expect(stored.cloudCdk, cdk);
+      expect(stored.httpPut, httpPut);
+
+      final decoded =
+          jsonDecode(values['flspeak.image-host']!) as Map<String, dynamic>;
+      expect(decoded['mode'], 'flspeakCloud');
+      expect(decoded['cloudCdk'], cdk);
+      expect((decoded['httpPut'] as Map)['token'], 'keep-http');
+
+      api.cloudQuota = const CloudImageQuotaView(
+        status: 'expired',
+        expiresAt: 1700000000,
+        periodResetsAt: 1700000000,
+        monthlyQuotaBytes: 2147483648,
+        usedBytes: 0,
+        maxSingleBytes: 5242880,
+      );
+      await expectLater(
+        controller.saveCloudCdk('FLS-9999-9999-9999-9999'),
+        throwsA(isA<CoreError_CloudCdkExpired>()),
+      );
+      expect(
+        container.read(imageUploadSettingsProvider).requireValue.cloudCdk,
+        cdk,
+      );
+
+      api.cloudQuota = const CloudImageQuotaView(
+        status: 'blocked',
+        expiresAt: 1800446400,
+        periodResetsAt: 1799236800,
+        monthlyQuotaBytes: 2147483648,
+        usedBytes: 0,
+        maxSingleBytes: 5242880,
+      );
+      await expectLater(
+        controller.saveCloudCdk('FLS-8888-8888-8888-8888'),
+        throwsA(isA<CoreError_CloudCdkBlocked>()),
+      );
+      expect(
+        container.read(imageUploadSettingsProvider).requireValue.cloudCdk,
+        cdk,
+      );
+    },
+  );
+
+  test('flspeakCloud validation rejects empty, expired, and blocked codes before saving', () async {
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    final controller = container.read(imageUploadSettingsProvider.notifier);
+    await container.read(imageUploadSettingsProvider.future);
+
+    await expectLater(
+      controller.saveSettings(
+        const ImageUploadSettings(
+          mode: ImageUploadMode.flspeakCloud,
+          cloudCdk: '   ',
+        ),
+      ),
+      throwsA(isA<CoreError_CloudCdkInvalid>()),
+    );
+    expect(api.cloudQuotaChecks, 0);
+
+    api.cloudQuota = const CloudImageQuotaView(
+      status: 'expired',
+      expiresAt: 1700000000,
+      periodResetsAt: 1700000000,
+      monthlyQuotaBytes: 2147483648,
+      usedBytes: 0,
+      maxSingleBytes: 5242880,
+    );
+    await expectLater(
+      controller.saveSettings(
+        const ImageUploadSettings(
+          mode: ImageUploadMode.flspeakCloud,
+          cloudCdk: 'FLS-2345-6789-ABCD-EFGH',
+        ),
+      ),
+      throwsA(isA<CoreError_CloudCdkExpired>()),
+    );
+
+    api.cloudQuota = const CloudImageQuotaView(
+      status: 'blocked',
+      expiresAt: 1800446400,
+      periodResetsAt: 1799236800,
+      monthlyQuotaBytes: 2147483648,
+      usedBytes: 0,
+      maxSingleBytes: 5242880,
+    );
+    await expectLater(
+      controller.saveSettings(
+        const ImageUploadSettings(
+          mode: ImageUploadMode.flspeakCloud,
+          cloudCdk: 'FLS-2345-6789-ABCD-EFGH',
+        ),
+      ),
+      throwsA(isA<CoreError_CloudCdkBlocked>()),
+    );
+    expect(values.containsKey('flspeak.image-host'), isFalse);
+  });
+
+  test('flspeakCloud supports direct, channel, and server scopes without falling back', () async {
+    const cdk = 'FLS-2345-6789-ABCD-EFGH';
+    values['flspeak.image-host'] = jsonEncode({
+      'mode': 'flspeakCloud',
+      'cloudCdk': cdk,
+      'httpPut': {
+        'uploadBase': 'https://upload.example.com/',
+        'publicBase': 'https://images.example.com/',
+        'token': 'secret',
+      },
+    });
+    final core = _FakeCoreSession();
+    for (final scope in ChatScope.values) {
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(core),
+          sessionViewProvider.overrideWith(
+            () => _ConnectedSessionController(
+              SessionView(
+                state: const CoreSessionState.connected(
+                  clientId: 1,
+                  channelId: 5,
+                ),
+                chatScope: scope,
+              ),
+            ),
+          ),
+        ],
+      );
+      final url = await container
+          .read(sessionViewProvider.notifier)
+          .uploadChatImage(Uint8List.fromList([1, 2, 3]));
+      expect(url, 'https://i.146514.xyz/202612/deadbeef.webp');
+      container.dispose();
+    }
+    expect(api.cloudUploads, 3);
+    expect(api.httpPutUploads, 0);
+    expect(core.tsUploadCalls, 0);
+
+    // Upload failure must never fall back to HTTP PUT or TS server files.
+    api.cloudUploadError = const CoreError.cloudCdkBlocked();
+    final failing = ProviderContainer(
+      overrides: [
+        coreSessionProvider.overrideWithValue(core),
+        sessionViewProvider.overrideWith(
+          () => _ConnectedSessionController(
+            const SessionView(
+              state: CoreSessionState.connected(clientId: 1, channelId: 5),
+              chatScope: ChatScope.channel,
+            ),
+          ),
+        ),
+      ],
+    );
+    addTearDown(failing.dispose);
+    final result = await failing
+        .read(sessionViewProvider.notifier)
+        .uploadChatImage(Uint8List.fromList([1, 2, 3]));
+    expect(result, isNull);
+    expect(api.cloudUploads, 4);
+    expect(api.httpPutUploads, 0);
+    expect(core.tsUploadCalls, 0);
+  });
+
   test('describeCoreError maps typed chat image and file errors in Chinese and English', () {
     final en = lookupAppLocalizations(const Locale('en'));
     final zh = lookupAppLocalizations(const Locale('zh'));
@@ -342,6 +668,31 @@ void main() {
     const unsupported = CoreError.imageUnsupportedFormat();
     expect(describeCoreError(unsupported, en), en.chatImageUnsupportedFormat);
     expect(describeCoreError(unsupported, zh), zh.chatImageUnsupportedFormat);
+
+    expect(
+      describeCoreError(const CoreError.cloudCdkInvalid(), en),
+      en.cloudImageErrorInvalid,
+    );
+    expect(
+      describeCoreError(const CoreError.cloudCdkInvalid(), zh),
+      zh.cloudImageErrorInvalid,
+    );
+    expect(
+      describeCoreError(const CoreError.cloudCdkExpired(), en),
+      en.cloudImageErrorExpired,
+    );
+    expect(
+      describeCoreError(const CoreError.cloudCdkExpired(), zh),
+      zh.cloudImageErrorExpired,
+    );
+    expect(
+      describeCoreError(const CoreError.cloudCdkBlocked(), en),
+      en.cloudImageErrorBlocked,
+    );
+    expect(
+      describeCoreError(const CoreError.cloudCdkBlocked(), zh),
+      zh.cloudImageErrorBlocked,
+    );
 
     expect(
       describeCoreError(const CoreError.fileAlreadyExists(), en),

@@ -45,6 +45,13 @@ mixin _SessionMediaTransfersMixin on _SessionControllerBase {
             core: ref.read(coreSessionProvider),
             channelId: channelId,
           );
+        case ImageUploadMode.flspeakCloud:
+          final cdk = settings.cloudCdk?.trim() ?? '';
+          if (cdk.isEmpty) {
+            _notify(l10n.cloudImageCdkRequired);
+            return null;
+          }
+          uploader = CloudChatImageUploader(cdk);
         case ImageUploadMode.customHttpPut:
           final config = settings.httpPut;
           if (config == null) {
@@ -101,6 +108,12 @@ mixin _SessionMediaTransfersMixin on _SessionControllerBase {
               state.chatScope != ChatScope.channel ||
               state.selfChannelId == null) {
             _notify(l10n.chatImageTsChannelOnly);
+            return false;
+          }
+          return true;
+        case ImageUploadMode.flspeakCloud:
+          if ((settings.cloudCdk?.trim() ?? '').isEmpty) {
+            _notify(l10n.cloudImageCdkRequired);
             return false;
           }
           return true;

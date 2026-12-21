@@ -923,5 +923,57 @@
       }
     }
   },
-  "soundCueUnsupportedFormat": "Unsupported or unreadable audio file."
+  "soundCueUnsupportedFormat": "Unsupported or unreadable audio file.",
+  "imageUploadModeCloud": "Cloud host",
+  "cloudImageCdkLabel": "Redemption code",
+  "cloudImageCdkHint": "FLS-XXXX-XXXX-XXXX-XXXX",
+  "cloudImageCdkRequired": "Enter a redemption code in Image uploads first",
+  "cloudImageGetCode": "Get redemption code",
+  "cloudImageErrorInvalid": "Invalid redemption code.",
+  "cloudImageErrorExpired": "This redemption code has expired.",
+  "cloudImageErrorBlocked": "This redemption code has been disabled.",
+  "cloudImageStatusActive": "Active",
+  "cloudImageStatusExpired": "Expired",
+  "cloudImageStatusBlocked": "Disabled",
+  "cloudImageExpiresAt": "Expires {date}",
+  "@cloudImageExpiresAt": {
+    "placeholders": {
+      "date": {
+        "type": "String"
+      }
+    }
+  },
+  "cloudImageQuotaUsage": "{used} / {total}",
+  "@cloudImageQuotaUsage": {
+    "placeholders": {
+      "used": {
+        "type": "String"
+      },
+      "total": {
+        "type": "String"
+      }
+    }
+  },
+  "cloudImageQuotaRemaining": "Remaining {remaining}",
+  "@cloudImageQuotaRemaining": {
+    "placeholders": {
+      "remaining": {
+        "type": "String"
+      }
+    }
+  },
+  "cloudImageQuotaResetsAt": "Resets {date}",
+  "@cloudImageQuotaResetsAt": {
+    "placeholders": {
+      "date": {
+        "type": "String"
+      }
+    }
+  },
+  "cloudImageQuotaRefresh": "Refresh quota",
+  "cloudImageQuotaUnavailable": "Could not load quota",
+  "imageUploadModeLabel": "Upload mode",
+  "imageHostSaved": "Image upload settings saved",
+  "cloudImageShowCode": "Show redemption code",
+  "cloudImageHideCode": "Hide redemption code"
 }

@@ -13,10 +13,11 @@ import 'package:pasteboard/pasteboard.dart';
 import 'logging/logger.dart';
 
 const _storageKey = 'flspeak.image-host';
+const flspeakSponsorUrl = 'https://flspeak.dreamhax.cc/#/sponsor';
 
 /// 聊天图片上传模式：默认使用已连接 TS 服务器的频道文件（自动识别 S3/TCP），
-/// 也可切换为外部自定义 HTTP PUT 图床（支持私聊与服务器聊天）。
-enum ImageUploadMode { tsServer, customHttpPut }
+/// 也可切换为 FlSpeak 云图床或外部自定义 HTTP PUT 图床（支持私聊与服务器聊天）。
+enum ImageUploadMode { tsServer, flspeakCloud, customHttpPut }
 
 @immutable
 class ImageHostConfiguration {
@@ -47,18 +48,27 @@ class ImageUploadSettings {
   const ImageUploadSettings({
     this.mode = ImageUploadMode.tsServer,
     this.httpPut,
+    this.cloudCdk,
+    this.modeExplicit = false,
   });
 
   final ImageUploadMode mode;
   final ImageHostConfiguration? httpPut;
+  final String? cloudCdk;
+  final bool modeExplicit;
 
   ImageUploadSettings copyWith({
     ImageUploadMode? mode,
     ImageHostConfiguration? httpPut,
     bool clearHttpPut = false,
+    String? cloudCdk,
+    bool clearCloudCdk = false,
+    bool? modeExplicit,
   }) => ImageUploadSettings(
     mode: mode ?? this.mode,
     httpPut: clearHttpPut ? null : (httpPut ?? this.httpPut),
+    cloudCdk: clearCloudCdk ? null : (cloudCdk ?? this.cloudCdk),
+    modeExplicit: modeExplicit ?? this.modeExplicit,
   );
 
   @override
@@ -66,13 +76,15 @@ class ImageUploadSettings {
       identical(this, other) ||
       other is ImageUploadSettings &&
           mode == other.mode &&
-          httpPut == other.httpPut;
+          httpPut == other.httpPut &&
+          cloudCdk == other.cloudCdk &&
+          modeExplicit == other.modeExplicit;
 
   @override
-  int get hashCode => Object.hash(mode, httpPut);
+  int get hashCode => Object.hash(mode, httpPut, cloudCdk, modeExplicit);
 }
 
-/// 聊天图片上传策略抽象：TS 服务器文件与自定义 HTTP PUT 图床解耦。
+/// 聊天图片上传策略抽象：TS 服务器文件、云图床与自定义 HTTP PUT 图床解耦。
 abstract interface class ChatImageUploader {
   Future<String> upload(Uint8List bytes);
 }
@@ -94,6 +106,16 @@ class TsServerChatImageUploader implements ChatImageUploader {
     bytes: bytes,
     password: password,
   );
+}
+
+class CloudChatImageUploader implements ChatImageUploader {
+  const CloudChatImageUploader(this.cdk);
+
+  final String cdk;
+
+  @override
+  Future<String> upload(Uint8List bytes) =>
+      uploadCloudImage(cdk: cdk, bytes: bytes);
 }
 
 class HttpPutChatImageUploader implements ChatImageUploader {
@@ -231,6 +253,12 @@ ImageHostConfiguration? _parseHttpPutMap(Object? raw) {
   );
 }
 
+String? _normalizeCloudCdk(Object? raw) {
+  if (raw is! String) return null;
+  final trimmed = raw.trim();
+  return trimmed.isEmpty ? null : trimmed;
+}
+
 class ImageUploadSettingsController extends AsyncNotifier<ImageUploadSettings> {
   @override
   Future<ImageUploadSettings> build() async {
@@ -244,71 +272,184 @@ class ImageUploadSettingsController extends AsyncNotifier<ImageUploadSettings> {
     }
     final httpPut =
         _parseHttpPutMap(decoded['httpPut']) ?? _parseHttpPutMap(decoded);
+    final cloudCdk = _normalizeCloudCdk(decoded['cloudCdk']);
     final rawMode = decoded['mode'];
-    final ImageUploadMode mode;
-    if (rawMode == 'tsServer') {
-      mode = ImageUploadMode.tsServer;
-    } else if (rawMode == 'customHttpPut') {
-      mode = ImageUploadMode.customHttpPut;
-    } else {
+    final (mode, modeExplicit) = switch (rawMode) {
+      'tsServer' => (ImageUploadMode.tsServer, true),
+      'flspeakCloud' => (ImageUploadMode.flspeakCloud, true),
+      'customHttpPut' => (ImageUploadMode.customHttpPut, true),
       // 无 mode 字段的旧配置：已有合法图床时自动无损迁移至自定义 HTTP PUT，否则默认服务器文件。
-      mode = httpPut != null
-          ? ImageUploadMode.customHttpPut
-          : ImageUploadMode.tsServer;
-    }
-    return ImageUploadSettings(mode: mode, httpPut: httpPut);
+      _ => (
+        httpPut != null
+            ? ImageUploadMode.customHttpPut
+            : ImageUploadMode.tsServer,
+        false,
+      ),
+    };
+    return ImageUploadSettings(
+      mode: mode,
+      httpPut: httpPut,
+      cloudCdk: cloudCdk,
+      modeExplicit: modeExplicit,
+    );
   }
 
   Future<void> saveSettings(ImageUploadSettings next) async {
-    if (next.mode == ImageUploadMode.customHttpPut) {
-      final config = next.httpPut;
-      if (config == null) {
-        throw const CoreError.invalidAddress(
-          message: 'image host configuration required',
+    final normalizedCdk = _normalizeCloudCdk(next.cloudCdk);
+    final sanitized = ImageUploadSettings(
+      mode: next.mode,
+      httpPut: next.httpPut,
+      cloudCdk: normalizedCdk,
+      modeExplicit: next.modeExplicit,
+    );
+    switch (sanitized.mode) {
+      case ImageUploadMode.tsServer:
+        break;
+      case ImageUploadMode.flspeakCloud:
+        if (normalizedCdk == null) {
+          throw const CoreError.cloudCdkInvalid();
+        }
+        final quota = await checkCloudImageQuota(cdk: normalizedCdk);
+        if (!ref.mounted) return;
+        switch (quota.status) {
+          case 'blocked':
+            throw const CoreError.cloudCdkBlocked();
+          case 'expired':
+            throw const CoreError.cloudCdkExpired();
+          default:
+            break;
+        }
+      case ImageUploadMode.customHttpPut:
+        final config = sanitized.httpPut;
+        if (config == null) {
+          throw const CoreError.invalidAddress(
+            message: 'image host configuration required',
+          );
+        }
+        await validateImageHost(
+          uploadBase: config.uploadBase,
+          publicBase: config.publicBase,
         );
-      }
-      await validateImageHost(
-        uploadBase: config.uploadBase,
-        publicBase: config.publicBase,
-      );
-      if (!ref.mounted) return;
+        if (!ref.mounted) return;
     }
     final storage = ref.read(imageHostStorageProvider);
-    if (next.mode == ImageUploadMode.tsServer && next.httpPut == null) {
+    final isEmpty =
+        !sanitized.modeExplicit &&
+        sanitized.mode == ImageUploadMode.tsServer &&
+        sanitized.httpPut == null &&
+        normalizedCdk == null;
+    if (isEmpty) {
       await storage.delete(key: _storageKey);
     } else {
+      final modeKey = switch (sanitized.mode) {
+        ImageUploadMode.tsServer => 'tsServer',
+        ImageUploadMode.flspeakCloud => 'flspeakCloud',
+        ImageUploadMode.customHttpPut => 'customHttpPut',
+      };
       await storage.write(
         key: _storageKey,
         value: jsonEncode({
-          'mode': next.mode == ImageUploadMode.customHttpPut
-              ? 'customHttpPut'
-              : 'tsServer',
-          if (next.httpPut != null)
+          'mode': modeKey,
+          'cloudCdk': ?normalizedCdk,
+          if (sanitized.httpPut != null)
             'httpPut': {
-              'uploadBase': next.httpPut!.uploadBase,
-              'publicBase': next.httpPut!.publicBase,
-              'token': next.httpPut!.token,
+              'uploadBase': sanitized.httpPut!.uploadBase,
+              'publicBase': sanitized.httpPut!.publicBase,
+              'token': sanitized.httpPut!.token,
             },
         }),
       );
     }
-    if (ref.mounted) state = AsyncData(next);
+    if (ref.mounted) state = AsyncData(sanitized);
   }
 
-  /// 仅切换上传模式；切回服务器文件时保留已填写的 HTTP PUT 配置不丢失。
+  /// 仅切换上传模式；保留已填写的云图床兑换码与 HTTP PUT 配置不丢失。
   Future<void> setMode(ImageUploadMode mode) async {
     final current = state.value ?? await future;
-    await saveSettings(current.copyWith(mode: mode));
+    await saveSettings(current.copyWith(mode: mode, modeExplicit: true));
   }
 
-  /// 兼容辅助：保存或清除自定义 HTTP PUT 配置。
+  /// 校验并热保存云图床兑换码：仅查询一次额度，成功后切换至云图床模式并持久化。
+  Future<CloudImageQuotaView> saveCloudCdk(String rawCdk) async {
+    final normalized = _normalizeCloudCdk(rawCdk);
+    if (normalized == null) {
+      throw const CoreError.cloudCdkInvalid();
+    }
+    final quota = await checkCloudImageQuota(cdk: normalized);
+    if (!ref.mounted) return quota;
+    switch (quota.status) {
+      case 'blocked':
+        throw const CoreError.cloudCdkBlocked();
+      case 'expired':
+        throw const CoreError.cloudCdkExpired();
+      default:
+        break;
+    }
+    final current = state.value ?? await future;
+    if (!ref.mounted) return quota;
+    final next = current.copyWith(
+      mode: ImageUploadMode.flspeakCloud,
+      cloudCdk: normalized,
+      modeExplicit: true,
+    );
+    await ref
+        .read(imageHostStorageProvider)
+        .write(
+          key: _storageKey,
+          value: jsonEncode({
+            'mode': 'flspeakCloud',
+            'cloudCdk': normalized,
+            if (next.httpPut != null)
+              'httpPut': {
+                'uploadBase': next.httpPut!.uploadBase,
+                'publicBase': next.httpPut!.publicBase,
+                'token': next.httpPut!.token,
+              },
+          }),
+        );
+    if (ref.mounted) state = AsyncData(next);
+    return quota;
+  }
+
+  /// 仅清除云图床兑换码并保留自定义 HTTP PUT 配置；若当前处于云图床模式则切回服务器文件。
+  Future<void> clearCloudCdk() async {
+    final current = state.value ?? await future;
+    final nextMode = current.mode == ImageUploadMode.flspeakCloud
+        ? ImageUploadMode.tsServer
+        : current.mode;
+    final hasOther = current.httpPut != null;
+    await saveSettings(
+      current.copyWith(
+        mode: nextMode,
+        clearCloudCdk: true,
+        modeExplicit: hasOther ? current.modeExplicit : false,
+      ),
+    );
+  }
+
+  /// 兼容辅助：保存或清除自定义 HTTP PUT 配置，不影响已保存的云图床兑换码。
   Future<void> saveHttpPut(ImageHostConfiguration? config) async {
+    final current = state.value ?? await future;
     if (config == null) {
-      await saveSettings(const ImageUploadSettings());
+      final nextMode = current.mode == ImageUploadMode.customHttpPut
+          ? ImageUploadMode.tsServer
+          : current.mode;
+      final hasOther = _normalizeCloudCdk(current.cloudCdk) != null;
+      await saveSettings(
+        current.copyWith(
+          mode: nextMode,
+          clearHttpPut: true,
+          modeExplicit: hasOther ? current.modeExplicit : false,
+        ),
+      );
       return;
     }
     await saveSettings(
-      ImageUploadSettings(mode: ImageUploadMode.customHttpPut, httpPut: config),
+      current.copyWith(
+        mode: ImageUploadMode.customHttpPut,
+        httpPut: config,
+        modeExplicit: true,
+      ),
     );
   }
 }
