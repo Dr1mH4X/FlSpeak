@@ -14,3 +14,17 @@ analyzer:
     - windows/**
   errors:
     invalid_annotation_target: ignore
+    unused_local_variable: error
+    unused_import: error
+    unused_element: error
+    unused_element_parameter: error
+    unused_field: error
+    unused_catch_clause: error
+    unused_catch_stack: error
+    unused_result: error
+    dead_code: error
+    unreachable_from_main: error
+
+linter:
+  rules:
+    - unreachable_from_main
