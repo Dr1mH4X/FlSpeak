@@ -1770,6 +1770,18 @@ class AppLocalizationsEn extends AppLocalizations {
       'Image is only available in its original channel';
 
   @override
+  String get chatExternalImageTapToLoad => 'Tap to load external image';
+
+  @override
+  String get chatExternalImageConfirmTitle => 'Load external image';
+
+  @override
+  String get chatExternalImageConfirmLoad => 'Load image';
+
+  @override
+  String get chatExternalImageCopyLink => 'Copy link';
+
+  @override
   String get streamViewersTitle => 'Viewers';
 
   @override

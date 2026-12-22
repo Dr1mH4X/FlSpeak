@@ -4,16 +4,20 @@ import 'dart:typed_data';
 
 import 'package:flspeak_ffi/flspeak_ffi.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart' show MethodCall, SystemChannels;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:flspeak/core/models.dart';
+import 'package:flspeak/core/notices.dart';
+import 'package:flspeak/core/platform/file_export.dart';
 import 'package:flspeak/core/providers.dart';
 import 'package:flspeak/features/workspace/widgets/media_grid.dart';
 import 'package:flspeak/features/workspace/widgets/media_viewer.dart';
 import 'package:flspeak/features/workspace/widgets/message_content.dart';
 import 'package:flspeak/l10n/app_localizations.dart';
 import 'package:flspeak/localization.dart';
+import 'package:flspeak/widgets/prism.dart' show PrismRootScope;
 import 'package:flspeak/widgets/progress_ring.dart';
 import 'package:flspeak/widgets/remote_image.dart';
 
@@ -25,12 +29,27 @@ final _png = base64Decode(
 
 class _Api extends FakeRustLibApi {
   final requests = <String>[];
+  final calls =
+      <({String url, bool allowUntrusted, bool bypassNegativeCache})>[];
+  final gatedUrls = <String>{};
   bool fail = false;
   Stream<CoreImageTransferEvent> Function(String url)? streamHandler;
 
   @override
-  Future<Uint8List> crateApiSessionFetchImage({required String url}) async {
+  Future<Uint8List> crateApiSessionFetchImage({
+    required String url,
+    required bool allowUntrustedNetwork,
+    required bool bypassNegativeCache,
+  }) async {
     requests.add(url);
+    calls.add((
+      url: url,
+      allowUntrusted: allowUntrustedNetwork,
+      bypassNegativeCache: bypassNegativeCache,
+    ));
+    if (gatedUrls.contains(url) && !allowUntrustedNetwork) {
+      throw const CoreError.externalImageConfirmationRequired();
+    }
     if (fail) throw const CoreError.connection(message: 'offline');
     return _png;
   }
@@ -38,14 +57,25 @@ class _Api extends FakeRustLibApi {
   @override
   Stream<CoreImageTransferEvent> crateApiSessionFetchImageStream({
     required String url,
+    required bool allowUntrustedNetwork,
+    required bool bypassNegativeCache,
   }) async* {
     if (streamHandler != null) {
       requests.add(url);
+      calls.add((
+        url: url,
+        allowUntrusted: allowUntrustedNetwork,
+        bypassNegativeCache: bypassNegativeCache,
+      ));
       yield* streamHandler!(url);
       return;
     }
     yield CoreImageTransferEvent.downloaded(
-      bytes: await crateApiSessionFetchImage(url: url),
+      bytes: await crateApiSessionFetchImage(
+        url: url,
+        allowUntrustedNetwork: allowUntrustedNetwork,
+        bypassNegativeCache: bypassNegativeCache,
+      ),
     );
   }
 }
@@ -104,6 +134,8 @@ void main() {
   setUpAll(() => overrideRustLibApi(api));
   setUp(() {
     api.requests.clear();
+    api.calls.clear();
+    api.gatedUrls.clear();
     api.fail = false;
     api.streamHandler = null;
     PaintingBinding.instance.imageCache.clear();
@@ -398,6 +430,205 @@ void main() {
       await tester.tap(find.text('Retry'));
       await tester.pumpAndSettle();
       expect(find.byType(Image), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'external image placeholder hides URL, confirms with cancel/copy/load, and clears on channel switch',
+    (tester) async {
+      const url = 'https://tracker.example.com/pixel.png?token=secret-123';
+      api.gatedUrls.add(url);
+      String? copiedText;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, (
+            MethodCall call,
+          ) async {
+            if (call.method == 'Clipboard.setData') {
+              copiedText = (call.arguments as Map)['text'] as String?;
+            }
+            return null;
+          });
+      addTearDown(
+        () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(SystemChannels.platform, null),
+      );
+
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const MaterialApp(
+            locale: Locale('zh'),
+            localizationsDelegates: appLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: PrismRootScope(
+              brightness: Brightness.light,
+              crossFadeTheme: false,
+              child: Scaffold(body: RemoteImage(url: url)),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Placeholder must not expose host or full URL before tap.
+      expect(find.text('点击加载外部图片'), findsOneWidget);
+      expect(find.textContaining('tracker.example.com'), findsNothing);
+      expect(find.textContaining('secret-123'), findsNothing);
+      expect(api.calls.single.allowUntrusted, isFalse);
+
+      // Tap opens dialog showing full URL with cancel / copy link / load actions.
+      await tester.tap(find.text('点击加载外部图片'));
+      await tester.pumpAndSettle();
+      expect(find.text('加载外部图片'), findsOneWidget);
+      expect(find.text(url), findsOneWidget);
+      expect(find.text('取消'), findsOneWidget);
+      expect(find.text('复制链接'), findsOneWidget);
+      expect(find.text('加载图片'), findsOneWidget);
+
+      // Copy link copies full URL without dismissing dialog or loading image.
+      await tester.tap(find.text('复制链接'));
+      await tester.pump();
+      expect(copiedText, url);
+      expect(container.read(noticeCenterProvider).single.message, '链接已复制到剪贴板');
+      expect(find.text('加载外部图片'), findsOneWidget);
+      expect(api.calls, hasLength(1));
+
+      // Cancel closes dialog without approving or fetching.
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      expect(find.text('加载外部图片'), findsNothing);
+      expect(find.text('点击加载外部图片'), findsOneWidget);
+      expect(api.calls, hasLength(1));
+
+      // Re-open dialog and confirm load -> approves URL and bypasses negative cache.
+      await tester.tap(find.text('点击加载外部图片'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('加载图片'));
+      await _settleImages(tester);
+      expect(api.calls, hasLength(2));
+      expect(api.calls.last.allowUntrusted, isTrue);
+      expect(api.calls.last.bypassNegativeCache, isTrue);
+      expect(find.byType(Image), findsOneWidget);
+
+      // Switching channel clears approval (and clearing Flutter ImageCache simulates fresh re-entry).
+      container.read(externalImageApprovalsProvider.notifier).setActiveScope((
+        connected: true,
+        serverId: 'srv-1',
+        connectionEpoch: 1,
+        channelId: 42,
+        chatScope: ChatScope.channel,
+        directRecipientUid: null,
+      ));
+      expect(container.read(externalImageApprovalsProvider), isEmpty);
+      PaintingBinding.instance.imageCache.clear();
+      PaintingBinding.instance.imageCache.clearLiveImages();
+      await tester.pumpAndSettle();
+      expect(find.text('点击加载外部图片'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'MediaGrid placeholder intercepts tap for confirmation instead of opening viewer',
+    (tester) async {
+      const url = 'https://external.example.com/pic.png';
+      api.gatedUrls.add(url);
+      var opened = false;
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            locale: const Locale('zh'),
+            localizationsDelegates: appLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: PrismRootScope(
+              brightness: Brightness.light,
+              crossFadeTheme: false,
+              child: Scaffold(
+                body: SizedBox(
+                  width: 480,
+                  height: 480,
+                  child: MediaGrid(
+                    urls: const [url],
+                    onOpen: (_) => opened = true,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('点击加载外部图片'), findsOneWidget);
+      await tester.tap(find.text('点击加载外部图片'));
+      await tester.pumpAndSettle();
+      expect(opened, isFalse);
+      expect(find.text('加载外部图片'), findsOneWidget);
+      expect(find.text(url), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'MediaViewer keeps save disabled until external image is confirmed and loaded',
+    (tester) async {
+      const url = 'https://external.example.com/save.png';
+      api.gatedUrls.add(url);
+      var exported = false;
+      final container = ProviderContainer(
+        overrides: [
+          fileExportProvider.overrideWithValue((_, _) async {
+            exported = true;
+            return true;
+          }),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const MaterialApp(
+            locale: Locale('zh'),
+            localizationsDelegates: appLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: PrismRootScope(
+              brightness: Brightness.light,
+              crossFadeTheme: false,
+              child: Scaffold(body: MediaViewer(urls: [url])),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('点击加载外部图片'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('media-viewer-save')));
+      await tester.pumpAndSettle();
+      expect(exported, isFalse);
+      expect(api.calls.every((c) => !c.allowUntrusted), isTrue);
+
+      await tester.tap(find.text('点击加载外部图片'));
+      await tester.pumpAndSettle();
+      expect(find.text('加载外部图片'), findsOneWidget);
+      expect(find.text(url), findsOneWidget);
+
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      expect(api.calls.every((c) => !c.allowUntrusted), isTrue);
+
+      await tester.tap(find.text('点击加载外部图片'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('加载图片'));
+      await _settleImages(tester);
+      expect(api.calls.any((c) => c.allowUntrusted), isTrue);
+      expect(find.byType(Image), findsOneWidget);
+      expect(exported, isFalse);
     },
   );
 }

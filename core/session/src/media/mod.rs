@@ -20,7 +20,10 @@ pub use image_upload::{
     HttpPutUploader, ImageUploader, TsServerUploader, upload_image, upload_image_with_progress,
     validate_image_host,
 };
-pub use images::{ImageError, MAX_IMAGE_BYTES, fetch_image, fetch_image_with_progress};
+pub use images::{
+    FetchImageOptions, ImageError, MAX_IMAGE_BYTES, fetch_image, fetch_image_with_options,
+    fetch_image_with_progress,
+};
 pub use progress::ProgressCallback;
 
 pub(crate) use avatars::{

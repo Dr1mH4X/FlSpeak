@@ -3305,6 +3305,30 @@ abstract class AppLocalizations {
   /// **'Image is only available in its original channel'**
   String get chatImageChannelUnavailable;
 
+  /// No description provided for @chatExternalImageTapToLoad.
+  ///
+  /// In en, this message translates to:
+  /// **'Tap to load external image'**
+  String get chatExternalImageTapToLoad;
+
+  /// No description provided for @chatExternalImageConfirmTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Load external image'**
+  String get chatExternalImageConfirmTitle;
+
+  /// No description provided for @chatExternalImageConfirmLoad.
+  ///
+  /// In en, this message translates to:
+  /// **'Load image'**
+  String get chatExternalImageConfirmLoad;
+
+  /// No description provided for @chatExternalImageCopyLink.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy link'**
+  String get chatExternalImageCopyLink;
+
   /// No description provided for @streamViewersTitle.
   ///
   /// In en, this message translates to:

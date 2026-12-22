@@ -224,7 +224,7 @@ class _MediaViewerState extends ConsumerState<MediaViewer> {
     );
   }
 
-  Future<Uint8List> _readCurrentImageBytes(MediaImageItem item) {
+  Future<Uint8List> _readCurrentImageBytes(MediaImageItem item) async {
     final tsRef = parseTsFileImageRef(item.url);
     if (tsRef != null) {
       if (item.channelId == null || tsRef.channelId != item.channelId) {
@@ -237,7 +237,31 @@ class _MediaViewerState extends ConsumerState<MediaViewer> {
             remotePath: tsRef.remotePath,
           );
     }
-    return fetchImage(url: item.url);
+    final approved = ref
+        .read(externalImageApprovalsProvider)
+        .contains(item.url.trim());
+    try {
+      return await fetchImage(
+        url: item.url,
+        allowUntrustedNetwork: approved,
+        bypassNegativeCache: false,
+      );
+    } on CoreError_ExternalImageConfirmationRequired {
+      if (!mounted) rethrow;
+      final confirmed = await showExternalImageConfirmDialog(
+        context,
+        url: item.url.trim(),
+      );
+      if (!confirmed || !mounted) {
+        throw const CoreError.transferCancelled();
+      }
+      ref.read(externalImageApprovalsProvider.notifier).approve(item.url);
+      return fetchImage(
+        url: item.url,
+        allowUntrustedNetwork: true,
+        bypassNegativeCache: true,
+      );
+    }
   }
 
   Future<void> _saveCurrentImage(MediaImageItem item) async {
@@ -410,6 +434,7 @@ class _MediaViewerState extends ConsumerState<MediaViewer> {
                               key: ValueKey('media-page-$index'),
                               item: items[index],
                               isActive: index == currentIndex,
+                              isLoaded: _loadedUrls.contains(items[index].url),
                               onLoaded: () {
                                 final url = items[index].url;
                                 if (mounted && _loadedUrls.add(url)) {
@@ -470,6 +495,7 @@ class _ZoomableMediaPage extends StatefulWidget {
   const _ZoomableMediaPage({
     required this.item,
     required this.isActive,
+    required this.isLoaded,
     required this.onLoaded,
     required this.onZoomChanged,
     super.key,
@@ -477,6 +503,7 @@ class _ZoomableMediaPage extends StatefulWidget {
 
   final MediaImageItem item;
   final bool isActive;
+  final bool isLoaded;
   final VoidCallback onLoaded;
   final ValueChanged<bool> onZoomChanged;
 
@@ -510,7 +537,8 @@ class _ZoomableMediaPageState extends State<_ZoomableMediaPage>
   @override
   void didUpdateWidget(covariant _ZoomableMediaPage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.isActive && !widget.isActive) {
+    if ((oldWidget.isActive && !widget.isActive) ||
+        (oldWidget.isLoaded && !widget.isLoaded)) {
       _zoomAnim.stop();
       _transform.value = Matrix4.identity();
     }
@@ -595,16 +623,17 @@ class _ZoomableMediaPageState extends State<_ZoomableMediaPage>
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: () {},
-        onDoubleTapDown: (details) =>
-            _doubleTapPosition = details.localPosition,
-        onDoubleTap: _handleDoubleTap,
+        onDoubleTapDown: widget.isLoaded
+            ? (details) => _doubleTapPosition = details.localPosition
+            : null,
+        onDoubleTap: widget.isLoaded ? _handleDoubleTap : null,
         child: InteractiveViewer(
           key: ValueKey('media-interactive-${widget.item.url}'),
           transformationController: _transform,
           minScale: _minViewerScale,
           maxScale: _maxViewerScale,
-          panEnabled: _zoomed,
-          scaleEnabled: true,
+          panEnabled: widget.isLoaded && _zoomed,
+          scaleEnabled: widget.isLoaded,
           child: Center(
             child: RemoteImage(
               url: widget.item.url,

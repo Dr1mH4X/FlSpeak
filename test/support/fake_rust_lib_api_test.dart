@@ -55,7 +55,11 @@ void main() {
       throwsA(isA<UnimplementedError>()),
     );
     expect(
-      () => fetchImage(url: 'https://example.com/a.png'),
+      () => fetchImage(
+        url: 'https://example.com/a.png',
+        allowUntrustedNetwork: false,
+        bypassNegativeCache: false,
+      ),
       throwsA(isA<UnimplementedError>()),
     );
   });

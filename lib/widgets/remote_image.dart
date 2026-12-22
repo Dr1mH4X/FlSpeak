@@ -9,18 +9,109 @@ import 'package:flutter/foundation.dart'
         SynchronousFuture,
         Uint8List,
         immutable;
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart'
-    hide ButtonStyle, SelectableText, TextButton;
+    hide AlertDialog, ButtonStyle, FilledButton, SelectableText, TextButton;
 import 'package:prism_ui/prism_ui.dart' as prism_ui show SelectableText;
 
 import '../core/image_host.dart';
 import '../core/models.dart';
+import '../core/notices.dart';
 import '../core/providers.dart';
 import '../l10n/app_localizations.dart';
 import '../theme/app_theme.dart';
 import 'prism.dart';
 import 'progress_ring.dart';
+
+typedef ExternalImageApprovalScope = ({
+  bool connected,
+  String? serverId,
+  int connectionEpoch,
+  int? channelId,
+  ChatScope chatScope,
+  String? directRecipientUid,
+});
+
+/// 仅在当前会话视图内存中保存用户显式确认加载的外部图片 URL；
+/// 切换频道、聊天范围、私聊对象或断线重连时由工作区更新作用域并立即清空。
+final externalImageApprovalsProvider =
+    NotifierProvider<ExternalImageApprovalsController, Set<String>>(
+      ExternalImageApprovalsController.new,
+    );
+
+class ExternalImageApprovalsController extends Notifier<Set<String>> {
+  ExternalImageApprovalScope? _activeScope;
+
+  @override
+  Set<String> build() => const <String>{};
+
+  /// 更新当前活跃视图作用域；任一会话维度变化立即清空临时确认记录。
+  void setActiveScope(ExternalImageApprovalScope scope) {
+    if (_activeScope == scope) {
+      return;
+    }
+    _activeScope = scope;
+    if (state.isNotEmpty) {
+      state = const <String>{};
+    }
+  }
+
+  void approve(String url) {
+    final normalized = url.trim();
+    if (normalized.isEmpty || state.contains(normalized)) {
+      return;
+    }
+    state = <String>{...state, normalized};
+  }
+}
+
+/// 弹出外部图片加载确认对话框：展示完整可选择 URL，提供取消、复制链接与加载图片操作。
+Future<bool> showExternalImageConfirmDialog(
+  BuildContext context, {
+  required String url,
+}) async {
+  final l10n = AppLocalizations.of(context);
+  final scheme = Theme.of(context).colorScheme;
+  final texts = Theme.of(context).textTheme;
+  final result = await showFloatingDialog<bool>(
+    context: context,
+    child: Consumer(
+      builder: (dialogContext, ref, _) => AlertDialog(
+        title: l10n.chatExternalImageConfirmTitle,
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: Text(l10n.commonCancel),
+          ),
+          TextButton(
+            onPressed: () {
+              unawaited(Clipboard.setData(ClipboardData(text: url)));
+              ref
+                  .read(noticeCenterProvider.notifier)
+                  .show(l10n.aboutCopySuccess, tone: NoticeTone.info);
+            },
+            child: Text(l10n.chatExternalImageCopyLink),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: Text(l10n.chatExternalImageConfirmLoad),
+          ),
+        ],
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxHeight: 240, maxWidth: 420),
+          child: SingleChildScrollView(
+            child: prism_ui.SelectableText(
+              url,
+              style: texts.bodyMedium?.copyWith(color: scheme.onSurface),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+  return result ?? false;
+}
 
 class _SharedImageTransfer {
   _SharedImageTransfer(
@@ -91,7 +182,9 @@ class _SharedImageTransfer {
   }
 }
 
-final Map<String, _SharedImageTransfer> _inFlightHttp = {};
+typedef _HttpTransferKey = ({String url, bool allowUntrustedNetwork});
+
+final Map<_HttpTransferKey, _SharedImageTransfer> _inFlightHttp = {};
 final Map<_ChannelTransferKey, _SharedImageTransfer> _inFlightChannel = {};
 
 typedef _ChannelTransferKey = ({
@@ -102,21 +195,30 @@ typedef _ChannelTransferKey = ({
   String remotePath,
 });
 
-_SharedImageTransfer _sharedHttpTransfer(String url) {
-  final existing = _inFlightHttp[url];
+_SharedImageTransfer _sharedHttpTransfer(
+  String url, {
+  required bool allowUntrustedNetwork,
+  required bool bypassNegativeCache,
+}) {
+  final transferKey = (url: url, allowUntrustedNetwork: allowUntrustedNetwork);
+  final existing = _inFlightHttp[transferKey];
   if (existing != null) {
     return existing;
   }
   late final _SharedImageTransfer transfer;
   transfer = _SharedImageTransfer(
-    fetchImageStream(url: url),
+    fetchImageStream(
+      url: url,
+      allowUntrustedNetwork: allowUntrustedNetwork,
+      bypassNegativeCache: bypassNegativeCache,
+    ),
     onDone: () {
-      if (identical(_inFlightHttp[url], transfer)) {
-        _inFlightHttp.remove(url);
+      if (identical(_inFlightHttp[transferKey], transfer)) {
+        _inFlightHttp.remove(transferKey);
       }
     },
   );
-  _inFlightHttp[url] = transfer;
+  _inFlightHttp[transferKey] = transfer;
   return transfer;
 }
 
@@ -151,10 +253,17 @@ _SharedImageTransfer _sharedChannelTransfer(ChannelFileImageProvider key) {
 /// 基于 URL 值键的远端图片 Provider：经 Rust 受控抓取流输出进度，并与同 URL 并发视图共享单飞请求。
 @immutable
 class RemoteUrlImageProvider extends ImageProvider<RemoteUrlImageProvider> {
-  const RemoteUrlImageProvider(this.url, {this.scale = 1.0});
+  const RemoteUrlImageProvider(
+    this.url, {
+    this.scale = 1.0,
+    this.allowUntrustedNetwork = false,
+    this.bypassNegativeCache = false,
+  });
 
   final String url;
   final double scale;
+  final bool allowUntrustedNetwork;
+  final bool bypassNegativeCache;
 
   @override
   Future<RemoteUrlImageProvider> obtainKey(ImageConfiguration configuration) =>
@@ -167,7 +276,11 @@ class RemoteUrlImageProvider extends ImageProvider<RemoteUrlImageProvider> {
   ) {
     final chunkEvents = StreamController<ImageChunkEvent>();
     Future<ui.Codec> load() async {
-      final transfer = _sharedHttpTransfer(key.url);
+      final transfer = _sharedHttpTransfer(
+        key.url,
+        allowUntrustedNetwork: key.allowUntrustedNetwork,
+        bypassNegativeCache: key.bypassNegativeCache,
+      );
       final unsubscribe = transfer.subscribeProgress((event) {
         if (!chunkEvents.isClosed) {
           chunkEvents.add(event);
@@ -200,10 +313,11 @@ class RemoteUrlImageProvider extends ImageProvider<RemoteUrlImageProvider> {
       identical(this, other) ||
       other is RemoteUrlImageProvider &&
           other.url == url &&
-          other.scale == scale;
+          other.scale == scale &&
+          other.allowUntrustedNetwork == allowUntrustedNetwork;
 
   @override
-  int get hashCode => Object.hash(url, scale);
+  int get hashCode => Object.hash(url, scale, allowUntrustedNetwork);
 }
 
 /// 绑定连接周期与频道 ID 的 `tsfile://` 图片 Provider。
@@ -321,9 +435,21 @@ class RemoteImage extends ConsumerStatefulWidget {
 
 class _RemoteImageState extends ConsumerState<RemoteImage> {
   int _retryNonce = 0;
+  bool _bypassNegativeCache = false;
   Object? _notifiedLoadedKey;
 
   bool get _isTsFile => widget.url.trim().toLowerCase().startsWith('tsfile://');
+
+  @override
+  void didUpdateWidget(covariant RemoteImage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.url != widget.url ||
+        oldWidget.channelId != widget.channelId) {
+      _retryNonce = 0;
+      _bypassNegativeCache = false;
+      _notifiedLoadedKey = null;
+    }
+  }
 
   void _notifyLoadedOnce(Object key) {
     final onLoaded = widget.onLoaded;
@@ -347,11 +473,43 @@ class _RemoteImageState extends ConsumerState<RemoteImage> {
       unawaited(rawProvider.evict());
     }
     _notifiedLoadedKey = null;
+    _bypassNegativeCache = true;
+    setState(() => _retryNonce++);
+  }
+
+  Future<void> _confirmAndLoad(
+    ImageProvider<Object> rawProvider,
+    ImageProvider<Object> effectiveProvider,
+  ) async {
+    final confirmed = await showExternalImageConfirmDialog(
+      context,
+      url: widget.url.trim(),
+    );
+    if (!confirmed || !mounted) {
+      return;
+    }
+    unawaited(effectiveProvider.evict());
+    if (!identical(rawProvider, effectiveProvider)) {
+      unawaited(rawProvider.evict());
+    }
+    _notifiedLoadedKey = null;
+    _bypassNegativeCache = true;
+    ref.read(externalImageApprovalsProvider.notifier).approve(widget.url);
     setState(() => _retryNonce++);
   }
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<bool>(
+      externalImageApprovalsProvider.select(
+        (urls) => urls.contains(widget.url.trim()),
+      ),
+      (previous, next) {
+        if (previous == true && !next && _bypassNegativeCache) {
+          setState(() => _bypassNegativeCache = false);
+        }
+      },
+    );
     final l10n = AppLocalizations.of(context);
     final color =
         widget.foregroundColor ??
@@ -364,6 +522,43 @@ class _RemoteImageState extends ConsumerState<RemoteImage> {
         strokeWidth: 2.5,
         color: color,
         semanticLabel: l10n.chatImageLoading,
+      ),
+    );
+
+    Widget confirmationRequired({required VoidCallback onTap}) => Semantics(
+      button: true,
+      label: l10n.chatExternalImageTapToLoad,
+      child: PressSurface(
+        fill: Colors.transparent,
+        shape: AppShape.md,
+        look: PressLook.tint,
+        onPressed: onTap,
+        childFills: true,
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(8),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  Icons.image_outlined,
+                  color: color,
+                  size: IconSizes.standard,
+                ),
+                const SizedBox(height: 6),
+                Flexible(
+                  child: Text(
+                    l10n.chatExternalImageTapToLoad,
+                    textAlign: TextAlign.center,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: color),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
 
@@ -451,6 +646,12 @@ class _RemoteImageState extends ConsumerState<RemoteImage> {
               onRetry: () => _retry(rawProvider, effectiveProvider),
             );
           }
+          if (error is CoreError_ExternalImageConfirmationRequired) {
+            return confirmationRequired(
+              onTap: () =>
+                  unawaited(_confirmAndLoad(rawProvider, effectiveProvider)),
+            );
+          }
           return failed(onRetry: () => _retry(rawProvider, effectiveProvider));
         },
       );
@@ -499,8 +700,17 @@ class _RemoteImageState extends ConsumerState<RemoteImage> {
       );
     }
 
+    final approved = ref.watch(
+      externalImageApprovalsProvider.select(
+        (urls) => urls.contains(widget.url.trim()),
+      ),
+    );
     return buildImage(
-      rawProvider: RemoteUrlImageProvider(widget.url),
+      rawProvider: RemoteUrlImageProvider(
+        widget.url,
+        allowUntrustedNetwork: approved,
+        bypassNegativeCache: _bypassNegativeCache,
+      ),
       isTsFile: false,
     );
   }

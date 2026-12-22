@@ -47,11 +47,11 @@ use tokio::task::LocalSet;
 
 pub use media::{
     CLOUD_API_ORIGIN, CLOUD_MAX_EDGE_PX, CLOUD_MAX_IMAGE_BYTES, CLOUD_PUBLIC_ORIGIN,
-    CLOUD_WEBP_QUALITY, CloudImageUploader, CloudQuotaStatus, HttpPutUploader, ImageError,
-    ImageUploader, MAX_AVATAR_BYTES, MAX_IMAGE_BYTES, ProgressCallback, TsServerUploader,
-    check_cloud_image_quota, configure_cache_root as configure_media_cache_dir, fetch_image,
-    fetch_image_with_progress, prepare_cloud_image, upload_cloud_image,
-    upload_cloud_image_with_progress, upload_image, upload_image_with_progress,
+    CLOUD_WEBP_QUALITY, CloudImageUploader, CloudQuotaStatus, FetchImageOptions, HttpPutUploader,
+    ImageError, ImageUploader, MAX_AVATAR_BYTES, MAX_IMAGE_BYTES, ProgressCallback,
+    TsServerUploader, check_cloud_image_quota, configure_cache_root as configure_media_cache_dir,
+    fetch_image, fetch_image_with_options, fetch_image_with_progress, prepare_cloud_image,
+    upload_cloud_image, upload_cloud_image_with_progress, upload_image, upload_image_with_progress,
     validate_cloud_public_url, validate_image_host,
 };
 pub use proto::ConnectError;

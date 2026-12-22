@@ -104,8 +104,14 @@ class FakeRustLibApi extends Fake implements RustLibApi {
   @override
   Stream<CoreImageTransferEvent> crateApiSessionFetchImageStream({
     required String url,
+    required bool allowUntrustedNetwork,
+    required bool bypassNegativeCache,
   }) async* {
-    final bytes = await crateApiSessionFetchImage(url: url);
+    final bytes = await crateApiSessionFetchImage(
+      url: url,
+      allowUntrustedNetwork: allowUntrustedNetwork,
+      bypassNegativeCache: bypassNegativeCache,
+    );
     yield CoreImageTransferEvent.downloaded(bytes: bytes);
   }
 

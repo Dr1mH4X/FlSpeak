@@ -5040,11 +5040,18 @@ fn wire__crate__api__session__fetch_image_impl(
             let mut deserializer =
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
             let api_url = <String>::sse_decode(&mut deserializer);
+            let api_allow_untrusted_network = <bool>::sse_decode(&mut deserializer);
+            let api_bypass_negative_cache = <bool>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| async move {
                 transform_result_sse::<_, crate::api::session::CoreError>(
                     (move || async move {
-                        let output_ok = crate::api::session::fetch_image(api_url).await?;
+                        let output_ok = crate::api::session::fetch_image(
+                            api_url,
+                            api_allow_untrusted_network,
+                            api_bypass_negative_cache,
+                        )
+                        .await?;
                         std::result::Result::Ok(output_ok)
                     })()
                     .await,
@@ -5076,6 +5083,8 @@ fn wire__crate__api__session__fetch_image_stream_impl(
             let mut deserializer =
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
             let api_url = <String>::sse_decode(&mut deserializer);
+            let api_allow_untrusted_network = <bool>::sse_decode(&mut deserializer);
+            let api_bypass_negative_cache = <bool>::sse_decode(&mut deserializer);
             let api_sink = <StreamSink<
                 crate::api::session::CoreImageTransferEvent,
                 flutter_rust_bridge::for_generated::SseCodec,
@@ -5083,7 +5092,12 @@ fn wire__crate__api__session__fetch_image_stream_impl(
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, crate::api::session::CoreError>((move || {
-                    let output_ok = crate::api::session::fetch_image_stream(api_url, api_sink)?;
+                    let output_ok = crate::api::session::fetch_image_stream(
+                        api_url,
+                        api_allow_untrusted_network,
+                        api_bypass_negative_cache,
+                        api_sink,
+                    )?;
                     std::result::Result::Ok(output_ok)
                 })())
             }
@@ -6390,51 +6404,54 @@ impl SseDecode for crate::api::session::CoreError {
                 return crate::api::session::CoreError::ImageUnsupportedFormat;
             }
             14 => {
-                return crate::api::session::CoreError::CloudCdkInvalid;
+                return crate::api::session::CoreError::ExternalImageConfirmationRequired;
             }
             15 => {
-                return crate::api::session::CoreError::CloudCdkExpired;
+                return crate::api::session::CoreError::CloudCdkInvalid;
             }
             16 => {
-                return crate::api::session::CoreError::CloudCdkBlocked;
+                return crate::api::session::CoreError::CloudCdkExpired;
             }
             17 => {
-                return crate::api::session::CoreError::FileAlreadyExists;
+                return crate::api::session::CoreError::CloudCdkBlocked;
             }
             18 => {
-                return crate::api::session::CoreError::FileNotFound;
+                return crate::api::session::CoreError::FileAlreadyExists;
             }
             19 => {
-                return crate::api::session::CoreError::FilePermissionDenied;
+                return crate::api::session::CoreError::FileNotFound;
             }
             20 => {
-                return crate::api::session::CoreError::FileQuotaExceeded;
+                return crate::api::session::CoreError::FilePermissionDenied;
             }
             21 => {
-                return crate::api::session::CoreError::FileInvalidPath;
+                return crate::api::session::CoreError::FileQuotaExceeded;
             }
             22 => {
-                return crate::api::session::CoreError::OperationUnsupported;
+                return crate::api::session::CoreError::FileInvalidPath;
             }
             23 => {
-                return crate::api::session::CoreError::TransferCancelled;
+                return crate::api::session::CoreError::OperationUnsupported;
             }
             24 => {
+                return crate::api::session::CoreError::TransferCancelled;
+            }
+            25 => {
                 let mut var_maxBytes = <u64>::sse_decode(deserializer);
                 return crate::api::session::CoreError::SoundCueTooLarge {
                     max_bytes: var_maxBytes,
                 };
             }
-            25 => {
+            26 => {
                 let mut var_maxSecs = <u32>::sse_decode(deserializer);
                 return crate::api::session::CoreError::SoundCueTooLong {
                     max_secs: var_maxSecs,
                 };
             }
-            26 => {
+            27 => {
                 return crate::api::session::CoreError::SoundCueUnsupportedFormat;
             }
-            27 => {
+            28 => {
                 let mut var_message = <String>::sse_decode(deserializer);
                 return crate::api::session::CoreError::Internal {
                     message: var_message,
@@ -8841,27 +8858,30 @@ impl flutter_rust_bridge::IntoDart for crate::api::session::CoreError {
                 [12.into_dart(), max_bytes.into_into_dart().into_dart()].into_dart()
             }
             crate::api::session::CoreError::ImageUnsupportedFormat => [13.into_dart()].into_dart(),
-            crate::api::session::CoreError::CloudCdkInvalid => [14.into_dart()].into_dart(),
-            crate::api::session::CoreError::CloudCdkExpired => [15.into_dart()].into_dart(),
-            crate::api::session::CoreError::CloudCdkBlocked => [16.into_dart()].into_dart(),
-            crate::api::session::CoreError::FileAlreadyExists => [17.into_dart()].into_dart(),
-            crate::api::session::CoreError::FileNotFound => [18.into_dart()].into_dart(),
-            crate::api::session::CoreError::FilePermissionDenied => [19.into_dart()].into_dart(),
-            crate::api::session::CoreError::FileQuotaExceeded => [20.into_dart()].into_dart(),
-            crate::api::session::CoreError::FileInvalidPath => [21.into_dart()].into_dart(),
-            crate::api::session::CoreError::OperationUnsupported => [22.into_dart()].into_dart(),
-            crate::api::session::CoreError::TransferCancelled => [23.into_dart()].into_dart(),
+            crate::api::session::CoreError::ExternalImageConfirmationRequired => {
+                [14.into_dart()].into_dart()
+            }
+            crate::api::session::CoreError::CloudCdkInvalid => [15.into_dart()].into_dart(),
+            crate::api::session::CoreError::CloudCdkExpired => [16.into_dart()].into_dart(),
+            crate::api::session::CoreError::CloudCdkBlocked => [17.into_dart()].into_dart(),
+            crate::api::session::CoreError::FileAlreadyExists => [18.into_dart()].into_dart(),
+            crate::api::session::CoreError::FileNotFound => [19.into_dart()].into_dart(),
+            crate::api::session::CoreError::FilePermissionDenied => [20.into_dart()].into_dart(),
+            crate::api::session::CoreError::FileQuotaExceeded => [21.into_dart()].into_dart(),
+            crate::api::session::CoreError::FileInvalidPath => [22.into_dart()].into_dart(),
+            crate::api::session::CoreError::OperationUnsupported => [23.into_dart()].into_dart(),
+            crate::api::session::CoreError::TransferCancelled => [24.into_dart()].into_dart(),
             crate::api::session::CoreError::SoundCueTooLarge { max_bytes } => {
-                [24.into_dart(), max_bytes.into_into_dart().into_dart()].into_dart()
+                [25.into_dart(), max_bytes.into_into_dart().into_dart()].into_dart()
             }
             crate::api::session::CoreError::SoundCueTooLong { max_secs } => {
-                [25.into_dart(), max_secs.into_into_dart().into_dart()].into_dart()
+                [26.into_dart(), max_secs.into_into_dart().into_dart()].into_dart()
             }
             crate::api::session::CoreError::SoundCueUnsupportedFormat => {
-                [26.into_dart()].into_dart()
+                [27.into_dart()].into_dart()
             }
             crate::api::session::CoreError::Internal { message } => {
-                [27.into_dart(), message.into_into_dart().into_dart()].into_dart()
+                [28.into_dart(), message.into_into_dart().into_dart()].into_dart()
             }
             _ => {
                 unimplemented!("");
@@ -10248,49 +10268,52 @@ impl SseEncode for crate::api::session::CoreError {
             crate::api::session::CoreError::ImageUnsupportedFormat => {
                 <i32>::sse_encode(13, serializer);
             }
-            crate::api::session::CoreError::CloudCdkInvalid => {
+            crate::api::session::CoreError::ExternalImageConfirmationRequired => {
                 <i32>::sse_encode(14, serializer);
             }
-            crate::api::session::CoreError::CloudCdkExpired => {
+            crate::api::session::CoreError::CloudCdkInvalid => {
                 <i32>::sse_encode(15, serializer);
             }
-            crate::api::session::CoreError::CloudCdkBlocked => {
+            crate::api::session::CoreError::CloudCdkExpired => {
                 <i32>::sse_encode(16, serializer);
             }
-            crate::api::session::CoreError::FileAlreadyExists => {
+            crate::api::session::CoreError::CloudCdkBlocked => {
                 <i32>::sse_encode(17, serializer);
             }
-            crate::api::session::CoreError::FileNotFound => {
+            crate::api::session::CoreError::FileAlreadyExists => {
                 <i32>::sse_encode(18, serializer);
             }
-            crate::api::session::CoreError::FilePermissionDenied => {
+            crate::api::session::CoreError::FileNotFound => {
                 <i32>::sse_encode(19, serializer);
             }
-            crate::api::session::CoreError::FileQuotaExceeded => {
+            crate::api::session::CoreError::FilePermissionDenied => {
                 <i32>::sse_encode(20, serializer);
             }
-            crate::api::session::CoreError::FileInvalidPath => {
+            crate::api::session::CoreError::FileQuotaExceeded => {
                 <i32>::sse_encode(21, serializer);
             }
-            crate::api::session::CoreError::OperationUnsupported => {
+            crate::api::session::CoreError::FileInvalidPath => {
                 <i32>::sse_encode(22, serializer);
             }
-            crate::api::session::CoreError::TransferCancelled => {
+            crate::api::session::CoreError::OperationUnsupported => {
                 <i32>::sse_encode(23, serializer);
             }
-            crate::api::session::CoreError::SoundCueTooLarge { max_bytes } => {
+            crate::api::session::CoreError::TransferCancelled => {
                 <i32>::sse_encode(24, serializer);
+            }
+            crate::api::session::CoreError::SoundCueTooLarge { max_bytes } => {
+                <i32>::sse_encode(25, serializer);
                 <u64>::sse_encode(max_bytes, serializer);
             }
             crate::api::session::CoreError::SoundCueTooLong { max_secs } => {
-                <i32>::sse_encode(25, serializer);
+                <i32>::sse_encode(26, serializer);
                 <u32>::sse_encode(max_secs, serializer);
             }
             crate::api::session::CoreError::SoundCueUnsupportedFormat => {
-                <i32>::sse_encode(26, serializer);
+                <i32>::sse_encode(27, serializer);
             }
             crate::api::session::CoreError::Internal { message } => {
-                <i32>::sse_encode(27, serializer);
+                <i32>::sse_encode(28, serializer);
                 <String>::sse_encode(message, serializer);
             }
             _ => {

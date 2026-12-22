@@ -541,10 +541,16 @@ abstract class RustLibApi extends BaseApi {
 
   int crateApiSessionDefaultMaxStreamViewers();
 
-  Future<Uint8List> crateApiSessionFetchImage({required String url});
+  Future<Uint8List> crateApiSessionFetchImage({
+    required String url,
+    required bool allowUntrustedNetwork,
+    required bool bypassNegativeCache,
+  });
 
   Stream<CoreImageTransferEvent> crateApiSessionFetchImageStream({
     required String url,
+    required bool allowUntrustedNetwork,
+    required bool bypassNegativeCache,
   });
 
   Future<UpdateStateView> crateApiUpdateForceCheckForUpdates();
@@ -3975,12 +3981,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
-  Future<Uint8List> crateApiSessionFetchImage({required String url}) {
+  Future<Uint8List> crateApiSessionFetchImage({
+    required String url,
+    required bool allowUntrustedNetwork,
+    required bool bypassNegativeCache,
+  }) {
     return handler.executeNormal(
       NormalTask(
         callFfi: (port_) {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(url, serializer);
+          sse_encode_bool(allowUntrustedNetwork, serializer);
+          sse_encode_bool(bypassNegativeCache, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -3993,18 +4005,22 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_core_error,
         ),
         constMeta: kCrateApiSessionFetchImageConstMeta,
-        argValues: [url],
+        argValues: [url, allowUntrustedNetwork, bypassNegativeCache],
         apiImpl: this,
       ),
     );
   }
 
-  TaskConstMeta get kCrateApiSessionFetchImageConstMeta =>
-      const TaskConstMeta(debugName: "fetch_image", argNames: ["url"]);
+  TaskConstMeta get kCrateApiSessionFetchImageConstMeta => const TaskConstMeta(
+    debugName: "fetch_image",
+    argNames: ["url", "allowUntrustedNetwork", "bypassNegativeCache"],
+  );
 
   @override
   Stream<CoreImageTransferEvent> crateApiSessionFetchImageStream({
     required String url,
+    required bool allowUntrustedNetwork,
+    required bool bypassNegativeCache,
   }) {
     final sink = RustStreamSink<CoreImageTransferEvent>();
     unawaited(
@@ -4013,6 +4029,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           callFfi: (port_) {
             final serializer = SseSerializer(generalizedFrbRustBinding);
             sse_encode_String(url, serializer);
+            sse_encode_bool(allowUntrustedNetwork, serializer);
+            sse_encode_bool(bypassNegativeCache, serializer);
             sse_encode_StreamSink_core_image_transfer_event_Sse(
               sink,
               serializer,
@@ -4029,7 +4047,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             decodeErrorData: sse_decode_core_error,
           ),
           constMeta: kCrateApiSessionFetchImageStreamConstMeta,
-          argValues: [url, sink],
+          argValues: [url, allowUntrustedNetwork, bypassNegativeCache, sink],
           apiImpl: this,
         ),
       ),
@@ -4040,7 +4058,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiSessionFetchImageStreamConstMeta =>
       const TaskConstMeta(
         debugName: "fetch_image_stream",
-        argNames: ["url", "sink"],
+        argNames: [
+          "url",
+          "allowUntrustedNetwork",
+          "bypassNegativeCache",
+          "sink",
+        ],
       );
 
   @override
@@ -5252,34 +5275,36 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       case 13:
         return CoreError_ImageUnsupportedFormat();
       case 14:
-        return CoreError_CloudCdkInvalid();
+        return CoreError_ExternalImageConfirmationRequired();
       case 15:
-        return CoreError_CloudCdkExpired();
+        return CoreError_CloudCdkInvalid();
       case 16:
-        return CoreError_CloudCdkBlocked();
+        return CoreError_CloudCdkExpired();
       case 17:
-        return CoreError_FileAlreadyExists();
+        return CoreError_CloudCdkBlocked();
       case 18:
-        return CoreError_FileNotFound();
+        return CoreError_FileAlreadyExists();
       case 19:
-        return CoreError_FilePermissionDenied();
+        return CoreError_FileNotFound();
       case 20:
-        return CoreError_FileQuotaExceeded();
+        return CoreError_FilePermissionDenied();
       case 21:
-        return CoreError_FileInvalidPath();
+        return CoreError_FileQuotaExceeded();
       case 22:
-        return CoreError_OperationUnsupported();
+        return CoreError_FileInvalidPath();
       case 23:
-        return CoreError_TransferCancelled();
+        return CoreError_OperationUnsupported();
       case 24:
+        return CoreError_TransferCancelled();
+      case 25:
         return CoreError_SoundCueTooLarge(
           maxBytes: dco_decode_CastedPrimitive_u_64(raw[1]),
         );
-      case 25:
-        return CoreError_SoundCueTooLong(maxSecs: dco_decode_u_32(raw[1]));
       case 26:
-        return CoreError_SoundCueUnsupportedFormat();
+        return CoreError_SoundCueTooLong(maxSecs: dco_decode_u_32(raw[1]));
       case 27:
+        return CoreError_SoundCueUnsupportedFormat();
+      case 28:
         return CoreError_Internal(message: dco_decode_String(raw[1]));
       default:
         throw Exception("unreachable");
@@ -6752,34 +6777,36 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       case 13:
         return CoreError_ImageUnsupportedFormat();
       case 14:
-        return CoreError_CloudCdkInvalid();
+        return CoreError_ExternalImageConfirmationRequired();
       case 15:
-        return CoreError_CloudCdkExpired();
+        return CoreError_CloudCdkInvalid();
       case 16:
-        return CoreError_CloudCdkBlocked();
+        return CoreError_CloudCdkExpired();
       case 17:
-        return CoreError_FileAlreadyExists();
+        return CoreError_CloudCdkBlocked();
       case 18:
-        return CoreError_FileNotFound();
+        return CoreError_FileAlreadyExists();
       case 19:
-        return CoreError_FilePermissionDenied();
+        return CoreError_FileNotFound();
       case 20:
-        return CoreError_FileQuotaExceeded();
+        return CoreError_FilePermissionDenied();
       case 21:
-        return CoreError_FileInvalidPath();
+        return CoreError_FileQuotaExceeded();
       case 22:
-        return CoreError_OperationUnsupported();
+        return CoreError_FileInvalidPath();
       case 23:
-        return CoreError_TransferCancelled();
+        return CoreError_OperationUnsupported();
       case 24:
+        return CoreError_TransferCancelled();
+      case 25:
         var var_maxBytes = sse_decode_CastedPrimitive_u_64(deserializer);
         return CoreError_SoundCueTooLarge(maxBytes: var_maxBytes);
-      case 25:
+      case 26:
         var var_maxSecs = sse_decode_u_32(deserializer);
         return CoreError_SoundCueTooLong(maxSecs: var_maxSecs);
-      case 26:
-        return CoreError_SoundCueUnsupportedFormat();
       case 27:
+        return CoreError_SoundCueUnsupportedFormat();
+      case 28:
         var var_message = sse_decode_String(deserializer);
         return CoreError_Internal(message: var_message);
       default:
@@ -8546,36 +8573,38 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         sse_encode_CastedPrimitive_u_64(maxBytes, serializer);
       case CoreError_ImageUnsupportedFormat():
         sse_encode_i_32(13, serializer);
-      case CoreError_CloudCdkInvalid():
+      case CoreError_ExternalImageConfirmationRequired():
         sse_encode_i_32(14, serializer);
-      case CoreError_CloudCdkExpired():
+      case CoreError_CloudCdkInvalid():
         sse_encode_i_32(15, serializer);
-      case CoreError_CloudCdkBlocked():
+      case CoreError_CloudCdkExpired():
         sse_encode_i_32(16, serializer);
-      case CoreError_FileAlreadyExists():
+      case CoreError_CloudCdkBlocked():
         sse_encode_i_32(17, serializer);
-      case CoreError_FileNotFound():
+      case CoreError_FileAlreadyExists():
         sse_encode_i_32(18, serializer);
-      case CoreError_FilePermissionDenied():
+      case CoreError_FileNotFound():
         sse_encode_i_32(19, serializer);
-      case CoreError_FileQuotaExceeded():
+      case CoreError_FilePermissionDenied():
         sse_encode_i_32(20, serializer);
-      case CoreError_FileInvalidPath():
+      case CoreError_FileQuotaExceeded():
         sse_encode_i_32(21, serializer);
-      case CoreError_OperationUnsupported():
+      case CoreError_FileInvalidPath():
         sse_encode_i_32(22, serializer);
-      case CoreError_TransferCancelled():
+      case CoreError_OperationUnsupported():
         sse_encode_i_32(23, serializer);
-      case CoreError_SoundCueTooLarge(maxBytes: final maxBytes):
+      case CoreError_TransferCancelled():
         sse_encode_i_32(24, serializer);
+      case CoreError_SoundCueTooLarge(maxBytes: final maxBytes):
+        sse_encode_i_32(25, serializer);
         sse_encode_CastedPrimitive_u_64(maxBytes, serializer);
       case CoreError_SoundCueTooLong(maxSecs: final maxSecs):
-        sse_encode_i_32(25, serializer);
+        sse_encode_i_32(26, serializer);
         sse_encode_u_32(maxSecs, serializer);
       case CoreError_SoundCueUnsupportedFormat():
-        sse_encode_i_32(26, serializer);
-      case CoreError_Internal(message: final message):
         sse_encode_i_32(27, serializer);
+      case CoreError_Internal(message: final message):
+        sse_encode_i_32(28, serializer);
         sse_encode_String(message, serializer);
     }
   }

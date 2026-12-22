@@ -5,7 +5,7 @@ use std::io::Cursor;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use reqwest::header::{CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, LOCATION};
 use reqwest::redirect::Policy;
@@ -14,7 +14,9 @@ use thiserror::Error;
 use tokio::sync::{Semaphore, oneshot};
 
 use super::cache::{self, DiskJob, DiskQueue, FlatCacheSpec};
+use super::cloud_image::{CLOUD_PUBLIC_ORIGIN, validate_cloud_public_url};
 use super::progress::{ProgressCallback, ProgressThrottle};
+use crate::settings::{ImageUploadMode, SettingsManager};
 
 /// 聊天图片字节大小安全上限。
 pub const MAX_IMAGE_BYTES: usize = 20 * 1024 * 1024;
@@ -22,6 +24,8 @@ const MAX_REDIRECTS: usize = 3;
 const TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_CONCURRENT_REMOTE_FETCHES: usize = 3;
 const REMOTE_IMAGE_MTIME_TOUCH_INTERVAL: Duration = Duration::from_secs(3600);
+const NEGATIVE_CACHE_TTL: Duration = Duration::from_secs(60);
+const MAX_NEGATIVE_CACHE_ENTRIES: usize = 512;
 const MAX_IMAGE_DIMENSION: u32 = 16_384;
 const MAX_IMAGE_PIXELS: u64 = 64_000_000;
 
@@ -49,6 +53,37 @@ pub enum ImageError {
     TooLarge,
     #[error("too many image redirects")]
     TooManyRedirects,
+    #[error("external image confirmation required")]
+    ConfirmationRequired,
+}
+
+/// 外部图片抓取策略开关：默认关闭非白名单联网与负缓存绕过，仅在用户显式确认或重试时放行。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FetchImageOptions {
+    pub allow_untrusted_network: bool,
+    pub bypass_negative_cache: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct AutoLoadPolicy {
+    custom_public_base: Option<String>,
+}
+
+impl AutoLoadPolicy {
+    fn from_settings() -> Self {
+        let Ok(settings) = SettingsManager::get_image_upload_settings() else {
+            return Self::default();
+        };
+        let custom_public_base = if settings.mode == ImageUploadMode::CustomHttpPut {
+            settings
+                .http_put_public_base
+                .map(|base| base.trim().to_string())
+                .filter(|base| !base.is_empty())
+        } else {
+            None
+        };
+        Self { custom_public_base }
+    }
 }
 
 fn clone_image_error(err: &ImageError) -> ImageError {
@@ -60,7 +95,95 @@ fn clone_image_error(err: &ImageError) -> ImageError {
         ImageError::UnsupportedContent(msg) => ImageError::UnsupportedContent(msg.clone()),
         ImageError::TooLarge => ImageError::TooLarge,
         ImageError::TooManyRedirects => ImageError::TooManyRedirects,
+        ImageError::ConfirmationRequired => ImageError::ConfirmationRequired,
     }
+}
+
+fn is_negative_cacheable(err: &ImageError) -> bool {
+    !matches!(err, ImageError::ConfirmationRequired)
+}
+
+fn has_unsafe_raw_path(raw: &str) -> bool {
+    let raw_path = if let Some((_, rest)) = raw.split_once("://") {
+        let Some(idx) = rest.find(['/', '\\']) else {
+            return false;
+        };
+        &rest[idx..]
+    } else {
+        raw
+    };
+    let path_only = raw_path.split(['?', '#']).next().unwrap_or(raw_path);
+    let lower = path_only.to_ascii_lowercase();
+    path_only.contains('\\')
+        || lower.contains("%2f")
+        || lower.contains("%5c")
+        || lower.contains("%00")
+        || lower.contains("%2e")
+        || path_only
+            .strip_prefix('/')
+            .unwrap_or(path_only)
+            .split('/')
+            .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+}
+
+fn matches_custom_public_base(url: &Url, raw: &str, base_raw: &str) -> bool {
+    let Ok(base) = Url::parse(base_raw.trim()) else {
+        return false;
+    };
+    if !matches!(base.scheme(), "http" | "https")
+        || !base.username().is_empty()
+        || base.password().is_some()
+        || base.query().is_some()
+        || base.fragment().is_some()
+    {
+        return false;
+    }
+    let Some(base_host) = base.host_str() else {
+        return false;
+    };
+    let Some(url_host) = url.host_str() else {
+        return false;
+    };
+    if url.scheme() != base.scheme()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || !url_host.eq_ignore_ascii_case(base_host)
+        || url.port_or_known_default() != base.port_or_known_default()
+    {
+        return false;
+    }
+    let trimmed = raw.trim();
+    if let Some((_, rest)) = trimmed.split_once("://")
+        && !rest.contains('/')
+    {
+        return false;
+    }
+    if has_unsafe_raw_path(trimmed) {
+        return false;
+    }
+    let base_path = base.path().trim_end_matches('/');
+    let url_path = url.path();
+    if !url_path.starts_with('/') || url_path.len() <= 1 || url_path.ends_with('/') {
+        return false;
+    }
+    if base_path.is_empty() {
+        return true;
+    }
+    url_path.starts_with(base_path)
+        && url_path.len() > base_path.len()
+        && url_path.as_bytes()[base_path.len()] == b'/'
+}
+
+fn is_url_auto_load_allowed(url: &Url, raw: &str, policy: &AutoLoadPolicy) -> bool {
+    if validate_cloud_public_url(raw, CLOUD_PUBLIC_ORIGIN).is_ok() {
+        return true;
+    }
+    if let Some(base) = policy.custom_public_base.as_deref()
+        && matches_custom_public_base(url, raw, base)
+    {
+        return true;
+    }
+    false
 }
 
 enum RemoteImageDiskJob {
@@ -129,6 +252,7 @@ struct InFlightRemoteImage {
 struct RemoteImageLoader {
     semaphore: Arc<Semaphore>,
     in_flight: Mutex<HashMap<String, InFlightRemoteImage>>,
+    negative_cache: Mutex<HashMap<String, (Instant, ImageError)>>,
     disk: DiskQueue<RemoteImageDiskJob>,
 }
 
@@ -137,9 +261,52 @@ impl RemoteImageLoader {
         Self {
             semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_REMOTE_FETCHES)),
             in_flight: Mutex::new(HashMap::new()),
+            negative_cache: Mutex::new(HashMap::new()),
             disk: DiskQueue::new("flspeak-remote-image-disk"),
         }
     }
+}
+
+fn negative_cache_get(loader: &RemoteImageLoader, key: &str, now: Instant) -> Option<ImageError> {
+    let mut guard = loader
+        .negative_cache
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (expires_at, err) = guard.get(key)?;
+    if now >= *expires_at {
+        guard.remove(key);
+        return None;
+    }
+    Some(clone_image_error(err))
+}
+
+fn negative_cache_insert(loader: &RemoteImageLoader, key: String, now: Instant, err: ImageError) {
+    if !is_negative_cacheable(&err) {
+        return;
+    }
+    let mut guard = loader
+        .negative_cache
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard.retain(|_, (expires_at, _)| now < *expires_at);
+    if !guard.contains_key(&key)
+        && guard.len() >= MAX_NEGATIVE_CACHE_ENTRIES
+        && let Some(oldest_key) = guard
+            .iter()
+            .min_by_key(|(_, (expires_at, _))| *expires_at)
+            .map(|(k, _)| k.clone())
+    {
+        guard.remove(&oldest_key);
+    }
+    guard.insert(key, (now + NEGATIVE_CACHE_TTL, err));
+}
+
+fn negative_cache_remove(loader: &RemoteImageLoader, key: &str) {
+    loader
+        .negative_cache
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .remove(key);
 }
 
 fn remote_loader() -> &'static RemoteImageLoader {
@@ -176,23 +343,42 @@ pub(super) fn seed_remote_image_cache(url: &str, bytes: Vec<u8>) {
     });
 }
 
-/// 抓取一张第三方 URL 图片，返回原始字节。
+/// 抓取一张第三方 URL 图片，返回原始字节（默认仅允许缓存命中与白名单源自动联网）。
 pub async fn fetch_image(raw_url: &str) -> Result<Vec<u8>, ImageError> {
-    fetch_image_with_progress(raw_url, None).await
+    fetch_image_with_options(raw_url, FetchImageOptions::default(), None).await
 }
 
-/// 抓取一张第三方 URL 图片并推送节流下载进度；始终先校验 URL 再查缓存或单飞表。
+/// 抓取一张第三方 URL 图片并推送节流下载进度（默认仅允许缓存命中与白名单源自动联网）。
 pub async fn fetch_image_with_progress(
     raw_url: &str,
     on_progress: Option<ProgressCallback>,
 ) -> Result<Vec<u8>, ImageError> {
+    fetch_image_with_options(raw_url, FetchImageOptions::default(), on_progress).await
+}
+
+/// 按显式确认与负缓存策略抓取外部图片，并推送节流下载进度。
+///
+/// 判定顺序固定为：URL 安全校验 → 本地磁盘缓存命中 → 白名单门禁（未授权返回
+/// `ConfirmationRequired`，零外连且不写负缓存）→ 60 秒失败负缓存 → 单飞联网抓取。
+pub async fn fetch_image_with_options(
+    raw_url: &str,
+    options: FetchImageOptions,
+    on_progress: Option<ProgressCallback>,
+) -> Result<Vec<u8>, ImageError> {
     let cache_base = cache::global_cache_root();
+    let policy = AutoLoadPolicy::from_settings();
+    let redirect_policy = policy.clone();
+    let allow_untrusted = options.allow_untrusted_network;
     let result = fetch_with_loader(
         remote_loader(),
         cache_base,
         raw_url,
+        options,
+        policy,
         on_progress,
-        |url, progress| async move { fetch_image_network(url, progress).await },
+        move |url, progress| async move {
+            fetch_image_network(url, progress, allow_untrusted, &redirect_policy).await
+        },
     )
     .await;
     if let Err(error) = &result {
@@ -205,6 +391,8 @@ async fn fetch_with_loader<F, Fut>(
     loader: &'static RemoteImageLoader,
     cache_base: Option<PathBuf>,
     raw_url: &str,
+    options: FetchImageOptions,
+    policy: AutoLoadPolicy,
     on_progress: Option<ProgressCallback>,
     fetcher: F,
 ) -> Result<Vec<u8>, ImageError>
@@ -214,6 +402,39 @@ where
 {
     let validated = validate_url(raw_url)?;
     let key = validated.as_str().to_owned();
+    let file_name = cache_file_name(&key);
+
+    // 先查本地磁盘缓存；命中且魔数与像素维度合法时免确认直接返回，零外连。
+    if let Some(base) = cache_base.clone() {
+        let (disk_tx, disk_rx) = oneshot::channel();
+        loader.disk.dispatch(RemoteImageDiskJob::Load {
+            cache_base: base.clone(),
+            file_name: file_name.clone(),
+            on_done: disk_tx,
+        });
+        if let Ok(Some(bytes)) = disk_rx.await {
+            if looks_like_image(&bytes) && validate_image_dimensions(&bytes).is_ok() {
+                negative_cache_remove(loader, &key);
+                return Ok(bytes);
+            }
+            loader.disk.dispatch(RemoteImageDiskJob::Remove {
+                cache_base: base,
+                file_name: file_name.clone(),
+            });
+        }
+    }
+
+    // 未命中缓存时，非白名单且未获用户显式确认直接拒绝，不查负缓存也不发起网络请求。
+    if !options.allow_untrusted_network && !is_url_auto_load_allowed(&validated, raw_url, &policy) {
+        return Err(ImageError::ConfirmationRequired);
+    }
+
+    if !options.bypass_negative_cache
+        && let Some(cached_err) = negative_cache_get(loader, &key, Instant::now())
+    {
+        return Err(cached_err);
+    }
+
     let (reply_tx, reply_rx) = oneshot::channel();
 
     let (should_spawn, progress_arc) = {
@@ -246,28 +467,7 @@ where
     };
 
     if should_spawn && let Some(progress_arc) = progress_arc {
-        let file_name = cache_file_name(&key);
         tokio::spawn(async move {
-            // 先查磁盘缓存；命中但魔数或像素维度异常时立即删档并回落网络抓取。
-            if let Some(base) = cache_base.clone() {
-                let (disk_tx, disk_rx) = oneshot::channel();
-                loader.disk.dispatch(RemoteImageDiskJob::Load {
-                    cache_base: base.clone(),
-                    file_name: file_name.clone(),
-                    on_done: disk_tx,
-                });
-                if let Ok(Some(bytes)) = disk_rx.await {
-                    if looks_like_image(&bytes) && validate_image_dimensions(&bytes).is_ok() {
-                        finish_remote_waiters(loader, &key, Ok(bytes));
-                        return;
-                    }
-                    loader.disk.dispatch(RemoteImageDiskJob::Remove {
-                        cache_base: base,
-                        file_name: file_name.clone(),
-                    });
-                }
-            }
-
             let Ok(_permit) = loader.semaphore.clone().acquire_owned().await else {
                 finish_remote_waiters(
                     loader,
@@ -295,6 +495,7 @@ where
 
             let final_result = match outcome {
                 Ok((bytes, cacheable)) => {
+                    negative_cache_remove(loader, &key);
                     if cacheable && let Some(base) = cache_base {
                         loader.disk.dispatch(RemoteImageDiskJob::Save {
                             cache_base: base,
@@ -304,7 +505,15 @@ where
                     }
                     Ok(bytes)
                 }
-                Err(err) => Err(err),
+                Err(err) => {
+                    negative_cache_insert(
+                        loader,
+                        key.clone(),
+                        Instant::now(),
+                        clone_image_error(&err),
+                    );
+                    Err(err)
+                }
             };
             finish_remote_waiters(loader, &key, final_result);
         });
@@ -343,6 +552,9 @@ fn finish_remote_waiters(
 
 /// 只记录域名与稳定原因码：完整 URL（含查询串）与 reqwest 错误文本都可能带出敏感信息。
 fn log_fetch_failure(raw_url: &str, error: &ImageError) {
+    if matches!(error, ImageError::ConfirmationRequired) {
+        return;
+    }
     let (domain, reason) = match error {
         ImageError::BlockedHost(host) => (host.clone(), "blocked_host"),
         ImageError::BlockedAddress(address) => (address.clone(), "blocked_address"),
@@ -357,6 +569,7 @@ fn log_fetch_failure(raw_url: &str, error: &ImageError) {
                 ImageError::UnsupportedContent(_) => "unsupported_content",
                 ImageError::TooLarge => "too_large",
                 ImageError::TooManyRedirects => "too_many_redirects",
+                ImageError::ConfirmationRequired => return,
                 ImageError::BlockedHost(_) | ImageError::BlockedAddress(_) => "blocked",
             };
             (domain, reason)
@@ -374,9 +587,30 @@ fn cache_control_forbids_store(headers: &reqwest::header::HeaderMap) -> bool {
         .any(|directive| directive.trim().eq_ignore_ascii_case("no-store"))
 }
 
+fn check_redirect_target(
+    base: &Url,
+    location: &str,
+    allow_untrusted_network: bool,
+    policy: &AutoLoadPolicy,
+) -> Result<Url, ImageError> {
+    let next = base
+        .join(location)
+        .map_err(|err| ImageError::InvalidUrl(err.to_string()))?;
+    let validated = validate_url(next.as_str())?;
+    if !allow_untrusted_network
+        && (has_unsafe_raw_path(location)
+            || !is_url_auto_load_allowed(&validated, validated.as_str(), policy))
+    {
+        return Err(ImageError::ConfirmationRequired);
+    }
+    Ok(validated)
+}
+
 async fn fetch_image_network(
     mut current: Url,
     on_progress: Option<ProgressCallback>,
+    allow_untrusted_network: bool,
+    policy: &AutoLoadPolicy,
 ) -> Result<(Vec<u8>, bool), ImageError> {
     for redirects in 0..=MAX_REDIRECTS {
         let client = build_client(&current).await?;
@@ -395,10 +629,7 @@ async fn fetch_image_network(
                 .get(LOCATION)
                 .and_then(|value| value.to_str().ok())
                 .ok_or_else(|| ImageError::InvalidUrl("redirect is missing Location".into()))?;
-            let next = current
-                .join(location)
-                .map_err(|err| ImageError::InvalidUrl(err.to_string()))?;
-            current = validate_url(next.as_str())?;
+            current = check_redirect_target(&current, location, allow_untrusted_network, policy)?;
             continue;
         }
 
@@ -820,6 +1051,11 @@ mod tests {
             loader,
             Some(cache_base.clone()),
             "https://images.example.com/cached.png",
+            FetchImageOptions {
+                allow_untrusted_network: true,
+                bypass_negative_cache: false,
+            },
+            AutoLoadPolicy::default(),
             None,
             move |_url, cb| async move {
                 c1.fetch_add(1, Ordering::SeqCst);
@@ -839,6 +1075,8 @@ mod tests {
             loader,
             Some(cache_base.clone()),
             "https://images.example.com/cached.png",
+            FetchImageOptions::default(),
+            AutoLoadPolicy::default(),
             None,
             move |_url, _cb| async move {
                 c2.fetch_add(1, Ordering::SeqCst);
@@ -856,6 +1094,11 @@ mod tests {
             loader,
             Some(cache_base.clone()),
             "https://images.example.com/ephemeral.png",
+            FetchImageOptions {
+                allow_untrusted_network: true,
+                bypass_negative_cache: false,
+            },
+            AutoLoadPolicy::default(),
             None,
             move |_url, _cb| async move { Ok((p_ns, false)) },
         )
@@ -880,6 +1123,11 @@ mod tests {
             loader,
             Some(cache_base.clone()),
             corrupt_url,
+            FetchImageOptions {
+                allow_untrusted_network: true,
+                bypass_negative_cache: false,
+            },
+            AutoLoadPolicy::default(),
             None,
             move |_url, _cb| async move { Ok((p_refetch, true)) },
         )
@@ -901,6 +1149,11 @@ mod tests {
             loader,
             Some(cache_base.clone()),
             forbidden_url,
+            FetchImageOptions {
+                allow_untrusted_network: true,
+                bypass_negative_cache: false,
+            },
+            AutoLoadPolicy::default(),
             None,
             move |_url, _cb| async move {
                 panic!("fetcher must never run for blocked URL");
@@ -916,6 +1169,10 @@ mod tests {
     async fn singleflight_deduplicates_survives_caller_drop_and_caps_concurrency_at_three() {
         let loader = leak_loader();
         let png = make_png(4, 4);
+        let allow_opts = FetchImageOptions {
+            allow_untrusted_network: true,
+            bypass_negative_cache: false,
+        };
 
         // Singleflight + caller drop.
         let sf_calls = Arc::new(AtomicUsize::new(0));
@@ -928,6 +1185,8 @@ mod tests {
                 loader,
                 None,
                 "https://images.example.com/singleflight.png",
+                allow_opts,
+                AutoLoadPolicy::default(),
                 None,
                 move |_url, _cb| async move {
                     sc1.fetch_add(1, Ordering::SeqCst);
@@ -950,6 +1209,8 @@ mod tests {
                 loader,
                 None,
                 "https://images.example.com/singleflight.png",
+                allow_opts,
+                AutoLoadPolicy::default(),
                 Some(progress_cb),
                 move |_url, _cb| async move {
                     sc2.fetch_add(1, Ordering::SeqCst);
@@ -978,6 +1239,8 @@ mod tests {
                     loader,
                     None,
                     &format!("https://images.example.com/concurrent-{idx}.png"),
+                    allow_opts,
+                    AutoLoadPolicy::default(),
                     None,
                     move |_url, _cb| async move {
                         let current = a.fetch_add(1, Ordering::SeqCst) + 1;
@@ -996,5 +1259,217 @@ mod tests {
         }
         assert!(peak.load(Ordering::SeqCst) <= MAX_CONCURRENT_REMOTE_FETCHES);
         assert!(peak.load(Ordering::SeqCst) >= 2);
+    }
+
+    #[test]
+    fn auto_load_whitelist_matches_cloud_and_active_custom_public_base_strictly() {
+        let policy = AutoLoadPolicy {
+            custom_public_base: Some("https://img.example.com/chat/".into()),
+        };
+
+        for allowed in [
+            "https://i.146514.xyz/202612/0123456789abcdef.webp",
+            "https://I.146514.XYZ/202612/pic.PNG",
+            "https://img.example.com/chat/abc.png",
+            "https://img.example.com/chat/2026/sub.webp?w=300",
+        ] {
+            let parsed = Url::parse(allowed).unwrap();
+            assert!(
+                is_url_auto_load_allowed(&parsed, allowed, &policy),
+                "expected allowed: {allowed}"
+            );
+        }
+
+        for rejected in [
+            "https://i.146514.xyz.evil.com/202612/a.webp",
+            "https://evil-i.146514.xyz/202612/a.webp",
+            "https://i.146514.xyz./202612/a.webp",
+            "http://i.146514.xyz/202612/a.webp",
+            "https://i.146514.xyz:8443/202612/a.webp",
+            "https://i.146514.xyz/202612/a.webp?track=1",
+            "https://i.146514.xyz/202612/a.webp#frag",
+            "https://i.146514.xyz/202612/../secret.webp",
+            "https://img.example.com/chat2/abc.png",
+            "https://img.example.com/other/abc.png",
+            "http://img.example.com/chat/abc.png",
+            "https://img.example.com:8443/chat/abc.png",
+            "https://img.example.com.evil.com/chat/abc.png",
+            "https://img.example.com./chat/abc.png",
+            "https://img.example.com/chat/../secret.png",
+            "https://img.example.com/chat/%2e%2e/secret.png",
+            "https://img.example.com/chat/a%2fb.png",
+            "https://third-party.example.com/pic.png",
+        ] {
+            let parsed = Url::parse(rejected).unwrap();
+            assert!(
+                !is_url_auto_load_allowed(&parsed, rejected, &policy),
+                "expected rejected: {rejected}"
+            );
+        }
+
+        let no_custom = AutoLoadPolicy::default();
+        let custom_url = Url::parse("https://img.example.com/chat/abc.png").unwrap();
+        assert!(!is_url_auto_load_allowed(
+            &custom_url,
+            custom_url.as_str(),
+            &no_custom
+        ));
+    }
+
+    #[test]
+    fn redirect_leaving_whitelist_requires_confirmation() {
+        let policy = AutoLoadPolicy {
+            custom_public_base: Some("https://img.example.com/chat/".into()),
+        };
+        let cloud_base = Url::parse("https://i.146514.xyz/202612/a.webp").unwrap();
+        assert!(check_redirect_target(&cloud_base, "/202612/b.webp", false, &policy).is_ok());
+        assert!(matches!(
+            check_redirect_target(
+                &cloud_base,
+                "https://tracker.example.com/p.png",
+                false,
+                &policy
+            ),
+            Err(ImageError::ConfirmationRequired)
+        ));
+        assert!(matches!(
+            check_redirect_target(&cloud_base, "/202612/../secret.webp", false, &policy),
+            Err(ImageError::ConfirmationRequired)
+        ));
+        assert!(
+            check_redirect_target(
+                &cloud_base,
+                "https://tracker.example.com/p.png",
+                true,
+                &policy
+            )
+            .is_ok()
+        );
+    }
+
+    #[tokio::test]
+    async fn untrusted_uncached_requires_confirmation_and_negative_cache_dedupes_failures() {
+        let loader = leak_loader();
+        let png = make_png(4, 4);
+        let untrusted = "https://tracker.example.com/pixel.png";
+
+        let denied = fetch_with_loader(
+            loader,
+            None,
+            untrusted,
+            FetchImageOptions::default(),
+            AutoLoadPolicy::default(),
+            None,
+            |_url, _cb| async move {
+                panic!("untrusted auto-load must never call fetcher");
+            },
+        )
+        .await;
+        assert!(matches!(denied, Err(ImageError::ConfirmationRequired)));
+
+        // ConfirmationRequired must not poison the negative cache.
+        assert!(negative_cache_get(loader, untrusted, Instant::now()).is_none());
+
+        // First approved load fails -> cached negatively for 60s.
+        let calls = Arc::new(AtomicUsize::new(0));
+        let c1 = Arc::clone(&calls);
+        let first_err = fetch_with_loader(
+            loader,
+            None,
+            untrusted,
+            FetchImageOptions {
+                allow_untrusted_network: true,
+                bypass_negative_cache: false,
+            },
+            AutoLoadPolicy::default(),
+            None,
+            move |_url, _cb| async move {
+                c1.fetch_add(1, Ordering::SeqCst);
+                Err(ImageError::Request("HTTP 404".into()))
+            },
+        )
+        .await;
+        assert!(matches!(first_err, Err(ImageError::Request(_))));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // Repeat auto check on unconfirmed URL still returns ConfirmationRequired (no failure leak).
+        let unconfirmed_again = fetch_with_loader(
+            loader,
+            None,
+            untrusted,
+            FetchImageOptions::default(),
+            AutoLoadPolicy::default(),
+            None,
+            |_url, _cb| async move {
+                panic!("unconfirmed request must stay gated");
+            },
+        )
+        .await;
+        assert!(matches!(
+            unconfirmed_again,
+            Err(ImageError::ConfirmationRequired)
+        ));
+
+        // Repeat approved load without bypass hits negative cache without calling fetcher.
+        let c2 = Arc::clone(&calls);
+        let cached_err = fetch_with_loader(
+            loader,
+            None,
+            untrusted,
+            FetchImageOptions {
+                allow_untrusted_network: true,
+                bypass_negative_cache: false,
+            },
+            AutoLoadPolicy::default(),
+            None,
+            move |_url, _cb| async move {
+                c2.fetch_add(1, Ordering::SeqCst);
+                Ok((vec![], false))
+            },
+        )
+        .await;
+        assert!(matches!(cached_err, Err(ImageError::Request(msg)) if msg == "HTTP 404"));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // Explicit bypass retries and clears negative cache on success.
+        let c3 = Arc::clone(&calls);
+        let p_ok = png.clone();
+        let retried = fetch_with_loader(
+            loader,
+            None,
+            untrusted,
+            FetchImageOptions {
+                allow_untrusted_network: true,
+                bypass_negative_cache: true,
+            },
+            AutoLoadPolicy::default(),
+            None,
+            move |_url, _cb| async move {
+                c3.fetch_add(1, Ordering::SeqCst);
+                Ok((p_ok, false))
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(retried, png);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert!(negative_cache_get(loader, untrusted, Instant::now()).is_none());
+
+        // Expiration check after TTL.
+        let now = Instant::now();
+        negative_cache_insert(
+            loader,
+            "https://expired.example.com/a.png".into(),
+            now,
+            ImageError::Request("HTTP 500".into()),
+        );
+        assert!(
+            negative_cache_get(
+                loader,
+                "https://expired.example.com/a.png",
+                now + NEGATIVE_CACHE_TTL
+            )
+            .is_none()
+        );
     }
 }

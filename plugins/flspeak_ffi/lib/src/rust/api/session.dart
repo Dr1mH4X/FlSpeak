@@ -12,12 +12,26 @@ part 'session.freezed.dart';
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
 
 /// 抓取第三方图片 URL。myTS 的 `ts.file.myts` 附件不经过这里。
-Future<Uint8List> fetchImage({required String url}) =>
-    RustLib.instance.api.crateApiSessionFetchImage(url: url);
+Future<Uint8List> fetchImage({
+  required String url,
+  required bool allowUntrustedNetwork,
+  required bool bypassNegativeCache,
+}) => RustLib.instance.api.crateApiSessionFetchImage(
+  url: url,
+  allowUntrustedNetwork: allowUntrustedNetwork,
+  bypassNegativeCache: bypassNegativeCache,
+);
 
 /// 流式抓取第三方图片 URL 并推送字节进度。
-Stream<CoreImageTransferEvent> fetchImageStream({required String url}) =>
-    RustLib.instance.api.crateApiSessionFetchImageStream(url: url);
+Stream<CoreImageTransferEvent> fetchImageStream({
+  required String url,
+  required bool allowUntrustedNetwork,
+  required bool bypassNegativeCache,
+}) => RustLib.instance.api.crateApiSessionFetchImageStream(
+  url: url,
+  allowUntrustedNetwork: allowUntrustedNetwork,
+  bypassNegativeCache: bypassNegativeCache,
+);
 
 /// 从内存快照读取当前图片上传设置（零磁盘 IO、零钥匙串访问）。
 CoreImageUploadSettings getImageUploadSettings() =>
@@ -1115,6 +1129,10 @@ sealed class CoreError with _$CoreError implements FrbException {
   /// 聊天图片不是受支持的 PNG / JPEG / GIF / WebP 格式。
   const factory CoreError.imageUnsupportedFormat() =
       CoreError_ImageUnsupportedFormat;
+
+  /// 外部图片未命中本地缓存且不在自动加载白名单内，需用户确认后才可联网加载。
+  const factory CoreError.externalImageConfirmationRequired() =
+      CoreError_ExternalImageConfirmationRequired;
 
   /// 云图床兑换码无效或格式错误。
   const factory CoreError.cloudCdkInvalid() = CoreError_CloudCdkInvalid;

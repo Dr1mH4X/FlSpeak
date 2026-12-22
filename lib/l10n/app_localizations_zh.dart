@@ -1712,6 +1712,18 @@ class AppLocalizationsZh extends AppLocalizations {
   String get chatImageChannelUnavailable => '图片仅可在原频道查看';
 
   @override
+  String get chatExternalImageTapToLoad => '点击加载外部图片';
+
+  @override
+  String get chatExternalImageConfirmTitle => '加载外部图片';
+
+  @override
+  String get chatExternalImageConfirmLoad => '加载图片';
+
+  @override
+  String get chatExternalImageCopyLink => '复制链接';
+
+  @override
   String get streamViewersTitle => '观看成员';
 
   @override

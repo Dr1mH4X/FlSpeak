@@ -570,6 +570,8 @@ pub enum CoreError {
     },
     /// 聊天图片不是受支持的 PNG / JPEG / GIF / WebP 格式。
     ImageUnsupportedFormat,
+    /// 外部图片未命中本地缓存且不在自动加载白名单内，需用户确认后才可联网加载。
+    ExternalImageConfirmationRequired,
     /// 云图床兑换码无效或格式错误。
     CloudCdkInvalid,
     /// 云图床兑换码已过期。
@@ -1641,20 +1643,34 @@ fn image_progress_callback(
 }
 
 /// 抓取第三方图片 URL。myTS 的 `ts.file.myts` 附件不经过这里。
-pub async fn fetch_image(url: String) -> Result<Vec<u8>, CoreError> {
-    Ok(session::fetch_image(&url).await?)
+pub async fn fetch_image(
+    url: String,
+    allow_untrusted_network: bool,
+    bypass_negative_cache: bool,
+) -> Result<Vec<u8>, CoreError> {
+    let options = session::FetchImageOptions {
+        allow_untrusted_network,
+        bypass_negative_cache,
+    };
+    Ok(session::fetch_image_with_options(&url, options, None).await?)
 }
 
 /// 流式抓取第三方图片 URL 并推送字节进度。
 pub fn fetch_image_stream(
     url: String,
+    allow_untrusted_network: bool,
+    bypass_negative_cache: bool,
     sink: StreamSink<CoreImageTransferEvent, SseCodec>,
 ) -> Result<(), CoreError> {
     let progress = image_progress_callback(sink.clone());
+    let options = session::FetchImageOptions {
+        allow_untrusted_network,
+        bypass_negative_cache,
+    };
     super::FLUTTER_RUST_BRIDGE_HANDLER
         .async_runtime()
         .spawn(async move {
-            match session::fetch_image_with_progress(&url, Some(progress)).await {
+            match session::fetch_image_with_options(&url, options, Some(progress)).await {
                 Ok(bytes) => {
                     let _ = sink.add(CoreImageTransferEvent::Downloaded { bytes });
                 }
@@ -1897,6 +1913,9 @@ impl From<session::ImageError> for CoreError {
                 max_bytes: session::MAX_IMAGE_BYTES as u64,
             },
             session::ImageError::UnsupportedContent(_) => CoreError::ImageUnsupportedFormat,
+            session::ImageError::ConfirmationRequired => {
+                CoreError::ExternalImageConfirmationRequired
+            }
             _ => CoreError::Connection {
                 message: err.to_string(),
             },
@@ -2975,6 +2994,10 @@ mod tests {
                 "image/svg+xml".into()
             )),
             CoreError::ImageUnsupportedFormat
+        ));
+        assert!(matches!(
+            CoreError::from(session::ImageError::ConfirmationRequired),
+            CoreError::ExternalImageConfirmationRequired
         ));
         assert_eq!(max_avatar_bytes(), 1_048_576);
         assert_eq!(max_chat_image_bytes(), 20_971_520);

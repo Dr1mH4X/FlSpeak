@@ -41,6 +41,8 @@ String _describeImageHostError(
     formatByteSize(maxBytes),
   ),
   CoreError_ImageUnsupportedFormat() => l10n.chatImageUnsupportedFormat,
+  CoreError_ExternalImageConfirmationRequired() =>
+    l10n.chatExternalImageTapToLoad,
   CoreError_CloudCdkInvalid() => l10n.cloudImageErrorInvalid,
   CoreError_CloudCdkExpired() => l10n.cloudImageErrorExpired,
   CoreError_CloudCdkBlocked() => l10n.cloudImageErrorBlocked,
