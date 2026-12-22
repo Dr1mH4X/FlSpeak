@@ -30,6 +30,7 @@ import 'package:flspeak/features/workspace/widgets/chat_pane.dart';
 import 'package:flspeak/features/workspace/workspace_page.dart';
 import 'package:flspeak/features/workspace/workspace_shell.dart';
 import 'package:flspeak/features/workspace/workspace_state.dart';
+import 'package:flspeak/widgets/ai_aura.dart';
 import 'package:flspeak/widgets/app_navigation_sidebar.dart';
 import 'package:flspeak/widgets/glyph_segmented_control.dart';
 import 'package:flspeak/widgets/monogram.dart';
@@ -107,6 +108,13 @@ class _Core extends Fake implements CoreSession {
 
   @override
   Future<Uint8List> fetchAvatar({required String uid}) async => Uint8List(0);
+
+  @override
+  Future<List<ChannelFileView>> listFiles({
+    required int channelId,
+    required String path,
+    String? password,
+  }) async => const [];
 }
 
 class _FakeWidgetRenderer extends RTCVideoRenderer {
@@ -1075,7 +1083,7 @@ void main() {
 
     // 标题区域继续承担窗口拖动。
     final titleGesture = await tester.startGesture(
-      tester.getCenter(find.text('Lounge')),
+      tester.getCenter(find.byKey(const ValueKey('workspace-header-title'))),
     );
     await titleGesture.moveBy(const Offset(30, 0));
     await titleGesture.up();
@@ -1756,6 +1764,106 @@ void main() {
         find.byWidgetPredicate((w) => w is GlyphIcon && w.glyph == Glyphs.more),
         findsNothing,
       );
+    },
+  );
+
+  testWidgets(
+    'workspace chat header updates title and leading icon with chat scope, offline DM retention, and tabs on wide and compact layouts',
+    (tester) async {
+      final container = await _mount(tester, size: const Size(1280, 800));
+      final session = container.read(sessionViewProvider.notifier) as _Session;
+
+      String headerTitle() => tester
+          .widget<Text>(find.byKey(const ValueKey('workspace-header-title')))
+          .data!;
+
+      // 1. Wide desktop starts in server scope -> shows server chat title.
+      expect(headerTitle(), _zh.chatServerTitle);
+
+      // 2. Switching to channel scope shows the active channel and follows channel changes.
+      session.selectChatScope(ChatScope.channel);
+      await tester.pumpAndSettle();
+      expect(headerTitle(), 'Lounge');
+
+      container
+          .read(selectedChannelProvider.notifier)
+          .select(6, serverId: 'test');
+      await tester.pumpAndSettle();
+      expect(headerTitle(), 'Studio');
+
+      // 3. Direct chat shows recipient nickname and retains it if the peer goes offline.
+      session.selectDirectRecipient('uid-alice', clientId: 2);
+      await tester.pumpAndSettle();
+      expect(headerTitle(), 'Alice');
+
+      final current = container.read(sessionViewProvider);
+      session.publishView(
+        current.copyWith(
+          clients: const [
+            ClientView(id: 1, nickname: 'Me', uid: 'uid-me', channelId: 5),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(headerTitle(), 'Alice');
+
+      // 4. Direct chat with TeamSpeakClaw shows its nickname with the sparkle badge.
+      const tsclaw = ClientView(
+        id: 20,
+        nickname: 'TSClaw',
+        uid: 'uid-claw',
+        channelId: 5,
+        clientType: ClientType.bot,
+        appName: 'TeamSpeakClaw',
+        botCommandPrefix: '!claw',
+      );
+      session.publishView(
+        container
+            .read(sessionViewProvider)
+            .copyWith(
+              clients: const [
+                ClientView(id: 1, nickname: 'Me', uid: 'uid-me', channelId: 5),
+                tsclaw,
+              ],
+            ),
+      );
+      session.selectDirectRecipient('uid-claw', clientId: 20);
+      await tester.pump(const Duration(milliseconds: 32));
+      expect(headerTitle(), 'TSClaw');
+      expect(find.byType(AiClientBadge), findsOneWidget);
+
+      // Media follows chat scope; Files belongs to active channel; Details follows member target.
+      container
+          .read(workspaceMainTabProvider.notifier)
+          .select(WorkspaceMainTab.media);
+      await tester.pump();
+      expect(headerTitle(), 'TSClaw');
+
+      container
+          .read(workspaceMainTabProvider.notifier)
+          .select(WorkspaceMainTab.files);
+      await tester.pump();
+      expect(headerTitle(), 'Studio');
+
+      container
+          .read(workspaceMainTabProvider.notifier)
+          .select(WorkspaceMainTab.details);
+      await tester.pump();
+      expect(headerTitle(), 'TSClaw');
+
+      // 5. Compact mobile layout also updates its bar title with chat scope.
+      final compactContainer = await _mount(tester, size: const Size(390, 844));
+      final compactSession =
+          compactContainer.read(sessionViewProvider.notifier) as _Session;
+      expect(headerTitle(), _zh.chatServerTitle);
+
+      compactSession.selectChatScope(ChatScope.channel);
+      await tester.pumpAndSettle();
+      expect(headerTitle(), 'Lounge');
+
+      compactSession.selectDirectRecipient('uid-alice', clientId: 2);
+      await tester.pumpAndSettle();
+      expect(headerTitle(), 'Alice');
     },
   );
 }

@@ -294,7 +294,11 @@ class _WorkspacePageState extends ConsumerState<WorkspacePage> {
         },
         child: app_scaffold.Scaffold(
           backgroundColor: context.pageColor,
-          title: channel != null ? channelDisplayName(channel) : l10n.appName,
+          titleWidget: _WorkspaceHeaderTitle(
+            channel: channel,
+            tab: WorkspaceMainTab.chat,
+            compact: true,
+          ),
           backAction: () => navigateWorkspaceBack(context),
           actions: [
             if (channel != null)
@@ -528,6 +532,7 @@ class _WorkspacePageState extends ConsumerState<WorkspacePage> {
         _ChannelHeader(
           channel: channel,
           tab: tab,
+          detailsTarget: detailsTarget,
           detailsGlyph: detailsGlyph,
           onTabSelected: _selectTab,
           chatSearchOpen: _chatSearchOpen,

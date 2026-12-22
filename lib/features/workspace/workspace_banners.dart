@@ -4,6 +4,7 @@ class _ChannelHeader extends StatelessWidget {
   const _ChannelHeader({
     required this.channel,
     required this.tab,
+    required this.detailsTarget,
     required this.detailsGlyph,
     required this.onTabSelected,
     this.chatSearchOpen = false,
@@ -12,6 +13,7 @@ class _ChannelHeader extends StatelessWidget {
 
   final ChannelView? channel;
   final WorkspaceMainTab tab;
+  final DetailsTarget? detailsTarget;
   final Glyph detailsGlyph;
   final ValueChanged<WorkspaceMainTab> onTabSelected;
   final bool chatSearchOpen;
@@ -42,16 +44,10 @@ class _ChannelHeader extends StatelessWidget {
                       header: true,
                       child: Align(
                         alignment: Alignment.centerLeft,
-                        child: Text(
-                          channel != null
-                              ? channelDisplayName(channel!)
-                              : l10n.appName,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: context.texts.titleMedium?.copyWith(
-                            fontSize: 16,
-                            fontWeight: FontWeight.w600,
-                          ),
+                        child: _WorkspaceHeaderTitle(
+                          channel: channel,
+                          tab: tab,
+                          detailsTarget: detailsTarget,
                         ),
                       ),
                     ),
@@ -107,6 +103,182 @@ class _ChannelHeader extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// 工作区顶栏标题：消息/媒体视图跟随当前聊天范围（服务器、频道、私聊），
+/// 详情视图跟随目标成员或频道，文件视图固定归属当前频道。
+class _WorkspaceHeaderTitle extends ConsumerStatefulWidget {
+  const _WorkspaceHeaderTitle({
+    required this.channel,
+    required this.tab,
+    this.detailsTarget,
+    this.compact = false,
+  });
+
+  final ChannelView? channel;
+  final WorkspaceMainTab tab;
+  final DetailsTarget? detailsTarget;
+  final bool compact;
+
+  @override
+  ConsumerState<_WorkspaceHeaderTitle> createState() =>
+      _WorkspaceHeaderTitleState();
+}
+
+class _WorkspaceHeaderTitleState extends ConsumerState<_WorkspaceHeaderTitle> {
+  String? _lastDirectUid;
+  String? _lastDirectName;
+  bool _lastDirectIsAi = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
+    final scheme = context.scheme;
+    final followsChatScope =
+        widget.compact ||
+        widget.tab == WorkspaceMainTab.chat ||
+        widget.tab == WorkspaceMainTab.media;
+
+    final (
+      :chatScope,
+      :directRecipientUid,
+      :directRecipientName,
+      :directRecipientIsAi,
+      :fallbackDirectName,
+    ) = followsChatScope
+        ? ref.watch(
+            sessionViewProvider.select((view) {
+              if (view.chatScope != ChatScope.direct) {
+                return (
+                  chatScope: view.chatScope,
+                  directRecipientUid: null,
+                  directRecipientName: null,
+                  directRecipientIsAi: false,
+                  fallbackDirectName: null,
+                );
+              }
+              final recipient = view.directRecipient;
+              if (recipient != null) {
+                return (
+                  chatScope: view.chatScope,
+                  directRecipientUid: view.directRecipientUid,
+                  directRecipientName: recipient.nickname,
+                  directRecipientIsAi: isTsClawClient(recipient),
+                  fallbackDirectName: null,
+                );
+              }
+              final uid = view.directRecipientUid;
+              String? fromHistory;
+              if (uid != null && uid.isNotEmpty) {
+                for (var i = view.messages.length - 1; i >= 0; i--) {
+                  final msg = view.messages[i];
+                  if (msg.scope == ChatScope.direct &&
+                      !msg.fromSelf &&
+                      msg.fromUid == uid &&
+                      msg.from.trim().isNotEmpty) {
+                    fromHistory = msg.from;
+                    break;
+                  }
+                }
+              }
+              return (
+                chatScope: view.chatScope,
+                directRecipientUid: uid,
+                directRecipientName: null,
+                directRecipientIsAi: false,
+                fallbackDirectName: fromHistory,
+              );
+            }),
+          )
+        : (
+            chatScope: ChatScope.channel,
+            directRecipientUid: null,
+            directRecipientName: null,
+            directRecipientIsAi: false,
+            fallbackDirectName: null,
+          );
+
+    if (followsChatScope && chatScope == ChatScope.direct) {
+      if (directRecipientUid != _lastDirectUid) {
+        _lastDirectUid = directRecipientUid;
+        _lastDirectName = directRecipientName ?? fallbackDirectName;
+        _lastDirectIsAi = directRecipientIsAi;
+      } else if (directRecipientName != null) {
+        _lastDirectName = directRecipientName;
+        _lastDirectIsAi = directRecipientIsAi;
+      } else if (_lastDirectName == null && fallbackDirectName != null) {
+        _lastDirectName = fallbackDirectName;
+      }
+    }
+
+    final channel = widget.channel;
+    final detailsTarget = widget.detailsTarget;
+    final String title;
+    Widget? leading;
+
+    if (!widget.compact &&
+        widget.tab == WorkspaceMainTab.details &&
+        detailsTarget is MemberDetailsTarget) {
+      title = detailsTarget.client.nickname;
+      leading = isTsClawClient(detailsTarget.client)
+          ? const AiClientBadge(size: IconSizes.medium)
+          : GlyphIcon(
+              AppGlyphs.person,
+              size: IconSizes.medium,
+              color: scheme.onSurfaceVariant,
+            );
+    } else if (channel == null) {
+      title = l10n.appName;
+    } else if (followsChatScope) {
+      switch (chatScope) {
+        case ChatScope.server:
+          title = l10n.chatServerTitle;
+          leading = Icon(
+            Icons.public_rounded,
+            size: IconSizes.medium,
+            color: scheme.onSurfaceVariant,
+          );
+        case ChatScope.channel:
+          title = channelDisplayName(channel);
+        case ChatScope.direct:
+          title = _lastDirectName ?? l10n.chatScopeDirect;
+          leading = _lastDirectIsAi
+              ? const AiClientBadge(size: IconSizes.medium)
+              : GlyphIcon(
+                  AppGlyphs.person,
+                  size: IconSizes.medium,
+                  color: scheme.onSurfaceVariant,
+                );
+      }
+    } else {
+      title = channelDisplayName(channel);
+    }
+
+    final text = Text(
+      title,
+      key: const ValueKey('workspace-header-title'),
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: widget.compact
+          ? null
+          : context.texts.titleMedium?.copyWith(
+              fontSize: 16,
+              fontWeight: FontWeight.w600,
+            ),
+    );
+
+    if (leading == null) {
+      return text;
+    }
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        ExcludeSemantics(child: leading),
+        const SizedBox(width: 8),
+        Flexible(child: text),
+      ],
     );
   }
 }
