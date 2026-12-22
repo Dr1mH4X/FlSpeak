@@ -426,10 +426,7 @@ class _CompactScreenShareButton extends ConsumerWidget {
       onPressed: () => unawaited(toggleScreenShare(context, ref)),
       isSelected: sharingScreen,
       style: sharingScreen
-          ? ButtonStyle.from(
-              backgroundColor: scheme.errorContainer,
-              foregroundColor: scheme.onErrorContainer,
-            )
+          ? ButtonStyle.from(foregroundColor: scheme.error)
           : null,
       icon: Icon(
         sharingScreen

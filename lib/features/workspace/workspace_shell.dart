@@ -454,18 +454,13 @@ class _CompactMicButton extends ConsumerWidget {
       ),
     );
     final active = muted || selfSpeaking;
-    final foreground = muted
-        ? scheme.onErrorContainer
-        : scheme.onPrimaryContainer;
-    final background = muted ? scheme.errorContainer : scheme.primaryContainer;
     return IconButton(
       onPressed: () =>
           unawaited(ref.read(sessionViewProvider.notifier).setMuted(!muted)),
       isSelected: active,
       style: active
           ? ButtonStyle.from(
-              backgroundColor: background,
-              foregroundColor: foreground,
+              foregroundColor: muted ? scheme.error : scheme.primary,
             )
           : null,
       icon: Icon(
@@ -492,12 +487,7 @@ class _CompactSpeakerButton extends ConsumerWidget {
         ref.read(sessionViewProvider.notifier).setDeafened(!deafened),
       ),
       isSelected: deafened,
-      style: deafened
-          ? ButtonStyle.from(
-              backgroundColor: scheme.errorContainer,
-              foregroundColor: scheme.onErrorContainer,
-            )
-          : null,
+      style: deafened ? ButtonStyle.from(foregroundColor: scheme.error) : null,
       icon: Icon(
         deafened ? Icons.headset_off_rounded : Icons.headphones_rounded,
         size: IconSizes.toolbar,
