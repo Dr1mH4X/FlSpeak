@@ -102,6 +102,7 @@ mixin _ChatComposerMixin on _ChatPaneStateBase {
     required Color fallbackColor,
     required List<BoxShadow> shadows,
     bool clip = false,
+    bool omitOutline = false,
     required Widget child,
   }) {
     final scheme = context.scheme;
@@ -119,7 +120,9 @@ mixin _ChatComposerMixin on _ChatPaneStateBase {
     return DecoratedBox(
       decoration: ShapeDecoration(
         color: fallbackColor,
-        shape: AppShape.xl.copyWith(side: BorderSide(color: scheme.outline)),
+        shape: omitOutline
+            ? AppShape.xl
+            : AppShape.xl.copyWith(side: BorderSide(color: scheme.outline)),
         shadows: shadows,
       ),
       child: content,
@@ -173,10 +176,13 @@ mixin _ChatComposerMixin on _ChatPaneStateBase {
                     IconButton(
                       onPressed: _sending
                           ? null
-                          : () => setState(() {
-                              _image = null;
-                              _uploadedImageUrl = null;
-                            }),
+                          : () {
+                              setState(() {
+                                _image = null;
+                                _uploadedImageUrl = null;
+                              });
+                              _syncComposerAuraMode();
+                            },
                       icon: Icon(
                         Icons.close_rounded,
                         semanticLabel: l10n.chatRemoveImage,
@@ -256,6 +262,10 @@ mixin _ChatComposerMixin on _ChatPaneStateBase {
                                 ),
                                 child: Row(
                                   children: [
+                                    if (item.isAi) ...[
+                                      const AiClientBadge(size: 14),
+                                      const SizedBox(width: 6),
+                                    ],
                                     Text(
                                       item.label,
                                       maxLines: 1,
@@ -340,148 +350,157 @@ mixin _ChatComposerMixin on _ChatPaneStateBase {
     final bottom = context.isCompact ? 16.0 : 24.0;
     final scope = widget.scope;
 
+    final useGlass = LiquidGlassScope.of(context);
+    final composerSurface = _buildFloatingContainer(
+      context,
+      glassStyle: glassPillStyleOf(context),
+      // 暗色主面板本身就是 surfaceContainer，输入条往上一级
+      // （Highest）才浮得出来；亮色维持原状。
+      fallbackColor: scheme.surfaceContainerHigh,
+      shadows: dockShadowsOf(context),
+      omitOutline: true,
+      child: Padding(
+        padding: const EdgeInsets.all(8),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            _ScopeButton(
+              scope: scope,
+              onChanged: widget.onScopeChanged,
+              recipients: widget.recipients,
+              onRecipientChanged: widget.onRecipientChanged,
+              onRecipientSelected: widget.onRecipientSelected,
+              selectedRecipient: _selectedRecipient,
+              unreadScopes: widget.unreadScopes,
+              unreadPeers: widget.unreadPeers,
+              enabled: !_sending && !widget.busy,
+            ),
+            if (widget.onPickImage != null)
+              IconButton(
+                onPressed: !_sending && !widget.busy
+                    ? () => _selectImage(widget.onPickImage!)
+                    : null,
+                icon: Icon(
+                  Icons.add_photo_alternate_outlined,
+                  size: IconSizes.toolbar,
+                  semanticLabel: l10n.chatAttachImage,
+                ),
+              ),
+            const SizedBox(width: 4),
+            Expanded(
+              child: WidthBuilder(
+                builder: (context, width) {
+                  final hintStyle = texts.bodyMedium?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  );
+                  var hintText = _composerHintText(context, l10n);
+                  if (scope == ChatScope.channel) {
+                    final textWidth = math.max(0.0, width - 44);
+                    final painter = TextPainter(
+                      text: TextSpan(text: hintText, style: hintStyle),
+                      maxLines: 1,
+                      textDirection: Directionality.of(context),
+                      textScaler: MediaQuery.textScalerOf(context),
+                    )..layout(maxWidth: textWidth);
+                    final overflows = painter.didExceedMaxLines;
+                    painter.dispose();
+                    if (overflows) {
+                      hintText = l10n.chatComposerHintTo(l10n.chatScopeChannel);
+                    }
+                  }
+                  return Focus(
+                    canRequestFocus: false,
+                    skipTraversal: true,
+                    onKeyEvent: _handleKeyEvent,
+                    child: TextField(
+                      key: const ValueKey('chat-composer-field'),
+                      controller: _input,
+                      focusNode: _focus,
+                      enabled: _canSend,
+                      minLines: 1,
+                      maxLines: 5,
+                      keyboardType: TextInputType.multiline,
+                      // 触屏没有 Tab 键：点输入框外收起键盘。
+                      onTapOutside: (_) =>
+                          FocusManager.instance.primaryFocus?.unfocus(),
+                      style: texts.bodyMedium?.copyWith(
+                        color: scheme.onSurface,
+                      ),
+                      decoration: InputDecoration(
+                        hintText: hintText,
+                        hintMaxLines: 1,
+                        hintStyle: hintStyle,
+                        filled: false,
+                        hoverColor: Colors.transparent,
+                        isDense: true,
+                        border: const NoInputBorder(),
+                        enabledBorder: const NoInputBorder(),
+                        focusedBorder: const NoInputBorder(),
+                        disabledBorder: const NoInputBorder(),
+                        errorBorder: const NoInputBorder(),
+                        focusedErrorBorder: const NoInputBorder(),
+                        // 文本距弧边的总内边距 = 容器 8 + 22 = 30，
+                        // 与有效圆角半径（60 高钳制后的 30）光学对齐。
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 22,
+                          vertical: 11,
+                        ),
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+            const SizedBox(width: 4),
+            ValueListenableBuilder<TextEditingValue>(
+              valueListenable: _input,
+              builder: (context, value, child) {
+                final sendButton = IconButton(
+                  onPressed:
+                      !widget.busy &&
+                          !_sending &&
+                          _canSend &&
+                          (value.text.trim().isNotEmpty || _image != null)
+                      ? _send
+                      : null,
+                  style: ButtonStyle.from(foregroundColor: scheme.primary),
+                  icon: Icon(
+                    Icons.send_rounded,
+                    size: IconSizes.toolbar,
+                    semanticLabel: l10n.chatSend,
+                  ),
+                );
+                return _uploadingImage
+                    ? ProgressRing(
+                        progress: _uploadProgress,
+                        size: 40,
+                        strokeWidth: 2.5,
+                        color: scheme.primary,
+                        child: sendButton,
+                      )
+                    : sendButton;
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+
     return Padding(
       padding: EdgeInsets.fromLTRB(horizontal, 8, horizontal, bottom),
       child: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: _contentMaxWidth),
           child: TextFieldTapRegion(
-            child: _buildFloatingContainer(
-              context,
-              glassStyle: glassPillStyleOf(context),
-              // 暗色主面板本身就是 surfaceContainer，输入条往上一级
-              // （Highest）才浮得出来；亮色维持原状。
-              fallbackColor: scheme.surfaceContainerHigh,
-              shadows: dockShadowsOf(context),
-              child: Padding(
-                padding: const EdgeInsets.all(8),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  children: [
-                    _ScopeButton(
-                      scope: scope,
-                      onChanged: widget.onScopeChanged,
-                      recipients: widget.recipients,
-                      onRecipientChanged: widget.onRecipientChanged,
-                      onRecipientSelected: widget.onRecipientSelected,
-                      selectedRecipient: _selectedRecipient,
-                      unreadScopes: widget.unreadScopes,
-                      unreadPeers: widget.unreadPeers,
-                      enabled: !_sending && !widget.busy,
-                    ),
-                    if (widget.onPickImage != null)
-                      IconButton(
-                        onPressed: !_sending && !widget.busy
-                            ? () => _selectImage(widget.onPickImage!)
-                            : null,
-                        icon: Icon(
-                          Icons.add_photo_alternate_outlined,
-                          size: IconSizes.toolbar,
-                          semanticLabel: l10n.chatAttachImage,
-                        ),
-                      ),
-                    const SizedBox(width: 4),
-                    Expanded(
-                      child: WidthBuilder(
-                        builder: (context, width) {
-                          final hintStyle = texts.bodyMedium?.copyWith(
-                            color: scheme.onSurfaceVariant,
-                          );
-                          var hintText = _composerHintText(context, l10n);
-                          if (scope == ChatScope.channel) {
-                            final textWidth = math.max(0.0, width - 44);
-                            final painter = TextPainter(
-                              text: TextSpan(text: hintText, style: hintStyle),
-                              maxLines: 1,
-                              textDirection: Directionality.of(context),
-                              textScaler: MediaQuery.textScalerOf(context),
-                            )..layout(maxWidth: textWidth);
-                            final overflows = painter.didExceedMaxLines;
-                            painter.dispose();
-                            if (overflows) {
-                              hintText = l10n.chatComposerHintTo(
-                                l10n.chatScopeChannel,
-                              );
-                            }
-                          }
-                          return Focus(
-                            canRequestFocus: false,
-                            skipTraversal: true,
-                            onKeyEvent: _handleKeyEvent,
-                            child: TextField(
-                              key: const ValueKey('chat-composer-field'),
-                              controller: _input,
-                              focusNode: _focus,
-                              enabled: _canSend,
-                              minLines: 1,
-                              maxLines: 5,
-                              keyboardType: TextInputType.multiline,
-                              // 触屏没有 Tab 键：点输入框外收起键盘。
-                              onTapOutside: (_) =>
-                                  FocusManager.instance.primaryFocus?.unfocus(),
-                              style: texts.bodyMedium?.copyWith(
-                                color: scheme.onSurface,
-                              ),
-                              decoration: InputDecoration(
-                                hintText: hintText,
-                                hintMaxLines: 1,
-                                hintStyle: hintStyle,
-                                filled: false,
-                                hoverColor: Colors.transparent,
-                                isDense: true,
-                                border: const NoInputBorder(),
-                                enabledBorder: const NoInputBorder(),
-                                focusedBorder: const NoInputBorder(),
-                                disabledBorder: const NoInputBorder(),
-                                errorBorder: const NoInputBorder(),
-                                focusedErrorBorder: const NoInputBorder(),
-                                // 文本距弧边的总内边距 = 容器 8 + 22 = 30，
-                                // 与有效圆角半径（60 高钳制后的 30）光学对齐。
-                                contentPadding: const EdgeInsets.symmetric(
-                                  horizontal: 22,
-                                  vertical: 11,
-                                ),
-                              ),
-                            ),
-                          );
-                        },
-                      ),
-                    ),
-                    const SizedBox(width: 4),
-                    ValueListenableBuilder<TextEditingValue>(
-                      valueListenable: _input,
-                      builder: (context, value, child) {
-                        final sendButton = IconButton(
-                          onPressed:
-                              !widget.busy &&
-                                  !_sending &&
-                                  _canSend &&
-                                  (value.text.trim().isNotEmpty ||
-                                      _image != null)
-                              ? _send
-                              : null,
-                          style: ButtonStyle.from(
-                            foregroundColor: scheme.primary,
-                          ),
-                          icon: Icon(
-                            Icons.send_rounded,
-                            size: IconSizes.toolbar,
-                            semanticLabel: l10n.chatSend,
-                          ),
-                        );
-                        return _uploadingImage
-                            ? ProgressRing(
-                                progress: _uploadProgress,
-                                size: 40,
-                                strokeWidth: 2.5,
-                                color: scheme.primary,
-                                child: sendButton,
-                              )
-                            : sendButton;
-                      },
-                    ),
-                  ],
-                ),
+            child: ValueListenableBuilder<AiComposerAuraMode>(
+              valueListenable: _composerAuraMode,
+              child: composerSurface,
+              builder: (context, auraMode, child) => AiComposerAura(
+                key: const ValueKey('chat-composer-ai-aura'),
+                mode: auraMode,
+                borderRadius: AppRadius.xl,
+                restingBorderColor: useGlass ? null : scheme.outline,
+                child: child!,
               ),
             ),
           ),

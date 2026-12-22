@@ -23,6 +23,7 @@ import 'package:flspeak/features/workspace/workspace_page.dart';
 import 'package:flspeak/l10n/app_localizations.dart';
 import 'package:flspeak/localization.dart';
 import 'package:flspeak/theme/app_theme.dart';
+import 'package:flspeak/widgets/ai_aura.dart';
 import 'package:flspeak/widgets/glyph_segmented_control.dart';
 import 'package:flspeak/widgets/prism.dart' hide Divider;
 
@@ -53,6 +54,10 @@ class _Controller extends SessionController {
 
   void updateClients(List<ClientView> clients) {
     state = state.copyWith(clients: clients);
+  }
+
+  void updateSpeaking(Set<int> speaking) {
+    state = state.copyWith(speaking: speaking);
   }
 
   void reconnect() {
@@ -522,6 +527,73 @@ void main() {
       expect(find.text(l10n.memberNoMicHardware), findsNothing);
       expect(find.text(l10n.memberNoSpeakerHardware), findsNothing);
       expect(find.text(l10n.memberOutputOnlyMuted), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'tsclaw client displays sparkle badge in channel tree and details and uses AiSpeakingHalo while speaking',
+    (tester) async {
+      const tsclaw = ClientView(
+        id: 20,
+        nickname: 'TSClaw',
+        uid: 'tsclaw-uid',
+        channelId: 1,
+        clientType: ClientType.bot,
+        appName: 'TeamSpeakClaw',
+        appVersion: '0.3.0',
+        capabilities: ['chat:slash_commands'],
+        botCommandPrefix: '!claw',
+      );
+      const regularBot = ClientView(
+        id: 21,
+        nickname: 'MusicBot',
+        uid: 'music-uid',
+        channelId: 1,
+        clientType: ClientType.bot,
+        appName: 'TsMusicBot',
+        appVersion: '1.0.0',
+      );
+
+      final container = await _mountWorkspace(
+        tester,
+        sidePanel: const SizedBox(width: 320, child: ChannelPanel()),
+      );
+      final controller =
+          container.read(sessionViewProvider.notifier) as _Controller;
+      controller.updateClients([tsclaw, regularBot]);
+      await tester.pumpAndSettle();
+
+      // Channel tree renders AiClientBadge for tsclaw and smart_toy for regular bot.
+      expect(find.byType(AiClientBadge), findsOneWidget);
+      expect(find.byIcon(Icons.smart_toy_rounded), findsOneWidget);
+      expect(
+        find.bySemanticsLabel(RegExp(RegExp.escape(_zh.clientTypeAiAssistant))),
+        findsOneWidget,
+      );
+      expect(find.byType(AiSpeakingHalo), findsNothing);
+
+      // Opening tsclaw details displays sparkle badge in client software row.
+      await tester.tap(find.text('TSClaw'));
+      await tester.pumpAndSettle();
+      expect(find.byType(MemberDetailsPane), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(MemberDetailsPane),
+          matching: find.byType(AiClientBadge),
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('TeamSpeakClaw v0.3.0'), findsOneWidget);
+
+      // Speaking activates AiSpeakingHalo for tsclaw (in both channel tree and details),
+      // while speaking MusicBot keeps standard green halo.
+      controller.updateSpeaking({20, 21});
+      await tester.pump(const Duration(milliseconds: 32));
+      expect(find.byType(AiSpeakingHalo), findsNWidgets(2));
+
+      controller.updateSpeaking(const {});
+      await tester.pumpAndSettle();
+      expect(find.byType(AiSpeakingHalo), findsNothing);
     },
   );
 }

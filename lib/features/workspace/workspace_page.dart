@@ -26,6 +26,7 @@ import '../../core/stream_viewer.dart';
 import '../../l10n/app_localizations.dart';
 import '../../theme/app_motion.dart';
 import '../../theme/app_theme.dart';
+import '../../widgets/ai_aura.dart';
 import '../../widgets/common.dart';
 import '../../widgets/glyph_segmented_control.dart';
 import '../../widgets/monogram.dart';

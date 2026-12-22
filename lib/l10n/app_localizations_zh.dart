@@ -1272,6 +1272,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get clientTypeBot => '机器人';
 
   @override
+  String get clientTypeAiAssistant => 'AI 助手';
+
+  @override
   String get clientTypeFlSpeak => 'FlSpeak 客户端';
 
   @override

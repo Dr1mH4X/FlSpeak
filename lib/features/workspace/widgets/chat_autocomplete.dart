@@ -1,6 +1,8 @@
 import 'package:flutter/services.dart';
 import 'package:flspeak_ffi/flspeak_ffi.dart';
 
+import '../../../widgets/ai_aura.dart';
+
 enum ChatAutocompleteKind { command, mention }
 
 class ChatAutocompleteItem {
@@ -10,6 +12,7 @@ class ChatAutocompleteItem {
     this.args = '',
     this.description = '',
     this.secondaryLabel = '',
+    this.isAi = false,
   });
 
   final String label;
@@ -17,6 +20,7 @@ class ChatAutocompleteItem {
   final String args;
   final String description;
   final String secondaryLabel;
+  final bool isAi;
 }
 
 class ChatAutocompleteState {
@@ -41,13 +45,14 @@ bool _isWhitespace(int codeUnit) =>
     codeUnit == 0x0A ||
     codeUnit == 0x0D;
 
-/// 解析当前光标位置的斜杠命令或成员 `@` 提及候选列表。
+/// 解析当前光标位置的斜杠命令、`TeamSpeakClaw` 触发前缀或成员 `@` 提及候选列表。
 ChatAutocompleteState? resolveChatAutocomplete(
   TextEditingValue value, {
   required List<ClientView> commandBots,
   required String Function(ClientView) prefixFor,
   required List<ClientView> recipients,
   required int? activeChannelId,
+  List<ClientView> aiTriggerBots = const [],
 }) {
   if (value.composing.isValid ||
       !value.selection.isValid ||
@@ -63,9 +68,34 @@ ChatAutocompleteState? resolveChatAutocomplete(
   final beforeCursor = text.substring(0, cursor);
   final hasWhitespaceBeforeCursor = beforeCursor.codeUnits.any(_isWhitespace);
 
-  // 1. 行首无空白时优先匹配机器人斜杠/自定义前缀命令。
-  if (!hasWhitespaceBeforeCursor && commandBots.isNotEmpty) {
+  // 1. 行首无空白时优先匹配 `TeamSpeakClaw` 触发前缀与机器人斜杠/自定义前缀命令。
+  if (!hasWhitespaceBeforeCursor &&
+      (aiTriggerBots.isNotEmpty || commandBots.isNotEmpty)) {
     final commandItems = <ChatAutocompleteItem>[];
+    final seenKeys = <(int, String)>{};
+    final lowerBefore = beforeCursor.toLowerCase();
+
+    for (final bot in aiTriggerBots) {
+      final prefix = tsClawTriggerPrefixOf(bot);
+      if (prefix == null) {
+        continue;
+      }
+      final suggestTrigger = prefix.length > 1 || bot.botCommands.isEmpty;
+      if (!suggestTrigger || !prefix.toLowerCase().startsWith(lowerBefore)) {
+        continue;
+      }
+      if (seenKeys.add((bot.id, prefix.toLowerCase()))) {
+        commandItems.add(
+          ChatAutocompleteItem(
+            label: prefix,
+            insertText: '$prefix ',
+            secondaryLabel: bot.nickname,
+            isAi: true,
+          ),
+        );
+      }
+    }
+
     for (final bot in commandBots) {
       final commands = bot.botCommands;
       if (commands.isEmpty) {
@@ -76,17 +106,22 @@ ChatAutocompleteState? resolveChatAutocomplete(
         continue;
       }
       final query = beforeCursor.substring(prefix.length).toLowerCase();
+      final botIsAi = isTsClawClient(bot);
       for (final cmd in commands) {
         if (cmd.name.toLowerCase().startsWith(query)) {
-          commandItems.add(
-            ChatAutocompleteItem(
-              label: '$prefix${cmd.name}',
-              insertText: '$prefix${cmd.name} ',
-              args: cmd.args,
-              description: cmd.desc,
-              secondaryLabel: bot.nickname,
-            ),
-          );
+          final label = '$prefix${cmd.name}';
+          if (seenKeys.add((bot.id, label.toLowerCase()))) {
+            commandItems.add(
+              ChatAutocompleteItem(
+                label: label,
+                insertText: '$label ',
+                args: cmd.args,
+                description: cmd.desc,
+                secondaryLabel: bot.nickname,
+                isAi: botIsAi,
+              ),
+            );
+          }
         }
       }
     }
@@ -150,6 +185,7 @@ ChatAutocompleteState? resolveChatAutocomplete(
         ChatAutocompleteItem(
           label: '@${entry.peer.nickname}',
           insertText: '@${entry.peer.nickname} ',
+          isAi: isTsClawClient(entry.peer),
         ),
     ],
   );

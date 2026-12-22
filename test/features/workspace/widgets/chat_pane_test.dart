@@ -27,6 +27,7 @@ import 'package:flspeak/localization.dart';
 import 'package:flspeak/theme/app_theme.dart';
 import 'package:flspeak/features/workspace/widgets/chat_pane.dart';
 import 'package:flspeak/features/workspace/widgets/message_content.dart';
+import 'package:flspeak/widgets/ai_aura.dart';
 import 'package:flspeak/widgets/prism.dart';
 import 'package:flspeak/widgets/progress_ring.dart';
 
@@ -2457,6 +2458,179 @@ void main() {
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);
       await tester.pumpAndSettle();
       expect(searchField, findsNothing);
+    },
+  );
+
+  testWidgets(
+    'tsclaw composer aura activates via prefix completion, @mention, and direct standby/active/thinking on wide and compact bars',
+    (tester) async {
+      const tsclaw = ClientView(
+        id: 20,
+        nickname: 'TSClaw',
+        uid: 'tsclaw-uid',
+        channelId: 5,
+        clientType: ClientType.bot,
+        appName: 'TeamSpeakClaw',
+        capabilities: ['chat:slash_commands'],
+        botCommandPrefix: '!claw',
+      );
+      const remoteClaw = ClientView(
+        id: 21,
+        nickname: 'RemoteClaw',
+        uid: 'remote-claw-uid',
+        channelId: 9,
+        clientType: ClientType.bot,
+        appName: 'TeamSpeakClaw',
+        capabilities: ['chat:slash_commands'],
+        botCommandPrefix: '!remote',
+      );
+      const musicBot = ClientView(
+        id: 22,
+        nickname: 'MusicBot',
+        uid: 'music-uid',
+        channelId: 5,
+        clientType: ClientType.bot,
+        appName: 'MusicBot',
+        botCommandPrefix: '!',
+        botCommands: [BotCommandView(name: 'play', args: '', desc: '')],
+      );
+
+      AiComposerAuraMode currentAuraMode() => tester
+          .widget<AiComposerAura>(
+            find.byKey(const ValueKey('chat-composer-ai-aura')),
+          )
+          .mode;
+
+      Widget buildPane({
+        required ChatScope scope,
+        String? recipientUid,
+        int? recipientId,
+        bool canSendChannel = true,
+        List<TypingPeerView> typingPeers = const [],
+      }) => ProviderScope(
+        overrides: [sessionViewProvider.overrideWith(_CompactTextSession.new)],
+        child: MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          locale: const Locale('zh'),
+          localizationsDelegates: appLocalizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          builder: (context, child) =>
+              PrismRootScope(brightness: Brightness.dark, child: child!),
+          home: Scaffold(
+            body: ChatPane(
+              channelId: 5,
+              channelName: 'Lobby',
+              messages: const [],
+              scope: scope,
+              canSendChannel: canSendChannel,
+              busy: false,
+              selfClientId: 1,
+              selfChannelId: 5,
+              recipients: const [tsclaw, remoteClaw, musicBot],
+              recipientUid: recipientUid,
+              recipientId: recipientId,
+              typingPeers: typingPeers,
+              onRecipientChanged: (_) {},
+              onScopeChanged: (_) {},
+              onSend: (_) async => true,
+            ),
+          ),
+        ),
+      );
+
+      // 1. Wide desktop channel chat: partial "!" shows "!claw" with sparkle, tap completes and lights aura.
+      tester.view.physicalSize = const Size(960, 720);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(buildPane(scope: ChatScope.channel));
+      await tester.pumpAndSettle();
+      expect(currentAuraMode(), AiComposerAuraMode.off);
+
+      final field = find.byKey(const ValueKey('chat-composer-field'));
+      await tester.enterText(field, '!c');
+      await tester.pump();
+      expect(find.text('!claw'), findsOneWidget);
+      expect(find.byType(AiClientBadge), findsOneWidget);
+      expect(currentAuraMode(), AiComposerAuraMode.off);
+
+      await tester.tap(find.text('!claw'));
+      await tester.pump(const Duration(milliseconds: 32));
+      expect(tester.widget<TextField>(field).controller!.text, '!claw ');
+      expect(currentAuraMode(), AiComposerAuraMode.active);
+
+      // Continues glowing while typing natural language prompt after prefix.
+      await tester.enterText(field, '!claw summarize channel');
+      await tester.pump(const Duration(milliseconds: 32));
+      expect(currentAuraMode(), AiComposerAuraMode.active);
+
+      // Remote-channel tsclaw prefix does NOT activate aura.
+      await tester.enterText(field, '!remote hi');
+      await tester.pump(const Duration(milliseconds: 32));
+      expect(currentAuraMode(), AiComposerAuraMode.off);
+
+      // @TSClaw mention in current channel activates aura.
+      await tester.enterText(field, 'hello @TSClaw please help');
+      await tester.pump(const Duration(milliseconds: 32));
+      expect(currentAuraMode(), AiComposerAuraMode.active);
+
+      // Clearing draft turns aura off and settles cleanly.
+      await tester.enterText(field, '');
+      FocusManager.instance.primaryFocus?.unfocus();
+      await tester.pumpAndSettle();
+      expect(currentAuraMode(), AiComposerAuraMode.off);
+
+      // 2. Direct chat with tsclaw: standby -> active on focus -> thinking on typing -> off for MusicBot.
+      await tester.pumpWidget(
+        buildPane(
+          scope: ChatScope.direct,
+          recipientUid: 'tsclaw-uid',
+          recipientId: 20,
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 32));
+      expect(currentAuraMode(), AiComposerAuraMode.standby);
+
+      await tester.tap(field);
+      await tester.pump(const Duration(milliseconds: 32));
+      expect(currentAuraMode(), AiComposerAuraMode.active);
+
+      await tester.pumpWidget(
+        buildPane(
+          scope: ChatScope.direct,
+          recipientUid: 'tsclaw-uid',
+          recipientId: 20,
+          typingPeers: const [TypingPeerView(clientId: 20, uid: 'tsclaw-uid')],
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 32));
+      expect(currentAuraMode(), AiComposerAuraMode.thinking);
+
+      await tester.pumpWidget(
+        buildPane(
+          scope: ChatScope.direct,
+          recipientUid: 'music-uid',
+          recipientId: 22,
+          typingPeers: const [TypingPeerView(clientId: 22, uid: 'music-uid')],
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(currentAuraMode(), AiComposerAuraMode.off);
+
+      // 3. Compact mobile composer bar also wires AiComposerAura cleanly.
+      tester.view.physicalSize = const Size(390, 844);
+      await tester.pumpWidget(buildPane(scope: ChatScope.channel));
+      await tester.pumpAndSettle();
+      expect(currentAuraMode(), AiComposerAuraMode.off);
+
+      await tester.enterText(field, '!claw mobile prompt');
+      await tester.pump(const Duration(milliseconds: 32));
+      expect(currentAuraMode(), AiComposerAuraMode.active);
+
+      await tester.enterText(field, '');
+      await tester.pumpAndSettle();
+      expect(currentAuraMode(), AiComposerAuraMode.off);
     },
   );
 }

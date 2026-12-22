@@ -1318,6 +1318,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get clientTypeBot => 'Bot';
 
   @override
+  String get clientTypeAiAssistant => 'AI assistant';
+
+  @override
   String get clientTypeFlSpeak => 'FlSpeak client';
 
   @override

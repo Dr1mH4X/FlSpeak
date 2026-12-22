@@ -637,6 +637,7 @@
   "settingsScreenShareDegradationResolution": "Maintain resolution",
   "settingsScreenShareDegradationFramerate": "Maintain frame rate",
   "clientTypeBot": "Bot",
+  "clientTypeAiAssistant": "AI assistant",
   "clientTypeFlSpeak": "FlSpeak client",
   "memberClientSoftware": "Client software",
   "settingsLiquidGlass": "Liquid Glass",

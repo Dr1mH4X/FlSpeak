@@ -5,6 +5,7 @@ class _CompactWorkspaceBottomBar extends ConsumerStatefulWidget {
     super.key,
     required this.input,
     required this.focusNode,
+    required this.composerAuraMode,
     required this.canSend,
     required this.sending,
     this.uploadingImage = false,
@@ -27,6 +28,7 @@ class _CompactWorkspaceBottomBar extends ConsumerStatefulWidget {
 
   final TextEditingController input;
   final FocusNode focusNode;
+  final ValueListenable<AiComposerAuraMode> composerAuraMode;
   final bool canSend;
   final bool sending;
   final bool uploadingImage;
@@ -186,7 +188,7 @@ class _CompactWorkspaceBottomBarState
   }) {
     final scheme = context.scheme;
     final texts = context.texts;
-    return _buildSlotSurface(
+    final surface = _buildSlotSurface(
       context,
       floating: floating,
       shape: AppShape.xl,
@@ -248,6 +250,17 @@ class _CompactWorkspaceBottomBarState
             ],
           ),
         ),
+      ),
+    );
+    return ValueListenableBuilder<AiComposerAuraMode>(
+      valueListenable: widget.composerAuraMode,
+      child: surface,
+      builder: (context, auraMode, child) => AiComposerAura(
+        key: const ValueKey('chat-composer-ai-aura'),
+        mode: auraMode,
+        borderRadius: AppRadius.xl,
+        compact: true,
+        child: child!,
       ),
     );
   }

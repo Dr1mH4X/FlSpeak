@@ -2465,6 +2465,12 @@ abstract class AppLocalizations {
   /// **'Bot'**
   String get clientTypeBot;
 
+  /// No description provided for @clientTypeAiAssistant.
+  ///
+  /// In en, this message translates to:
+  /// **'AI assistant'**
+  String get clientTypeAiAssistant;
+
   /// No description provided for @clientTypeFlSpeak.
   ///
   /// In en, this message translates to:

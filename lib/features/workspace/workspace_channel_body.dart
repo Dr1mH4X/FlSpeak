@@ -84,6 +84,7 @@ class _CompactMemberChip extends ConsumerWidget {
                 nickname: member.nickname,
                 size: 26,
                 speaking: speaking,
+                aiAura: isTsClawClient(member),
               ),
               const SizedBox(width: 6),
               ConstrainedBox(

@@ -18,6 +18,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../core/preferences.dart';
 import '../core/providers.dart';
 import '../core/server_icon.dart';
+import 'ai_aura.dart';
 import 'expressive_frame.dart';
 
 import '../theme/app_motion.dart';
@@ -222,6 +223,7 @@ class MemberAvatar extends StatelessWidget {
     required this.label,
     this.size = AvatarSize.medium,
     this.speaking = false,
+    this.aiAura = false,
     this.onSurface = false,
     this.image,
     super.key,
@@ -230,6 +232,7 @@ class MemberAvatar extends StatelessWidget {
   final String label;
   final double size;
   final bool speaking;
+  final bool aiAura;
   final Uint8List? image;
 
   /// 放在卡片上时环色跟着卡片走；默认跟着页面底色。
@@ -261,7 +264,7 @@ class MemberAvatar extends StatelessWidget {
         color: scheme.primaryContainer,
         shape: BoxShape.circle,
         border: Border.all(
-          color: speaking ? context.status.live : Colors.transparent,
+          color: speaking && !aiAura ? context.status.live : Colors.transparent,
           width: 2,
         ),
       ),
@@ -285,6 +288,11 @@ class MemberAvatar extends StatelessWidget {
 
     if (!speaking) {
       return ExcludeSemantics(child: avatar);
+    }
+    if (aiAura) {
+      return ExcludeSemantics(
+        child: AiSpeakingHalo(size: size, child: avatar),
+      );
     }
     return ExcludeSemantics(
       child: _SpeakingHalo(ringColor: ringColor, child: avatar),
@@ -371,6 +379,7 @@ class ClientAvatar extends StatelessWidget {
     required this.nickname,
     this.size = AvatarSize.medium,
     this.speaking = false,
+    this.aiAura = false,
     this.onSurface = false,
     super.key,
   });
@@ -378,6 +387,7 @@ class ClientAvatar extends StatelessWidget {
   final String nickname;
   final double size;
   final bool speaking;
+  final bool aiAura;
   final bool onSurface;
 
   @override
@@ -385,6 +395,7 @@ class ClientAvatar extends StatelessWidget {
     label: initialsOf(nickname),
     size: size,
     speaking: speaking,
+    aiAura: aiAura,
     onSurface: onSurface,
   );
 }

@@ -23,6 +23,7 @@ import '../../../core/stream_publisher.dart';
 import '../../../l10n/app_localizations.dart';
 import '../../../theme/app_motion.dart';
 import '../../../theme/app_theme.dart';
+import '../../../widgets/ai_aura.dart';
 import '../../../widgets/channel_icon.dart';
 import '../../../widgets/common.dart';
 import '../../../widgets/monogram.dart';
@@ -852,6 +853,7 @@ class _MemberTile extends ConsumerWidget {
     final sharingScreen = ref.watch(
       sessionViewProvider.select((view) => view.isClientSharingScreen(client)),
     );
+    final isAi = isTsClawClient(client);
     final foreground = selected
         ? scheme.onPrimaryContainer
         : scheme.onSurfaceVariant;
@@ -860,6 +862,7 @@ class _MemberTile extends ConsumerWidget {
       nickname: client.nickname,
       size: AvatarSize.small,
       speaking: speaking,
+      aiAura: isAi,
       onSurface: true,
     );
 
@@ -894,7 +897,13 @@ class _MemberTile extends ConsumerWidget {
                         ),
                       ),
                     ),
-                    if (client.clientType == ClientType.bot) ...[
+                    if (isAi) ...[
+                      const SizedBox(width: 4),
+                      Semantics(
+                        label: l10n.clientTypeAiAssistant,
+                        child: const AiClientBadge(size: 13),
+                      ),
+                    ] else if (client.clientType == ClientType.bot) ...[
                       const SizedBox(width: 4),
                       Semantics(
                         label: l10n.clientTypeBot,

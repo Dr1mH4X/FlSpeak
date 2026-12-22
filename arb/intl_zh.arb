@@ -637,6 +637,7 @@
   "settingsScreenShareDegradationResolution": "保持清晰度",
   "settingsScreenShareDegradationFramerate": "保持流畅度",
   "clientTypeBot": "机器人",
+  "clientTypeAiAssistant": "AI 助手",
   "clientTypeFlSpeak": "FlSpeak 客户端",
   "memberClientSoftware": "客户端",
   "settingsLiquidGlass": "液态玻璃",

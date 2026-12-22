@@ -15,7 +15,7 @@ import 'package:material_ui/material_ui.dart'
         TextButton,
         TextField;
 import 'package:flutter/foundation.dart'
-    show TargetPlatform, defaultTargetPlatform;
+    show TargetPlatform, ValueListenable, defaultTargetPlatform;
 import 'package:flutter/rendering.dart'
     show
         RenderProxyBox,
@@ -34,6 +34,7 @@ import '../../../core/providers.dart';
 import '../../../l10n/app_localizations.dart';
 import '../../../theme/app_motion.dart';
 import '../../../theme/app_theme.dart';
+import '../../../widgets/ai_aura.dart';
 import '../../../widgets/monogram.dart';
 import '../../../widgets/prism.dart' hide Divider;
 import '../../../widgets/progress_ring.dart';
@@ -157,6 +158,9 @@ abstract class _ChatPaneStateBase extends State<ChatPane> {
   ));
   final _autocompleteSelectedIndex = ValueNotifier<int>(0);
   final _dismissedAutocompleteToken = ValueNotifier<String?>(null);
+  final _composerAuraMode = ValueNotifier<AiComposerAuraMode>(
+    AiComposerAuraMode.off,
+  );
   final _autocompleteScroll = ScrollController();
   final _searchController = TextEditingController();
   final _searchFocus = FocusNode();
@@ -232,6 +236,7 @@ abstract class _ChatPaneStateBase extends State<ChatPane> {
             );
           }
         });
+        _syncComposerAuraMode();
       }
     } finally {
       if (mounted) setState(() => _sending = false);
@@ -267,8 +272,10 @@ abstract class _ChatPaneStateBase extends State<ChatPane> {
     }
     _lastObservedText = _input.text;
     _input.addListener(_handleInputChanged);
+    _focus.addListener(_syncComposerAuraMode);
     _recipientName = _selectedRecipient?.nickname;
     _searchOpen = widget.searchOpen;
+    _syncComposerAuraMode();
     if (widget.messages.isEmpty &&
         widget.hasMoreHistory &&
         !widget.loadingOlderHistory &&
@@ -300,6 +307,7 @@ abstract class _ChatPaneStateBase extends State<ChatPane> {
     }
     final textChanged = currentText != _lastObservedText;
     _lastObservedText = currentText;
+    _syncComposerAuraMode();
     if (!textChanged || _clearingAfterSend) {
       return;
     }
@@ -394,6 +402,51 @@ abstract class _ChatPaneStateBase extends State<ChatPane> {
     }
   }
 
+  List<ClientView> get _channelTsClawClients {
+    if (widget.scope != ChatScope.channel ||
+        !widget.canSendChannel ||
+        widget.selfChannelId == null) {
+      return const [];
+    }
+    return widget.recipients
+        .where(
+          (peer) =>
+              peer.channelId == widget.selfChannelId &&
+              peer.id != widget.selfClientId &&
+              isTsClawClient(peer),
+        )
+        .toList(growable: false);
+  }
+
+  bool get _isSelectedRecipientTyping {
+    if (widget.scope != ChatScope.direct || widget.typingPeers.isEmpty) {
+      return false;
+    }
+    final selected = _selectedRecipient;
+    if (selected == null) {
+      return false;
+    }
+    for (final peer in widget.typingPeers) {
+      if (peer.clientId == selected.id) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  void _syncComposerAuraMode() {
+    _composerAuraMode.value = resolveAiComposerAuraMode(
+      scope: widget.scope,
+      canSend: _canSend,
+      text: _input.text,
+      hasFocus: _focus.hasFocus,
+      hasAttachment: _image != null,
+      selectedRecipient: _selectedRecipient,
+      isSelectedRecipientTyping: _isSelectedRecipientTyping,
+      channelTsClawClients: _channelTsClawClients,
+    );
+  }
+
   ChatAutocompleteState? _resolveRawAutocomplete(TextEditingValue value) {
     if (_selecting || !_canSend) {
       return null;
@@ -404,6 +457,7 @@ abstract class _ChatPaneStateBase extends State<ChatPane> {
       prefixFor: _commandPrefixFor,
       recipients: widget.recipients,
       activeChannelId: widget.channelId ?? widget.selfChannelId,
+      aiTriggerBots: _channelTsClawClients,
     );
   }
 
@@ -577,12 +631,14 @@ abstract class _ChatPaneStateBase extends State<ChatPane> {
     if (_searchOpen && _searchQuery.isNotEmpty) {
       _recomputeSearchMatches(preserveAnchor: oldWidget.messages);
     }
+    _syncComposerAuraMode();
   }
 
   @override
   void dispose() {
     _notifyDirectChatClosedIfRecent();
     _input.removeListener(_handleInputChanged);
+    _focus.removeListener(_syncComposerAuraMode);
     _input.dispose();
     _focus.dispose();
     _selectionFocus.dispose();
@@ -592,6 +648,7 @@ abstract class _ChatPaneStateBase extends State<ChatPane> {
     _scrollPillState.dispose();
     _autocompleteSelectedIndex.dispose();
     _dismissedAutocompleteToken.dispose();
+    _composerAuraMode.dispose();
     _autocompleteScroll.dispose();
     _searchController.dispose();
     _searchFocus.dispose();
@@ -899,6 +956,7 @@ abstract class _ChatPaneStateBase extends State<ChatPane> {
       _image = null;
       _uploadedImageUrl = null;
     });
+    _syncComposerAuraMode();
 
     void restoreDraft() {
       if (!mounted) return;
@@ -909,6 +967,7 @@ abstract class _ChatPaneStateBase extends State<ChatPane> {
             _image = image;
             _uploadedImageUrl = uploadedUrl;
           });
+          _syncComposerAuraMode();
         }
       } else {
         _drafts.putIfAbsent(
@@ -980,6 +1039,7 @@ abstract class _ChatPaneStateBase extends State<ChatPane> {
             );
           }
         });
+        _syncComposerAuraMode();
       }
     } finally {
       if (mounted) setState(() => _sending = false);
@@ -1509,6 +1569,7 @@ class _ChatPaneState extends _ChatPaneStateBase with _ChatComposerMixin {
                                     key: _compactBottomBarKey,
                                     input: _input,
                                     focusNode: _focus,
+                                    composerAuraMode: _composerAuraMode,
                                     canSend: _canSend,
                                     sending: _sending,
                                     uploadingImage: _uploadingImage,
