@@ -1575,6 +1575,17 @@ async fn headless_hotkey_gating_respects_connection_ptt_mode_and_unconditional_r
         .handle_headless_hotkey(crate::HeadlessHotkeyAction::ToggleAway, true)
         .await;
     assert!(actor.voice_state.away);
+
+    // 5. Disconnect hotkey disconnects only on press when connected/reconnecting.
+    actor.active_server_id = Some("srv.example.com:9987".into());
+    actor
+        .handle_headless_hotkey(crate::HeadlessHotkeyAction::Disconnect, false)
+        .await;
+    assert!(matches!(actor.state, SessionState::Connected { .. }));
+    actor
+        .handle_headless_hotkey(crate::HeadlessHotkeyAction::Disconnect, true)
+        .await;
+    assert!(matches!(actor.state, SessionState::Disconnected));
 }
 
 #[tokio::test]

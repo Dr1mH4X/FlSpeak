@@ -201,16 +201,181 @@ mixin _SessionConnectionChatMixin on _SessionControllerBase {
     }
   }
 
+  static const int _maxOlderMessagesPerConversation = 2000;
+
+  void setActiveChannelChatView({required bool active, int? channelId}) {
+    _viewingChatActive = active;
+    if (channelId != null) {
+      _viewingChannelId = channelId;
+    } else if (!active && _viewingChannelId != null) {
+      _viewingChannelId = -1;
+    }
+    if (active &&
+        channelId != null &&
+        channelId > 0 &&
+        state.chatScope == ChatScope.channel) {
+      markChannelRead(channelId);
+    }
+  }
+
+  void markChannelRead(int channelId) {
+    if (channelId <= 0 || !state.unreadChannelCounts.containsKey(channelId)) {
+      return;
+    }
+    final nextCounts = Map<int, int>.of(state.unreadChannelCounts)
+      ..remove(channelId);
+    final nextScopes = nextCounts.isEmpty
+        ? ({...state.unreadScopes}..remove(ChatScope.channel))
+        : state.unreadScopes;
+    state = state.copyWith(
+      unreadChannelCounts: nextCounts.isEmpty
+          ? const <int, int>{}
+          : Map<int, int>.unmodifiable(nextCounts),
+      unreadScopes: Set<ChatScope>.unmodifiable(nextScopes),
+    );
+  }
+
   void selectChatScope(ChatScope scope) {
+    final activeChannel = _viewingChannelId;
+    final clearAllChannels =
+        scope == ChatScope.channel &&
+        activeChannel == null &&
+        state.unreadChannelCounts.isNotEmpty;
+    final clearChannel =
+        scope == ChatScope.channel &&
+        activeChannel != null &&
+        activeChannel > 0 &&
+        state.unreadChannelCounts.containsKey(activeChannel);
+    final nextCounts = clearAllChannels
+        ? const <int, int>{}
+        : (clearChannel
+              ? (Map<int, int>.of(state.unreadChannelCounts)
+                  ..remove(activeChannel))
+              : state.unreadChannelCounts);
+    final nextScopes = scope == ChatScope.direct
+        ? state.unreadScopes
+        : (scope == ChatScope.channel && nextCounts.isNotEmpty
+              ? state.unreadScopes
+              : ({...state.unreadScopes}..remove(scope)));
     state = state.copyWith(
       chatScope: scope,
-      unreadScopes: scope == ChatScope.direct
-          ? state.unreadScopes
-          : ({...state.unreadScopes}..remove(scope)),
+      unreadScopes: Set<ChatScope>.unmodifiable(nextScopes),
+      unreadChannelCounts: (clearAllChannels || clearChannel)
+          ? (nextCounts.isEmpty
+                ? const <int, int>{}
+                : Map<int, int>.unmodifiable(nextCounts))
+          : state.unreadChannelCounts,
       unreadPeers: scope == ChatScope.direct
           ? _clearPeerUnread(state.unreadPeers, state.directRecipientUid)
           : state.unreadPeers,
     );
+  }
+
+  /// 按需向上分页加载指定会话的更早磁盘分片历史。
+  Future<void> loadOlderHistory({
+    required int channelId,
+    int limit = 50,
+  }) async {
+    if (!ref.mounted || !state.connected) {
+      return;
+    }
+    final CoreSession session =
+        _session ?? ref.read<CoreSession>(coreSessionProvider);
+    final key = state.conversationKeyFor(channelId: channelId);
+    final current = state.historyPagingState(channelId: channelId);
+    if (current.loading ||
+        !current.hasMore ||
+        current.olderMessages.length >= _maxOlderMessagesPerConversation) {
+      return;
+    }
+    final originServerId = state.activeServerId;
+    final originEpoch = state.connectionEpoch;
+    final beforeCursor = current.oldestCursor;
+
+    final nextMap = Map<ChatConversationKey, ConversationHistoryState>.of(
+      state.conversationHistory,
+    );
+    nextMap[key] = current.copyWith(loading: true);
+    state = state.copyWith(conversationHistory: Map.unmodifiable(nextMap));
+
+    try {
+      final page = await session.loadHistoryPage(
+        targetMode: key.scope.protocolMode,
+        targetId: key.scope == ChatScope.channel ? key.channelId : null,
+        peerUid: key.scope == ChatScope.direct ? key.peerUid : null,
+        beforeCursor: beforeCursor,
+        limit: limit,
+      );
+      if (!ref.mounted ||
+          state.activeServerId != originServerId ||
+          state.connectionEpoch != originEpoch) {
+        return;
+      }
+      final existing = state.historyPagingState(channelId: channelId);
+      final incoming = page.messages.map(ChatMessage.fromCore).toList();
+      final seenCursors = <int>{
+        for (final msg in existing.olderMessages)
+          if (msg.historyCursor > 0) msg.historyCursor,
+      };
+      final prepended = <ChatMessage>[];
+      for (final msg in incoming) {
+        if (msg.historyCursor > 0 && !seenCursors.add(msg.historyCursor)) {
+          continue;
+        }
+        prepended.add(msg);
+      }
+      final combined = <ChatMessage>[...prepended, ...existing.olderMessages];
+      final trimmed = combined.length > _maxOlderMessagesPerConversation
+          ? combined.sublist(combined.length - _maxOlderMessagesPerConversation)
+          : combined;
+      final updatedMap = Map<ChatConversationKey, ConversationHistoryState>.of(
+        state.conversationHistory,
+      );
+      updatedMap[key] = ConversationHistoryState(
+        olderMessages: List<ChatMessage>.unmodifiable(trimmed),
+        hasMore:
+            page.hasMore && trimmed.length < _maxOlderMessagesPerConversation,
+        oldestCursor: page.oldestCursor ?? existing.oldestCursor,
+        loading: false,
+        initialProbeDone: true,
+      );
+      state = state.copyWith(conversationHistory: Map.unmodifiable(updatedMap));
+    } on CoreError {
+      if (!ref.mounted ||
+          state.activeServerId != originServerId ||
+          state.connectionEpoch != originEpoch) {
+        return;
+      }
+      final failedMap = Map<ChatConversationKey, ConversationHistoryState>.of(
+        state.conversationHistory,
+      );
+      failedMap[key] = state
+          .historyPagingState(channelId: channelId)
+          .copyWith(loading: false, initialProbeDone: true);
+      state = state.copyWith(conversationHistory: Map.unmodifiable(failedMap));
+    }
+  }
+
+  /// 清除本地全部服务器的聊天历史并即时重置当前界面消息与未读计数。
+  Future<bool> clearChatHistory() async {
+    final ok = await _run(() => ref.read(coreSessionProvider).clearHistory());
+    if (ok && ref.mounted) {
+      state = state.copyWith(
+        messages: const <ChatMessage>[],
+        hasMoreServerHistory: false,
+        oldestServerHistoryCursor: null,
+        conversationHistory:
+            const <ChatConversationKey, ConversationHistoryState>{},
+        unreadScopes: const <ChatScope>{},
+        unreadPeers: const <String>{},
+        unreadChannelCounts: const <int, int>{},
+      );
+      _notify(
+        ref.read(appLocalizationsProvider).settingsChatHistoryCleared,
+        tone: NoticeTone.info,
+      );
+    }
+    return ok;
   }
 
   void selectDirectRecipient(String uid, {int? clientId}) {

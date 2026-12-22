@@ -973,5 +973,47 @@
   "imageUploadModeLabel": "上传方式",
   "imageHostSaved": "图片上传设置已保存",
   "cloudImageShowCode": "显示兑换码",
-  "cloudImageHideCode": "隐藏兑换码"
+  "cloudImageHideCode": "隐藏兑换码",
+  "channelCollapse": "折叠频道",
+  "channelExpand": "展开频道",
+  "channelUnreadCount": "{count} 条未读消息",
+  "@channelUnreadCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "chatBackToBottom": "回到底部",
+  "chatUnreadBelow": "{count} 条新消息",
+  "@chatUnreadBelow": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "chatSearchMessages": "搜索消息",
+  "chatSearchHint": "搜索当前会话",
+  "chatSearchPrevious": "上一条匹配",
+  "chatSearchNext": "下一条匹配",
+  "chatSearchMatchCount": "{current} / {total}",
+  "@chatSearchMatchCount": {
+    "placeholders": {
+      "current": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "chatLoadOlder": "加载更早消息",
+  "settingsClearChatHistory": "清除聊天记录",
+  "settingsClearChatHistoryTitle": "清除本地聊天记录？",
+  "settingsClearChatHistoryBody": "将删除本机保存的所有服务器聊天记录，无法恢复。",
+  "settingsClearChatHistoryConfirm": "清除",
+  "settingsChatHistoryCleared": "已清除本地聊天记录",
+  "settingsHotkeyDisconnect": "断开连接",
+  "settingsHotkeyToggleScreenShare": "开关屏幕共享"
 }

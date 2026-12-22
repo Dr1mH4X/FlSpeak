@@ -352,6 +352,27 @@ impl Actor {
                     }
                 }
             }
+            crate::HeadlessHotkeyAction::Disconnect => {
+                if pressed
+                    && matches!(
+                        self.state,
+                        SessionState::Connected { .. } | SessionState::Reconnecting { .. }
+                    )
+                {
+                    match self.disconnect().await {
+                        Ok(()) => {
+                            tracing::info!(target: "session", "headless hotkey disconnected");
+                        }
+                        Err(err) => {
+                            tracing::warn!(
+                                target: "session",
+                                error = %err,
+                                "headless hotkey disconnect failed"
+                            );
+                        }
+                    }
+                }
+            }
         }
     }
 

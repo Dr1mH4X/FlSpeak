@@ -49,13 +49,21 @@ abstract final class HotkeyMouseButtons {
   };
 }
 
+/// 特定平台的扩展原生键码常量（与键盘常规虚拟键码隔离）。
+abstract final class HotkeyNativeCodes {
+  /// Windows 低级钩子中带 `LLKHF_EXTENDED` 的小键盘回车键合成码。
+  static const int windowsNumpadEnter = 0x10000 | 0x0D;
+}
+
 /// 可配置快捷键的客户端动作枚举。
 enum HotkeyAction {
   toggleMic('toggleMic', allowsModifiers: true),
   toggleSpeaker('toggleSpeaker', allowsModifiers: true),
   pushToTalk('pushToTalk', allowsModifiers: false),
   toggleAway('toggleAway', allowsModifiers: true),
-  toggleVoiceMode('toggleVoiceMode', allowsModifiers: true);
+  toggleVoiceMode('toggleVoiceMode', allowsModifiers: true),
+  disconnect('disconnect', allowsModifiers: true),
+  toggleScreenShare('toggleScreenShare', allowsModifiers: true);
 
   const HotkeyAction(this.wireId, {required this.allowsModifiers});
 
@@ -309,6 +317,23 @@ String hotkeyKeyDisplayName(LogicalKeyboardKey key) => switch (key) {
   LogicalKeyboardKey.space => 'Space',
   LogicalKeyboardKey.capsLock => 'Caps Lock',
   LogicalKeyboardKey.escape => 'Esc',
+  LogicalKeyboardKey.numpad0 => 'Numpad 0',
+  LogicalKeyboardKey.numpad1 => 'Numpad 1',
+  LogicalKeyboardKey.numpad2 => 'Numpad 2',
+  LogicalKeyboardKey.numpad3 => 'Numpad 3',
+  LogicalKeyboardKey.numpad4 => 'Numpad 4',
+  LogicalKeyboardKey.numpad5 => 'Numpad 5',
+  LogicalKeyboardKey.numpad6 => 'Numpad 6',
+  LogicalKeyboardKey.numpad7 => 'Numpad 7',
+  LogicalKeyboardKey.numpad8 => 'Numpad 8',
+  LogicalKeyboardKey.numpad9 => 'Numpad 9',
+  LogicalKeyboardKey.numpadDecimal => 'Numpad .',
+  LogicalKeyboardKey.numpadDivide => 'Numpad /',
+  LogicalKeyboardKey.numpadMultiply => 'Numpad *',
+  LogicalKeyboardKey.numpadSubtract => 'Numpad -',
+  LogicalKeyboardKey.numpadAdd => 'Numpad +',
+  LogicalKeyboardKey.numpadEnter => 'Numpad Enter',
+  LogicalKeyboardKey.numpadEqual => 'Numpad =',
   _ => key.keyLabel.isEmpty ? 'Unknown' : key.keyLabel,
 };
 
@@ -541,6 +566,9 @@ int? nativeHotkeyCode(LogicalKeyboardKey key, {String? operatingSystem}) =>
 bool isSupportedHotkeyKeyId(int keyId, {String? operatingSystem}) =>
     nativeHotkeyCodeForKeyId(keyId, operatingSystem: operatingSystem) != null;
 
+/// 返回键码映射表收录的全部键盘与鼠标侧键 `keyId`。
+Iterable<int> supportedHotkeyKeyIds() => [..._mouseCodes.keys, ..._codes.keys];
+
 /// 该逻辑键能否在当前平台注册为全局热键。
 bool isSupportedHotkey(LogicalKeyboardKey key, {String? operatingSystem}) =>
     nativeHotkeyCode(key, operatingSystem: operatingSystem) != null;
@@ -620,6 +648,41 @@ Map<int, _PlatformCodes> _buildCodes() {
     LogicalKeyboardKey.f10: (0x6D, 0x79, 76),
     LogicalKeyboardKey.f11: (0x67, 0x7A, 95),
     LogicalKeyboardKey.f12: (0x6F, 0x7B, 96),
+    LogicalKeyboardKey.f13: (0x69, 0x7C, 191),
+    LogicalKeyboardKey.f14: (0x6B, 0x7D, 192),
+    LogicalKeyboardKey.f15: (0x71, 0x7E, 193),
+    LogicalKeyboardKey.f16: (0x6A, 0x7F, 194),
+    LogicalKeyboardKey.f17: (0x40, 0x80, 195),
+    LogicalKeyboardKey.f18: (0x4F, 0x81, 196),
+    LogicalKeyboardKey.f19: (0x50, 0x82, 197),
+    LogicalKeyboardKey.f20: (0x5A, 0x83, 198),
+    // Carbon Events.h 的 kVK_F* 只定义到 F20；F21-F24 仅在 Windows/Linux 映射。
+    LogicalKeyboardKey.f21: (null, 0x84, 199),
+    LogicalKeyboardKey.f22: (null, 0x85, 200),
+    LogicalKeyboardKey.f23: (null, 0x86, 201),
+    LogicalKeyboardKey.f24: (null, 0x87, 202),
+    // 小键盘。
+    LogicalKeyboardKey.numpad0: (0x52, 0x60, 90),
+    LogicalKeyboardKey.numpad1: (0x53, 0x61, 87),
+    LogicalKeyboardKey.numpad2: (0x54, 0x62, 88),
+    LogicalKeyboardKey.numpad3: (0x55, 0x63, 89),
+    LogicalKeyboardKey.numpad4: (0x56, 0x64, 83),
+    LogicalKeyboardKey.numpad5: (0x57, 0x65, 84),
+    LogicalKeyboardKey.numpad6: (0x58, 0x66, 85),
+    LogicalKeyboardKey.numpad7: (0x59, 0x67, 79),
+    LogicalKeyboardKey.numpad8: (0x5B, 0x68, 80),
+    LogicalKeyboardKey.numpad9: (0x5C, 0x69, 81),
+    LogicalKeyboardKey.numpadDecimal: (0x41, 0x6E, 91),
+    LogicalKeyboardKey.numpadDivide: (0x4B, 0x6F, 106),
+    LogicalKeyboardKey.numpadMultiply: (0x43, 0x6A, 63),
+    LogicalKeyboardKey.numpadSubtract: (0x4E, 0x6D, 82),
+    LogicalKeyboardKey.numpadAdd: (0x45, 0x6B, 86),
+    LogicalKeyboardKey.numpadEnter: (
+      0x4C,
+      HotkeyNativeCodes.windowsNumpadEnter,
+      104,
+    ),
+    LogicalKeyboardKey.numpadEqual: (0x51, 0x92, 125),
     // 导航与杂项。macOS 没有 Insert 键（旧键盘的 Help 不是同一个概念）。
     LogicalKeyboardKey.space: (0x31, 0x20, 65),
     LogicalKeyboardKey.capsLock: (0x39, 0x14, 66),

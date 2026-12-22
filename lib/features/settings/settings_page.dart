@@ -5,7 +5,14 @@ import 'package:flspeak_ffi/flspeak_ffi.dart';
 import 'package:flutter/foundation.dart'
     show TargetPlatform, defaultTargetPlatform;
 import 'package:material_ui/material_ui.dart'
-    hide IconButton, Scaffold, Slider, Switch, TextButton;
+    hide
+        ButtonStyle,
+        FilledButton,
+        IconButton,
+        Scaffold,
+        Slider,
+        Switch,
+        TextButton;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -200,6 +207,49 @@ class _SettingsPageState extends _SettingsPageStateBase
     ],
   );
 
+  Future<void> _confirmClearChatHistory(
+    BuildContext context,
+    AppLocalizations l10n,
+  ) async {
+    final scheme = context.scheme;
+    final confirmed = await showAppModal<bool>(
+      context,
+      title: l10n.settingsClearChatHistoryTitle,
+      builder: (modalContext) => Text(
+        l10n.settingsClearChatHistoryBody,
+        style: modalContext.texts.bodyMedium?.copyWith(
+          color: scheme.onSurfaceVariant,
+          height: 1.5,
+        ),
+      ),
+      footer: (modalContext) => Flexible(
+        child: Wrap(
+          alignment: WrapAlignment.end,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            TextButton(
+              onPressed: () => Navigator.of(modalContext).pop(false),
+              child: Text(l10n.commonCancel),
+            ),
+            FilledButton(
+              style: ButtonStyle.from(
+                backgroundColor: scheme.error,
+                foregroundColor: scheme.onError,
+              ),
+              onPressed: () => Navigator.of(modalContext).pop(true),
+              child: Text(l10n.settingsClearChatHistoryConfirm),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (confirmed == true && mounted) {
+      await ref.read(sessionViewProvider.notifier).clearChatHistory();
+    }
+  }
+
   Widget _buildGeneralMenuContent(
     AppLocalizations l10n, {
     required bool showHotkeys,
@@ -249,6 +299,11 @@ class _SettingsPageState extends _SettingsPageStateBase
                 title: l10n.imageHostTitle,
                 onTap: () =>
                     _enterGeneralSubcategory(GeneralSubcategory.imageUpload),
+              ),
+              SettingsTile(
+                icon: Icons.delete_sweep_outlined,
+                title: l10n.settingsClearChatHistory,
+                onTap: () => unawaited(_confirmClearChatHistory(context, l10n)),
               ),
               if (showDesktopTray)
                 SettingsTile(

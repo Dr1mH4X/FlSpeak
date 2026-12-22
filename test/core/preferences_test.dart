@@ -1045,6 +1045,71 @@ void main() {
     expect(ffiCalls, hasLength(3));
     expect(ffiCalls.last.noiseSuppression, isNull);
   });
+
+  test(
+    'collapsedChannels defaults empty, sanitizes malformed json, round-trips, and migrates across server rename',
+    () async {
+      const defaults = SessionPreferences(nickname: 'TreeUser');
+      expect(defaults.collapsedChannels, isEmpty);
+      expect(defaults.collapsedChannelsFor('srv-a:9987'), isEmpty);
+
+      final parsed = SessionPreferences.fromJson(const <String, Object?>{
+        'schemaVersion': 6,
+        'ui': <String, Object?>{
+          'nickname': 'TreeUser',
+          'collapsedChannels': <String, Object?>{
+            'srv-a:9987': <Object?>[10, 0, 5, 10, -3, 'bad'],
+            '   ': <Object?>[1, 2],
+            'srv-empty': <Object?>[0, -1],
+            'srv-bad': 'not-a-list',
+          },
+        },
+      });
+      expect(parsed.collapsedChannelsFor('srv-a:9987'), equals({5, 10}));
+      expect(parsed.collapsedChannels.containsKey('srv-empty'), isFalse);
+      expect(parsed.collapsedChannels.containsKey('srv-bad'), isFalse);
+      expect(parsed.toJson()['collapsedChannels'], equals({'srv-a:9987': [5, 10]}));
+
+      final directory = await Directory.systemTemp.createTemp(
+        'flspeak-collapsed-channels-',
+      );
+      addTearDown(() => _deleteTempDir(directory));
+      final path = '${directory.path}/preferences.json';
+      final store = await PreferencesStore.load(path);
+      final container = ProviderContainer(
+        overrides: [preferencesStoreProvider.overrideWithValue(store)],
+      );
+      addTearDown(container.dispose);
+
+      final controller = container.read(preferencesProvider.notifier);
+      controller.toggleCollapsedChannel('srv-a:9987', 7);
+      controller.setChannelCollapsed('srv-a:9987', 3, true);
+      expect(
+        container.read(preferencesProvider).collapsedChannelsFor('srv-a:9987'),
+        equals({3, 7}),
+      );
+
+      controller.moveServerPreferences('srv-a:9987', 'srv-b:9999');
+      expect(
+        container.read(preferencesProvider).collapsedChannelsFor('srv-a:9987'),
+        isEmpty,
+      );
+      expect(
+        container.read(preferencesProvider).collapsedChannelsFor('srv-b:9999'),
+        equals({3, 7}),
+      );
+
+      controller.toggleCollapsedChannel('srv-b:9999', 7);
+      expect(
+        container.read(preferencesProvider).collapsedChannelsFor('srv-b:9999'),
+        equals({3}),
+      );
+
+      await store.flush();
+      final reopened = await PreferencesStore.load(path);
+      expect(reopened.current.collapsedChannelsFor('srv-b:9999'), equals({3}));
+    },
+  );
 }
 
 class _OutOfOrderPreferencesStore extends PreferencesStore {

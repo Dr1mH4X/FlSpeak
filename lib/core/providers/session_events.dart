@@ -71,6 +71,10 @@ mixin _SessionEventsMixin on _SessionControllerBase {
             chatScope: ChatScope.server,
             directRecipientUid: null,
             directRecipientId: null,
+            unreadChannelCounts: const {},
+            hasMoreServerHistory: false,
+            oldestServerHistoryCursor: null,
+            conversationHistory: const {},
             activeFileDownloads: const {},
             channelTransferIds: const {},
             hydratedActiveTransferCount: 0,
@@ -88,11 +92,15 @@ mixin _SessionEventsMixin on _SessionControllerBase {
             streams: const [],
             watchingStreamId: null,
             messages: const [],
+            hasMoreServerHistory: false,
+            oldestServerHistoryCursor: null,
+            conversationHistory: const {},
             chatScope: ChatScope.server,
             directRecipientUid: null,
             directRecipientId: null,
             unreadScopes: const {},
             unreadPeers: const {},
+            unreadChannelCounts: const {},
             speaking: const {},
             selfSpeaking: false,
             typingPeers: const [],
@@ -180,7 +188,11 @@ mixin _SessionEventsMixin on _SessionControllerBase {
         return current.copyWith(
           typingPeers: List<TypingPeerView>.unmodifiable(peers),
         );
-      case CoreEvent_History(:final messages):
+      case CoreEvent_History(
+        :final messages,
+        :final hasMore,
+        :final oldestCursor,
+      ):
         for (final message in messages) {
           if (message.seq > _lastSeenMessageSeq) {
             _lastSeenMessageSeq = message.seq;
@@ -188,11 +200,16 @@ mixin _SessionEventsMixin on _SessionControllerBase {
         }
         return current.copyWith(
           messages: messages.map(ChatMessage.fromCore).toList(),
+          hasMoreServerHistory: hasMore,
+          oldestServerHistoryCursor: oldestCursor,
+          conversationHistory: const {},
           unreadScopes: const {},
           unreadPeers: const {},
+          unreadChannelCounts: const {},
         );
       case CoreEvent_TextMessage(
         :final seq,
+        :final historyCursor,
         :final from,
         :final fromUid,
         :final fromId,
@@ -211,6 +228,7 @@ mixin _SessionEventsMixin on _SessionControllerBase {
         }
         final received = ChatMessage(
           seq: seq,
+          historyCursor: historyCursor,
           from: from,
           fromUid: fromUid,
           fromId: fromId,
@@ -221,15 +239,38 @@ mixin _SessionEventsMixin on _SessionControllerBase {
           peerUid: peerUid,
           fromSelf: fromSelf,
         );
-        final unread = _unreadFor(current, received);
+        final unread = _unreadFor(
+          current,
+          received,
+          viewingChannelId: _viewingChannelId == null
+              ? null
+              : (_viewingChatActive ? _viewingChannelId : -1),
+        );
         final appended = [...current.messages, received];
         final limit = historyLimit();
+        final trimmed = appended.length > limit
+            ? appended.sublist(appended.length - limit)
+            : appended;
+        final evicted = appended.length > limit;
+        int? nextOldestCursor = current.oldestServerHistoryCursor;
+        if (evicted) {
+          nextOldestCursor = null;
+          for (final item in trimmed) {
+            if (item.historyCursor > 0) {
+              nextOldestCursor = item.historyCursor;
+              break;
+            }
+          }
+        } else if (nextOldestCursor == null && historyCursor > 0) {
+          nextOldestCursor = historyCursor;
+        }
         return current.copyWith(
-          messages: appended.length > limit
-              ? appended.sublist(appended.length - limit)
-              : appended,
+          messages: trimmed,
+          hasMoreServerHistory: current.hasMoreServerHistory || evicted,
+          oldestServerHistoryCursor: nextOldestCursor,
           unreadScopes: unread.scopes,
           unreadPeers: unread.peers,
+          unreadChannelCounts: unread.channelCounts,
         );
       case CoreEvent_Poked(:final from, :final message):
         if (allowSideEffects) {

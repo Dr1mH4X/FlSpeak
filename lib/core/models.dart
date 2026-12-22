@@ -26,6 +26,7 @@ enum ChatScope {
 class ChatMessage {
   const ChatMessage({
     this.seq = 0,
+    this.historyCursor = 0,
     required this.from,
     required this.fromUid,
     required this.text,
@@ -38,6 +39,9 @@ class ChatMessage {
   });
 
   final int seq;
+
+  /// 磁盘历史分片游标（未落盘或旧记录为 0）。
+  final int historyCursor;
   final String from;
   final String fromUid;
   final int fromId;
@@ -58,6 +62,7 @@ class ChatMessage {
 
   factory ChatMessage.fromCore(CoreMessage message) => ChatMessage(
     seq: message.seq,
+    historyCursor: message.historyCursor,
     from: message.from,
     fromUid: message.fromUid,
     fromId: message.fromId,
@@ -142,6 +147,65 @@ String formatSignedPercent(int offset) {
   return clamped > 0 ? '+$clamped%' : '$clamped%';
 }
 
+/// 单段会话历史分页的隔离键。
+typedef ChatConversationKey = ({
+  ChatScope scope,
+  int channelId,
+  String peerUid,
+});
+
+/// 单个会话按需向上分页加载出的更早历史状态。
+class ConversationHistoryState {
+  const ConversationHistoryState({
+    this.olderMessages = const <ChatMessage>[],
+    this.hasMore = false,
+    this.oldestCursor,
+    this.loading = false,
+    this.initialProbeDone = false,
+  });
+
+  final List<ChatMessage> olderMessages;
+  final bool hasMore;
+  final int? oldestCursor;
+  final bool loading;
+  final bool initialProbeDone;
+
+  ConversationHistoryState copyWith({
+    List<ChatMessage>? olderMessages,
+    bool? hasMore,
+    Object? oldestCursor = _unset,
+    bool? loading,
+    bool? initialProbeDone,
+  }) => ConversationHistoryState(
+    olderMessages: olderMessages ?? this.olderMessages,
+    hasMore: hasMore ?? this.hasMore,
+    oldestCursor: identical(oldestCursor, _unset)
+        ? this.oldestCursor
+        : oldestCursor as int?,
+    loading: loading ?? this.loading,
+    initialProbeDone: initialProbeDone ?? this.initialProbeDone,
+  );
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ConversationHistoryState &&
+          identical(other.olderMessages, olderMessages) &&
+          other.hasMore == hasMore &&
+          other.oldestCursor == oldestCursor &&
+          other.loading == loading &&
+          other.initialProbeDone == initialProbeDone;
+
+  @override
+  int get hashCode => Object.hash(
+    identityHashCode(olderMessages),
+    hasMore,
+    oldestCursor,
+    loading,
+    initialProbeDone,
+  );
+}
+
 const Object _unset = Object();
 
 /// `CoreEvent` 流收敛出的界面状态。页面只读这个快照。
@@ -153,12 +217,17 @@ class SessionView {
     this.channels = const <ChannelView>[],
     this.clients = const <ClientView>[],
     this.messages = const <ChatMessage>[],
+    this.hasMoreServerHistory = false,
+    this.oldestServerHistoryCursor,
+    this.conversationHistory =
+        const <ChatConversationKey, ConversationHistoryState>{},
     this.activeServerId,
     this.chatScope = ChatScope.server,
     this.directRecipientUid,
     this.directRecipientId,
     this.unreadScopes = const <ChatScope>{},
     this.unreadPeers = const <String>{},
+    this.unreadChannelCounts = const <int, int>{},
     this.busy = false,
     this.failureSeq = 0,
     this.connectionEpoch = 0,
@@ -211,6 +280,15 @@ class SessionView {
   final List<ClientView> clients;
   final List<ChatMessage> messages;
 
+  /// 磁盘上是否仍存在比当前热窗口更早的历史分片记录。
+  final bool hasMoreServerHistory;
+
+  /// 当前热窗口中最早一条已落盘记录的分片游标。
+  final int? oldestServerHistoryCursor;
+
+  /// 按会话范围缓存的向上分页历史状态。
+  final Map<ChatConversationKey, ConversationHistoryState> conversationHistory;
+
   /// 本次连接使用的档案 id。协议层一次只维持一个连接，界面用它标记哪台服务器在线。
   final String? activeServerId;
 
@@ -225,7 +303,13 @@ class SessionView {
   /// 有未读私聊的对方 UID。
   final Set<String> unreadPeers;
 
-  bool get hasUnreadChat => unreadScopes.isNotEmpty || unreadPeers.isNotEmpty;
+  /// 按频道 ID 记录的未读消息数（供频道树徽标与父级聚合）。
+  final Map<int, int> unreadChannelCounts;
+
+  bool get hasUnreadChat =>
+      unreadScopes.isNotEmpty ||
+      unreadPeers.isNotEmpty ||
+      unreadChannelCounts.isNotEmpty;
 
   ClientView? get directRecipient {
     if (directRecipientId != null) {
@@ -489,6 +573,51 @@ class SessionView {
     }).toList();
   }
 
+  ChatConversationKey conversationKeyFor({int? channelId}) => (
+    scope: chatScope,
+    channelId: chatScope == ChatScope.channel
+        ? (channelId ?? selfChannelId ?? 0)
+        : 0,
+    peerUid: chatScope == ChatScope.direct ? (directRecipientUid ?? '') : '',
+  );
+
+  ConversationHistoryState historyPagingState({int? channelId}) {
+    final key = conversationKeyFor(channelId: channelId);
+    final existing = conversationHistory[key];
+    if (existing != null) {
+      return existing;
+    }
+    return ConversationHistoryState(
+      hasMore: hasMoreServerHistory,
+      oldestCursor: oldestServerHistoryCursor,
+    );
+  }
+
+  /// 合并某会话已分页加载的更早历史与实时热窗口消息，按非零 `historyCursor` 去重。
+  List<ChatMessage> conversationMessages({int? channelId}) {
+    final visible = visibleMessages(channelId: channelId);
+    final key = conversationKeyFor(channelId: channelId);
+    final older = conversationHistory[key]?.olderMessages;
+    if (older == null || older.isEmpty) {
+      return visible;
+    }
+    final seenCursors = <int>{};
+    final merged = <ChatMessage>[];
+    for (final msg in older) {
+      if (msg.historyCursor > 0 && !seenCursors.add(msg.historyCursor)) {
+        continue;
+      }
+      merged.add(msg);
+    }
+    for (final msg in visible) {
+      if (msg.historyCursor > 0 && !seenCursors.add(msg.historyCursor)) {
+        continue;
+      }
+      merged.add(msg);
+    }
+    return merged;
+  }
+
   SessionView copyWith({
     Object? network = _unset,
     Map<int, FileTransfer>? transfers,
@@ -503,12 +632,16 @@ class SessionView {
     List<ChannelView>? channels,
     List<ClientView>? clients,
     List<ChatMessage>? messages,
+    bool? hasMoreServerHistory,
+    Object? oldestServerHistoryCursor = _unset,
+    Map<ChatConversationKey, ConversationHistoryState>? conversationHistory,
     Object? activeServerId = _unset,
     ChatScope? chatScope,
     Object? directRecipientUid = _unset,
     Object? directRecipientId = _unset,
     Set<ChatScope>? unreadScopes,
     Set<String>? unreadPeers,
+    Map<int, int>? unreadChannelCounts,
     bool? busy,
     int? failureSeq,
     int? connectionEpoch,
@@ -559,6 +692,11 @@ class SessionView {
     channels: channels ?? this.channels,
     clients: clients ?? this.clients,
     messages: messages ?? this.messages,
+    hasMoreServerHistory: hasMoreServerHistory ?? this.hasMoreServerHistory,
+    oldestServerHistoryCursor: identical(oldestServerHistoryCursor, _unset)
+        ? this.oldestServerHistoryCursor
+        : oldestServerHistoryCursor as int?,
+    conversationHistory: conversationHistory ?? this.conversationHistory,
     activeServerId: identical(activeServerId, _unset)
         ? this.activeServerId
         : activeServerId as String?,
@@ -571,6 +709,7 @@ class SessionView {
         : directRecipientId as int?,
     unreadScopes: unreadScopes ?? this.unreadScopes,
     unreadPeers: unreadPeers ?? this.unreadPeers,
+    unreadChannelCounts: unreadChannelCounts ?? this.unreadChannelCounts,
     busy: busy ?? this.busy,
     failureSeq: failureSeq ?? this.failureSeq,
     connectionEpoch: connectionEpoch ?? this.connectionEpoch,

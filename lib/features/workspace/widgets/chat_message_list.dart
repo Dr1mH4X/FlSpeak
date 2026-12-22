@@ -177,6 +177,8 @@ class _MessageRow extends StatelessWidget {
     this.avatar,
     required this.message,
     required this.onImageTap,
+    this.highlightQuery = '',
+    this.activeHighlight = false,
     this.animateEntry = false,
     this.selecting = false,
     this.selected = false,
@@ -190,6 +192,8 @@ class _MessageRow extends StatelessWidget {
   final ChatMessage message;
   final Widget? avatar;
   final ValueChanged<String> onImageTap;
+  final String highlightQuery;
+  final bool activeHighlight;
   final bool animateEntry;
   final bool selecting;
   final bool selected;
@@ -211,6 +215,8 @@ class _MessageRow extends StatelessWidget {
           ? message.targetId
           : null,
       selectable: false,
+      highlightQuery: highlightQuery,
+      activeHighlight: activeHighlight,
       style:
           texts.bodyMedium?.copyWith(color: scheme.onSurface, height: 1.5) ??
           const TextStyle(),
@@ -245,15 +251,44 @@ class _MessageRow extends StatelessWidget {
                 child: Row(
                   children: [
                     Flexible(
-                      child: Text(
-                        message.from,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: texts.labelLarge?.copyWith(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w500,
-                        ),
-                      ),
+                      child: highlightQuery.trim().isEmpty
+                          ? Text(
+                              message.from,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: texts.labelLarge?.copyWith(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            )
+                          : Text.rich(
+                              TextSpan(
+                                children: buildHighlightTextSpans(
+                                  message.from,
+                                  highlightQuery,
+                                  baseStyle: texts.labelLarge?.copyWith(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w500,
+                                  ),
+                                  highlightStyle:
+                                      (texts.labelLarge?.copyWith(
+                                                fontSize: 14,
+                                                fontWeight: FontWeight.w600,
+                                              ) ??
+                                              const TextStyle())
+                                          .copyWith(
+                                            backgroundColor: activeHighlight
+                                                ? scheme.primary
+                                                : scheme.tertiaryContainer,
+                                            color: activeHighlight
+                                                ? scheme.onPrimary
+                                                : scheme.onTertiaryContainer,
+                                          ),
+                                ),
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
                     ),
                     const SizedBox(width: 8),
                     Text(
@@ -308,17 +343,25 @@ class _MessageRow extends StatelessWidget {
     } else {
       row = Padding(
         padding: const EdgeInsets.only(bottom: 20),
-        child: ContextMenuRegion(
-          menuItems: [
-            PopupMenuItem(label: l10n.commonCopy, onPressed: onCopy),
-            if (onQuote != null)
-              PopupMenuItem(label: l10n.chatQuote, onPressed: onQuote),
-            PopupMenuItem(
-              label: l10n.chatSelectMessages,
-              onPressed: onStartSelect,
-            ),
-          ],
-          child: content,
+        child: DecoratedBox(
+          decoration: ShapeDecoration(
+            color: activeHighlight
+                ? scheme.primaryContainer.withValues(alpha: 0.22)
+                : Colors.transparent,
+            shape: AppShape.md,
+          ),
+          child: ContextMenuRegion(
+            menuItems: [
+              PopupMenuItem(label: l10n.commonCopy, onPressed: onCopy),
+              if (onQuote != null)
+                PopupMenuItem(label: l10n.chatQuote, onPressed: onQuote),
+              PopupMenuItem(
+                label: l10n.chatSelectMessages,
+                onPressed: onStartSelect,
+              ),
+            ],
+            child: content,
+          ),
         ),
       );
     }

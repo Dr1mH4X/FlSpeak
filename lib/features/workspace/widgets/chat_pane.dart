@@ -40,7 +40,9 @@ import '../../../widgets/progress_ring.dart';
 import 'media_viewer.dart';
 import 'message_content.dart';
 
+import 'chat_autocomplete.dart';
 import 'chat_format.dart';
+import 'chat_search.dart';
 
 export 'chat_format.dart'
     show
@@ -87,6 +89,11 @@ class ChatPane extends StatefulWidget {
     this.avatarBuilder,
     this.initialDraft,
     this.onDraftChanged,
+    this.hasMoreHistory = false,
+    this.loadingOlderHistory = false,
+    this.onLoadOlderHistory,
+    this.searchOpen = false,
+    this.onSearchOpenChanged,
     super.key,
   });
 
@@ -125,6 +132,11 @@ class ChatPane extends StatefulWidget {
   final Widget Function(ChatMessage message)? avatarBuilder;
   final TextEditingValue? initialDraft;
   final ValueChanged<TextEditingValue>? onDraftChanged;
+  final bool hasMoreHistory;
+  final bool loadingOlderHistory;
+  final VoidCallback? onLoadOlderHistory;
+  final bool searchOpen;
+  final ValueChanged<bool>? onSearchOpenChanged;
 
   @override
   State<ChatPane> createState() => _ChatPaneState();
@@ -137,7 +149,26 @@ abstract class _ChatPaneStateBase extends State<ChatPane> {
   final _focus = FocusNode();
   final _selectionFocus = FocusNode();
   final _scroll = ScrollController();
+  final _listController = ListController();
   final _dockInset = ValueNotifier<double>(90);
+  final _scrollPillState = ValueNotifier<({bool visible, int unreadCount})>((
+    visible: false,
+    unreadCount: 0,
+  ));
+  final _autocompleteSelectedIndex = ValueNotifier<int>(0);
+  final _dismissedAutocompleteToken = ValueNotifier<String?>(null);
+  final _autocompleteScroll = ScrollController();
+  final _searchController = TextEditingController();
+  final _searchFocus = FocusNode();
+  bool _searchOpen = false;
+  String _searchQuery = '';
+  List<int> _searchMatches = const <int>[];
+  Set<int> _searchMatchSet = const <int>{};
+  int _searchCursor = 0;
+  List<ChatMessage>? _searchCachedMessages;
+  String _searchCachedQuery = '';
+  bool _loadOlderDispatched = false;
+  String? _lastAutocompleteToken;
   final _chatSelectionDelegate = _ChatSelectionDelegate();
   final _compactBottomBarKey = GlobalKey<_CompactWorkspaceBottomBarState>();
   int _scrollRequest = 0;
@@ -237,6 +268,20 @@ abstract class _ChatPaneStateBase extends State<ChatPane> {
     _lastObservedText = _input.text;
     _input.addListener(_handleInputChanged);
     _recipientName = _selectedRecipient?.nickname;
+    _searchOpen = widget.searchOpen;
+    if (widget.messages.isEmpty &&
+        widget.hasMoreHistory &&
+        !widget.loadingOlderHistory &&
+        widget.onLoadOlderHistory != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted &&
+            widget.messages.isEmpty &&
+            widget.hasMoreHistory &&
+            !widget.loadingOlderHistory) {
+          widget.onLoadOlderHistory?.call();
+        }
+      });
+    }
     _scheduleScrollToEnd();
   }
 
@@ -244,6 +289,15 @@ abstract class _ChatPaneStateBase extends State<ChatPane> {
     if (_restoringDraft) return;
     widget.onDraftChanged?.call(_input.value);
     final currentText = _input.text;
+    final rawAc = _resolveRawAutocomplete(_input.value);
+    if (rawAc?.token != _lastAutocompleteToken) {
+      _lastAutocompleteToken = rawAc?.token;
+      _autocompleteSelectedIndex.value = 0;
+      if (_dismissedAutocompleteToken.value != null &&
+          _dismissedAutocompleteToken.value != rawAc?.token) {
+        _dismissedAutocompleteToken.value = null;
+      }
+    }
     final textChanged = currentText != _lastObservedText;
     _lastObservedText = currentText;
     if (!textChanged || _clearingAfterSend) {
@@ -340,6 +394,53 @@ abstract class _ChatPaneStateBase extends State<ChatPane> {
     }
   }
 
+  ChatAutocompleteState? _resolveRawAutocomplete(TextEditingValue value) {
+    if (_selecting || !_canSend) {
+      return null;
+    }
+    return resolveChatAutocomplete(
+      value,
+      commandBots: _commandBots,
+      prefixFor: _commandPrefixFor,
+      recipients: widget.recipients,
+      activeChannelId: widget.channelId ?? widget.selfChannelId,
+    );
+  }
+
+  ChatAutocompleteState? _currentAutocomplete(TextEditingValue value) {
+    final ac = _resolveRawAutocomplete(value);
+    if (ac == null || ac.token == _dismissedAutocompleteToken.value) {
+      return null;
+    }
+    return ac;
+  }
+
+  void _applyAutocompleteSelection(ChatAutocompleteState ac, [int? index]) {
+    final selected = index ?? _autocompleteSelectedIndex.value;
+    final nextValue = applyChatAutocomplete(_input.value, ac, selected);
+    _dismissedAutocompleteToken.value = null;
+    _lastAutocompleteToken = null;
+    _autocompleteSelectedIndex.value = 0;
+    _input.value = nextValue;
+    _focus.requestFocus();
+  }
+
+  void _scrollAutocompleteToIndex(int index) {
+    if (!_autocompleteScroll.hasClients) {
+      return;
+    }
+    const rowHeight = 44.0;
+    final top = index * rowHeight;
+    final bottom = top + rowHeight;
+    final position = _autocompleteScroll.position;
+    if (top < position.pixels) {
+      _autocompleteScroll.jumpTo(top.clamp(0.0, position.maxScrollExtent));
+    } else if (bottom > position.pixels + position.viewportDimension) {
+      final target = bottom - position.viewportDimension;
+      _autocompleteScroll.jumpTo(target.clamp(0.0, position.maxScrollExtent));
+    }
+  }
+
   @override
   void didUpdateWidget(ChatPane oldWidget) {
     super.didUpdateWidget(oldWidget);
@@ -357,6 +458,14 @@ abstract class _ChatPaneStateBase extends State<ChatPane> {
             oldWidget.recipientUid != widget.recipientUid ||
             oldWidget.recipientId != widget.recipientId)) {
       _notifyDirectChatClosedIfRecent();
+    }
+    if (widget.searchOpen != oldWidget.searchOpen &&
+        widget.searchOpen != _searchOpen) {
+      _setSearchOpen(widget.searchOpen, notifyParent: false);
+    }
+    if (widget.loadingOlderHistory != oldWidget.loadingOlderHistory &&
+        !widget.loadingOlderHistory) {
+      _loadOlderDispatched = false;
     }
     if (changed) {
       if (_input.text.isNotEmpty || _image != null) {
@@ -376,9 +485,59 @@ abstract class _ChatPaneStateBase extends State<ChatPane> {
       _selecting = false;
       _selectedMessages.clear();
       _dragSelection = '';
+      _lastAutocompleteToken = null;
+      _dismissedAutocompleteToken.value = null;
+      _autocompleteSelectedIndex.value = 0;
+      _scrollPillState.value = (visible: false, unreadCount: 0);
+      _loadOlderDispatched = false;
+      if (_searchOpen || _searchQuery.isNotEmpty) {
+        _setSearchOpen(false);
+      }
     } else if (_selectedMessages.isNotEmpty) {
       final visible = widget.messages.toSet();
       _selectedMessages.removeWhere((m) => !visible.contains(m));
+    }
+    if (changed &&
+        widget.messages.isEmpty &&
+        widget.hasMoreHistory &&
+        !widget.loadingOlderHistory &&
+        widget.onLoadOlderHistory != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted &&
+            widget.messages.isEmpty &&
+            widget.hasMoreHistory &&
+            !widget.loadingOlderHistory) {
+          widget.onLoadOlderHistory?.call();
+        }
+      });
+    }
+    final isHeadPrepend =
+        !changed &&
+        oldWidget.messages.isNotEmpty &&
+        widget.messages.length > oldWidget.messages.length &&
+        identical(widget.messages.lastOrNull, oldWidget.messages.lastOrNull) &&
+        !identical(widget.messages.firstOrNull, oldWidget.messages.firstOrNull);
+    if (isHeadPrepend) {
+      _loadOlderDispatched = false;
+      final anchorIdx = widget.messages.indexWhere(
+        (m) => identical(m, oldWidget.messages.first),
+      );
+      final prependedCount = anchorIdx >= 0
+          ? anchorIdx
+          : (widget.messages.length - oldWidget.messages.length);
+      _followingMessages = false;
+      _scrollRequest++;
+      _scrollingToEnd = false;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !_scroll.hasClients) {
+          return;
+        }
+        _listController.jumpToItem(
+          index: prependedCount + 1,
+          scrollController: _scroll,
+          alignment: 0.0,
+        );
+      });
     }
     final latest = widget.messages.lastOrNull;
     final newMessage =
@@ -392,8 +551,31 @@ abstract class _ChatPaneStateBase extends State<ChatPane> {
         _followingMessages &&
         (!_scroll.hasClients ||
             _scroll.position.userScrollDirection == ScrollDirection.idle);
-    if (changed || (newMessage && (following || latest.fromSelf))) {
+    if (changed ||
+        (!isHeadPrepend && newMessage && (following || latest.fromSelf))) {
       _scheduleScrollToEnd();
+    } else if (!changed &&
+        !isHeadPrepend &&
+        newMessage &&
+        !following &&
+        !latest.fromSelf) {
+      final oldTail = oldWidget.messages.lastOrNull;
+      final oldTailIdx = oldTail == null
+          ? -1
+          : widget.messages.lastIndexWhere((m) => identical(m, oldTail));
+      final appended = oldTailIdx >= 0
+          ? (widget.messages.length - 1 - oldTailIdx)
+          : 1;
+      if (appended > 0) {
+        final prev = _scrollPillState.value;
+        _scrollPillState.value = (
+          visible: true,
+          unreadCount: prev.unreadCount + appended,
+        );
+      }
+    }
+    if (_searchOpen && _searchQuery.isNotEmpty) {
+      _recomputeSearchMatches(preserveAnchor: oldWidget.messages);
     }
   }
 
@@ -405,7 +587,14 @@ abstract class _ChatPaneStateBase extends State<ChatPane> {
     _focus.dispose();
     _selectionFocus.dispose();
     _scroll.dispose();
+    _listController.dispose();
     _dockInset.dispose();
+    _scrollPillState.dispose();
+    _autocompleteSelectedIndex.dispose();
+    _dismissedAutocompleteToken.dispose();
+    _autocompleteScroll.dispose();
+    _searchController.dispose();
+    _searchFocus.dispose();
     _chatSelectionDelegate.dispose();
     super.dispose();
   }
@@ -481,26 +670,150 @@ abstract class _ChatPaneStateBase extends State<ChatPane> {
     });
   }
 
+  bool _isPrimaryShortcut(KeyEvent event, LogicalKeyboardKey key) {
+    final keyboard = HardwareKeyboard.instance;
+    final isApple =
+        defaultTargetPlatform == TargetPlatform.macOS ||
+        defaultTargetPlatform == TargetPlatform.iOS;
+    return event.logicalKey == key &&
+        !keyboard.isAltPressed &&
+        !keyboard.isShiftPressed &&
+        (isApple
+            ? keyboard.isMetaPressed && !keyboard.isControlPressed
+            : keyboard.isControlPressed && !keyboard.isMetaPressed);
+  }
+
+  void _setSearchOpen(bool open, {bool notifyParent = true}) {
+    if (_searchOpen == open && !open && _searchQuery.isEmpty) {
+      return;
+    }
+    setState(() {
+      _searchOpen = open;
+      if (!open) {
+        _searchController.clear();
+        _searchQuery = '';
+        _searchMatches = const <int>[];
+        _searchMatchSet = const <int>{};
+        _searchCursor = 0;
+        _searchCachedMessages = null;
+        _searchCachedQuery = '';
+      }
+    });
+    if (notifyParent) {
+      widget.onSearchOpenChanged?.call(open);
+    }
+    if (open) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _searchOpen) {
+          _searchFocus.requestFocus();
+        }
+      });
+    } else if (_canSend) {
+      _focus.requestFocus();
+    }
+  }
+
+  void _recomputeSearchMatches({List<ChatMessage>? preserveAnchor}) {
+    final query = _searchQuery;
+    final matches =
+        identical(widget.messages, _searchCachedMessages) &&
+            query == _searchCachedQuery
+        ? _searchMatches
+        : findChatSearchMatches(widget.messages, query);
+    _searchCachedMessages = widget.messages;
+    _searchCachedQuery = query;
+    int nextCursor = 0;
+    if (preserveAnchor != null &&
+        _searchMatches.isNotEmpty &&
+        _searchCursor < _searchMatches.length) {
+      final oldIdx = _searchMatches[_searchCursor];
+      if (oldIdx >= 0 && oldIdx < preserveAnchor.length) {
+        final anchorMsg = preserveAnchor[oldIdx];
+        final found = matches.indexWhere(
+          (i) => identical(widget.messages[i], anchorMsg),
+        );
+        if (found >= 0) {
+          nextCursor = found;
+        }
+      }
+    }
+    _searchMatches = matches;
+    _searchMatchSet = matches.isEmpty ? const <int>{} : matches.toSet();
+    _searchCursor = matches.isEmpty
+        ? 0
+        : nextCursor.clamp(0, matches.length - 1);
+  }
+
+  void _handleSearchChanged(String raw) {
+    setState(() {
+      _searchQuery = raw;
+      _recomputeSearchMatches();
+    });
+    if (_searchMatches.isNotEmpty) {
+      _jumpToActiveSearchMatch();
+    }
+  }
+
+  void _stepSearch({required bool previous}) {
+    if (_searchMatches.isEmpty) {
+      return;
+    }
+    setState(() {
+      _searchCursor = stepChatSearchCursor(
+        current: _searchCursor,
+        total: _searchMatches.length,
+        previous: previous,
+      );
+    });
+    _jumpToActiveSearchMatch();
+  }
+
+  void _jumpToActiveSearchMatch() {
+    if (_searchMatches.isEmpty) {
+      return;
+    }
+    final targetIndex = _searchMatches[_searchCursor] + 1;
+    _followingMessages = false;
+    _scrollRequest++;
+    _scrollingToEnd = false;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scroll.hasClients) {
+        return;
+      }
+      _listController.jumpToItem(
+        index: targetIndex,
+        scrollController: _scroll,
+        alignment: 0.3,
+      );
+    });
+  }
+
+  KeyEventResult _handleSearchFieldKeyEvent(FocusNode node, KeyEvent event) {
+    if (event is KeyDownEvent &&
+        event.logicalKey == LogicalKeyboardKey.escape) {
+      _setSearchOpen(false);
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
   KeyEventResult _handleSelectionKeyEvent(FocusNode node, KeyEvent event) {
-    if (!_selecting || event is! KeyDownEvent) {
+    if (event is! KeyDownEvent) {
+      return KeyEventResult.ignored;
+    }
+    if (_isPrimaryShortcut(event, LogicalKeyboardKey.keyF)) {
+      _setSearchOpen(true);
+      return KeyEventResult.handled;
+    }
+    if (!_selecting) {
       return KeyEventResult.ignored;
     }
     if (event.logicalKey == LogicalKeyboardKey.escape) {
       _exitSelectionMode();
       return KeyEventResult.handled;
     }
-    final keyboard = HardwareKeyboard.instance;
-    final isApple =
-        defaultTargetPlatform == TargetPlatform.macOS ||
-        defaultTargetPlatform == TargetPlatform.iOS;
-    final isCopyShortcut =
-        event.logicalKey == LogicalKeyboardKey.keyC &&
-        !keyboard.isAltPressed &&
-        !keyboard.isShiftPressed &&
-        (isApple
-            ? keyboard.isMetaPressed && !keyboard.isControlPressed
-            : keyboard.isControlPressed && !keyboard.isMetaPressed);
-    if (isCopyShortcut && _selectedMessages.isNotEmpty) {
+    if (_isPrimaryShortcut(event, LogicalKeyboardKey.keyC) &&
+        _selectedMessages.isNotEmpty) {
       unawaited(_copySelectedMessages());
       return KeyEventResult.handled;
     }
@@ -525,6 +838,10 @@ abstract class _ChatPaneStateBase extends State<ChatPane> {
     final request = ++_scrollRequest;
     _followingMessages = true;
     _scrollingToEnd = true;
+    if (_scrollPillState.value.visible ||
+        _scrollPillState.value.unreadCount != 0) {
+      _scrollPillState.value = (visible: false, unreadCount: 0);
+    }
 
     void follow(Duration _) async {
       if (!mounted || request != _scrollRequest || !_scroll.hasClients) {
@@ -685,23 +1002,60 @@ abstract class _ChatPaneStateBase extends State<ChatPane> {
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
       return KeyEventResult.ignored;
     }
+    if (_isPrimaryShortcut(event, LogicalKeyboardKey.keyF)) {
+      if (event is KeyDownEvent) {
+        _setSearchOpen(true);
+      }
+      return KeyEventResult.handled;
+    }
     final keyboard = HardwareKeyboard.instance;
-    final isApple =
-        defaultTargetPlatform == TargetPlatform.macOS ||
-        defaultTargetPlatform == TargetPlatform.iOS;
     final isPasteShortcut =
         widget.onPasteImage != null &&
-        event.logicalKey == LogicalKeyboardKey.keyV &&
-        !keyboard.isAltPressed &&
-        !keyboard.isShiftPressed &&
-        (isApple
-            ? keyboard.isMetaPressed && !keyboard.isControlPressed
-            : keyboard.isControlPressed && !keyboard.isMetaPressed);
+        _isPrimaryShortcut(event, LogicalKeyboardKey.keyV);
     if (isPasteShortcut) {
       if (event is KeyDownEvent && _canSend && !_sending && !widget.busy) {
         unawaited(_pasteFromClipboard());
       }
       return KeyEventResult.handled;
+    }
+    final ac = _currentAutocomplete(_input.value);
+    if (ac != null && ac.items.isNotEmpty) {
+      final key = event.logicalKey;
+      if (key == LogicalKeyboardKey.arrowDown) {
+        final next = (_autocompleteSelectedIndex.value + 1) % ac.items.length;
+        _autocompleteSelectedIndex.value = next;
+        _scrollAutocompleteToIndex(next);
+        return KeyEventResult.handled;
+      }
+      if (key == LogicalKeyboardKey.arrowUp) {
+        final next =
+            (_autocompleteSelectedIndex.value - 1 + ac.items.length) %
+            ac.items.length;
+        _autocompleteSelectedIndex.value = next;
+        _scrollAutocompleteToIndex(next);
+        return KeyEventResult.handled;
+      }
+      final isPlainTab =
+          key == LogicalKeyboardKey.tab &&
+          !keyboard.isShiftPressed &&
+          !keyboard.isAltPressed &&
+          !keyboard.isControlPressed &&
+          !keyboard.isMetaPressed;
+      final isPlainEnter =
+          (key == LogicalKeyboardKey.enter ||
+              key == LogicalKeyboardKey.numpadEnter) &&
+          !keyboard.isShiftPressed &&
+          !keyboard.isAltPressed &&
+          !keyboard.isControlPressed &&
+          !keyboard.isMetaPressed;
+      if (isPlainTab || isPlainEnter) {
+        _applyAutocompleteSelection(ac);
+        return KeyEventResult.handled;
+      }
+      if (key == LogicalKeyboardKey.escape) {
+        _dismissedAutocompleteToken.value = ac.token;
+        return KeyEventResult.handled;
+      }
     }
     final isEnter =
         event.logicalKey == LogicalKeyboardKey.enter ||
@@ -781,8 +1135,32 @@ class _ChatPaneState extends _ChatPaneStateBase with _ChatComposerMixin {
                     }
                     if (notification is ScrollUpdateNotification &&
                         !_scrollingToEnd) {
-                      _followingMessages =
-                          notification.metrics.extentAfter < 72;
+                      final metrics = notification.metrics;
+                      _followingMessages = metrics.extentAfter < 72;
+                      final prevPill = _scrollPillState.value;
+                      if (_followingMessages) {
+                        if (prevPill.visible || prevPill.unreadCount != 0) {
+                          _scrollPillState.value = (
+                            visible: false,
+                            unreadCount: 0,
+                          );
+                        }
+                      } else if (metrics.extentAfter >= 160 &&
+                          !prevPill.visible) {
+                        _scrollPillState.value = (
+                          visible: true,
+                          unreadCount: prevPill.unreadCount,
+                        );
+                      }
+                      if (metrics.pixels <= 160 &&
+                          metrics.maxScrollExtent > 0 &&
+                          widget.hasMoreHistory &&
+                          !widget.loadingOlderHistory &&
+                          !_loadOlderDispatched &&
+                          widget.onLoadOlderHistory != null) {
+                        _loadOlderDispatched = true;
+                        widget.onLoadOlderHistory!.call();
+                      }
                     }
                   }
                   return false;
@@ -797,12 +1175,13 @@ class _ChatPaneState extends _ChatPaneStateBase with _ChatComposerMixin {
                       valueListenable: _dockInset,
                       builder: (context, dockInset, _) => PrismListView(
                         controller: _scroll,
+                        listController: _listController,
                         // 拖动消息列表时收起键盘，避免触屏上键盘挡住输入区。
                         keyboardDismissBehavior:
                             ScrollViewKeyboardDismissBehavior.onDrag,
                         padding: EdgeInsets.fromLTRB(
                           horizontal,
-                          24,
+                          _searchOpen ? 76 : 24,
                           horizontal,
                           24 + dockInset,
                         ),
@@ -815,20 +1194,43 @@ class _ChatPaneState extends _ChatPaneStateBase with _ChatComposerMixin {
                                 constraints: const BoxConstraints(
                                   maxWidth: _contentMaxWidth,
                                 ),
-                                child: _Welcome(
-                                  title: welcomeTitle,
-                                  body: welcomeBody,
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    if (widget.loadingOlderHistory)
+                                      const Padding(
+                                        padding: EdgeInsets.only(bottom: 12),
+                                        child: Center(
+                                          child: ActivityIndicator(size: 18),
+                                        ),
+                                      ),
+                                    _Welcome(
+                                      title: welcomeTitle,
+                                      body: welcomeBody,
+                                    ),
+                                  ],
                                 ),
                               ),
                             );
                           }
-                          final message = widget.messages[index - 1];
+                          final messageIndex = index - 1;
+                          final message = widget.messages[messageIndex];
                           final animateEntry = identical(
                             message,
                             _animatedMessage,
                           );
                           final isSelected =
                               _selecting && _selectedMessages.contains(message);
+                          final rowIsMatch =
+                              _searchOpen &&
+                              _searchMatchSet.contains(messageIndex);
+                          final rowHighlightQuery = rowIsMatch
+                              ? _searchQuery
+                              : '';
+                          final rowIsActiveMatch =
+                              rowIsMatch &&
+                              _searchMatches.isNotEmpty &&
+                              _searchMatches[_searchCursor] == messageIndex;
                           return Center(
                             child: ConstrainedBox(
                               constraints: const BoxConstraints(
@@ -842,10 +1244,14 @@ class _ChatPaneState extends _ChatPaneStateBase with _ChatComposerMixin {
                                   _selecting,
                                   isSelected,
                                   _canSend,
+                                  rowHighlightQuery,
+                                  rowIsActiveMatch,
                                 ],
                                 builder: (context) => _MessageRow(
                                   avatar: widget.avatarBuilder?.call(message),
                                   message: message,
+                                  highlightQuery: rowHighlightQuery,
+                                  activeHighlight: rowIsActiveMatch,
                                   onImageTap: (url) => _openImage(
                                     url,
                                     channelId:
@@ -882,6 +1288,184 @@ class _ChatPaneState extends _ChatPaneStateBase with _ChatComposerMixin {
               ),
             ),
           ),
+          if (_searchOpen)
+            Align(
+              alignment: Alignment.topCenter,
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(horizontal, 12, horizontal, 0),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: _contentMaxWidth),
+                  child: _buildFloatingContainer(
+                    context,
+                    glassStyle: glassPillStyleOf(context),
+                    fallbackColor: context.scheme.surfaceContainerHigh,
+                    shadows: menuShadowsOf(context),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 6,
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Focus(
+                              canRequestFocus: false,
+                              skipTraversal: true,
+                              onKeyEvent: _handleSearchFieldKeyEvent,
+                              child: SearchField(
+                                controller: _searchController,
+                                focusNode: _searchFocus,
+                                hintText: l10n.chatSearchHint,
+                                height: 36,
+                                fill: Colors.transparent,
+                                onChanged: _handleSearchChanged,
+                                onSubmitted: () => _stepSearch(
+                                  previous:
+                                      HardwareKeyboard.instance.isShiftPressed,
+                                ),
+                              ),
+                            ),
+                          ),
+                          if (_searchQuery.trim().isNotEmpty)
+                            Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                              ),
+                              child: Text(
+                                l10n.chatSearchMatchCount(
+                                  _searchMatches.isEmpty
+                                      ? 0
+                                      : _searchCursor + 1,
+                                  _searchMatches.length,
+                                ),
+                                style: context.texts.labelSmall?.copyWith(
+                                  color: context.scheme.onSurfaceVariant,
+                                  fontFeatures: tabularFigures,
+                                ),
+                              ),
+                            ),
+                          if (widget.hasMoreHistory &&
+                              !widget.loadingOlderHistory)
+                            TextButton(
+                              onPressed: widget.onLoadOlderHistory,
+                              child: Text(l10n.chatLoadOlder),
+                            ),
+                          IconButton(
+                            onPressed: _searchMatches.isEmpty
+                                ? null
+                                : () => _stepSearch(previous: true),
+                            icon: Icon(
+                              Icons.keyboard_arrow_up_rounded,
+                              size: IconSizes.toolbar,
+                              semanticLabel: l10n.chatSearchPrevious,
+                            ),
+                          ),
+                          IconButton(
+                            onPressed: _searchMatches.isEmpty
+                                ? null
+                                : () => _stepSearch(previous: false),
+                            icon: Icon(
+                              Icons.keyboard_arrow_down_rounded,
+                              size: IconSizes.toolbar,
+                              semanticLabel: l10n.chatSearchNext,
+                            ),
+                          ),
+                          IconButton(
+                            onPressed: () => _setSearchOpen(false),
+                            icon: Icon(
+                              Icons.close_rounded,
+                              size: IconSizes.toolbar,
+                              semanticLabel: l10n.commonCancel,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          if (!_selecting)
+            Align(
+              alignment: Alignment.bottomRight,
+              child: ValueListenableBuilder<double>(
+                valueListenable: _dockInset,
+                builder: (context, dockInset, _) =>
+                    ValueListenableBuilder<({bool visible, int unreadCount})>(
+                      valueListenable: _scrollPillState,
+                      builder: (context, pill, _) {
+                        if (!pill.visible) {
+                          return const SizedBox.shrink();
+                        }
+                        final scheme = context.scheme;
+                        final label = pill.unreadCount > 0
+                            ? l10n.chatUnreadBelow(
+                                pill.unreadCount > 99
+                                    ? '99+'
+                                    : '${pill.unreadCount}',
+                              )
+                            : l10n.chatBackToBottom;
+                        return Padding(
+                          padding: EdgeInsets.fromLTRB(
+                            horizontal,
+                            0,
+                            horizontal,
+                            dockInset + 10,
+                          ),
+                          child: _buildFloatingContainer(
+                            context,
+                            glassStyle: glassPillStyleOf(context),
+                            fallbackColor: pill.unreadCount > 0
+                                ? scheme.primaryContainer
+                                : scheme.surfaceContainerHigh,
+                            shadows: menuShadowsOf(context),
+                            clip: true,
+                            child: AnimatedInkWell(
+                              customBorder: AppShape.xl,
+                              onTap: () {
+                                _scrollPillState.value = (
+                                  visible: false,
+                                  unreadCount: 0,
+                                );
+                                _scheduleScrollToEnd();
+                              },
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 8,
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      Icons.arrow_downward_rounded,
+                                      size: IconSizes.small + 2,
+                                      color: pill.unreadCount > 0
+                                          ? scheme.onPrimaryContainer
+                                          : scheme.onSurface,
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Text(
+                                      label,
+                                      maxLines: 1,
+                                      style: context.texts.labelMedium
+                                          ?.copyWith(
+                                            color: pill.unreadCount > 0
+                                                ? scheme.onPrimaryContainer
+                                                : scheme.onSurface,
+                                            fontFeatures: tabularFigures,
+                                          ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+              ),
+            ),
           Align(
             alignment: Alignment.bottomCenter,
             child: Column(
@@ -889,10 +1473,14 @@ class _ChatPaneState extends _ChatPaneStateBase with _ChatComposerMixin {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 if (!_selecting)
-                  ValueListenableBuilder<TextEditingValue>(
-                    valueListenable: _input,
-                    builder: (context, value, _) =>
-                        _buildSlashCommandAutocomplete(context, value.text),
+                  ValueListenableBuilder<String?>(
+                    valueListenable: _dismissedAutocompleteToken,
+                    builder: (context, _, _) =>
+                        ValueListenableBuilder<TextEditingValue>(
+                          valueListenable: _input,
+                          builder: (context, value, _) =>
+                              _buildAutocompletePanel(context, value),
+                        ),
                   ),
                 _MeasureDockHeight(
                   onHeightChanged: _handleDockHeightChanged,

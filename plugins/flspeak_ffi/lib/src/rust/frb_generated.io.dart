@@ -178,6 +178,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   CoreEvent dco_decode_core_event(dynamic raw);
 
   @protected
+  CoreHistoryPage dco_decode_core_history_page(dynamic raw);
+
+  @protected
   CoreImageTransferEvent dco_decode_core_image_transfer_event(dynamic raw);
 
   @protected
@@ -588,6 +591,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   CoreEvent sse_decode_core_event(SseDeserializer deserializer);
+
+  @protected
+  CoreHistoryPage sse_decode_core_history_page(SseDeserializer deserializer);
 
   @protected
   CoreImageTransferEvent sse_decode_core_image_transfer_event(
@@ -1093,6 +1099,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_core_event(CoreEvent self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_core_history_page(
+    CoreHistoryPage self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_core_image_transfer_event(

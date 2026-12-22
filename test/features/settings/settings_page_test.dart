@@ -44,9 +44,15 @@ class _Core extends Fake implements CoreSession {
     : devices = devices ?? const AudioDevicesView(inputs: [], outputs: []);
 
   final AudioDevicesView devices;
+  int clearHistoryCalls = 0;
 
   @override
   Future<AudioDevicesView> listAudioDevices() async => devices;
+
+  @override
+  Future<void> clearHistory() async {
+    clearHistoryCalls++;
+  }
 }
 
 class _Session extends SessionController {
@@ -1926,6 +1932,92 @@ void main() {
       } finally {
         debugOnRebuildDirtyWidget = prevRebuild;
       }
+    },
+  );
+
+  testWidgets(
+    'Level 2 General clear chat history entry confirms before clearing without ListHeader or Tooltip',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final core = _Core();
+      final session = _Session();
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(core),
+          sessionViewProvider.overrideWith(() => session),
+          preferencesStoreProvider.overrideWithValue(
+            PreferencesStore.inMemory(
+              preferences: const SessionPreferences(
+                nickname: 'Test',
+                locale: 'zh',
+              ),
+            ),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: buildAppTheme(Brightness.light),
+            locale: const Locale('zh'),
+            localizationsDelegates: appLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            builder: (context, child) =>
+                PrismRootScope(brightness: Brightness.light, child: child!),
+            home: const SettingsPage(
+              initialCategory: SettingsCategory.general,
+              asDetail: true,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      session.setView(
+        SessionView(
+          state: const CoreSessionState.connected(clientId: 1, channelId: 5),
+          messages: [
+            ChatMessage(
+              from: 'Alice',
+              fromUid: 'alice',
+              text: 'saved line',
+              at: DateTime(2026),
+              scope: ChatScope.channel,
+              targetId: 5,
+            ),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byType(ListHeader), findsNothing);
+      expect(find.byType(Tooltip), findsNothing);
+      expect(find.widgetWithText(SettingsTile, '清除聊天记录'), findsOneWidget);
+
+      // Cancel keeps history intact.
+      await tester.tap(find.widgetWithText(SettingsTile, '清除聊天记录'));
+      await tester.pumpAndSettle();
+      expect(find.text('清除本地聊天记录？'), findsOneWidget);
+      expect(find.text('将删除本机保存的所有服务器聊天记录，无法恢复。'), findsOneWidget);
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      expect(core.clearHistoryCalls, equals(0));
+      expect(container.read(sessionViewProvider).messages, hasLength(1));
+
+      // Confirm invokes clearHistory and wipes messages.
+      await tester.tap(find.widgetWithText(SettingsTile, '清除聊天记录'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('清除'));
+      await tester.pumpAndSettle();
+      expect(core.clearHistoryCalls, equals(1));
+      expect(container.read(sessionViewProvider).messages, isEmpty);
     },
   );
 }

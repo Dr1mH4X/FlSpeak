@@ -182,6 +182,8 @@ pub struct ClientView {
 pub struct CoreMessage {
     #[frb(default = "0")]
     pub seq: u64,
+    #[frb(default = "0")]
+    pub history_cursor: u64,
     pub from: String,
     pub from_uid: String,
     pub from_id: i32,
@@ -333,6 +335,14 @@ pub enum CoreSessionState {
     Reconnecting { attempt: u32, delay_ms: u64 },
 }
 
+#[frb]
+#[derive(Debug, Clone)]
+pub struct CoreHistoryPage {
+    pub messages: Vec<CoreMessage>,
+    pub has_more: bool,
+    pub oldest_cursor: Option<u64>,
+}
+
 /// 送往 Dart 的事件。语音帧不走这里，它在 Rust 侧直接进音频后端。
 #[frb]
 #[derive(Debug, Clone)]
@@ -381,10 +391,15 @@ pub enum CoreEvent {
     },
     History {
         messages: Vec<CoreMessage>,
+        #[frb(default = "false")]
+        has_more: bool,
+        oldest_cursor: Option<u64>,
     },
     TextMessage {
         #[frb(default = "0")]
         seq: u64,
+        #[frb(default = "0")]
+        history_cursor: u64,
         from: String,
         from_uid: String,
         from_id: i32,
@@ -755,6 +770,9 @@ pub struct SessionHydrationView {
     pub channels: Vec<ChannelView>,
     pub clients: Vec<ClientView>,
     pub messages: Vec<CoreMessage>,
+    #[frb(default = "false")]
+    pub has_more_history: bool,
+    pub oldest_history_cursor: Option<u64>,
     pub latest_message_seq: u64,
     pub voice: CoreVoiceState,
     pub speaking: Vec<i32>,
@@ -1020,6 +1038,35 @@ impl CoreSession {
 
     pub async fn disconnect(&self) -> Result<(), CoreError> {
         Ok(self.handle.disconnect().await?)
+    }
+
+    pub async fn load_history_page(
+        &self,
+        target_mode: Option<i32>,
+        target_id: Option<u64>,
+        peer_uid: Option<String>,
+        before_cursor: Option<u64>,
+        limit: u32,
+    ) -> Result<CoreHistoryPage, CoreError> {
+        let page = self
+            .handle
+            .load_history_page(
+                target_mode,
+                target_id,
+                peer_uid,
+                before_cursor,
+                limit as usize,
+            )
+            .await?;
+        Ok(CoreHistoryPage {
+            messages: page.messages.into_iter().map(CoreMessage::from).collect(),
+            has_more: page.has_more,
+            oldest_cursor: page.oldest_cursor,
+        })
+    }
+
+    pub async fn clear_history(&self) -> Result<(), CoreError> {
+        Ok(self.handle.clear_history().await?)
     }
 
     pub async fn send_text(
@@ -2006,6 +2053,8 @@ impl SessionHydrationView {
                 .into_iter()
                 .map(CoreMessage::from)
                 .collect(),
+            has_more_history: snapshot.has_more_history,
+            oldest_history_cursor: snapshot.oldest_history_cursor,
             latest_message_seq: snapshot.latest_message_seq,
             voice: snapshot.voice.into(),
             speaking: snapshot.speaking,
@@ -2208,6 +2257,7 @@ impl From<CoreTextMessage> for CoreMessage {
     fn from(message: CoreTextMessage) -> Self {
         Self {
             seq: message.seq,
+            history_cursor: message.history_cursor,
             from: message.from,
             from_uid: message.from_uid,
             from_id: message.from_id,
@@ -2429,11 +2479,18 @@ impl From<SessionEvent> for CoreEvent {
             SessionEvent::Typing { peers } => CoreEvent::Typing {
                 peers: peers.into_iter().map(TypingPeerView::from).collect(),
             },
-            SessionEvent::History { messages } => CoreEvent::History {
+            SessionEvent::History {
+                messages,
+                has_more,
+                oldest_cursor,
+            } => CoreEvent::History {
                 messages: messages.into_iter().map(CoreMessage::from).collect(),
+                has_more,
+                oldest_cursor,
             },
             SessionEvent::TextMessage(message) => CoreEvent::TextMessage {
                 seq: message.seq,
+                history_cursor: message.history_cursor,
                 from: message.from,
                 from_uid: message.from_uid,
                 from_id: message.from_id,
@@ -2908,6 +2965,7 @@ mod tests {
     fn text_message_and_audio_devices_preserve_new_fields() {
         let text = CoreTextMessage {
             seq: 7,
+            history_cursor: 99,
             from: "Me".into(),
             from_uid: "self-uid".into(),
             from_id: 1,
@@ -2920,11 +2978,13 @@ mod tests {
         };
         let mapped = CoreMessage::from(text.clone());
         assert_eq!(mapped.seq, 7);
+        assert_eq!(mapped.history_cursor, 99);
         assert!(mapped.from_self);
         assert!(matches!(
             CoreEvent::from(SessionEvent::TextMessage(text)),
             CoreEvent::TextMessage {
                 seq: 7,
+                history_cursor: 99,
                 from_self: true,
                 ..
             }

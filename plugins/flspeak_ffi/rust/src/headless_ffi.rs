@@ -22,6 +22,7 @@ fn parse_hotkey_action(wire_id: &str) -> Option<HeadlessHotkeyAction> {
         "toggleSpeaker" => Some(HeadlessHotkeyAction::ToggleSpeaker),
         "toggleAway" => Some(HeadlessHotkeyAction::ToggleAway),
         "toggleVoiceMode" => Some(HeadlessHotkeyAction::ToggleVoiceMode),
+        "disconnect" => Some(HeadlessHotkeyAction::Disconnect),
         _ => None,
     }
 }
@@ -236,9 +237,11 @@ mod tests {
 
         let ptt = CString::new("pushToTalk").unwrap();
         let toggle_mic = CString::new("toggleMic").unwrap();
+        let disconnect = CString::new("disconnect").unwrap();
         let unknown = CString::new("unknownAction").unwrap();
         assert!(flspeak_headless_dispatch_hotkey(ptt.as_ptr(), true));
         assert!(flspeak_headless_dispatch_hotkey(ptt.as_ptr(), false));
+        assert!(flspeak_headless_dispatch_hotkey(disconnect.as_ptr(), true));
         assert!(!flspeak_headless_dispatch_hotkey(unknown.as_ptr(), true));
         assert!(!flspeak_headless_dispatch_hotkey(std::ptr::null(), true));
 

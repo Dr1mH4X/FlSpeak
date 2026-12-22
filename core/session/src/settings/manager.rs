@@ -462,10 +462,12 @@ impl SettingsManager {
             .map_err(|e| format!("failed to deserialize UI settings: {e}"))?;
         ui.normalize_nickname();
         ui.normalize_hotkeys();
+        ui.normalize_collapsed_channels();
         let snapshot = Self::update(|settings| {
             settings.ui = ui;
             settings.ui.normalize_nickname();
             settings.ui.sync_ptt_hotkey();
+            settings.ui.normalize_collapsed_channels();
             if let Some(enabled) = noise_suppression {
                 settings.audio.noise_suppression = enabled;
             }
@@ -480,6 +482,7 @@ impl SettingsManager {
             .map_err(|e| format!("failed to deserialize UI settings: {e}"))?;
         ui.normalize_nickname();
         ui.normalize_hotkeys();
+        ui.normalize_collapsed_channels();
         Self::update_ui(|current| {
             *current = ui;
         })
@@ -636,6 +639,9 @@ impl SettingsManager {
             if let Some(map) = parsed.get("serverIcons") {
                 migrated.ui.server_icons = serde_json::from_value(map.clone()).unwrap_or_default();
             }
+            if let Some(map) = parsed.get("collapsedChannels") {
+                migrated.ui.collapsed_channels = UiSettings::parse_collapsed_channels_value(map);
+            }
             if let Some(val) = parsed.get("closeToTray").and_then(|v| v.as_bool()) {
                 migrated.ui.close_to_tray = val;
             }
@@ -665,6 +671,7 @@ impl SettingsManager {
         // 规范化 UI 与音频设置（例如空昵称自动回退为默认昵称，对齐热键与遗留 pttHotkey，清洗设备增益表与成员音频/提示音配置）
         settings.ui.normalize_nickname();
         settings.ui.normalize_hotkeys();
+        settings.ui.normalize_collapsed_channels();
         settings.audio.normalize_mic_gains();
         settings.audio.normalize_member_audio();
         settings.audio.normalize_sound_cues();

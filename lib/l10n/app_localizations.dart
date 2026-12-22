@@ -3766,6 +3766,114 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Hide redemption code'**
   String get cloudImageHideCode;
+
+  /// No description provided for @channelCollapse.
+  ///
+  /// In en, this message translates to:
+  /// **'Collapse channel'**
+  String get channelCollapse;
+
+  /// No description provided for @channelExpand.
+  ///
+  /// In en, this message translates to:
+  /// **'Expand channel'**
+  String get channelExpand;
+
+  /// No description provided for @channelUnreadCount.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 unread message} other{{count} unread messages}}'**
+  String channelUnreadCount(int count);
+
+  /// No description provided for @chatBackToBottom.
+  ///
+  /// In en, this message translates to:
+  /// **'Back to bottom'**
+  String get chatBackToBottom;
+
+  /// No description provided for @chatUnreadBelow.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} new'**
+  String chatUnreadBelow(String count);
+
+  /// No description provided for @chatSearchMessages.
+  ///
+  /// In en, this message translates to:
+  /// **'Search messages'**
+  String get chatSearchMessages;
+
+  /// No description provided for @chatSearchHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Search this conversation'**
+  String get chatSearchHint;
+
+  /// No description provided for @chatSearchPrevious.
+  ///
+  /// In en, this message translates to:
+  /// **'Previous match'**
+  String get chatSearchPrevious;
+
+  /// No description provided for @chatSearchNext.
+  ///
+  /// In en, this message translates to:
+  /// **'Next match'**
+  String get chatSearchNext;
+
+  /// No description provided for @chatSearchMatchCount.
+  ///
+  /// In en, this message translates to:
+  /// **'{current} / {total}'**
+  String chatSearchMatchCount(int current, int total);
+
+  /// No description provided for @chatLoadOlder.
+  ///
+  /// In en, this message translates to:
+  /// **'Load older messages'**
+  String get chatLoadOlder;
+
+  /// No description provided for @settingsClearChatHistory.
+  ///
+  /// In en, this message translates to:
+  /// **'Clear chat history'**
+  String get settingsClearChatHistory;
+
+  /// No description provided for @settingsClearChatHistoryTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Clear local chat history?'**
+  String get settingsClearChatHistoryTitle;
+
+  /// No description provided for @settingsClearChatHistoryBody.
+  ///
+  /// In en, this message translates to:
+  /// **'This deletes all locally saved chat history for every server. This cannot be undone.'**
+  String get settingsClearChatHistoryBody;
+
+  /// No description provided for @settingsClearChatHistoryConfirm.
+  ///
+  /// In en, this message translates to:
+  /// **'Clear'**
+  String get settingsClearChatHistoryConfirm;
+
+  /// No description provided for @settingsChatHistoryCleared.
+  ///
+  /// In en, this message translates to:
+  /// **'Local chat history cleared'**
+  String get settingsChatHistoryCleared;
+
+  /// No description provided for @settingsHotkeyDisconnect.
+  ///
+  /// In en, this message translates to:
+  /// **'Disconnect'**
+  String get settingsHotkeyDisconnect;
+
+  /// No description provided for @settingsHotkeyToggleScreenShare.
+  ///
+  /// In en, this message translates to:
+  /// **'Toggle screen share'**
+  String get settingsHotkeyToggleScreenShare;
 }
 
 class _AppLocalizationsDelegate

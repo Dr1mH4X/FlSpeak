@@ -32,6 +32,8 @@ mixin _SettingsGeneralSubpagesMixin on _SettingsPageStateBase {
         HotkeyAction.pushToTalk => l10n.settingsHotkeyPushToTalk,
         HotkeyAction.toggleAway => l10n.settingsHotkeyToggleAway,
         HotkeyAction.toggleVoiceMode => l10n.settingsHotkeyToggleVoiceMode,
+        HotkeyAction.disconnect => l10n.settingsHotkeyDisconnect,
+        HotkeyAction.toggleScreenShare => l10n.settingsHotkeyToggleScreenShare,
       };
 
   IconData _hotkeyActionIcon(HotkeyAction action) => switch (action) {
@@ -40,6 +42,8 @@ mixin _SettingsGeneralSubpagesMixin on _SettingsPageStateBase {
     HotkeyAction.pushToTalk => Icons.record_voice_over_rounded,
     HotkeyAction.toggleAway => Icons.nights_stay_outlined,
     HotkeyAction.toggleVoiceMode => Icons.campaign_outlined,
+    HotkeyAction.disconnect => Icons.link_off_rounded,
+    HotkeyAction.toggleScreenShare => Icons.screen_share_outlined,
   };
 
   String _hotkeySubtitle(

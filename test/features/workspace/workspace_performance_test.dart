@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:typed_data';
 
 import 'package:flspeak_ffi/flspeak_ffi.dart';
 import 'package:material_ui/material_ui.dart'
@@ -10,7 +9,9 @@ import 'package:material_ui/material_ui.dart'
         OutlinedButton,
         Switch,
         TextButton;
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -19,6 +20,7 @@ import 'package:flspeak/core/preferences.dart';
 import 'package:flspeak/core/providers.dart';
 import 'package:flspeak/features/workspace/widgets/channel_pane.dart';
 import 'package:flspeak/features/workspace/widgets/chat_pane.dart';
+import 'package:flspeak/features/workspace/widgets/message_content.dart';
 import 'package:flspeak/features/workspace/widgets/members_pane.dart';
 import 'package:flspeak/features/workspace/widgets/stream_viewer_pane.dart';
 import 'package:flspeak/features/workspace/workspace_page.dart';
@@ -27,6 +29,7 @@ import 'package:flspeak/features/workspace/workspace_state.dart';
 import 'package:flspeak/l10n/app_localizations.dart';
 import 'package:flspeak/localization.dart';
 import 'package:flspeak/theme/app_theme.dart';
+import 'package:flspeak/widgets/channel_icon.dart';
 import 'package:flspeak/widgets/prism.dart';
 
 class _FakeCore extends Fake implements CoreSession {
@@ -656,6 +659,260 @@ void main() {
       } finally {
         debugOnRebuildDirtyWidget = prevRebuild;
       }
+    },
+  );
+
+  testWidgets(
+    'large channel tree (240 channels, 300 clients) virtualizes rows and isolates collapse and single-channel unread rebuilds',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final fakeCore = _FakeCore();
+      addTearDown(fakeCore.close);
+      final levels = StreamController<VoiceLevels>.broadcast();
+      addTearDown(levels.close);
+
+      final base = _seedView(
+        channelCount: 240,
+        clientCount: 300,
+        messageCount: 10,
+      );
+      final session = _PerfSession(base, levels.stream);
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(fakeCore),
+          storePathProvider.overrideWithValue('/tmp/perf/prefs.json'),
+          preferencesStoreProvider.overrideWithValue(
+            PreferencesStore.inMemory(
+              preferences: const SessionPreferences(
+                nickname: 'Perf',
+                locale: 'zh',
+              ),
+            ),
+          ),
+          sessionViewProvider.overrideWith(() => session),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: buildAppTheme(Brightness.dark),
+            locale: const Locale('zh'),
+            localizationsDelegates: appLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            builder: (context, child) =>
+                PrismRootScope(brightness: Brightness.dark, child: child!),
+            home: const Scaffold(
+              body: SizedBox(width: 288, height: 800, child: ChannelPanel()),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final mountedChannels = find.descendant(
+        of: find.byType(PrismListView),
+        matching: find.textContaining('Channel '),
+      );
+      expect(mountedChannels.evaluate().length, lessThan(30));
+
+      Future<int> countIconRebuilds(Future<void> Function() action) async {
+        var iconRebuilds = 0;
+        final prev = debugOnRebuildDirtyWidget;
+        debugOnRebuildDirtyWidget = (element, _) {
+          if (element.widget is ChannelIcon) {
+            iconRebuilds++;
+          }
+        };
+        try {
+          await action();
+        } finally {
+          debugOnRebuildDirtyWidget = prev;
+        }
+        return iconRebuilds;
+      }
+
+      // Single-channel unread update on a visible channel rebuilds only that row.
+      session.setView(base.copyWith(unreadChannelCounts: const {1: 5}));
+      final singleUnreadIconRebuilds = await countIconRebuilds(
+        () => tester.pump(),
+      );
+      expect(singleUnreadIconRebuilds, lessThanOrEqualTo(2));
+
+      // Collapsing a parent channel stays viewport-bounded.
+      container
+          .read(preferencesProvider.notifier)
+          .toggleCollapsedChannel('s1', 1);
+      await tester.pumpAndSettle();
+      expect(mountedChannels.evaluate().length, lessThan(30));
+    },
+  );
+
+  testWidgets(
+    'long chat (500 messages) isolates scroll pill, search step, autocomplete nav rebuilds, and head-prepend anchor',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final now = DateTime(2026, 1, 1, 12, 0);
+      List<ChatMessage> makeMessages(int start, int count) => [
+        for (var i = start; i < start + count; i++)
+          ChatMessage(
+            from: 'User ${(i % 5) + 1}',
+            fromUid: 'uid-${(i % 5) + 1}',
+            fromId: (i % 5) + 1,
+            text: (i == 494 || i == 495)
+                ? 'Needle match line $i'
+                : 'Message line $i with steady body.',
+            at: now.add(Duration(seconds: i)),
+            scope: ChatScope.channel,
+            targetId: 1,
+            historyCursor: i + 1,
+          ),
+      ];
+
+      final recipients = [
+        for (var i = 1; i <= 20; i++)
+          ClientView(
+            id: i,
+            channelId: i <= 5 ? 1 : 2,
+            uid: 'uid-$i',
+            nickname: i == 1 ? 'Alice' : (i == 2 ? 'Alan' : 'Member $i'),
+          ),
+      ];
+
+      final initial = makeMessages(50, 500);
+      Widget buildPane(List<ChatMessage> msgs) => MaterialApp(
+        theme: buildAppTheme(Brightness.dark),
+        locale: const Locale('zh'),
+        localizationsDelegates: appLocalizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        builder: (context, child) =>
+            PrismRootScope(brightness: Brightness.dark, child: child!),
+        home: Scaffold(
+          body: ChatPane(
+            channelId: 1,
+            channelName: 'Perf Channel',
+            messages: msgs,
+            scope: ChatScope.channel,
+            canSendChannel: true,
+            busy: false,
+            hasMoreHistory: true,
+            recipients: recipients,
+            recipientUid: null,
+            onRecipientChanged: (_) {},
+            onScopeChanged: (_) {},
+            onSend: (_) async => true,
+          ),
+        ),
+      );
+
+      Future<int> countMessageRebuilds(Future<void> Function() action) async {
+        var rebuilds = 0;
+        final prev = debugOnRebuildDirtyWidget;
+        debugOnRebuildDirtyWidget = (element, _) {
+          if (element.widget is MessageContent) {
+            rebuilds++;
+          }
+        };
+        try {
+          await action();
+        } finally {
+          debugOnRebuildDirtyWidget = prev;
+        }
+        return rebuilds;
+      }
+
+      await tester.pumpWidget(buildPane(initial));
+      await tester.pumpAndSettle();
+      expect(find.byType(MessageContent).evaluate().length, lessThan(25));
+
+      // Scroll up to show pill, then append 1 incoming message -> 0 MessageContent rebuilds.
+      final scrollable = tester.state<ScrollableState>(
+        find.descendant(
+          of: find.byType(PrismListView),
+          matching: find.byType(Scrollable),
+        ),
+      );
+      await tester.drag(find.byType(PrismListView), const Offset(0, 600));
+      await tester.pumpAndSettle();
+      expect(find.text('回到底部'), findsOneWidget);
+
+      final appended = [
+        ...initial,
+        ChatMessage(
+          from: 'Alice',
+          fromUid: 'uid-1',
+          fromId: 1,
+          text: 'Incoming while scrolled up',
+          at: now.add(const Duration(seconds: 999)),
+          scope: ChatScope.channel,
+          targetId: 1,
+          historyCursor: 999,
+        ),
+      ];
+      final unreadRebuilds = await countMessageRebuilds(() async {
+        await tester.pumpWidget(buildPane(appended));
+        await tester.pump();
+      });
+      expect(unreadRebuilds, 0);
+      expect(find.text('1 条新消息'), findsOneWidget);
+
+      // Open search, query adjacent visible matches, and step Next -> <= 2 MessageContent rebuilds.
+      final modifier =
+          defaultTargetPlatform == TargetPlatform.macOS ||
+              defaultTargetPlatform == TargetPlatform.iOS
+          ? LogicalKeyboardKey.metaLeft
+          : LogicalKeyboardKey.controlLeft;
+      await tester.tap(find.byType(SearchField).evaluate().isEmpty
+          ? find.byType(EditableText).first
+          : find.byType(SearchField));
+      await tester.sendKeyDownEvent(modifier);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+      await tester.sendKeyUpEvent(modifier);
+      await tester.pumpAndSettle();
+
+      await tester.enterText(find.byType(SearchField), 'Needle');
+      await tester.pumpAndSettle();
+      expect(find.text('1 / 2'), findsOneWidget);
+
+      final stepRebuilds = await countMessageRebuilds(() async {
+        await tester.tap(find.bySemanticsLabel('下一条匹配'));
+        await tester.pump();
+      });
+      expect(stepRebuilds, lessThanOrEqualTo(2));
+
+      // Close search, open @ mention autocomplete, ArrowDown -> 0 MessageContent rebuilds.
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(EditableText).first);
+      await tester.enterText(find.byType(EditableText).first, '@a');
+      await tester.pumpAndSettle();
+      expect(find.text('@Alice'), findsOneWidget);
+
+      final navRebuilds = await countMessageRebuilds(() async {
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pump();
+      });
+      expect(navRebuilds, 0);
+
+      // Head-prepend of 50 older messages stays anchored and viewport-bounded.
+      scrollable.position.jumpTo(120);
+      await tester.pumpAndSettle();
+      final prepended = [...makeMessages(0, 50), ...appended];
+      await tester.pumpWidget(buildPane(prepended));
+      await tester.pumpAndSettle();
+      expect(scrollable.position.pixels, greaterThan(400));
+      expect(scrollable.position.extentAfter, greaterThan(400));
+      expect(find.byType(MessageContent).evaluate().length, lessThan(25));
     },
   );
 }

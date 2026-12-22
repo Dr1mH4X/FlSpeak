@@ -19,18 +19,24 @@ void main() {
         HotkeyAction.pushToTalk,
         HotkeyAction.toggleAway,
         HotkeyAction.toggleVoiceMode,
+        HotkeyAction.disconnect,
+        HotkeyAction.toggleScreenShare,
       ]);
       expect(HotkeyAction.toggleMic.wireId, 'toggleMic');
       expect(HotkeyAction.toggleSpeaker.wireId, 'toggleSpeaker');
       expect(HotkeyAction.pushToTalk.wireId, 'pushToTalk');
       expect(HotkeyAction.toggleAway.wireId, 'toggleAway');
       expect(HotkeyAction.toggleVoiceMode.wireId, 'toggleVoiceMode');
+      expect(HotkeyAction.disconnect.wireId, 'disconnect');
+      expect(HotkeyAction.toggleScreenShare.wireId, 'toggleScreenShare');
 
       expect(HotkeyAction.toggleMic.allowsModifiers, isTrue);
       expect(HotkeyAction.toggleSpeaker.allowsModifiers, isTrue);
       expect(HotkeyAction.pushToTalk.allowsModifiers, isFalse);
       expect(HotkeyAction.toggleAway.allowsModifiers, isTrue);
       expect(HotkeyAction.toggleVoiceMode.allowsModifiers, isTrue);
+      expect(HotkeyAction.disconnect.allowsModifiers, isTrue);
+      expect(HotkeyAction.toggleScreenShare.allowsModifiers, isTrue);
     });
 
     test('fromWireId parses known ids and rejects invalid values', () {
@@ -338,7 +344,23 @@ void main() {
       expect(
         validate(
           HotkeyAction.toggleMic,
-          LogicalKeyboardKey.f13,
+          LogicalKeyboardKey.printScreen,
+          operatingSystem: 'macos',
+        ).error,
+        HotkeyRecordingError.unsupportedKey,
+      );
+      expect(
+        validate(
+          HotkeyAction.toggleMic,
+          LogicalKeyboardKey.printScreen,
+          operatingSystem: 'windows',
+        ).error,
+        HotkeyRecordingError.unsupportedKey,
+      );
+      expect(
+        validate(
+          HotkeyAction.toggleMic,
+          LogicalKeyboardKey.f21,
           operatingSystem: 'macos',
         ).error,
         HotkeyRecordingError.unsupportedKey,
@@ -392,6 +414,79 @@ void main() {
         ),
         isTrue,
       );
+    });
+
+    test('supports numpad keys and F13-F24 per desktop platform with friendly labels', () {
+      final numpadKeys = <LogicalKeyboardKey, (int, int, int, String)>{
+        LogicalKeyboardKey.numpad0: (0x52, 0x60, 90, 'Numpad 0'),
+        LogicalKeyboardKey.numpad1: (0x53, 0x61, 87, 'Numpad 1'),
+        LogicalKeyboardKey.numpad2: (0x54, 0x62, 88, 'Numpad 2'),
+        LogicalKeyboardKey.numpad3: (0x55, 0x63, 89, 'Numpad 3'),
+        LogicalKeyboardKey.numpad4: (0x56, 0x64, 83, 'Numpad 4'),
+        LogicalKeyboardKey.numpad5: (0x57, 0x65, 84, 'Numpad 5'),
+        LogicalKeyboardKey.numpad6: (0x58, 0x66, 85, 'Numpad 6'),
+        LogicalKeyboardKey.numpad7: (0x59, 0x67, 79, 'Numpad 7'),
+        LogicalKeyboardKey.numpad8: (0x5B, 0x68, 80, 'Numpad 8'),
+        LogicalKeyboardKey.numpad9: (0x5C, 0x69, 81, 'Numpad 9'),
+        LogicalKeyboardKey.numpadDecimal: (0x41, 0x6E, 91, 'Numpad .'),
+        LogicalKeyboardKey.numpadDivide: (0x4B, 0x6F, 106, 'Numpad /'),
+        LogicalKeyboardKey.numpadMultiply: (0x43, 0x6A, 63, 'Numpad *'),
+        LogicalKeyboardKey.numpadSubtract: (0x4E, 0x6D, 82, 'Numpad -'),
+        LogicalKeyboardKey.numpadAdd: (0x45, 0x6B, 86, 'Numpad +'),
+        LogicalKeyboardKey.numpadEnter: (
+          0x4C,
+          HotkeyNativeCodes.windowsNumpadEnter,
+          104,
+          'Numpad Enter',
+        ),
+        LogicalKeyboardKey.numpadEqual: (0x51, 0x92, 125, 'Numpad ='),
+      };
+      for (final entry in numpadKeys.entries) {
+        final (mac, win, linux, label) = entry.value;
+        expect(
+          nativeHotkeyCode(entry.key, operatingSystem: 'macos'),
+          equals(mac),
+        );
+        expect(
+          nativeHotkeyCode(entry.key, operatingSystem: 'windows'),
+          equals(win),
+        );
+        expect(
+          nativeHotkeyCode(entry.key, operatingSystem: 'linux'),
+          equals(linux),
+        );
+        expect(HotkeyBinding(keyId: entry.key.keyId).formatLabel(), equals(label));
+      }
+
+      final f13To20 = <LogicalKeyboardKey, (int, int, int)>{
+        LogicalKeyboardKey.f13: (0x69, 0x7C, 191),
+        LogicalKeyboardKey.f14: (0x6B, 0x7D, 192),
+        LogicalKeyboardKey.f15: (0x71, 0x7E, 193),
+        LogicalKeyboardKey.f16: (0x6A, 0x7F, 194),
+        LogicalKeyboardKey.f17: (0x40, 0x80, 195),
+        LogicalKeyboardKey.f18: (0x4F, 0x81, 196),
+        LogicalKeyboardKey.f19: (0x50, 0x82, 197),
+        LogicalKeyboardKey.f20: (0x5A, 0x83, 198),
+      };
+      for (final entry in f13To20.entries) {
+        final (mac, win, linux) = entry.value;
+        expect(nativeHotkeyCode(entry.key, operatingSystem: 'macos'), mac);
+        expect(nativeHotkeyCode(entry.key, operatingSystem: 'windows'), win);
+        expect(nativeHotkeyCode(entry.key, operatingSystem: 'linux'), linux);
+      }
+
+      final f21To24 = <LogicalKeyboardKey, (int, int)>{
+        LogicalKeyboardKey.f21: (0x84, 199),
+        LogicalKeyboardKey.f22: (0x85, 200),
+        LogicalKeyboardKey.f23: (0x86, 201),
+        LogicalKeyboardKey.f24: (0x87, 202),
+      };
+      for (final entry in f21To24.entries) {
+        final (win, linux) = entry.value;
+        expect(nativeHotkeyCode(entry.key, operatingSystem: 'macos'), isNull);
+        expect(nativeHotkeyCode(entry.key, operatingSystem: 'windows'), win);
+        expect(nativeHotkeyCode(entry.key, operatingSystem: 'linux'), linux);
+      }
     });
 
     test('pushToTalk rejects modifier combos but accepts the bare key', () {
@@ -458,7 +553,7 @@ void main() {
           keyId: LogicalKeyboardKey.space.keyId,
         ),
         HotkeyAction.toggleAway: HotkeyBinding(
-          keyId: LogicalKeyboardKey.f13.keyId,
+          keyId: LogicalKeyboardKey.f21.keyId,
         ),
         HotkeyAction.toggleSpeaker: const HotkeyBinding(keyId: 0x12345678),
       };

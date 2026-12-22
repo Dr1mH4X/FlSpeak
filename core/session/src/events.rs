@@ -168,6 +168,7 @@ mod tests {
         events
             .send(SessionEvent::TextMessage(crate::TextMessageView {
                 seq: 0,
+                history_cursor: 0,
                 from: "Peer".into(),
                 from_uid: "peer".into(),
                 from_id: 2,

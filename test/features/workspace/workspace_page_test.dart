@@ -1459,4 +1459,269 @@ void main() {
       expect(container.read(externalImageApprovalsProvider), isEmpty);
     },
   );
+
+  testWidgets(
+    'channel tree collapses and expands parents persistently without changing selection',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final prefsStore = PreferencesStore.inMemory(
+        preferences: const SessionPreferences(nickname: 'Me', locale: 'zh'),
+      );
+      final session = _Session();
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(_Core()),
+          preferencesStoreProvider.overrideWithValue(prefsStore),
+          sessionViewProvider.overrideWith(() => session),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: buildAppTheme(Brightness.light),
+            locale: const Locale('zh'),
+            localizationsDelegates: appLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            builder: (context, child) =>
+                PrismRootScope(brightness: Brightness.light, child: child!),
+            home: const Scaffold(
+              body: SizedBox(width: 288, child: ChannelPanel()),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      session.publishView(
+        const SessionView(
+          state: CoreSessionState.connected(clientId: 1, channelId: 1),
+          activeServerId: 'srv-1',
+          connectionEpoch: 1,
+          channels: [
+            ChannelView(
+              id: 1,
+              parentId: 0,
+              name: 'Parent',
+              description: '',
+              order: 0,
+            ),
+            ChannelView(
+              id: 2,
+              parentId: 1,
+              name: 'Child',
+              description: '',
+              order: 0,
+            ),
+            ChannelView(
+              id: 3,
+              parentId: 0,
+              name: 'Leaf',
+              description: '',
+              order: 1,
+            ),
+          ],
+          clients: [
+            ClientView(id: 1, nickname: 'Me', uid: 'uid-me', channelId: 1),
+            ClientView(id: 2, nickname: 'Bob', uid: 'uid-bob', channelId: 2),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final tree = find.byType(PrismListView);
+      expect(
+        find.descendant(of: tree, matching: find.text('Parent')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: tree, matching: find.text('Child')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: tree, matching: find.text('Bob')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: tree, matching: find.text('Leaf')),
+        findsOneWidget,
+      );
+      // Only Parent has children, so exactly one collapse control exists.
+      expect(find.bySemanticsLabel('折叠频道'), findsOneWidget);
+      expect(find.byType(Tooltip), findsNothing);
+
+      // Select Leaf first, then collapse Parent — selection must stay on Leaf.
+      await tester.tap(find.descendant(of: tree, matching: find.text('Leaf')));
+      await tester.pumpAndSettle();
+      expect(container.read(selectedChannelProvider)?.channelId, equals(3));
+
+      await tester.tap(find.bySemanticsLabel('折叠频道'));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.descendant(of: tree, matching: find.text('Child')),
+        findsNothing,
+      );
+      expect(
+        find.descendant(of: tree, matching: find.text('Bob')),
+        findsNothing,
+      );
+      expect(
+        find.descendant(of: tree, matching: find.text('Me')),
+        findsNothing,
+      );
+      expect(container.read(selectedChannelProvider)?.channelId, equals(3));
+      expect(
+        container.read(preferencesProvider).collapsedChannelsFor('srv-1'),
+        equals({1}),
+      );
+      expect(find.bySemanticsLabel('展开频道'), findsOneWidget);
+
+      await tester.tap(find.bySemanticsLabel('展开频道'));
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(of: tree, matching: find.text('Child')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: tree, matching: find.text('Bob')),
+        findsOneWidget,
+      );
+      expect(
+        container.read(preferencesProvider).collapsedChannelsFor('srv-1'),
+        isEmpty,
+      );
+    },
+  );
+
+  testWidgets(
+    'channel tree displays unread badges, aggregates collapsed subtree unreads, and clears when viewed',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final prefsStore = PreferencesStore.inMemory(
+        preferences: const SessionPreferences(nickname: 'Me', locale: 'zh'),
+      );
+      final session = _Session();
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(_Core()),
+          preferencesStoreProvider.overrideWithValue(prefsStore),
+          sessionViewProvider.overrideWith(() => session),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: buildAppTheme(Brightness.light),
+            locale: const Locale('zh'),
+            localizationsDelegates: appLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            builder: (context, child) =>
+                PrismRootScope(brightness: Brightness.light, child: child!),
+            home: const Scaffold(
+              body: WorkspaceShell(
+                location: '/workspace',
+                child: WorkspacePage(),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      session.publishView(
+        const SessionView(
+          state: CoreSessionState.connected(clientId: 1, channelId: 1),
+          activeServerId: 'srv-1',
+          connectionEpoch: 1,
+          chatScope: ChatScope.channel,
+          channels: [
+            ChannelView(
+              id: 1,
+              parentId: 0,
+              name: 'Parent',
+              description: '',
+              order: 0,
+            ),
+            ChannelView(
+              id: 2,
+              parentId: 1,
+              name: 'Child',
+              description: '',
+              order: 0,
+            ),
+            ChannelView(
+              id: 3,
+              parentId: 0,
+              name: 'HugeUnread',
+              description: '',
+              order: 1,
+            ),
+          ],
+          clients: [
+            ClientView(id: 1, nickname: 'Me', uid: 'uid-me', channelId: 1),
+          ],
+          unreadChannelCounts: {2: 4, 3: 120},
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('4'), findsOneWidget);
+      expect(find.bySemanticsLabel('4 条未读消息'), findsOneWidget);
+      expect(find.text('99+'), findsOneWidget);
+      expect(find.bySemanticsLabel('120 条未读消息'), findsOneWidget);
+      expect(find.byType(Tooltip), findsNothing);
+
+      // Collapse Parent: Child unread (4) aggregates onto Parent.
+      await tester.tap(find.bySemanticsLabel('折叠频道'));
+      await tester.pumpAndSettle();
+      expect(find.text('Child'), findsNothing);
+      expect(find.text('4'), findsOneWidget);
+      expect(find.bySemanticsLabel('4 条未读消息'), findsOneWidget);
+
+      // Opening HugeUnread clears its unread badge.
+      await tester.tap(find.text('HugeUnread'));
+      await tester.pumpAndSettle();
+      expect(
+        container.read(sessionViewProvider).unreadChannelCounts.containsKey(3),
+        isFalse,
+      );
+      expect(find.text('99+'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'workspace header exposes chat search toggle on wide and compact layouts',
+    (tester) async {
+      await _mount(tester, size: const Size(1280, 800));
+      expect(find.bySemanticsLabel('搜索消息'), findsOneWidget);
+      await tester.tap(find.bySemanticsLabel('搜索消息'));
+      await tester.pumpAndSettle();
+      expect(find.byType(SearchField), findsOneWidget);
+
+      await tester.tap(find.bySemanticsLabel('搜索消息'));
+      await tester.pumpAndSettle();
+      expect(find.byType(SearchField), findsNothing);
+
+      // Compact layout also exposes search action.
+      await _mount(tester, size: const Size(390, 844));
+      expect(find.bySemanticsLabel('搜索消息'), findsOneWidget);
+      await tester.tap(find.bySemanticsLabel('搜索消息'));
+      await tester.pumpAndSettle();
+      expect(find.byType(SearchField), findsOneWidget);
+    },
+  );
 }

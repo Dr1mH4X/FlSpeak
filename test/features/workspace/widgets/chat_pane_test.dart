@@ -1916,6 +1916,518 @@ void main() {
       expect(field.focusNode!.hasFocus, isTrue);
     },
   );
+
+  testWidgets(
+    'slash command panel supports ArrowDown, ArrowUp, Tab, Enter without sending, and Escape dismissal',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final sent = <String>[];
+      const bot = ClientView(
+        id: 10,
+        uid: 'bot-uid',
+        nickname: 'MusicBot',
+        channelId: 5,
+        clientType: ClientType.bot,
+        botCommandPrefix: '/',
+        botCommands: [
+          BotCommandView(name: 'play', args: '<url>', desc: 'Play audio'),
+          BotCommandView(name: 'pause', args: '', desc: 'Pause audio'),
+          BotCommandView(name: 'ping', args: '', desc: 'Check latency'),
+        ],
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.light),
+          locale: const Locale('zh'),
+          localizationsDelegates: appLocalizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          builder: (context, child) =>
+              PrismRootScope(brightness: Brightness.light, child: child!),
+          home: Scaffold(
+            body: ChatPane(
+              channelId: 5,
+              channelName: 'Lobby',
+              messages: const [],
+              scope: ChatScope.channel,
+              canSendChannel: true,
+              busy: false,
+              selfClientId: 1,
+              selfChannelId: 5,
+              recipients: const [bot],
+              recipientUid: null,
+              onRecipientChanged: (_) {},
+              onScopeChanged: (_) {},
+              onSend: (text) async {
+                sent.add(text);
+                return true;
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final fieldFinder = find.byType(TextField);
+      await tester.tap(fieldFinder);
+      await tester.enterText(fieldFinder, '/p');
+      await tester.pumpAndSettle();
+
+      expect(find.text('/play'), findsOneWidget);
+      expect(find.text('/pause'), findsOneWidget);
+      expect(find.text('/ping'), findsOneWidget);
+
+      // Move down to /pause, up back to /play, down twice to /ping, then Enter inserts without sending.
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+
+      final field = tester.widget<TextField>(fieldFinder);
+      expect(field.controller!.text, equals('/ping '));
+      expect(sent, isEmpty);
+
+      // Test Tab completion and Escape dismissal.
+      await tester.enterText(fieldFinder, '/pa');
+      await tester.pumpAndSettle();
+      expect(find.text('/pause'), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(find.text('/pause'), findsNothing);
+
+      // Changing token reopens panel; Tab inserts selected command without sending.
+      await tester.enterText(fieldFinder, '/p');
+      await tester.pumpAndSettle();
+      expect(find.text('/play'), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pumpAndSettle();
+      expect(field.controller!.text, equals('/play '));
+      expect(sent, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'member @ mention autocomplete works with keyboard and tap on desktop and compact, and respects IME composing',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final sent = <String>[];
+      const recipients = [
+        ClientView(id: 2, uid: 'u2', nickname: 'AlanOther', channelId: 9),
+        ClientView(id: 3, uid: 'u3', nickname: 'Alice', channelId: 5),
+      ];
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.light),
+          locale: const Locale('zh'),
+          localizationsDelegates: appLocalizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          builder: (context, child) =>
+              PrismRootScope(brightness: Brightness.light, child: child!),
+          home: Scaffold(
+            body: ChatPane(
+              channelId: 5,
+              channelName: 'Lobby',
+              messages: const [],
+              scope: ChatScope.channel,
+              canSendChannel: true,
+              busy: false,
+              selfClientId: 1,
+              selfChannelId: 5,
+              recipients: recipients,
+              recipientUid: null,
+              onRecipientChanged: (_) {},
+              onScopeChanged: (_) {},
+              onSend: (text) async {
+                sent.add(text);
+                return true;
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final fieldFinder = find.byType(TextField);
+      await tester.tap(fieldFinder);
+      final field = tester.widget<TextField>(fieldFinder);
+      field.controller!.value = const TextEditingValue(
+        text: 'hi @al',
+        selection: TextSelection.collapsed(offset: 6),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('@Alice'), findsOneWidget);
+      expect(find.text('@AlanOther'), findsOneWidget);
+      // Same-channel Alice must appear above AlanOther.
+      expect(
+        tester.getTopLeft(find.text('@Alice')).dy,
+        lessThan(tester.getTopLeft(find.text('@AlanOther')).dy),
+      );
+
+      // IME composing suppresses autocomplete and leaves Enter alone.
+      field.controller!.value = const TextEditingValue(
+        text: 'hi @al',
+        selection: TextSelection.collapsed(offset: 6),
+        composing: TextRange(start: 3, end: 6),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('@Alice'), findsNothing);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pump();
+      expect(sent, isEmpty);
+
+      // Clear composing and pick AlanOther via ArrowDown + Enter.
+      field.controller!.value = const TextEditingValue(
+        text: 'hi @al',
+        selection: TextSelection.collapsed(offset: 6),
+      );
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(field.controller!.text, equals('hi @AlanOther '));
+      expect(sent, isEmpty);
+
+      // Tap selection also works on compact layout.
+      tester.view.physicalSize = const Size(390, 844);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [sessionViewProvider.overrideWith(_CompactTextSession.new)],
+          child: MaterialApp(
+            theme: buildAppTheme(Brightness.light),
+            locale: const Locale('zh'),
+            localizationsDelegates: appLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            builder: (context, child) =>
+                PrismRootScope(brightness: Brightness.light, child: child!),
+            home: Scaffold(
+              body: ChatPane(
+                channelId: 5,
+                channelName: 'Lobby',
+                messages: const [],
+                scope: ChatScope.channel,
+                canSendChannel: true,
+                busy: false,
+                selfClientId: 1,
+                selfChannelId: 5,
+                recipients: recipients,
+                recipientUid: null,
+                onRecipientChanged: (_) {},
+                onScopeChanged: (_) {},
+                onSend: (text) async {
+                  sent.add(text);
+                  return true;
+                },
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final compactField = tester.widget<TextField>(find.byType(TextField).last);
+      await tester.tap(find.byType(TextField).last);
+      compactField.controller!.value = const TextEditingValue(
+        text: 'yo @al',
+        selection: TextSelection.collapsed(offset: 6),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('@Alice'));
+      await tester.pumpAndSettle();
+      expect(compactField.controller!.text, equals('yo @Alice '));
+      expect(sent, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'scrolling up shows back-to-bottom pill, counts incoming unread messages, and scrolls back on tap',
+    (tester) async {
+      tester.view.physicalSize = const Size(1000, 600);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final initial = [
+        for (var i = 0; i < 40; i++)
+          ChatMessage(
+            from: 'Alice',
+            fromUid: 'alice',
+            fromId: 2,
+            text: 'Line $i',
+            at: DateTime(2026, 1, 1, 12, i),
+            scope: ChatScope.channel,
+            targetId: 5,
+          ),
+      ];
+
+      Widget buildPane(List<ChatMessage> msgs) => MaterialApp(
+        theme: buildAppTheme(Brightness.light),
+        locale: const Locale('zh'),
+        localizationsDelegates: appLocalizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        builder: (context, child) =>
+            PrismRootScope(brightness: Brightness.light, child: child!),
+        home: Scaffold(
+          body: ChatPane(
+            channelId: 5,
+            channelName: 'Lobby',
+            messages: msgs,
+            scope: ChatScope.channel,
+            canSendChannel: true,
+            busy: false,
+            recipients: const [],
+            recipientUid: null,
+            onRecipientChanged: (_) {},
+            onScopeChanged: (_) {},
+            onSend: (_) async => true,
+          ),
+        ),
+      );
+
+      await tester.pumpWidget(buildPane(initial));
+      await tester.pumpAndSettle();
+      expect(find.text('回到底部'), findsNothing);
+
+      final scrollable = tester.state<ScrollableState>(
+        find.descendant(
+          of: find.byType(PrismListView),
+          matching: find.byType(Scrollable),
+        ),
+      );
+      await tester.drag(find.byType(PrismListView), const Offset(0, 600));
+      await tester.pumpAndSettle();
+      expect(scrollable.position.extentAfter, greaterThan(160));
+      expect(find.text('回到底部'), findsOneWidget);
+
+      final updated = [
+        ...initial,
+        ChatMessage(
+          from: 'Bob',
+          fromUid: 'bob',
+          fromId: 3,
+          text: 'Incoming 1',
+          at: DateTime(2026, 1, 1, 13, 0),
+          scope: ChatScope.channel,
+          targetId: 5,
+        ),
+        ChatMessage(
+          from: 'Bob',
+          fromUid: 'bob',
+          fromId: 3,
+          text: 'Incoming 2',
+          at: DateTime(2026, 1, 1, 13, 1),
+          scope: ChatScope.channel,
+          targetId: 5,
+        ),
+      ];
+      await tester.pumpWidget(buildPane(updated));
+      await tester.pumpAndSettle();
+      expect(find.text('2 条新消息'), findsOneWidget);
+
+      await tester.tap(find.text('2 条新消息'));
+      await tester.pumpAndSettle();
+      expect(scrollable.position.extentAfter, lessThan(2));
+      expect(find.text('2 条新消息'), findsNothing);
+      expect(find.text('回到底部'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'scrolling near top triggers onLoadOlderHistory once and prepending preserves anchor',
+    (tester) async {
+      tester.view.physicalSize = const Size(1000, 600);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      var loadCalls = 0;
+      List<ChatMessage> makeMsgs(int start, int count) => [
+        for (var i = start; i < start + count; i++)
+          ChatMessage(
+            from: 'Alice',
+            fromUid: 'alice',
+            fromId: 2,
+            text: 'History item $i',
+            at: DateTime(2026, 1, 1, 10, i % 60),
+            scope: ChatScope.channel,
+            targetId: 5,
+            historyCursor: i + 1,
+          ),
+      ];
+
+      final initial = makeMsgs(50, 40);
+      Widget buildPane({
+        required List<ChatMessage> msgs,
+        required bool hasMore,
+        required bool loading,
+      }) => MaterialApp(
+        theme: buildAppTheme(Brightness.light),
+        locale: const Locale('zh'),
+        localizationsDelegates: appLocalizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        builder: (context, child) =>
+            PrismRootScope(brightness: Brightness.light, child: child!),
+        home: Scaffold(
+          body: ChatPane(
+            channelId: 5,
+            channelName: 'Lobby',
+            messages: msgs,
+            scope: ChatScope.channel,
+            canSendChannel: true,
+            busy: false,
+            hasMoreHistory: hasMore,
+            loadingOlderHistory: loading,
+            onLoadOlderHistory: () => loadCalls++,
+            recipients: const [],
+            recipientUid: null,
+            onRecipientChanged: (_) {},
+            onScopeChanged: (_) {},
+            onSend: (_) async => true,
+          ),
+        ),
+      );
+
+      await tester.pumpWidget(
+        buildPane(msgs: initial, hasMore: true, loading: false),
+      );
+      await tester.pumpAndSettle();
+
+      final scrollable = tester.state<ScrollableState>(
+        find.descendant(
+          of: find.byType(PrismListView),
+          matching: find.byType(Scrollable),
+        ),
+      );
+      scrollable.position.jumpTo(80);
+      await tester.pumpAndSettle();
+      expect(loadCalls, equals(1));
+
+      // Re-entry while loadingOlderHistory is true must be suppressed.
+      await tester.pumpWidget(
+        buildPane(msgs: initial, hasMore: true, loading: true),
+      );
+      await tester.pump();
+      scrollable.position.jumpTo(20);
+      await tester.pump();
+      expect(loadCalls, equals(1));
+
+      // Prepending 20 older messages keeps the reader away from bottom and away from index 0.
+      final prepended = [...makeMsgs(30, 20), ...initial];
+      await tester.pumpWidget(
+        buildPane(msgs: prepended, hasMore: true, loading: false),
+      );
+      await tester.pumpAndSettle();
+      expect(scrollable.position.pixels, greaterThan(400));
+      expect(scrollable.position.extentAfter, greaterThan(400));
+    },
+  );
+
+  testWidgets(
+    'in-conversation search opens via Cmd/Ctrl+F, jumps and highlights without breaking markdown links, and closes on Esc',
+    (tester) async {
+      tester.view.physicalSize = const Size(1000, 600);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final messages = [
+        for (var i = 0; i < 30; i++)
+          ChatMessage(
+            from: 'Alice',
+            fromUid: 'alice',
+            fromId: 2,
+            text: switch (i) {
+              2 => 'First alpha [docs](https://example.com) and <color hex="#ff0000">alpha</color>',
+              25 => 'Second alpha match here',
+              _ => 'Filler line $i',
+            },
+            at: DateTime(2026, 1, 1, 12, i),
+            scope: ChatScope.channel,
+            targetId: 5,
+          ),
+      ];
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.light),
+          locale: const Locale('zh'),
+          localizationsDelegates: appLocalizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          builder: (context, child) =>
+              PrismRootScope(brightness: Brightness.light, child: child!),
+          home: Scaffold(
+            body: ChatPane(
+              channelId: 5,
+              channelName: 'Lobby',
+              messages: messages,
+              scope: ChatScope.channel,
+              canSendChannel: true,
+              busy: false,
+              hasMoreHistory: true,
+              recipients: const [],
+              recipientUid: null,
+              onRecipientChanged: (_) {},
+              onScopeChanged: (_) {},
+              onSend: (_) async => true,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Focus composer and press platform Cmd/Ctrl+F.
+      final modifier =
+          defaultTargetPlatform == TargetPlatform.macOS ||
+              defaultTargetPlatform == TargetPlatform.iOS
+          ? LogicalKeyboardKey.metaLeft
+          : LogicalKeyboardKey.controlLeft;
+      await tester.tap(find.byType(TextField).first);
+      await tester.pump();
+      await tester.sendKeyDownEvent(modifier);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+      await tester.sendKeyUpEvent(modifier);
+      await tester.pumpAndSettle();
+
+      expect(find.byType(SearchField), findsOneWidget);
+      expect(find.text('加载更早消息'), findsOneWidget);
+
+      await tester.enterText(find.byType(SearchField), 'alpha');
+      await tester.pumpAndSettle();
+      expect(find.text('1 / 2'), findsOneWidget);
+
+      // Jump to second match (index 25 -> message 2) and wrap back to first (index 2).
+      await tester.tap(find.bySemanticsLabel('下一条匹配'));
+      await tester.pumpAndSettle();
+      expect(find.text('2 / 2'), findsOneWidget);
+      expect(find.textContaining('Second alpha match here'), findsOneWidget);
+
+      await tester.tap(find.bySemanticsLabel('上一条匹配'));
+      await tester.pumpAndSettle();
+      expect(find.text('1 / 2'), findsOneWidget);
+      expect(find.textContaining('docs'), findsOneWidget);
+
+      // Escape closes search bar.
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(find.byType(SearchField), findsNothing);
+    },
+  );
 }
 
 class _CompactPttSession extends SessionController {

@@ -39,6 +39,8 @@ abstract final class HotkeyWireIds {
   static const String pushToTalk = 'pushToTalk';
   static const String toggleAway = 'toggleAway';
   static const String toggleVoiceMode = 'toggleVoiceMode';
+  static const String disconnect = 'disconnect';
+  static const String toggleScreenShare = 'toggleScreenShare';
 
   static const List<String> all = <String>[
     toggleMic,
@@ -46,6 +48,8 @@ abstract final class HotkeyWireIds {
     pushToTalk,
     toggleAway,
     toggleVoiceMode,
+    disconnect,
+    toggleScreenShare,
   ];
 }
 
@@ -545,6 +549,8 @@ Finder findHotkeyTileOnHotkeysPage(WidgetTester tester, String wireId) {
       '切换发言模式',
       '发言模式',
     ],
+    HotkeyWireIds.disconnect => const <String>['断开连接'],
+    HotkeyWireIds.toggleScreenShare => const <String>['开关屏幕共享'],
     _ => const <String>[],
   };
 

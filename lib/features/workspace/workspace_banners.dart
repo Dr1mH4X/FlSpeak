@@ -6,12 +6,16 @@ class _ChannelHeader extends StatelessWidget {
     required this.tab,
     required this.detailsGlyph,
     required this.onTabSelected,
+    this.chatSearchOpen = false,
+    this.onToggleChatSearch,
   });
 
   final ChannelView? channel;
   final WorkspaceMainTab tab;
   final Glyph detailsGlyph;
   final ValueChanged<WorkspaceMainTab> onTabSelected;
+  final bool chatSearchOpen;
+  final VoidCallback? onToggleChatSearch;
 
   @override
   Widget build(BuildContext context) {
@@ -54,6 +58,19 @@ class _ChannelHeader extends StatelessWidget {
                   ),
                 ),
                 if (hasChannel) ...[
+                  if (tab == WorkspaceMainTab.chat &&
+                      onToggleChatSearch != null) ...[
+                    const SizedBox(width: 8),
+                    IconButton(
+                      onPressed: onToggleChatSearch,
+                      isSelected: chatSearchOpen,
+                      icon: Icon(
+                        Icons.search_rounded,
+                        size: IconSizes.toolbar,
+                        semanticLabel: l10n.chatSearchMessages,
+                      ),
+                    ),
+                  ],
                   const SizedBox(width: 12),
                   SizedBox(
                     width: 184,

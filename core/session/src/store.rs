@@ -7,10 +7,16 @@ use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt;
 use tsclient_rs::{Identity, generateIdentity, identityFromString};
 
-use crate::TextMessageView;
+use crate::{HISTORY_MAX_SHARDS_PER_SERVER, HISTORY_SHARD_SIZE, TextMessageView};
 
 /// 生成身份时的安全等级，与 TeamSpeak 客户端默认量级一致。
 const IDENTITY_SECURITY_LEVEL: i32 = 8;
+
+/// 每条记录行索引占用的低位宽度（20 位支持单分片百万行，同时保证游标远小于 JS/Dart 安全整数上限）。
+const HISTORY_CURSOR_LINE_BITS: u32 = 20;
+const HISTORY_CURSOR_LINE_MASK: u64 = (1u64 << HISTORY_CURSOR_LINE_BITS) - 1;
+const HISTORY_SHARD_PREFIX: &str = "seg-";
+const HISTORY_SHARD_SUFFIX: &str = ".jsonl";
 
 pub fn identity_path(store_path: &Path) -> PathBuf {
     store_path.with_file_name("identity.json")
@@ -18,6 +24,59 @@ pub fn identity_path(store_path: &Path) -> PathBuf {
 
 pub fn history_path(store_path: &Path) -> PathBuf {
     store_path.with_file_name("messages.jsonl")
+}
+
+pub fn history_dir(store_path: &Path) -> PathBuf {
+    store_path.with_file_name("history")
+}
+
+fn server_history_dir(root: &Path, server_id: &str) -> PathBuf {
+    let digest = ring::digest::digest(&ring::digest::SHA256, server_id.as_bytes());
+    let mut hex = String::with_capacity(32);
+    for byte in &digest.as_ref()[..16] {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    root.join(hex)
+}
+
+fn shard_file_path(dir: &Path, shard_id: u64) -> PathBuf {
+    dir.join(format!(
+        "{HISTORY_SHARD_PREFIX}{shard_id:06}{HISTORY_SHARD_SUFFIX}"
+    ))
+}
+
+fn parse_shard_id(name: &str) -> Option<u64> {
+    let inner = name
+        .strip_prefix(HISTORY_SHARD_PREFIX)?
+        .strip_suffix(HISTORY_SHARD_SUFFIX)?;
+    inner.parse::<u64>().ok().filter(|&id| id > 0)
+}
+
+pub fn encode_history_cursor(shard_id: u64, line_index: usize) -> u64 {
+    (shard_id << HISTORY_CURSOR_LINE_BITS) | ((line_index as u64) & HISTORY_CURSOR_LINE_MASK)
+}
+
+pub fn decode_history_cursor(cursor: u64) -> (u64, usize) {
+    (
+        cursor >> HISTORY_CURSOR_LINE_BITS,
+        (cursor & HISTORY_CURSOR_LINE_MASK) as usize,
+    )
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HistoryScopeFilter {
+    All,
+    Channel(u64),
+    Server,
+    Direct(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryPage {
+    pub messages: Vec<TextMessageView>,
+    pub has_more: bool,
+    pub oldest_cursor: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -53,9 +112,25 @@ impl HistoryEntry {
         }
     }
 
-    fn into_view(self) -> TextMessageView {
+    fn matches_filter(&self, filter: &HistoryScopeFilter) -> bool {
+        match filter {
+            HistoryScopeFilter::All => true,
+            HistoryScopeFilter::Channel(id) => self.target_mode == 2 && self.target_id == *id,
+            HistoryScopeFilter::Server => self.target_mode == 3,
+            HistoryScopeFilter::Direct(peer_uid) => {
+                self.target_mode == 1
+                    && (self.peer_uid == *peer_uid
+                        || (self.peer_uid.is_empty()
+                            && !self.from_self
+                            && self.from_uid == *peer_uid))
+            }
+        }
+    }
+
+    fn into_view(self, history_cursor: u64) -> TextMessageView {
         TextMessageView {
             seq: 0,
+            history_cursor,
             from: self.from,
             from_uid: self.from_uid,
             from_id: self.from_id,
@@ -69,66 +144,75 @@ impl HistoryEntry {
     }
 }
 
-pub async fn append_history(
-    path: &Path,
-    server_id: &str,
-    message: &TextMessageView,
-) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        tokio::fs::create_dir_all(parent)
-            .await
-            .map_err(|err| err.to_string())?;
-    }
-    let line = serde_json::to_string(&HistoryEntry::new(server_id, message))
-        .map_err(|err| err.to_string())?;
-    let mut file = tokio::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-        .await
-        .map_err(|err| err.to_string())?;
-    file.write_all(format!("{line}\n").as_bytes())
-        .await
-        .map_err(|err| err.to_string())?;
-    file.flush().await.map_err(|err| err.to_string())
-}
-
-pub async fn load_history(
-    path: &Path,
-    server_id: &str,
-    limit: usize,
-) -> Result<Vec<TextMessageView>, String> {
-    let raw = match tokio::fs::read_to_string(path).await {
-        Ok(raw) => raw,
+async fn list_shard_files(dir: &Path) -> Result<Vec<(u64, PathBuf)>, String> {
+    let mut reader = match tokio::fs::read_dir(dir).await {
+        Ok(reader) => reader,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(err) => return Err(err.to_string()),
     };
-
-    let mut messages: Vec<TextMessageView> = raw
-        .lines()
-        .filter_map(|line| serde_json::from_str::<HistoryEntry>(line).ok())
-        .filter(|entry| entry.server_id == server_id)
-        .map(HistoryEntry::into_view)
-        .collect();
-    if messages.len() > limit {
-        messages.drain(..messages.len() - limit);
+    let mut shards = Vec::new();
+    while let Some(entry) = reader.next_entry().await.map_err(|err| err.to_string())? {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if let Some(shard_id) = parse_shard_id(name_str) {
+            shards.push((shard_id, entry.path()));
+        }
     }
-    Ok(messages)
+    shards.sort_unstable_by_key(|(id, _)| *id);
+    Ok(shards)
 }
 
-/// 启动时按服务器保留最近 `limit_per_server` 条。
-///
-/// 只在确实有内容被丢弃或存在坏行时重写，避免每次启动都改文件。
-pub async fn compact_history(path: &Path, limit_per_server: usize) -> Result<(), String> {
-    let raw = match tokio::fs::read_to_string(path).await {
+async fn write_server_shards(
+    dir: &Path,
+    entries: &[HistoryEntry],
+    shard_size: usize,
+    max_shards: usize,
+    start_shard_id: u64,
+) -> Result<(), String> {
+    if entries.is_empty() || shard_size == 0 || max_shards == 0 {
+        return Ok(());
+    }
+    tokio::fs::create_dir_all(dir)
+        .await
+        .map_err(|err| err.to_string())?;
+    let max_entries = shard_size.saturating_mul(max_shards);
+    let trimmed = if entries.len() > max_entries {
+        &entries[entries.len() - max_entries..]
+    } else {
+        entries
+    };
+    for (chunk_idx, chunk) in trimmed.chunks(shard_size).enumerate() {
+        let shard_id = start_shard_id.saturating_add(chunk_idx as u64);
+        let mut buf = String::new();
+        for entry in chunk {
+            let line = serde_json::to_string(entry).map_err(|err| err.to_string())?;
+            buf.push_str(&line);
+            buf.push('\n');
+        }
+        write_atomic(&shard_file_path(dir, shard_id), buf.as_bytes()).await?;
+    }
+    Ok(())
+}
+
+/// 将旧版单文件 `messages.jsonl` 一次性迁移为按服务器哈希分片的 `history/<hash>/seg-XXXXXX.jsonl`。
+pub async fn migrate_legacy_history(
+    path: &Path,
+    shard_size: usize,
+    max_shards_per_server: usize,
+) -> Result<(), String> {
+    let legacy = history_path(path);
+    let raw = match tokio::fs::read_to_string(&legacy).await {
         Ok(raw) => raw,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(err) => return Err(err.to_string()),
     };
 
-    let mut total = 0usize;
+    let root = history_dir(path);
+    let mut by_server: HashMap<String, Vec<HistoryEntry>> = HashMap::new();
     let mut malformed = 0usize;
-    let mut by_server: HashMap<String, VecDeque<HistoryEntry>> = HashMap::new();
+    let mut total = 0usize;
     for line in raw.lines() {
         if line.trim().is_empty() {
             continue;
@@ -136,65 +220,292 @@ pub async fn compact_history(path: &Path, limit_per_server: usize) -> Result<(),
         total += 1;
         match serde_json::from_str::<HistoryEntry>(line) {
             Ok(entry) => {
-                let queue = by_server.entry(entry.server_id.clone()).or_default();
-                queue.push_back(entry);
-                if queue.len() > limit_per_server {
-                    queue.pop_front();
-                }
+                by_server
+                    .entry(entry.server_id.clone())
+                    .or_default()
+                    .push(entry);
             }
             Err(_) => malformed += 1,
         }
     }
 
-    let mut kept: Vec<HistoryEntry> = by_server.into_values().flatten().collect();
-    kept.sort_by_key(|entry| (entry.server_id.clone(), entry.at));
-
-    if kept.len() == total && malformed == 0 {
-        return Ok(());
+    let server_count = by_server.len();
+    for (server_id, mut entries) in by_server {
+        entries.sort_by_key(|entry| entry.at);
+        let dir = server_history_dir(&root, &server_id);
+        let existing = list_shard_files(&dir).await?;
+        let start_shard_id = existing.last().map_or(1, |(id, _)| id.saturating_add(1));
+        write_server_shards(
+            &dir,
+            &entries,
+            shard_size,
+            max_shards_per_server,
+            start_shard_id,
+        )
+        .await?;
+        prune_excess_shards(&dir, max_shards_per_server).await?;
     }
 
-    let kept_count = kept.len();
-    let dropped_overflow = total.saturating_sub(malformed).saturating_sub(kept_count);
-    let mut output = String::new();
-    for entry in kept {
-        let line = serde_json::to_string(&entry).map_err(|err| {
-            tracing::warn!(
-                target: "session",
-                error = %err,
-                "failed to serialize message history entry during compaction"
-            );
-            err.to_string()
-        })?;
-        output.push_str(&line);
-        output.push('\n');
-    }
-    if let Err(err) = write_atomic(path, output.as_bytes()).await {
-        tracing::warn!(
-            target: "session",
-            kept = kept_count,
-            dropped_overflow,
-            corrupt = malformed,
-            error = %err,
-            "message history compaction failed; file left unchanged"
-        );
-        return Err(err);
+    match tokio::fs::remove_file(&legacy).await {
+        Ok(()) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err.to_string()),
     }
     if malformed > 0 {
         tracing::warn!(
             target: "session",
             corrupt = malformed,
-            "dropped corrupt message history lines"
+            "dropped corrupt legacy message history lines during shard migration"
         );
     }
     tracing::info!(
         target: "session",
         total,
-        kept = kept_count,
-        dropped_overflow,
+        servers = server_count,
         corrupt = malformed,
-        limit_per_server,
-        "message history compacted"
+        "migrated legacy message history to shards"
     );
+    Ok(())
+}
+
+async fn prune_excess_shards(dir: &Path, max_shards: usize) -> Result<(), String> {
+    let shards = list_shard_files(dir).await?;
+    if shards.len() <= max_shards {
+        return Ok(());
+    }
+    let remove_count = shards.len() - max_shards;
+    for (_, shard_path) in &shards[..remove_count] {
+        match tokio::fs::remove_file(shard_path).await {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err.to_string()),
+        }
+    }
+    Ok(())
+}
+
+pub async fn append_history(
+    path: &Path,
+    server_id: &str,
+    message: &TextMessageView,
+) -> Result<u64, String> {
+    migrate_legacy_history(path, HISTORY_SHARD_SIZE, HISTORY_MAX_SHARDS_PER_SERVER).await?;
+    let dir = server_history_dir(&history_dir(path), server_id);
+    tokio::fs::create_dir_all(&dir)
+        .await
+        .map_err(|err| err.to_string())?;
+
+    let shards = list_shard_files(&dir).await?;
+    let (shard_id, line_index) = match shards.last() {
+        Some((latest_id, latest_path)) => {
+            let existing = tokio::fs::read_to_string(latest_path)
+                .await
+                .map_err(|err| err.to_string())?;
+            let count = existing.lines().count();
+            if count >= HISTORY_SHARD_SIZE {
+                (latest_id.saturating_add(1), 0usize)
+            } else {
+                (*latest_id, count)
+            }
+        }
+        None => (1u64, 0usize),
+    };
+
+    let target_path = shard_file_path(&dir, shard_id);
+    let line = serde_json::to_string(&HistoryEntry::new(server_id, message))
+        .map_err(|err| err.to_string())?;
+    let mut file = tokio::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&target_path)
+        .await
+        .map_err(|err| err.to_string())?;
+    file.write_all(format!("{line}\n").as_bytes())
+        .await
+        .map_err(|err| err.to_string())?;
+    file.flush().await.map_err(|err| err.to_string())?;
+
+    prune_excess_shards(&dir, HISTORY_MAX_SHARDS_PER_SERVER).await?;
+    Ok(encode_history_cursor(shard_id, line_index))
+}
+
+pub async fn load_history_page(
+    path: &Path,
+    server_id: &str,
+    filter: HistoryScopeFilter,
+    before_cursor: Option<u64>,
+    limit: usize,
+) -> Result<HistoryPage, String> {
+    migrate_legacy_history(path, HISTORY_SHARD_SIZE, HISTORY_MAX_SHARDS_PER_SERVER).await?;
+    if limit == 0 {
+        return Ok(HistoryPage {
+            messages: Vec::new(),
+            has_more: false,
+            oldest_cursor: None,
+        });
+    }
+
+    let dir = server_history_dir(&history_dir(path), server_id);
+    let mut shards = list_shard_files(&dir).await?;
+    shards.reverse();
+    let before = before_cursor.filter(|&c| c > 0).map(decode_history_cursor);
+
+    let mut collected = Vec::with_capacity(limit + 1);
+    'outer: for (shard_id, shard_path) in shards {
+        if let Some((before_shard, _)) = before
+            && shard_id > before_shard
+        {
+            continue;
+        }
+        let raw = match tokio::fs::read_to_string(&shard_path).await {
+            Ok(raw) => raw,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(err) => return Err(err.to_string()),
+        };
+        let lines: Vec<&str> = raw.lines().collect();
+        for (line_idx, line) in lines.iter().enumerate().rev() {
+            if let Some((before_shard, before_line)) = before
+                && shard_id == before_shard
+                && line_idx >= before_line
+            {
+                continue;
+            }
+            if line.trim().is_empty() {
+                continue;
+            }
+            let Ok(entry) = serde_json::from_str::<HistoryEntry>(line) else {
+                continue;
+            };
+            if entry.server_id != server_id || !entry.matches_filter(&filter) {
+                continue;
+            }
+            let cursor = encode_history_cursor(shard_id, line_idx);
+            collected.push(entry.into_view(cursor));
+            if collected.len() > limit {
+                break 'outer;
+            }
+        }
+    }
+
+    let has_more = collected.len() > limit;
+    if has_more {
+        collected.truncate(limit);
+    }
+    collected.reverse();
+    let oldest_cursor = collected
+        .first()
+        .map(|msg| msg.history_cursor)
+        .filter(|&cursor| cursor > 0);
+    Ok(HistoryPage {
+        messages: collected,
+        has_more,
+        oldest_cursor,
+    })
+}
+
+#[cfg(test)]
+pub async fn load_history(
+    path: &Path,
+    server_id: &str,
+    limit: usize,
+) -> Result<Vec<TextMessageView>, String> {
+    Ok(
+        load_history_page(path, server_id, HistoryScopeFilter::All, None, limit)
+            .await?
+            .messages,
+    )
+}
+
+/// 启动时按服务器收敛历史分片：先迁移旧版 `messages.jsonl`，再裁剪超额分片或按条数上限压缩。
+pub async fn compact_history(path: &Path, limit_per_server: usize) -> Result<(), String> {
+    migrate_legacy_history(path, HISTORY_SHARD_SIZE, HISTORY_MAX_SHARDS_PER_SERVER).await?;
+    let root = history_dir(path);
+    let mut reader = match tokio::fs::read_dir(&root).await {
+        Ok(reader) => reader,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err.to_string()),
+    };
+
+    let default_capacity = HISTORY_SHARD_SIZE.saturating_mul(HISTORY_MAX_SHARDS_PER_SERVER);
+    while let Some(entry) = reader.next_entry().await.map_err(|err| err.to_string())? {
+        let dir = entry.path();
+        if !entry
+            .file_type()
+            .await
+            .map_err(|err| err.to_string())?
+            .is_dir()
+        {
+            continue;
+        }
+        if limit_per_server >= default_capacity {
+            prune_excess_shards(&dir, HISTORY_MAX_SHARDS_PER_SERVER).await?;
+            continue;
+        }
+        let shards = list_shard_files(&dir).await?;
+        let mut kept: VecDeque<HistoryEntry> = VecDeque::new();
+        let mut total = 0usize;
+        let mut malformed = 0usize;
+        for (_, shard_path) in &shards {
+            let Ok(raw) = tokio::fs::read_to_string(shard_path).await else {
+                continue;
+            };
+            for line in raw.lines() {
+                if line.trim().is_empty() {
+                    continue;
+                }
+                total += 1;
+                match serde_json::from_str::<HistoryEntry>(line) {
+                    Ok(item) => {
+                        if kept.len() >= limit_per_server {
+                            kept.pop_front();
+                        }
+                        kept.push_back(item);
+                    }
+                    Err(_) => malformed += 1,
+                }
+            }
+        }
+        if kept.len() == total && malformed == 0 && shards.len() <= HISTORY_MAX_SHARDS_PER_SERVER {
+            continue;
+        }
+        let entries: Vec<HistoryEntry> = kept.into_iter().collect();
+        for (_, shard_path) in &shards {
+            let _ = tokio::fs::remove_file(shard_path).await;
+        }
+        write_server_shards(
+            &dir,
+            &entries,
+            HISTORY_SHARD_SIZE,
+            HISTORY_MAX_SHARDS_PER_SERVER,
+            1,
+        )
+        .await?;
+        tracing::info!(
+            target: "session",
+            total,
+            kept = entries.len(),
+            corrupt = malformed,
+            limit_per_server,
+            "message history shards compacted"
+        );
+    }
+    Ok(())
+}
+
+/// 删除全部本地分片历史与旧版 `messages.jsonl`。
+pub async fn clear_history(path: &Path) -> Result<(), String> {
+    let dir = history_dir(path);
+    match tokio::fs::remove_dir_all(&dir).await {
+        Ok(()) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err.to_string()),
+    }
+    let legacy = history_path(path);
+    match tokio::fs::remove_file(&legacy).await {
+        Ok(()) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err.to_string()),
+    }
     Ok(())
 }
 
@@ -343,6 +654,7 @@ mod tests {
     fn message(at: u64, text: &str) -> TextMessageView {
         TextMessageView {
             seq: 0,
+            history_cursor: 0,
             from: "alice".into(),
             from_uid: "uid-alice".into(),
             from_id: 8,
@@ -488,7 +800,141 @@ mod tests {
             "a bad line must not break history loading"
         );
         compact_history(&path, 10).await.unwrap();
-        assert_eq!(tokio::fs::read_to_string(&path).await.unwrap().trim(), "");
+        assert!(!tokio::fs::try_exists(&path).await.unwrap());
+        assert!(load_history(&path, "x", 10).await.unwrap().is_empty());
+
+        let _ = tokio::fs::remove_dir_all(&dir).await;
+    }
+
+    #[tokio::test]
+    async fn sharded_history_rotates_shards_bounds_retention_and_pages_by_scope() {
+        let dir = std::env::temp_dir().join(format!(
+            "flspeak-sharded-history-{:x}",
+            rand::random::<u64>()
+        ));
+        let path = history_path(&dir.join("preferences.json"));
+        let _ = tokio::fs::remove_dir_all(&dir).await;
+
+        let total = HISTORY_SHARD_SIZE + 25;
+        let mut cursors = Vec::new();
+        for idx in 0..total {
+            let msg = TextMessageView {
+                target_mode: if idx % 3 == 0 { 3 } else { 2 },
+                target_id: if idx % 3 == 0 {
+                    0
+                } else if idx % 2 == 0 {
+                    10
+                } else {
+                    20
+                },
+                ..message(1000, &format!("m-{idx}"))
+            };
+            let cursor = append_history(&path, "srv-a:9987", &msg).await.unwrap();
+            assert!(cursor > 0);
+            cursors.push(cursor);
+        }
+        // Cursors must be strictly increasing even when timestamps are identical.
+        for pair in cursors.windows(2) {
+            assert!(pair[0] < pair[1], "expected monotonic cursor: {pair:?}");
+        }
+
+        // First page of channel 10 returns newest 5 items and indicates has_more.
+        let page1 = load_history_page(
+            &path,
+            "srv-a:9987",
+            HistoryScopeFilter::Channel(10),
+            None,
+            5,
+        )
+        .await
+        .unwrap();
+        assert_eq!(page1.messages.len(), 5);
+        assert!(page1.has_more);
+        assert_eq!(page1.oldest_cursor, Some(page1.messages[0].history_cursor));
+
+        // Second page starts strictly before page1.oldest_cursor with zero overlap.
+        let page2 = load_history_page(
+            &path,
+            "srv-a:9987",
+            HistoryScopeFilter::Channel(10),
+            page1.oldest_cursor,
+            5,
+        )
+        .await
+        .unwrap();
+        assert_eq!(page2.messages.len(), 5);
+        assert!(
+            page2.messages.last().unwrap().history_cursor
+                < page1.messages.first().unwrap().history_cursor
+        );
+
+        // Legacy DM without peer_uid still matches Direct(from_uid) when !from_self.
+        let legacy_dm = TextMessageView {
+            from_uid: "alice-uid".into(),
+            target_mode: 1,
+            target_id: 1,
+            peer_uid: String::new(),
+            from_self: false,
+            ..message(2000, "legacy dm")
+        };
+        append_history(&path, "srv-a:9987", &legacy_dm)
+            .await
+            .unwrap();
+        let dm_page = load_history_page(
+            &path,
+            "srv-a:9987",
+            HistoryScopeFilter::Direct("alice-uid".into()),
+            None,
+            10,
+        )
+        .await
+        .unwrap();
+        assert_eq!(dm_page.messages.len(), 1);
+        assert_eq!(dm_page.messages[0].message, "legacy dm");
+        assert!(!dm_page.has_more);
+
+        // Clear removes all shards.
+        clear_history(&path).await.unwrap();
+        let after_clear = load_history_page(&path, "srv-a:9987", HistoryScopeFilter::All, None, 10)
+            .await
+            .unwrap();
+        assert!(after_clear.messages.is_empty());
+        assert!(!after_clear.has_more);
+        assert!(after_clear.oldest_cursor.is_none());
+
+        let _ = tokio::fs::remove_dir_all(&dir).await;
+    }
+
+    #[tokio::test]
+    async fn legacy_messages_jsonl_migrates_into_shards_and_skips_corrupt_lines() {
+        let dir = std::env::temp_dir().join(format!(
+            "flspeak-migrate-history-{:x}",
+            rand::random::<u64>()
+        ));
+        let path = history_path(&dir.join("preferences.json"));
+        let _ = tokio::fs::remove_dir_all(&dir).await;
+        tokio::fs::create_dir_all(&dir).await.unwrap();
+        let mut legacy = String::new();
+        for idx in 0..4 {
+            let line = serde_json::to_string(&HistoryEntry::new(
+                "srv-m:9987",
+                &message(10 + idx, &format!("old-{idx}")),
+            ))
+            .unwrap();
+            legacy.push_str(&line);
+            legacy.push('\n');
+        }
+        legacy.push_str("corrupt-line\n");
+        tokio::fs::write(&path, legacy).await.unwrap();
+
+        let page = load_history_page(&path, "srv-m:9987", HistoryScopeFilter::All, None, 10)
+            .await
+            .unwrap();
+        assert_eq!(page.messages.len(), 4);
+        assert_eq!(page.messages[0].message, "old-0");
+        assert_eq!(page.messages[3].message, "old-3");
+        assert!(!tokio::fs::try_exists(&path).await.unwrap());
+        assert!(tokio::fs::try_exists(history_dir(&path)).await.unwrap());
 
         let _ = tokio::fs::remove_dir_all(&dir).await;
     }

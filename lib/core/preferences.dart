@@ -268,6 +268,7 @@ class SessionPreferences {
     this.streamViewerHeight,
     this.voiceMeterSource = VoiceMeterSource.microphone,
     this.serverIcons = const {},
+    Map<String, Set<int>> collapsedChannels = const <String, Set<int>>{},
     this.screenShareResolution = ScreenShareResolutionPreset.p720,
     this.screenShareFrameRate = ScreenShareFrameRatePreset.fps30,
     this.screenShareCodec = ScreenShareCodecPreference.h264,
@@ -278,7 +279,8 @@ class SessionPreferences {
     this.closeToTray = true,
     this.logLevel = AppLogLevel.defaultForBuild,
   }) : _rawHotkeys = hotkeys,
-       _rawPttHotkey = pttHotkey;
+       _rawPttHotkey = pttHotkey,
+       _rawCollapsedChannels = collapsedChannels;
 
   /// 没有设置过昵称时的默认值。
   static const fallbackNickname = 'FlSpeakUser';
@@ -375,6 +377,44 @@ class SessionPreferences {
 
   final VoiceMeterSource voiceMeterSource;
   final Map<String, ServerIconChoice> serverIcons;
+  final Map<String, Set<int>> _rawCollapsedChannels;
+
+  /// 各服务器频道树已折叠的父频道 ID 集合（不可变视图）。
+  Map<String, Set<int>> get collapsedChannels =>
+      Map<String, Set<int>>.unmodifiable(
+        _normalizeCollapsedChannels(_rawCollapsedChannels),
+      );
+
+  /// 读取指定服务器的已折叠父频道 ID 集合。
+  Set<int> collapsedChannelsFor(String? serverId) {
+    if (serverId == null || serverId.trim().isEmpty) {
+      return const <int>{};
+    }
+    final ids = _rawCollapsedChannels[serverId.trim()];
+    if (ids == null || ids.isEmpty) {
+      return const <int>{};
+    }
+    final filtered = ids.where((id) => id > 0).toSet();
+    return filtered.isEmpty ? const <int>{} : Set<int>.unmodifiable(filtered);
+  }
+
+  static Map<String, Set<int>> _normalizeCollapsedChannels(
+    Map<String, Set<int>> raw,
+  ) {
+    final result = <String, Set<int>>{};
+    for (final entry in raw.entries) {
+      final key = entry.key.trim();
+      if (key.isEmpty) {
+        continue;
+      }
+      final ids = entry.value.where((id) => id > 0).toSet();
+      if (ids.isNotEmpty) {
+        result[key] = Set<int>.unmodifiable(ids);
+      }
+    }
+    return result;
+  }
+
   final ScreenShareResolutionPreset screenShareResolution;
   final ScreenShareFrameRatePreset screenShareFrameRate;
   final ScreenShareCodecPreference screenShareCodec;
@@ -404,6 +444,7 @@ class SessionPreferences {
     Object? streamViewerHeight = _unset,
     VoiceMeterSource? voiceMeterSource,
     Map<String, ServerIconChoice>? serverIcons,
+    Map<String, Set<int>>? collapsedChannels,
     ScreenShareResolutionPreset? screenShareResolution,
     ScreenShareFrameRatePreset? screenShareFrameRate,
     ScreenShareCodecPreference? screenShareCodec,
@@ -446,6 +487,7 @@ class SessionPreferences {
           : streamViewerHeight as double?,
       voiceMeterSource: voiceMeterSource ?? this.voiceMeterSource,
       serverIcons: serverIcons ?? this.serverIcons,
+      collapsedChannels: collapsedChannels ?? _rawCollapsedChannels,
       screenShareResolution:
           screenShareResolution ?? this.screenShareResolution,
       screenShareFrameRate: screenShareFrameRate ?? this.screenShareFrameRate,
@@ -553,6 +595,10 @@ class SessionPreferences {
     'streamViewerHeight': streamViewerHeight,
     'voiceMeterSource': voiceMeterSource.id,
     'serverIcons': serverIcons.map((id, icon) => MapEntry(id, icon.id)),
+    'collapsedChannels': <String, Object?>{
+      for (final entry in collapsedChannels.entries)
+        if (entry.value.isNotEmpty) entry.key: (entry.value.toList()..sort()),
+    },
     'screenShareResolution': screenShareResolution.id,
     'screenShareFrameRate': screenShareFrameRate.fps,
     'screenShareCodec': screenShareCodec.id,
@@ -608,6 +654,28 @@ class SessionPreferences {
           serverIcons[entry.key as String] = ServerIconChoice.fromId(
             entry.value,
           );
+        }
+      }
+    }
+    final rawCollapsed = ui['collapsedChannels'];
+    final collapsedChannels = <String, Set<int>>{};
+    if (rawCollapsed is Map) {
+      for (final entry in rawCollapsed.entries) {
+        final rawKey = entry.key;
+        final rawValue = entry.value;
+        if (rawKey is! String || rawValue is! List) {
+          continue;
+        }
+        final key = rawKey.trim();
+        if (key.isEmpty) {
+          continue;
+        }
+        final ids = <int>{
+          for (final item in rawValue)
+            if (item is int && item > 0) item,
+        };
+        if (ids.isNotEmpty) {
+          collapsedChannels[key] = Set<int>.unmodifiable(ids);
         }
       }
     }
@@ -739,6 +807,7 @@ class SessionPreferences {
           : null,
       voiceMeterSource: VoiceMeterSource.fromId(ui['voiceMeterSource']),
       serverIcons: Map.unmodifiable(serverIcons),
+      collapsedChannels: Map.unmodifiable(collapsedChannels),
       screenShareResolution: ScreenShareResolutionPreset.fromId(
         ui['screenShareResolution'],
       ),
@@ -1250,6 +1319,36 @@ class PreferencesController extends Notifier<SessionPreferences> {
     );
   }
 
+  void setChannelCollapsed(String serverId, int channelId, bool collapsed) {
+    final key = serverId.trim();
+    if (key.isEmpty || channelId <= 0) {
+      return;
+    }
+    final currentMap = state.collapsedChannels;
+    final currentSet = currentMap[key] ?? const <int>{};
+    if (collapsed == currentSet.contains(channelId)) {
+      return;
+    }
+    final nextSet = Set<int>.of(currentSet);
+    if (collapsed) {
+      nextSet.add(channelId);
+    } else {
+      nextSet.remove(channelId);
+    }
+    final nextMap = Map<String, Set<int>>.of(currentMap);
+    if (nextSet.isEmpty) {
+      nextMap.remove(key);
+    } else {
+      nextMap[key] = Set<int>.unmodifiable(nextSet);
+    }
+    _update(state.copyWith(collapsedChannels: Map.unmodifiable(nextMap)));
+  }
+
+  void toggleCollapsedChannel(String serverId, int channelId) {
+    final collapsed = state.collapsedChannelsFor(serverId).contains(channelId);
+    setChannelCollapsed(serverId, channelId, !collapsed);
+  }
+
   void moveServerPreferences(String oldId, String newId) {
     final icons = {...state.serverIcons};
     final icon = icons.remove(oldId);
@@ -1257,7 +1356,18 @@ class PreferencesController extends Notifier<SessionPreferences> {
     final connected = {...state.lastConnected};
     final at = connected.remove(oldId);
     if (at != null) connected[newId] = at;
-    _update(state.copyWith(serverIcons: icons, lastConnected: connected));
+    final collapsed = {...state.collapsedChannels};
+    final collapsedSet = collapsed.remove(oldId);
+    if (collapsedSet != null && collapsedSet.isNotEmpty) {
+      collapsed[newId] = collapsedSet;
+    }
+    _update(
+      state.copyWith(
+        serverIcons: icons,
+        lastConnected: connected,
+        collapsedChannels: Map.unmodifiable(collapsed),
+      ),
+    );
   }
 
   void markConnected(String serverId, DateTime at) {

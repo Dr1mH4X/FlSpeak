@@ -28,6 +28,7 @@ import 'package:flspeak/core/models.dart';
 import 'package:flspeak/core/notices.dart';
 import 'package:flspeak/core/providers.dart';
 import 'package:flspeak/core/preferences.dart';
+import 'package:flspeak/core/stream_publisher.dart';
 import 'package:flspeak/core/update_check.dart';
 import 'package:flspeak/router.dart';
 import 'package:flspeak/widgets/app_navigation_sidebar.dart';
@@ -49,6 +50,8 @@ class _PttSession extends SessionController {
   final bool initialPttMode;
   final bool initialConnected;
   final presses = <bool>[];
+  int disconnectCalls = 0;
+  int stopScreenShareCalls = 0;
 
   @override
   SessionView build() => SessionView(
@@ -57,6 +60,22 @@ class _PttSession extends SessionController {
         : const CoreSessionState.disconnected(),
     pttMode: initialPttMode,
   );
+
+  void setSessionState(CoreSessionState next) {
+    state = state.copyWith(state: next);
+  }
+
+  @override
+  Future<bool> disconnect() async {
+    disconnectCalls++;
+    state = state.copyWith(state: const CoreSessionState.disconnected());
+    return true;
+  }
+
+  @override
+  Future<void> stopScreenShare() async {
+    stopScreenShareCalls++;
+  }
 
   @override
   Future<void> setPttMode(bool enabled) async {
@@ -2009,4 +2028,115 @@ void main() {
       ]);
     },
   );
+
+  testWidgets(
+    'disconnect and toggleScreenShare hotkeys dispatch with expected session guards',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(hotkey, (
+        call,
+      ) async {
+        if (call.method == 'syncBindings') {
+          final bindings = call.arguments! as List<Object?>;
+          return <String, Object?>{
+            for (final item in bindings.cast<Map<Object?, Object?>>())
+              item['id']! as String: <String, Object?>{
+                'ok': false,
+                'reason': 'unsupportedPlatform',
+                'code': null,
+              },
+          };
+        }
+        return true;
+      });
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          hotkey,
+          null,
+        ),
+      );
+
+      final controller = _PttSession();
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(_PttCore()),
+          storePathProvider.overrideWithValue(
+            '/tmp/flspeak-test/preferences.json',
+          ),
+          sessionViewProvider.overrideWith(() => controller),
+          streamPublisherProvider.overrideWith(_ActiveStreamPublisher.new),
+          preferencesStoreProvider.overrideWithValue(
+            PreferencesStore.inMemory(
+              preferences: SessionPreferences(
+                nickname: 'Test',
+                locale: 'zh',
+                hotkeys: <HotkeyAction, HotkeyBinding>{
+                  HotkeyAction.disconnect: HotkeyBinding(
+                    keyId: LogicalKeyboardKey.numpadSubtract.keyId,
+                  ),
+                  HotkeyAction.toggleScreenShare: HotkeyBinding(
+                    keyId: LogicalKeyboardKey.f15.keyId,
+                  ),
+                },
+              ),
+            ),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const TsClientApp(),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // toggleScreenShare stops an active share when connected in a channel.
+      await tester.sendKeyDownEvent(
+        LogicalKeyboardKey.f15,
+        platform: 'windows',
+      );
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.f15, platform: 'windows');
+      await tester.pump();
+      expect(controller.stopScreenShareCalls, equals(1));
+
+      // toggleScreenShare is ignored when not in a channel (channelId == 0).
+      controller.setSessionState(
+        const CoreSessionState.connected(clientId: 1, channelId: 0),
+      );
+      await tester.sendKeyDownEvent(
+        LogicalKeyboardKey.f15,
+        platform: 'windows',
+      );
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.f15, platform: 'windows');
+      await tester.pump();
+      expect(controller.stopScreenShareCalls, equals(1));
+
+      // disconnect works even while reconnecting/connecting.
+      controller.setSessionState(
+        const CoreSessionState.reconnecting(attempt: 1, delayMs: 1000),
+      );
+      await tester.sendKeyDownEvent(
+        LogicalKeyboardKey.numpadSubtract,
+        platform: 'windows',
+      );
+      await tester.sendKeyUpEvent(
+        LogicalKeyboardKey.numpadSubtract,
+        platform: 'windows',
+      );
+      await tester.pumpAndSettle();
+      expect(controller.disconnectCalls, equals(1));
+
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+}
+
+class _ActiveStreamPublisher extends StreamPublisherController {
+  @override
+  StreamPublisherState build() => const StreamPublisherState(isSharing: true);
 }

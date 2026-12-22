@@ -2015,4 +2015,71 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get cloudImageHideCode => 'Hide redemption code';
+
+  @override
+  String get channelCollapse => 'Collapse channel';
+
+  @override
+  String get channelExpand => 'Expand channel';
+
+  @override
+  String channelUnreadCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count unread messages',
+      one: '1 unread message',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get chatBackToBottom => 'Back to bottom';
+
+  @override
+  String chatUnreadBelow(String count) {
+    return '$count new';
+  }
+
+  @override
+  String get chatSearchMessages => 'Search messages';
+
+  @override
+  String get chatSearchHint => 'Search this conversation';
+
+  @override
+  String get chatSearchPrevious => 'Previous match';
+
+  @override
+  String get chatSearchNext => 'Next match';
+
+  @override
+  String chatSearchMatchCount(int current, int total) {
+    return '$current / $total';
+  }
+
+  @override
+  String get chatLoadOlder => 'Load older messages';
+
+  @override
+  String get settingsClearChatHistory => 'Clear chat history';
+
+  @override
+  String get settingsClearChatHistoryTitle => 'Clear local chat history?';
+
+  @override
+  String get settingsClearChatHistoryBody =>
+      'This deletes all locally saved chat history for every server. This cannot be undone.';
+
+  @override
+  String get settingsClearChatHistoryConfirm => 'Clear';
+
+  @override
+  String get settingsChatHistoryCleared => 'Local chat history cleared';
+
+  @override
+  String get settingsHotkeyDisconnect => 'Disconnect';
+
+  @override
+  String get settingsHotkeyToggleScreenShare => 'Toggle screen share';
 }

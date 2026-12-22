@@ -125,9 +125,21 @@ class WorkspacePage extends ConsumerStatefulWidget {
 }
 
 class _WorkspacePageState extends ConsumerState<WorkspacePage> {
+  bool _chatSearchOpen = false;
+
+  void _setChatSearchOpen(bool open) {
+    if (_chatSearchOpen == open) {
+      return;
+    }
+    setState(() => _chatSearchOpen = open);
+  }
+
   void _selectTab(WorkspaceMainTab tab) {
     if (tab == ref.read(workspaceMainTabProvider)) {
       return;
+    }
+    if (tab != WorkspaceMainTab.chat && _chatSearchOpen) {
+      _chatSearchOpen = false;
     }
     if (tab == WorkspaceMainTab.chat) {
       final selectedMember = ref.read(selectedMemberProvider);
@@ -200,6 +212,9 @@ class _WorkspacePageState extends ConsumerState<WorkspacePage> {
       ),
       (previous, next) {
         if (previous != next) {
+          if (previous?.serverId != next.serverId && _chatSearchOpen) {
+            setState(() => _chatSearchOpen = false);
+          }
           ref.read(externalImageApprovalsProvider.notifier).setActiveScope((
             connected: next.connected,
             serverId: next.serverId,
@@ -213,6 +228,9 @@ class _WorkspacePageState extends ConsumerState<WorkspacePage> {
     );
     ref.listen<int?>(activeChannelIdProvider, (previous, next) {
       if (previous != next) {
+        if (_chatSearchOpen) {
+          setState(() => _chatSearchOpen = false);
+        }
         final view = ref.read(sessionViewProvider);
         ref.read(externalImageApprovalsProvider.notifier).setActiveScope((
           connected: view.connected,
@@ -278,6 +296,16 @@ class _WorkspacePageState extends ConsumerState<WorkspacePage> {
           title: channel != null ? channelDisplayName(channel) : l10n.appName,
           backAction: () => navigateWorkspaceBack(context),
           actions: [
+            if (channel != null)
+              IconButton(
+                onPressed: () => _setChatSearchOpen(!_chatSearchOpen),
+                isSelected: _chatSearchOpen,
+                icon: Icon(
+                  Icons.search_rounded,
+                  size: IconSizes.toolbar,
+                  semanticLabel: l10n.chatSearchMessages,
+                ),
+              ),
             if (connected && selfChannelId != null)
               const _CompactScreenShareButton(),
           ],
@@ -501,6 +529,8 @@ class _WorkspacePageState extends ConsumerState<WorkspacePage> {
           tab: tab,
           detailsGlyph: detailsGlyph,
           onTabSelected: _selectTab,
+          chatSearchOpen: _chatSearchOpen,
+          onToggleChatSearch: () => _setChatSearchOpen(!_chatSearchOpen),
         ),
         Expanded(child: SafeArea(top: false, left: false, child: mainPane)),
       ],
@@ -544,7 +574,11 @@ class _WorkspacePageState extends ConsumerState<WorkspacePage> {
       );
     }
 
-    return _ChannelChatBody(channel: channel);
+    return _ChannelChatBody(
+      channel: channel,
+      searchOpen: _chatSearchOpen,
+      onSearchOpenChanged: _setChatSearchOpen,
+    );
   }
 
   Widget _buildBody(
@@ -626,7 +660,11 @@ class _WorkspacePageState extends ConsumerState<WorkspacePage> {
       case WorkspaceMainTab.media:
         return _ChannelMediaBody(channelId: channel.id);
       case WorkspaceMainTab.chat:
-        return _ChannelChatBody(channel: channel);
+        return _ChannelChatBody(
+          channel: channel,
+          searchOpen: _chatSearchOpen,
+          onSearchOpenChanged: _setChatSearchOpen,
+        );
     }
   }
 }

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show setEquals;
 import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart'
     hide
@@ -16,6 +17,7 @@ import 'package:flspeak_ffi/flspeak_ffi.dart';
 
 import '../../../core/channel_display.dart';
 import '../../../core/models.dart';
+import '../../../core/preferences.dart';
 import '../../../core/providers.dart';
 import '../../../core/stream_publisher.dart';
 import '../../../l10n/app_localizations.dart';
@@ -28,6 +30,7 @@ import '../../../widgets/prism.dart';
 import '../../../widgets/window_header.dart';
 import '../workspace_state.dart';
 import 'channel_password_dialog.dart';
+import 'channel_tree_model.dart';
 import 'client_actions.dart';
 import 'member_avatar.dart';
 import 'member_status_flags.dart';
@@ -227,7 +230,12 @@ class _ChannelTreeState extends ConsumerState<_ChannelTree> {
   ({int channelId, SelectedChannel? fallback, Timer timer})? _pendingTap;
   List<ChannelView>? _cachedChannels;
   List<ClientView>? _cachedClients;
-  List<_TreeRow> _cachedRows = const [];
+  Set<int>? _cachedCollapsedIds;
+  List<ChannelTreeRow> _cachedRows = const [];
+  Map<int, int> _cachedCollapsedAncestors = const {};
+  Map<int, int>? _cachedUnreadCounts;
+  Map<int, int> _cachedUnreadSourceAncestors = const {};
+  Map<int, int> _cachedVisibleUnread = const {};
 
   @override
   void dispose() {
@@ -235,56 +243,41 @@ class _ChannelTreeState extends ConsumerState<_ChannelTree> {
     super.dispose();
   }
 
-  List<_TreeRow> _flattenCached(
+  List<ChannelTreeRow> _flattenCached(
     List<ChannelView> channels,
     List<ClientView> clients,
+    Set<int> collapsedChannelIds,
   ) {
     if (identical(channels, _cachedChannels) &&
-        identical(clients, _cachedClients)) {
+        identical(clients, _cachedClients) &&
+        setEquals(collapsedChannelIds, _cachedCollapsedIds)) {
       return _cachedRows;
     }
-    final channelIds = <int>{for (final channel in channels) channel.id};
-    final roots = <ChannelView>[];
-    final childrenByParent = <int, List<ChannelView>>{};
-    for (final channel in channels) {
-      if (!channelIds.contains(channel.parentId)) {
-        roots.add(channel);
-      } else {
-        (childrenByParent[channel.parentId] ??= <ChannelView>[]).add(channel);
-      }
-    }
-    final clientsByChannel = <int, List<ClientView>>{};
-    for (final client in sortClients(clients)) {
-      (clientsByChannel[client.channelId] ??= <ClientView>[]).add(client);
-    }
-
-    final rows = <_TreeRow>[];
-    void walk(ChannelView channel, int depth) {
-      // spacer 只改变名字的画法：行高、选中与加入都和普通频道一致（官方
-      // 客户端里双击装饰频道同样能进入房间）。
-      final spacer = parseChannelSpacer(channel.name);
-      rows.add(_ChannelRow(channel: channel, depth: depth, spacer: spacer));
-      final members = clientsByChannel[channel.id];
-      if (members != null) {
-        for (final member in members) {
-          rows.add(_MemberRow(client: member, depth: depth + 1));
-        }
-      }
-      final children = childrenByParent[channel.id];
-      if (children != null) {
-        for (final child in children) {
-          walk(child, depth + 1);
-        }
-      }
-    }
-
-    for (final root in roots) {
-      walk(root, 0);
-    }
+    final flattened = flattenChannelTree(
+      channels: channels,
+      clients: clients,
+      collapsedChannelIds: collapsedChannelIds,
+    );
     _cachedChannels = channels;
     _cachedClients = clients;
-    _cachedRows = rows;
-    return rows;
+    _cachedCollapsedIds = Set<int>.of(collapsedChannelIds);
+    _cachedRows = flattened.rows;
+    _cachedCollapsedAncestors = flattened.collapsedAncestorByChannelId;
+    return _cachedRows;
+  }
+
+  Map<int, int> _visibleUnreadCached(Map<int, int> unreadChannelCounts) {
+    if (identical(unreadChannelCounts, _cachedUnreadCounts) &&
+        identical(_cachedCollapsedAncestors, _cachedUnreadSourceAncestors)) {
+      return _cachedVisibleUnread;
+    }
+    _cachedUnreadCounts = unreadChannelCounts;
+    _cachedUnreadSourceAncestors = _cachedCollapsedAncestors;
+    _cachedVisibleUnread = aggregateVisibleChannelUnread(
+      unreadChannelCounts: unreadChannelCounts,
+      collapsedAncestorByChannelId: _cachedCollapsedAncestors,
+    );
+    return _cachedVisibleUnread;
   }
 
   @override
@@ -298,6 +291,7 @@ class _ChannelTreeState extends ConsumerState<_ChannelTree> {
       :selfChannelId,
       :channels,
       :clients,
+      :unreadChannelCounts,
     ) = ref.watch(
       sessionViewProvider.select(
         (view) => (
@@ -307,8 +301,12 @@ class _ChannelTreeState extends ConsumerState<_ChannelTree> {
           selfChannelId: view.selfChannelId,
           channels: view.channels,
           clients: view.clients,
+          unreadChannelCounts: view.unreadChannelCounts,
         ),
       ),
+    );
+    final collapsedChannelIds = ref.watch(
+      preferencesProvider.select((p) => p.collapsedChannelsFor(activeServerId)),
     );
     final activeId = ref.watch(activeChannelIdProvider);
     final hasSelectedMember = ref.watch(
@@ -422,7 +420,8 @@ class _ChannelTreeState extends ConsumerState<_ChannelTree> {
       );
     }
 
-    final rows = _flattenCached(channels, clients);
+    final rows = _flattenCached(channels, clients, collapsedChannelIds);
+    final visibleUnread = _visibleUnreadCached(unreadChannelCounts);
     if (rows.isEmpty) {
       // 掉线时主区域已经说明状态，频道栏留空，不再重复同一句话。
       if (!connected) {
@@ -449,41 +448,65 @@ class _ChannelTreeState extends ConsumerState<_ChannelTree> {
       itemBuilder: (context, index) {
         final row = rows[index];
         return switch (row) {
-          _ChannelRow(:final channel, :final depth, :final spacer) =>
-            MemoBuilder(
-              inputs: [
-                channel,
-                depth,
-                !hasSelectedMember && channel.id == activeId,
-                canJoinChannel(channel),
-                spacer?.align,
-                spacer?.text,
-                scheme.primaryContainer,
-                scheme.onPrimaryContainer,
-                scheme.onSurfaceVariant,
-                dividerColor,
-                reduceMotion,
-                compact,
-                widget.onShowChannelDetails != null,
-                widget.onShowChannelFiles != null,
-              ],
-              builder: (context) => _ChannelTile(
-                channel: channel,
-                depth: depth,
-                selected: !hasSelectedMember && channel.id == activeId,
-                onTap: () => tap(channel),
-                onJoin: () => joinFromMenu(channel),
-                canJoin: canJoinChannel(channel),
-                spacer: spacer,
-                onShowDetails: compact && widget.onShowChannelDetails != null
-                    ? () => widget.onShowChannelDetails!(channel)
-                    : null,
-                onShowFiles: compact && widget.onShowChannelFiles != null
-                    ? () => widget.onShowChannelFiles!(channel)
-                    : null,
-              ),
-            ),
-          _MemberRow(:final client, :final depth) => MemoBuilder(
+          ChannelTreeChannelRow(
+            :final channel,
+            :final depth,
+            :final hasChildren,
+            :final collapsed,
+            :final spacer,
+          ) =>
+            () {
+              final rowUnread = visibleUnread[channel.id] ?? 0;
+              final isSelected = !hasSelectedMember && channel.id == activeId;
+              final rowCanJoin = canJoinChannel(channel);
+              return MemoBuilder(
+                inputs: [
+                  channel,
+                  depth,
+                  hasChildren,
+                  collapsed,
+                  rowUnread,
+                  isSelected,
+                  rowCanJoin,
+                  spacer?.align,
+                  spacer?.text,
+                  scheme.primary,
+                  scheme.onPrimary,
+                  scheme.primaryContainer,
+                  scheme.onPrimaryContainer,
+                  scheme.onSurfaceVariant,
+                  dividerColor,
+                  reduceMotion,
+                  compact,
+                  widget.onShowChannelDetails != null,
+                  widget.onShowChannelFiles != null,
+                ],
+                builder: (context) => _ChannelTile(
+                  channel: channel,
+                  depth: depth,
+                  selected: isSelected,
+                  hasChildren: hasChildren,
+                  collapsed: collapsed,
+                  unreadCount: rowUnread,
+                  onToggleCollapse: activeServerId == null || !hasChildren
+                      ? null
+                      : () => ref
+                            .read(preferencesProvider.notifier)
+                            .toggleCollapsedChannel(activeServerId, channel.id),
+                  onTap: () => tap(channel),
+                  onJoin: () => joinFromMenu(channel),
+                  canJoin: rowCanJoin,
+                  spacer: spacer,
+                  onShowDetails: compact && widget.onShowChannelDetails != null
+                      ? () => widget.onShowChannelDetails!(channel)
+                      : null,
+                  onShowFiles: compact && widget.onShowChannelFiles != null
+                      ? () => widget.onShowChannelFiles!(channel)
+                      : null,
+                ),
+              );
+            }(),
+          ChannelTreeMemberRow(:final client, :final depth) => MemoBuilder(
             inputs: [
               client,
               depth,
@@ -509,25 +532,6 @@ class _ChannelTreeState extends ConsumerState<_ChannelTree> {
   }
 }
 
-sealed class _TreeRow {
-  const _TreeRow();
-}
-
-class _ChannelRow extends _TreeRow {
-  const _ChannelRow({required this.channel, required this.depth, this.spacer});
-
-  final ChannelView channel;
-  final int depth;
-  final ChannelSpacer? spacer;
-}
-
-class _MemberRow extends _TreeRow {
-  const _MemberRow({required this.client, required this.depth});
-
-  final ClientView client;
-  final int depth;
-}
-
 class _ChannelTile extends StatelessWidget {
   const _ChannelTile({
     required this.channel,
@@ -536,6 +540,10 @@ class _ChannelTile extends StatelessWidget {
     required this.onTap,
     required this.onJoin,
     required this.canJoin,
+    this.hasChildren = false,
+    this.collapsed = false,
+    this.unreadCount = 0,
+    this.onToggleCollapse,
     this.spacer,
     this.onShowDetails,
     this.onShowFiles,
@@ -544,6 +552,10 @@ class _ChannelTile extends StatelessWidget {
   final ChannelView channel;
   final int depth;
   final bool selected;
+  final bool hasChildren;
+  final bool collapsed;
+  final int unreadCount;
+  final VoidCallback? onToggleCollapse;
 
   /// 桌面单击预览、窄屏单击直接加入并进入二级频道页。
   final VoidCallback onTap;
@@ -557,6 +569,69 @@ class _ChannelTile extends StatelessWidget {
   final ChannelSpacer? spacer;
   final VoidCallback? onShowDetails;
   final VoidCallback? onShowFiles;
+
+  Widget _buildCollapseToggle(
+    BuildContext context,
+    AppLocalizations l10n,
+    Color foreground,
+  ) {
+    final label = collapsed ? l10n.channelExpand : l10n.channelCollapse;
+    return Semantics(
+      container: true,
+      button: true,
+      label: label,
+      excludeSemantics: true,
+      child: AnimatedInkWell(
+        onTap: onToggleCollapse,
+        customBorder: AppShape.sm,
+        child: SizedBox(
+          width: 24,
+          height: 36,
+          child: Center(
+            child: Icon(
+              collapsed
+                  ? Icons.chevron_right_rounded
+                  : Icons.expand_more_rounded,
+              size: IconSizes.small + 2,
+              color: foreground,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildUnreadPill(BuildContext context, AppLocalizations l10n) {
+    final scheme = context.scheme;
+    final label = unreadCount > 99 ? '99+' : '$unreadCount';
+    return Semantics(
+      container: true,
+      label: l10n.channelUnreadCount(unreadCount),
+      excludeSemantics: true,
+      child: Padding(
+        padding: const EdgeInsets.only(left: 6),
+        child: DecoratedBox(
+          decoration: ShapeDecoration(
+            color: selected ? scheme.onPrimaryContainer : scheme.primary,
+            shape: AppShape.full,
+          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+            child: Text(
+              label,
+              maxLines: 1,
+              style: context.texts.labelSmall?.copyWith(
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                color: selected ? scheme.primaryContainer : scheme.onPrimary,
+                fontFeatures: tabularFigures,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -572,6 +647,12 @@ class _ChannelTile extends StatelessWidget {
           glyph: AppGlyphs.login,
           label: l10n.channelJoinMenu,
           onPressed: onJoin,
+        ),
+      if (hasChildren && onToggleCollapse != null)
+        PopupMenuItem(
+          glyph: collapsed ? Glyphs.chevronForward : Glyphs.chevronDown,
+          label: collapsed ? l10n.channelExpand : l10n.channelCollapse,
+          onPressed: onToggleCollapse,
         ),
       if (onShowDetails != null)
         PopupMenuItem(
@@ -616,9 +697,19 @@ class _ChannelTile extends StatelessWidget {
                     padding: const EdgeInsets.only(right: 14),
                     child: spacer == null
                         ? Padding(
-                            padding: const EdgeInsets.only(left: 12),
+                            padding: EdgeInsets.only(
+                              left: hasChildren && onToggleCollapse != null
+                                  ? 4
+                                  : 12,
+                            ),
                             child: Row(
                               children: [
+                                if (hasChildren && onToggleCollapse != null)
+                                  _buildCollapseToggle(
+                                    context,
+                                    l10n,
+                                    foreground,
+                                  ),
                                 ChannelIcon(
                                   iconId: channel.iconId,
                                   color: foreground,
@@ -651,8 +742,28 @@ class _ChannelTile extends StatelessWidget {
                                           l10n.channelPasswordProtected,
                                     ),
                                   ),
+                                if (unreadCount > 0)
+                                  _buildUnreadPill(context, l10n),
                               ],
                             ),
+                          )
+                        : (hasChildren && onToggleCollapse != null) ||
+                              unreadCount > 0
+                        ? Row(
+                            children: [
+                              if (hasChildren && onToggleCollapse != null)
+                                Padding(
+                                  padding: const EdgeInsets.only(left: 4),
+                                  child: _buildCollapseToggle(
+                                    context,
+                                    l10n,
+                                    foreground,
+                                  ),
+                                ),
+                              Expanded(child: _spacerBody(context, foreground)),
+                              if (unreadCount > 0)
+                                _buildUnreadPill(context, l10n),
+                            ],
                           )
                         : _spacerBody(context, foreground),
                   ),

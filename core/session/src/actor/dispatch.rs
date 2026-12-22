@@ -680,6 +680,22 @@ impl Actor {
             SessionCommand::HandleHeadlessTrayAction { action } => {
                 self.handle_headless_tray_action(action).await;
             }
+            SessionCommand::LoadHistoryPage {
+                target_mode,
+                target_id,
+                peer_uid,
+                before_cursor,
+                limit,
+                reply,
+            } => {
+                let _ = reply.send(
+                    self.load_history_page(target_mode, target_id, peer_uid, before_cursor, limit)
+                        .await,
+                );
+            }
+            SessionCommand::ClearHistory { reply } => {
+                let _ = reply.send(self.clear_history().await);
+            }
         }
         true
     }

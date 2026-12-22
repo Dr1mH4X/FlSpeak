@@ -601,6 +601,7 @@ async fn recent_messages_ring_buffer_assigns_seq_and_preserves_live_history_acro
         "srv.example.com:9987",
         &TextMessageView {
             seq: 0,
+            history_cursor: 0,
             from: "Peer".into(),
             from_uid: "peer-uid".into(),
             from_id: 2,
@@ -617,7 +618,7 @@ async fn recent_messages_ring_buffer_assigns_seq_and_preserves_live_history_acro
 
     actor.emit_history(false).await;
     match events.recv().await.unwrap() {
-        SessionEvent::History { messages } => {
+        SessionEvent::History { messages, .. } => {
             assert_eq!(messages.len(), 1);
             assert_eq!(messages[0].seq, 0);
             assert_eq!(messages[0].message, "from disk");
@@ -649,6 +650,7 @@ async fn recent_messages_ring_buffer_assigns_seq_and_preserves_live_history_acro
             epoch: actor.connection_epoch,
             message: TextMessageView {
                 seq: 0,
+                history_cursor: 0,
                 from: "Peer".into(),
                 from_uid: "peer-uid".into(),
                 from_id: 2,
@@ -717,7 +719,7 @@ async fn recent_messages_ring_buffer_assigns_seq_and_preserves_live_history_acro
     // 重连恢复后 emit_history(true) 直接重放内存缓冲，保留欢迎语和实时 seq。
     actor.emit_history(true).await;
     while let Ok(ev) = events.try_recv() {
-        if let SessionEvent::History { messages } = ev {
+        if let SessionEvent::History { messages, .. } = ev {
             assert_eq!(messages.len(), 3);
             assert_eq!(messages[0].seq, 0);
             assert_eq!(messages[1].seq, 1);
@@ -731,6 +733,7 @@ async fn recent_messages_ring_buffer_assigns_seq_and_preserves_live_history_acro
         let seq = actor.alloc_message_seq();
         actor.push_recent_message(TextMessageView {
             seq,
+            history_cursor: 0,
             from: "Peer".into(),
             from_uid: "peer-uid".into(),
             from_id: 2,
@@ -828,4 +831,63 @@ fn active_transfer_guard_tracks_in_flight_count_across_drop() {
     actor.network_monitor = Some(crate::network::NetworkMonitor::new());
     actor.invalidate_handlers();
     assert!(actor.network_monitor.is_none());
+}
+
+#[tokio::test]
+async fn actor_clear_history_works_connected_and_disconnected_and_emits_empty_history() {
+    let dir = std::env::temp_dir().join(format!(
+        "flspeak-actor-clear-history-{}",
+        rand::random::<u64>()
+    ));
+    tokio::fs::create_dir_all(&dir).await.unwrap();
+    let mut actor = audio_actor();
+    actor.store_path = dir.join("preferences.json");
+    actor.active_server_id = Some("srv.example.com:9987".into());
+    actor.self_channel_id = 5;
+    let mut events = actor.events.subscribe();
+
+    actor
+        .handle_signal(SessionSignal::TextMessage {
+            epoch: actor.connection_epoch,
+            message: TextMessageView {
+                seq: 0,
+                history_cursor: 0,
+                from: "Peer".into(),
+                from_uid: "peer-uid".into(),
+                from_id: 2,
+                message: "hello".into(),
+                target_mode: 2,
+                target_id: 5,
+                peer_uid: String::new(),
+                from_self: false,
+                at: 100,
+            },
+        })
+        .await;
+    let _ = events.recv().await.unwrap();
+    let page = actor
+        .load_history_page(Some(2), Some(5), None, None, 10)
+        .await
+        .unwrap();
+    assert_eq!(page.messages.len(), 1);
+    assert!(page.messages[0].history_cursor > 0);
+
+    // Clear while connected clears memory + shards and emits empty History.
+    actor.clear_history().await.unwrap();
+    assert!(actor.recent_messages.is_empty());
+    assert!(!actor.has_more_history);
+    assert!(actor.oldest_history_cursor.is_none());
+    assert!(matches!(
+        events.recv().await.unwrap(),
+        SessionEvent::History {
+            messages,
+            has_more: false,
+            oldest_cursor: None,
+        } if messages.is_empty()
+    ));
+
+    // Clear while disconnected also succeeds.
+    actor.active_server_id = None;
+    actor.clear_history().await.unwrap();
+    let _ = tokio::fs::remove_dir_all(&dir).await;
 }

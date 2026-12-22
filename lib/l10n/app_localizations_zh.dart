@@ -1953,4 +1953,64 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get cloudImageHideCode => '隐藏兑换码';
+
+  @override
+  String get channelCollapse => '折叠频道';
+
+  @override
+  String get channelExpand => '展开频道';
+
+  @override
+  String channelUnreadCount(int count) {
+    return '$count 条未读消息';
+  }
+
+  @override
+  String get chatBackToBottom => '回到底部';
+
+  @override
+  String chatUnreadBelow(String count) {
+    return '$count 条新消息';
+  }
+
+  @override
+  String get chatSearchMessages => '搜索消息';
+
+  @override
+  String get chatSearchHint => '搜索当前会话';
+
+  @override
+  String get chatSearchPrevious => '上一条匹配';
+
+  @override
+  String get chatSearchNext => '下一条匹配';
+
+  @override
+  String chatSearchMatchCount(int current, int total) {
+    return '$current / $total';
+  }
+
+  @override
+  String get chatLoadOlder => '加载更早消息';
+
+  @override
+  String get settingsClearChatHistory => '清除聊天记录';
+
+  @override
+  String get settingsClearChatHistoryTitle => '清除本地聊天记录？';
+
+  @override
+  String get settingsClearChatHistoryBody => '将删除本机保存的所有服务器聊天记录，无法恢复。';
+
+  @override
+  String get settingsClearChatHistoryConfirm => '清除';
+
+  @override
+  String get settingsChatHistoryCleared => '已清除本地聊天记录';
+
+  @override
+  String get settingsHotkeyDisconnect => '断开连接';
+
+  @override
+  String get settingsHotkeyToggleScreenShare => '开关屏幕共享';
 }

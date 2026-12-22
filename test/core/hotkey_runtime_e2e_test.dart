@@ -17,7 +17,7 @@ import 'hotkey_e2e_harness.dart';
 void main() {
   group('Multi-hotkey desktop global channel sync and callbacks', () {
     testWidgets(
-      'syncs all five bound actions with native keycodes and modifier masks via syncBindings',
+      'syncs all seven bound actions with native keycodes and modifier masks via syncBindings',
       (tester) async {
         debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
         addTearDown(() => debugDefaultTargetPlatformOverride = null);
@@ -45,6 +45,13 @@ void main() {
               HotkeyWireIds.toggleVoiceMode: bindingJson(
                 LogicalKeyboardKey.f8,
                 modifiers: HotkeyModifierMasks.meta,
+              ),
+              HotkeyWireIds.disconnect: bindingJson(
+                LogicalKeyboardKey.numpadSubtract,
+                modifiers: HotkeyModifierMasks.ctrl,
+              ),
+              HotkeyWireIds.toggleScreenShare: bindingJson(
+                LogicalKeyboardKey.f15,
               ),
             },
           },
@@ -75,6 +82,13 @@ void main() {
           synced[HotkeyWireIds.toggleVoiceMode]?['modifiers'],
           HotkeyModifierMasks.meta,
         );
+        expect(
+          synced[HotkeyWireIds.disconnect]?['modifiers'],
+          HotkeyModifierMasks.ctrl,
+        );
+        expect(synced[HotkeyWireIds.disconnect]?['code'], 0x4E);
+        expect(synced[HotkeyWireIds.toggleScreenShare]?['modifiers'], 0);
+        expect(synced[HotkeyWireIds.toggleScreenShare]?['code'], 0x71);
       },
     );
 

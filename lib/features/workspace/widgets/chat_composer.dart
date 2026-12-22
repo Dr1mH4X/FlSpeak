@@ -189,122 +189,128 @@ mixin _ChatComposerMixin on _ChatPaneStateBase {
     );
   }
 
-  Widget _buildSlashCommandAutocomplete(BuildContext context, String text) {
-    if (text.isEmpty || text.contains(' ')) {
-      return const SizedBox.shrink();
-    }
-    final bots = _commandBots;
-    if (bots.isEmpty) {
-      return const SizedBox.shrink();
-    }
-
-    final matched =
-        <({ClientView bot, String prefix, BotCommandView command})>[];
-    for (final bot in bots) {
-      final commands = bot.botCommands;
-      if (commands.isEmpty) continue;
-      final prefix = _commandPrefixFor(bot);
-      if (!text.startsWith(prefix)) continue;
-      final query = text.substring(prefix.length).toLowerCase();
-      for (final cmd in commands) {
-        if (cmd.name.toLowerCase().startsWith(query)) {
-          matched.add((bot: bot, prefix: prefix, command: cmd));
-        }
-      }
-    }
-    if (matched.isEmpty) {
+  Widget _buildAutocompletePanel(BuildContext context, TextEditingValue value) {
+    final ac = _currentAutocomplete(value);
+    if (ac == null || ac.items.isEmpty) {
       return const SizedBox.shrink();
     }
 
     final scheme = context.scheme;
     final horizontal = context.isCompact ? 16.0 : 32.0;
+    final maxHeight = math.min(220.0, ac.items.length * 44.0 + 8.0);
     return Padding(
       padding: EdgeInsets.symmetric(horizontal: horizontal),
       child: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(
-            maxWidth: _contentMaxWidth,
-            maxHeight: 220,
-          ),
-          child: Padding(
-            padding: const EdgeInsets.only(bottom: 8),
-            child: _buildFloatingContainer(
-              context,
-              glassStyle: glassMenuStyleOf(context),
-              fallbackColor: scheme.surfaceContainerHighest,
-              shadows: menuShadowsOf(context),
-              clip: true,
-              child: SurfaceScope(
-                level: floatingSurfaceLevelFor(scheme),
-                child: ListView.builder(
-                  shrinkWrap: true,
-                  padding: const EdgeInsets.symmetric(vertical: 4),
-                  itemCount: matched.length,
-                  itemBuilder: (context, index) {
-                    final item = matched[index];
-                    final cmd = item.command;
-                    return AnimatedInkWell(
-                      customBorder: AppShape.sm,
-                      onTap: () {
-                        final completed = '${item.prefix}${cmd.name} ';
-                        _input.value = TextEditingValue(
-                          text: completed,
-                          selection: TextSelection.collapsed(
-                            offset: completed.length,
-                          ),
-                        );
-                        _focus.requestFocus();
-                      },
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 14,
-                          vertical: 8,
-                        ),
-                        child: Row(
-                          children: [
-                            Text(
-                              '${item.prefix}${cmd.name}',
-                              style: context.texts.labelLarge?.copyWith(
-                                color: scheme.primary,
-                                fontWeight: FontWeight.w600,
+        child: TextFieldTapRegion(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxWidth: _contentMaxWidth,
+              maxHeight: maxHeight + 8.0,
+            ),
+            child: Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: _buildFloatingContainer(
+                context,
+                glassStyle: glassMenuStyleOf(context),
+                fallbackColor: scheme.surfaceContainerHighest,
+                shadows: menuShadowsOf(context),
+                clip: true,
+                child: SurfaceScope(
+                  level: floatingSurfaceLevelFor(scheme),
+                  child: PrismListView(
+                    controller: _autocompleteScroll,
+                    padding: const EdgeInsets.symmetric(vertical: 4),
+                    itemExtent: 44,
+                    itemCount: ac.items.length,
+                    itemBuilder: (context, index) {
+                      final item = ac.items[index];
+                      return ValueListenableBuilder<int>(
+                        valueListenable: _autocompleteSelectedIndex,
+                        builder: (context, selectedIndex, _) {
+                          final active =
+                              index ==
+                              selectedIndex.clamp(0, ac.items.length - 1);
+                          final labelColor = active
+                              ? scheme.onPrimaryContainer
+                              : scheme.primary;
+                          final secondaryColor = active
+                              ? scheme.onPrimaryContainer
+                              : scheme.onSurfaceVariant;
+                          return DecoratedBox(
+                            decoration: ShapeDecoration(
+                              color: active
+                                  ? scheme.primaryContainer
+                                  : Colors.transparent,
+                              shape: AppShape.sm,
+                            ),
+                            child: AnimatedInkWell(
+                              customBorder: AppShape.sm,
+                              onTap: () =>
+                                  _applyAutocompleteSelection(ac, index),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 14,
+                                ),
+                                child: Row(
+                                  children: [
+                                    Text(
+                                      item.label,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: context.texts.labelLarge?.copyWith(
+                                        color: labelColor,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                    if (item.args.isNotEmpty) ...[
+                                      const SizedBox(width: 6),
+                                      Text(
+                                        item.args,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: context.texts.bodySmall
+                                            ?.copyWith(
+                                              color: active
+                                                  ? scheme.onPrimaryContainer
+                                                  : scheme.tertiary,
+                                            ),
+                                      ),
+                                    ],
+                                    if (item.description.isNotEmpty) ...[
+                                      const SizedBox(width: 12),
+                                      Expanded(
+                                        child: Text(
+                                          item.description,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: context.texts.bodySmall
+                                              ?.copyWith(color: secondaryColor),
+                                        ),
+                                      ),
+                                    ] else
+                                      const Spacer(),
+                                    if (ac.kind ==
+                                            ChatAutocompleteKind.command &&
+                                        widget.scope == ChatScope.channel &&
+                                        item.secondaryLabel.isNotEmpty) ...[
+                                      const SizedBox(width: 8),
+                                      Text(
+                                        item.secondaryLabel,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: context.texts.labelSmall
+                                            ?.copyWith(color: secondaryColor),
+                                      ),
+                                    ],
+                                  ],
+                                ),
                               ),
                             ),
-                            if (cmd.args.isNotEmpty) ...[
-                              const SizedBox(width: 6),
-                              Text(
-                                cmd.args,
-                                style: context.texts.bodySmall?.copyWith(
-                                  color: scheme.tertiary,
-                                ),
-                              ),
-                            ],
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: Text(
-                                cmd.desc,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: context.texts.bodySmall?.copyWith(
-                                  color: scheme.onSurfaceVariant,
-                                ),
-                              ),
-                            ),
-                            if (widget.scope == ChatScope.channel) ...[
-                              const SizedBox(width: 8),
-                              Text(
-                                item.bot.nickname,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: context.texts.labelSmall?.copyWith(
-                                  color: scheme.onSurfaceVariant,
-                                ),
-                              ),
-                            ],
-                          ],
-                        ),
-                      ),
-                    );
-                  },
+                          );
+                        },
+                      );
+                    },
+                  ),
                 ),
               ),
             ),

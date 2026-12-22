@@ -56,6 +56,7 @@ void main() {
         expect(find.widgetWithText(SettingsTile, '快捷键'), findsOneWidget);
         expect(find.widgetWithText(SettingsTile, '屏幕共享'), findsOneWidget);
         expect(find.widgetWithText(SettingsTile, '图片上传'), findsOneWidget);
+        expect(find.widgetWithText(SettingsTile, '清除聊天记录'), findsOneWidget);
         expect(find.widgetWithText(SettingsTile, '自动检查更新'), findsOneWidget);
         expect(
           find.widgetWithText(SettingsOptionsTile<AppLogLevel>, '日志等级'),
@@ -485,6 +486,9 @@ void main() {
 
         await openSettingsFromApp(tester, container);
         await navigateToGeneralSettings(tester);
+        // Wait past the transient permissionDenied banner before tapping the top row.
+        await tester.pump(const Duration(seconds: 5));
+        await tester.pumpAndSettle();
         await navigateToVoiceSettings(tester);
 
         final voiceMicTile = find.widgetWithText(SettingsTile, '开关麦克风快捷键');
@@ -616,6 +620,9 @@ void main() {
 
         await openSettingsFromApp(tester, container);
         await navigateToGeneralSettings(tester);
+        // Wait past the transient permissionDenied banner before tapping the top row.
+        await tester.pump(const Duration(seconds: 5));
+        await tester.pumpAndSettle();
         await navigateToVoiceSettings(tester);
 
         await clearHotkeyViaModal(
@@ -654,6 +661,9 @@ void main() {
 
         await openSettingsFromApp(tester, container);
         await navigateToGeneralSettings(tester);
+        // Wait past the transient permissionDenied banner before tapping the top row.
+        await tester.pump(const Duration(seconds: 5));
+        await tester.pumpAndSettle();
         await navigateToVoiceSettings(tester);
 
         final modeTile = find.widgetWithText(SettingsTile, '按住说话');
@@ -718,6 +728,9 @@ void main() {
 
         await openSettingsFromApp(tester, container);
         await navigateToGeneralSettings(tester);
+        // Wait past the transient permissionDenied banner before tapping the top row.
+        await tester.pump(const Duration(seconds: 5));
+        await tester.pumpAndSettle();
         await navigateToVoiceSettings(tester);
 
         expect(find.widgetWithText(SettingsTile, '开关麦克风快捷键'), findsOneWidget);
@@ -1100,18 +1113,22 @@ void main() {
         await tester.pumpAndSettle();
         final baselineTexts = snapshotRecorderModalTexts(tester);
 
-        await sendKeyChord(tester, key: LogicalKeyboardKey.f13);
+        await sendKeyChord(
+          tester,
+          key: LogicalKeyboardKey.f21,
+          platform: 'windows',
+        );
 
         expect(
           find.text('录制快捷键'),
           findsOneWidget,
-          reason: 'Unsupported key F13 must keep recorder modal open',
+          reason: 'Unsupported key F21 on macOS must keep recorder modal open',
         );
         expect(find.text('不支持该按键。'), findsOneWidget);
         expectRecorderErrorFeedback(
           tester,
           baselineTexts: baselineTexts,
-          reason: 'Unsupported key F13 must render visible error feedback',
+          reason: 'Unsupported key F21 must render visible error feedback',
         );
 
         await sendKeyChord(
@@ -1406,7 +1423,7 @@ void main() {
       },
     );
 
-    testWidgets('Windows recorder accepts Insert key and rejects F13', (
+    testWidgets('Windows recorder accepts Insert and F13 and rejects PrintScreen', (
       tester,
     ) async {
       useTestPlatform(TargetPlatform.windows);
@@ -1429,7 +1446,7 @@ void main() {
       await tester.tap(micTile);
       await tester.pumpAndSettle();
 
-      await sendKeyChord(tester, key: LogicalKeyboardKey.f13);
+      await sendKeyChord(tester, key: LogicalKeyboardKey.printScreen);
       expect(find.text('录制快捷键'), findsOneWidget);
       expect(find.text('不支持该按键。'), findsOneWidget);
 
