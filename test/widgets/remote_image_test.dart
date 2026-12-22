@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flspeak_ffi/flspeak_ffi.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:material_ui/material_ui.dart' hide IconButton;
 import 'package:flutter/services.dart' show MethodCall, SystemChannels;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -17,7 +17,7 @@ import 'package:flspeak/features/workspace/widgets/media_viewer.dart';
 import 'package:flspeak/features/workspace/widgets/message_content.dart';
 import 'package:flspeak/l10n/app_localizations.dart';
 import 'package:flspeak/localization.dart';
-import 'package:flspeak/widgets/prism.dart' show PrismRootScope;
+import 'package:flspeak/widgets/prism.dart' show IconButton, PrismRootScope;
 import 'package:flspeak/widgets/progress_ring.dart';
 import 'package:flspeak/widgets/remote_image.dart';
 
@@ -434,7 +434,7 @@ void main() {
   );
 
   testWidgets(
-    'external image placeholder hides URL, confirms with cancel/copy/load, and clears on channel switch',
+    'external image placeholder hides URL and confirms with cancel, copy, and load',
     (tester) async {
       const url = 'https://tracker.example.com/pixel.png?token=secret-123';
       api.gatedUrls.add(url);
@@ -512,21 +512,69 @@ void main() {
       expect(api.calls.last.allowUntrusted, isTrue);
       expect(api.calls.last.bypassNegativeCache, isTrue);
       expect(find.byType(Image), findsOneWidget);
+    },
+  );
 
-      // Switching channel clears approval (and clearing Flutter ImageCache simulates fresh re-entry).
-      container.read(externalImageApprovalsProvider.notifier).setActiveScope((
-        connected: true,
-        serverId: 'srv-1',
-        connectionEpoch: 1,
-        channelId: 42,
-        chatScope: ChatScope.channel,
-        directRecipientUid: null,
-      ));
-      expect(container.read(externalImageApprovalsProvider), isEmpty);
-      PaintingBinding.instance.imageCache.clear();
-      PaintingBinding.instance.imageCache.clearLiveImages();
+  testWidgets(
+    'cached or whitelisted image loads directly without confirmation dialog',
+    (tester) async {
+      const url = 'https://i.146514.xyz/202612/cached.webp';
+      await _mount(tester, const RemoteImage(url: url));
       await tester.pumpAndSettle();
+
+      expect(api.calls.single.url, url);
+      expect(api.calls.single.allowUntrusted, isFalse);
+      expect(find.byType(Image), findsOneWidget);
+      expect(find.text('点击加载外部图片'), findsNothing);
+      expect(find.text('加载外部图片'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'MessageContent external image placeholder confirms without triggering onImageTap until loaded',
+    (tester) async {
+      const url = 'https://external.example.com/chat.png';
+      api.gatedUrls.add(url);
+      String? tappedUrl;
+
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            locale: const Locale('zh'),
+            localizationsDelegates: appLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: PrismRootScope(
+              brightness: Brightness.light,
+              crossFadeTheme: false,
+              child: Scaffold(
+                body: MessageContent(
+                  text: url,
+                  style: const TextStyle(),
+                  onImageTap: (value) => tappedUrl = value,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
       expect(find.text('点击加载外部图片'), findsOneWidget);
+      expect(find.textContaining('external.example.com'), findsNothing);
+      await tester.tap(find.text('点击加载外部图片'));
+      await tester.pumpAndSettle();
+      expect(tappedUrl, isNull);
+      expect(find.text('加载外部图片'), findsOneWidget);
+      expect(find.text(url), findsOneWidget);
+
+      await tester.tap(find.text('加载图片'));
+      await _settleImages(tester);
+      expect(tappedUrl, isNull);
+      expect(find.byType(Image), findsOneWidget);
+
+      await tester.tap(find.byType(Image));
+      await tester.pump();
+      expect(tappedUrl, url);
     },
   );
 
@@ -575,7 +623,7 @@ void main() {
   );
 
   testWidgets(
-    'MediaViewer keeps save disabled until external image is confirmed and loaded',
+    'MediaViewer keeps save disabled, ignores double-tap zoom, and opens confirm dialog immediately while unloaded',
     (tester) async {
       const url = 'https://external.example.com/save.png';
       api.gatedUrls.add(url);
@@ -607,27 +655,42 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      final saveFinder = find.byKey(const ValueKey('media-viewer-save'));
+      expect(tester.widget<IconButton>(saveFinder).onPressed, isNull);
       expect(find.text('点击加载外部图片'), findsOneWidget);
-      await tester.tap(find.byKey(const ValueKey('media-viewer-save')));
-      await tester.pumpAndSettle();
-      expect(exported, isFalse);
-      expect(api.calls.every((c) => !c.allowUntrusted), isTrue);
 
-      await tester.tap(find.text('点击加载外部图片'));
+      // Double-tapping the viewer background while unloaded must not zoom.
+      final viewerFinder = find.byKey(const ValueKey('media-interactive-$url'));
+      final viewerTopLeft = tester.getTopLeft(viewerFinder);
+      await tester.tapAt(viewerTopLeft + const Offset(20, 20));
+      await tester.pump(const Duration(milliseconds: 60));
+      await tester.tapAt(viewerTopLeft + const Offset(20, 20));
       await tester.pumpAndSettle();
+      final transform = tester
+          .widget<InteractiveViewer>(viewerFinder)
+          .transformationController!;
+      expect(transform.value.getMaxScaleOnAxis(), closeTo(1.0, 0.001));
+      expect(find.text('加载外部图片'), findsNothing);
+
+      // Single-tapping the placeholder opens confirmation immediately (no double-tap delay).
+      await tester.tap(find.text('点击加载外部图片'));
+      await tester.pump();
       expect(find.text('加载外部图片'), findsOneWidget);
       expect(find.text(url), findsOneWidget);
 
       await tester.tap(find.text('取消'));
       await tester.pumpAndSettle();
+      expect(tester.widget<IconButton>(saveFinder).onPressed, isNull);
       expect(api.calls.every((c) => !c.allowUntrusted), isTrue);
 
       await tester.tap(find.text('点击加载外部图片'));
-      await tester.pumpAndSettle();
+      await tester.pump();
+      expect(find.text('加载外部图片'), findsOneWidget);
       await tester.tap(find.text('加载图片'));
       await _settleImages(tester);
       expect(api.calls.any((c) => c.allowUntrusted), isTrue);
       expect(find.byType(Image), findsOneWidget);
+      expect(tester.widget<IconButton>(saveFinder).onPressed, isNotNull);
       expect(exported, isFalse);
     },
   );

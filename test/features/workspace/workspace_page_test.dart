@@ -34,6 +34,7 @@ import 'package:flspeak/widgets/app_navigation_sidebar.dart';
 import 'package:flspeak/widgets/glyph_segmented_control.dart';
 import 'package:flspeak/widgets/monogram.dart';
 import 'package:flspeak/widgets/prism.dart';
+import 'package:flspeak/widgets/remote_image.dart';
 import 'package:flspeak/widgets/scaffold/scaffold.dart' as app_scaffold;
 
 class _Core extends Fake implements CoreSession {
@@ -363,6 +364,19 @@ class _Session extends SessionController {
   void publishMessages(List<ChatMessage> messages) {
     state = state.copyWith(messages: messages);
   }
+
+  void publishView(SessionView next) {
+    state = next;
+  }
+}
+
+class _ConnectingSession extends _Session {
+  @override
+  SessionView build() => const SessionView(
+    state: CoreSessionState.connecting(),
+    activeServerId: 'test',
+    connectionEpoch: 0,
+  );
 }
 
 Future<ProviderContainer> _mount(
@@ -1324,6 +1338,125 @@ void main() {
       expect(core.stoppedShares, 1);
       expect(androidService.syncedStates.last.includeMediaProjection, isFalse);
       expect(container.read(streamPublisherProvider).isActive, isFalse);
+    },
+  );
+
+  testWidgets(
+    'workspace clears external image approvals on cold connect, channel switch, scope switch, peer switch, and disconnect without selector errors',
+    (tester) async {
+      tester.view.physicalSize = const Size(1000, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(_Core()),
+          sessionViewProvider.overrideWith(_ConnectingSession.new),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: buildAppTheme(Brightness.light),
+            locale: const Locale('zh'),
+            localizationsDelegates: appLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            builder: (context, child) =>
+                PrismRootScope(brightness: Brightness.light, child: child!),
+            home: const Scaffold(body: WorkspacePage()),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+
+      final session = container.read(sessionViewProvider.notifier) as _Session;
+      final approvals = container.read(externalImageApprovalsProvider.notifier);
+      const url = 'https://external.example.com/pic.png';
+      const connectedView = SessionView(
+        state: CoreSessionState.connected(clientId: 1, channelId: 5),
+        activeServerId: 'test',
+        connectionEpoch: 1,
+        channels: [
+          ChannelView(
+            id: 5,
+            parentId: 0,
+            name: 'Lounge',
+            description: '',
+            order: 0,
+          ),
+          ChannelView(
+            id: 6,
+            parentId: 0,
+            name: 'Studio',
+            description: '',
+            order: 0,
+          ),
+        ],
+        clients: [
+          ClientView(id: 1, nickname: 'Me', uid: 'uid-me', channelId: 5),
+          ClientView(id: 2, nickname: 'Alice', uid: 'uid-alice', channelId: 5),
+          ClientView(id: 3, nickname: 'Bob', uid: 'uid-bob', channelId: 5),
+        ],
+      );
+
+      // 1. Cold start connecting -> connected must not trigger Riverpod selector errors.
+      session.publishView(connectedView);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      // 2. Switching channel clears approval.
+      approvals.approve(url);
+      expect(container.read(externalImageApprovalsProvider), {url});
+      container
+          .read(selectedChannelProvider.notifier)
+          .select(6, serverId: 'test');
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(container.read(externalImageApprovalsProvider), isEmpty);
+
+      // 3. Switching chat scope to direct message clears approval.
+      approvals.approve(url);
+      session.publishView(
+        connectedView.copyWith(
+          chatScope: ChatScope.direct,
+          directRecipientUid: 'uid-alice',
+          directRecipientId: 2,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(container.read(externalImageApprovalsProvider), isEmpty);
+
+      // 4. Switching direct recipient clears approval.
+      approvals.approve(url);
+      session.publishView(
+        connectedView.copyWith(
+          chatScope: ChatScope.direct,
+          directRecipientUid: 'uid-bob',
+          directRecipientId: 3,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(container.read(externalImageApprovalsProvider), isEmpty);
+
+      // 5. Disconnect / reconnect epoch change clears approval.
+      approvals.approve(url);
+      session.publishView(
+        const SessionView(
+          state: CoreSessionState.disconnected(),
+          activeServerId: 'test',
+          connectionEpoch: 2,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(container.read(externalImageApprovalsProvider), isEmpty);
     },
   );
 }
