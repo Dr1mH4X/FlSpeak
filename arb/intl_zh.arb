@@ -735,8 +735,6 @@
   "serverDefaultChannelHint": "频道名称或路径",
   "serverUseCurrentChannel": "使用当前频道",
   "serverDefaultChannelPasswordLabel": "默认频道密码",
-  "serverPrivilegeKeyLabel": "权限密钥",
-  "serverPrivilegeKeyHint": "选填",
   "serverSecretSavedPlaceholder": "已保存",
   "serverSecretClear": "清除",
   "serverPasswordTitle": "服务器密码",

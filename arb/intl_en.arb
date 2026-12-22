@@ -742,8 +742,6 @@
   "serverDefaultChannelHint": "Channel name or path",
   "serverUseCurrentChannel": "Use current channel",
   "serverDefaultChannelPasswordLabel": "Default channel password",
-  "serverPrivilegeKeyLabel": "Privilege key",
-  "serverPrivilegeKeyHint": "Optional",
   "serverSecretSavedPlaceholder": "Saved",
   "serverSecretClear": "Clear",
   "serverPasswordTitle": "Server password",

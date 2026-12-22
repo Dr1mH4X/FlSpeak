@@ -1512,12 +1512,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get serverDefaultChannelPasswordLabel => '默认频道密码';
 
   @override
-  String get serverPrivilegeKeyLabel => '权限密钥';
-
-  @override
-  String get serverPrivilegeKeyHint => '选填';
-
-  @override
   String get serverSecretSavedPlaceholder => '已保存';
 
   @override

@@ -1558,12 +1558,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get serverDefaultChannelPasswordLabel => 'Default channel password';
 
   @override
-  String get serverPrivilegeKeyLabel => 'Privilege key';
-
-  @override
-  String get serverPrivilegeKeyHint => 'Optional';
-
-  @override
   String get serverSecretSavedPlaceholder => 'Saved';
 
   @override

@@ -391,7 +391,7 @@ void main() {
   );
 
   testWidgets(
-    'add server dialog exposes privilege key under connection options and trims it on submit',
+    'add server dialog also omits privilege key and submits unchanged',
     (tester) async {
       final controller = _AuthController(const SessionView());
       final container = ProviderContainer(
@@ -427,13 +427,14 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      final privilegeKeyField = find.byKey(
-        const ValueKey('server-privilege-key-field'),
+      expect(
+        find.byKey(const ValueKey('server-privilege-key-section')),
+        findsNothing,
       );
-      await tester.ensureVisible(privilegeKeyField);
-      await tester.pumpAndSettle();
-      await tester.enterText(privilegeKeyField, '  KEY-123  ');
-      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('server-privilege-key-field')),
+        findsNothing,
+      );
 
       await tester.tap(find.byKey(const ValueKey('server-dialog-submit')));
       await tester.pumpAndSettle();
@@ -441,7 +442,7 @@ void main() {
       expect(controller.addCalls, hasLength(1));
       expect(
         controller.addCalls.single!.privilegeKey,
-        const SecretUpdateView.set_(value: 'KEY-123'),
+        const SecretUpdateView.unchanged(),
       );
     },
   );

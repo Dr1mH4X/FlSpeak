@@ -2933,18 +2933,6 @@ abstract class AppLocalizations {
   /// **'Default channel password'**
   String get serverDefaultChannelPasswordLabel;
 
-  /// No description provided for @serverPrivilegeKeyLabel.
-  ///
-  /// In en, this message translates to:
-  /// **'Privilege key'**
-  String get serverPrivilegeKeyLabel;
-
-  /// No description provided for @serverPrivilegeKeyHint.
-  ///
-  /// In en, this message translates to:
-  /// **'Optional'**
-  String get serverPrivilegeKeyHint;
-
   /// No description provided for @serverSecretSavedPlaceholder.
   ///
   /// In en, this message translates to:
