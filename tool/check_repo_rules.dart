@@ -902,8 +902,10 @@ List<RuleViolation> checkAppVersionConsistency(Directory root) {
   }
 
   final rootCargo = File(p.join(root.path, 'Cargo.toml'));
+  String? rootCargoContent;
   if (rootCargo.existsSync()) {
-    final cargoVer = _parseWorkspaceCargoVersion(rootCargo.readAsStringSync());
+    rootCargoContent = rootCargo.readAsStringSync();
+    final cargoVer = _parseWorkspaceCargoVersion(rootCargoContent);
     if (cargoVer != null) {
       versions['Cargo.toml'] = cargoVer;
     }
@@ -962,7 +964,242 @@ List<RuleViolation> checkAppVersionConsistency(Directory root) {
     }
   }
 
+  final cargoExpected = versions['Cargo.toml'];
+  final cargoLockFile = File(p.join(root.path, 'Cargo.lock'));
+  if (cargoExpected != null &&
+      rootCargoContent != null &&
+      cargoLockFile.existsSync()) {
+    final workspaceCrates = _collectWorkspaceCrateNames(
+      root.path,
+      rootCargoContent,
+    );
+    if (workspaceCrates.isNotEmpty) {
+      final lockLines = cargoLockFile.readAsStringSync().split('\n');
+      var i = 0;
+      while (i < lockLines.length) {
+        if (lockLines[i].trim() != '[[package]]') {
+          i++;
+          continue;
+        }
+        var end = i + 1;
+        while (end < lockLines.length &&
+            !lockLines[end].trim().startsWith('[')) {
+          end++;
+        }
+        String? name;
+        String? actualVersion;
+        var hasSource = false;
+        var versionLine = i + 1;
+        for (var j = i + 1; j < end; j++) {
+          final trimmed = lockLines[j].trim();
+          final nameMatch = RegExp(
+            r'^name\s*=\s*"([^"]+)"$',
+          ).firstMatch(trimmed);
+          if (nameMatch != null) {
+            name = nameMatch.group(1);
+          } else if (trimmed.startsWith('source') && trimmed.contains('=')) {
+            hasSource = true;
+          } else {
+            final verMatch = RegExp(
+              r'^version\s*=\s*"([^"]+)"$',
+            ).firstMatch(trimmed);
+            if (verMatch != null) {
+              actualVersion = verMatch.group(1);
+              versionLine = j + 1;
+            }
+          }
+        }
+        if (!hasSource &&
+            name != null &&
+            workspaceCrates.contains(name) &&
+            actualVersion != null &&
+            actualVersion != cargoExpected) {
+          violations.add(
+            RuleViolation(
+              'Cargo.lock',
+              versionLine,
+              'app-version-sync',
+              'Cargo.lock workspace crate "$name" version "$actualVersion" does not match Cargo.toml "$cargoExpected"',
+            ),
+          );
+        }
+        i = end;
+      }
+    }
+  }
+
+  final ffiExpected = versions['plugins/flspeak_ffi/pubspec.yaml'];
+  final pubspecLockFile = File(p.join(root.path, 'pubspec.lock'));
+  if (ffiExpected != null && pubspecLockFile.existsSync()) {
+    final found = _parsePubspecLockPathVersion(
+      pubspecLockFile.readAsStringSync(),
+      packageName: 'flspeak_ffi',
+      expectedPath: 'plugins/flspeak_ffi',
+    );
+    if (found != null && found.$1 != ffiExpected) {
+      violations.add(
+        RuleViolation(
+          'pubspec.lock',
+          found.$2,
+          'app-version-sync',
+          'pubspec.lock path dependency "flspeak_ffi" version "${found.$1}" does not match plugins/flspeak_ffi/pubspec.yaml "$ffiExpected"',
+        ),
+      );
+    }
+  }
+
   return violations;
+}
+
+Set<String> _collectWorkspaceCrateNames(String rootDir, String rootCargoToml) {
+  final members = _parseWorkspaceMembers(rootCargoToml);
+  final crates = <String>{};
+  for (final member in members) {
+    final memberCargo = File(p.join(rootDir, member, 'Cargo.toml'));
+    if (!memberCargo.existsSync()) continue;
+    final name = _parseWorkspaceVersionCrateName(
+      memberCargo.readAsStringSync(),
+    );
+    if (name != null) {
+      crates.add(name);
+    }
+  }
+  return crates;
+}
+
+List<String> _parseWorkspaceMembers(String toml) {
+  final members = <String>[];
+  var inWorkspace = false;
+  var inMembersArray = false;
+  final quotedPattern = RegExp(r'"([^"]+)"');
+  for (final rawLine in toml.split('\n')) {
+    final line = rawLine.split('#').first.trim();
+    if (line.isEmpty) continue;
+    if (!inMembersArray && line.startsWith('[') && line.endsWith(']')) {
+      inWorkspace = (line == '[workspace]');
+      continue;
+    }
+    if (!inWorkspace) continue;
+    if (!inMembersArray) {
+      final m = RegExp(r'^members\s*=\s*\[(.*)').firstMatch(line);
+      if (m == null) continue;
+      final rest = m.group(1)!;
+      final closeIdx = rest.indexOf(']');
+      final slice = closeIdx >= 0 ? rest.substring(0, closeIdx) : rest;
+      for (final q in quotedPattern.allMatches(slice)) {
+        members.add(q.group(1)!);
+      }
+      inMembersArray = closeIdx < 0;
+    } else {
+      final closeIdx = line.indexOf(']');
+      final slice = closeIdx >= 0 ? line.substring(0, closeIdx) : line;
+      for (final q in quotedPattern.allMatches(slice)) {
+        members.add(q.group(1)!);
+      }
+      if (closeIdx >= 0) {
+        inMembersArray = false;
+      }
+    }
+  }
+  return members;
+}
+
+String? _parseWorkspaceVersionCrateName(String toml) {
+  var inPackage = false;
+  String? name;
+  var usesWorkspaceVersion = false;
+  for (final rawLine in toml.split('\n')) {
+    final line = rawLine.split('#').first.trim();
+    if (line.isEmpty) continue;
+    if (line.startsWith('[') && line.endsWith(']')) {
+      inPackage = (line == '[package]');
+      continue;
+    }
+    if (!inPackage) continue;
+    final nameMatch = RegExp(r'^name\s*=\s*"([^"]+)"').firstMatch(line);
+    if (nameMatch != null) {
+      name = nameMatch.group(1);
+    } else if (RegExp(
+      r'^version\.workspace\s*=\s*true\b|^version\s*=\s*\{\s*workspace\s*=\s*true\b',
+    ).hasMatch(line)) {
+      usesWorkspaceVersion = true;
+    }
+  }
+  return usesWorkspaceVersion ? name : null;
+}
+
+(String, int)? _parsePubspecLockPathVersion(
+  String content, {
+  required String packageName,
+  required String expectedPath,
+}) {
+  final lines = content.split('\n');
+  var inPackages = false;
+  var i = 0;
+  while (i < lines.length) {
+    final line = lines[i];
+    final trimmed = line.trim();
+    if (!inPackages) {
+      if (trimmed == 'packages:') {
+        inPackages = true;
+      }
+      i++;
+      continue;
+    }
+    if (trimmed.isNotEmpty &&
+        !trimmed.startsWith('#') &&
+        !line.startsWith(' ')) {
+      break;
+    }
+    final pkgMatch = RegExp(r'^  ([A-Za-z0-9_]+):\s*$').firstMatch(line);
+    if (pkgMatch == null) {
+      i++;
+      continue;
+    }
+    var end = i + 1;
+    while (end < lines.length) {
+      final next = lines[end];
+      final nextTrimmed = next.trim();
+      if (nextTrimmed.isNotEmpty &&
+          !nextTrimmed.startsWith('#') &&
+          !next.startsWith('    ')) {
+        break;
+      }
+      end++;
+    }
+    if (pkgMatch.group(1) == packageName) {
+      var isPathSource = false;
+      var matchesPath = false;
+      String? version;
+      var versionLine = i + 1;
+      for (var j = i + 1; j < end; j++) {
+        final t = lines[j].trim();
+        if (t == 'source: path') {
+          isPathSource = true;
+        } else {
+          final pathMatch = RegExp(
+            r'''^path:\s*["']?([^"']+)["']?\s*$''',
+          ).firstMatch(t);
+          if (pathMatch != null && pathMatch.group(1) == expectedPath) {
+            matchesPath = true;
+          }
+          final verMatch = RegExp(
+            r'''^version:\s*["']?([^"']+)["']?\s*$''',
+          ).firstMatch(t);
+          if (verMatch != null) {
+            version = verMatch.group(1);
+            versionLine = j + 1;
+          }
+        }
+      }
+      if (isPathSource && matchesPath && version != null) {
+        return (version, versionLine);
+      }
+      return null;
+    }
+    i = end;
+  }
+  return null;
 }
 
 String? _parseWorkspaceCargoVersion(String toml) {

@@ -445,8 +445,20 @@ core/session/src/lib.rs:99
         'name: flspeak_ffi\nversion: 0.2.0\n',
       );
       write(
+        'core/proto/Cargo.toml',
+        '[package]\nname = "proto"\nversion.workspace = true\n',
+      );
+      write(
         'Cargo.toml',
-        '[workspace.package]\nversion = "0.2.0"\nedition = "2024"\n',
+        '[workspace]\nmembers = ["core/proto"]\n[workspace.package]\nversion = "0.2.0"\nedition = "2024"\n',
+      );
+      write(
+        'Cargo.lock',
+        '[[package]]\nname = "proto"\nversion = "0.2.0"\n\n[[package]]\nname = "proto"\nversion = "0.9.9"\nsource = "registry+https://example.com"\n',
+      );
+      write(
+        'pubspec.lock',
+        'packages:\n  flspeak_ffi:\n    description:\n      path: "plugins/flspeak_ffi"\n    source: path\n    version: "0.2.0"\n',
       );
       write(
         'README.md',
@@ -459,6 +471,27 @@ core/session/src/lib.rs:99
 
       expect(checkAppVersionConsistency(tmp), isEmpty);
 
+      write(
+        'Cargo.lock',
+        '[[package]]\nname = "proto"\nversion = "0.1.9"\n\n[[package]]\nname = "proto"\nversion = "0.9.9"\nsource = "registry+https://example.com"\n',
+      );
+      write(
+        'pubspec.lock',
+        'packages:\n  flspeak_ffi:\n    description:\n      path: "plugins/flspeak_ffi"\n    source: path\n    version: "0.1.9"\n',
+      );
+      final lockViolations = checkAppVersionConsistency(tmp);
+      expect(lockViolations, hasLength(2));
+      expect(lockViolations.map((v) => v.path), containsAll(['Cargo.lock', 'pubspec.lock']));
+      expect(lockViolations.map((v) => v.rule), everyElement('app-version-sync'));
+
+      write(
+        'Cargo.lock',
+        '[[package]]\nname = "proto"\nversion = "0.2.0"\n',
+      );
+      write(
+        'pubspec.lock',
+        'packages:\n  flspeak_ffi:\n    description:\n      path: "plugins/flspeak_ffi"\n    source: path\n    version: "0.2.0"\n',
+      );
       write(
         'README.zh.md',
         '[下载链接](https://github.com/Dr1mH4X/FlSpeak/releases/download/v0.1.9/flspeak-0.2.0-windows-amd64-setup.exe)\n',

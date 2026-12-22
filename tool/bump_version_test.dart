@@ -71,11 +71,21 @@ version: 0.0.1
 publish_to: none
 ''');
 
-      // 创建根目录 Cargo.toml
+      // 创建根目录 Cargo.toml 及继承工作区版本的成员 crate
+      final protoDir = Directory(p.join(tempDir.path, 'core', 'proto'))
+        ..createSync(recursive: true);
+      File(p.join(protoDir.path, 'Cargo.toml')).writeAsStringSync('''
+[package]
+name = "proto"
+version.workspace = true
+edition.workspace = true
+''');
       File(p.join(tempDir.path, 'Cargo.toml')).writeAsStringSync('''
 [workspace]
 resolver = "3"
-members = ["core/proto"]
+members = [
+  "core/proto",
+]
 
 [workspace.package]
 version = "0.0.0"
@@ -83,6 +93,37 @@ edition = "2024"
 
 [workspace.dependencies]
 serde = "1"
+''');
+
+      // 创建 Cargo.lock（含同名第三方 crate 以验证不会误改）
+      File(p.join(tempDir.path, 'Cargo.lock')).writeAsStringSync('''
+[[package]]
+name = "proto"
+version = "0.0.0"
+
+[[package]]
+name = "proto"
+version = "0.9.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+''');
+
+      // 创建 pubspec.lock（含 flspeak_ffi 路径依赖与其他第三方依赖）
+      File(p.join(tempDir.path, 'pubspec.lock')).writeAsStringSync('''
+packages:
+  flspeak_ffi:
+    dependency: "direct main"
+    description:
+      path: "plugins/flspeak_ffi"
+      relative: true
+    source: path
+    version: "0.0.1"
+  meta:
+    dependency: transitive
+    description:
+      name: meta
+      url: "https://pub.dev"
+    source: hosted
+    version: "1.16.0"
 ''');
 
       // 创建中英文 README（含 tag 与文件名版本漂移场景）
@@ -111,6 +152,8 @@ serde = "1"
         contains(p.join('plugins', 'flspeak_ffi', 'pubspec.yaml')),
       );
       expect(updatedFiles, contains('Cargo.toml'));
+      expect(updatedFiles, contains('Cargo.lock'));
+      expect(updatedFiles, contains('pubspec.lock'));
       expect(updatedFiles, contains('README.md'));
       expect(updatedFiles, contains('README.zh.md'));
 
@@ -129,6 +172,32 @@ serde = "1"
       final cargoToml = File(p.join(tempDir.path, 'Cargo.toml'))
           .readAsStringSync();
       expect(cargoToml, contains('version = "0.2.0"'));
+
+      // 验证 Cargo.lock 仅更新本地 workspace crate，不碰同名第三方 crate
+      final cargoLock = File(p.join(tempDir.path, 'Cargo.lock'))
+          .readAsStringSync();
+      expect(
+        cargoLock,
+        contains('[[package]]\nname = "proto"\nversion = "0.2.0"\n'),
+      );
+      expect(
+        cargoLock,
+        contains(
+          '[[package]]\nname = "proto"\nversion = "0.9.9"\nsource = "registry+',
+        ),
+      );
+
+      // 验证 pubspec.lock 仅更新 flspeak_ffi 路径依赖，不碰第三方依赖
+      final pubspecLock = File(p.join(tempDir.path, 'pubspec.lock'))
+          .readAsStringSync();
+      expect(
+        pubspecLock,
+        contains('    source: path\n    version: "0.2.0"\n'),
+      );
+      expect(
+        pubspecLock,
+        contains('    source: hosted\n    version: "1.16.0"\n'),
+      );
 
       // 验证中英文 README 直链中的 tag 与文件名同时更新
       for (final name in const ['README.md', 'README.zh.md']) {
