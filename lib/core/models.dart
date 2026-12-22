@@ -144,7 +144,7 @@ List<SoundCueKind> cuesForGroup(SoundCueGroup group) => SoundCueKind.values
 
 String formatSignedPercent(int offset) {
   final clamped = offset.clamp(-100, 100);
-  return clamped > 0 ? '+$clamped%' : '$clamped%';
+  return clamped >= 0 ? '+$clamped%' : '$clamped%';
 }
 
 /// 单段会话历史分页的隔离键。

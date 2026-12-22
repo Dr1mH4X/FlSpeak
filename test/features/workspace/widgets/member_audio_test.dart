@@ -205,7 +205,7 @@ void main() {
 
       await openAudioDialog();
       expect(find.byKey(const ValueKey('member-audio-reset')), findsNothing);
-      expect(find.text('0%'), findsOneWidget);
+      expect(find.text('+0%'), findsOneWidget);
       expect(
         tester
             .widget<Switch>(find.byKey(const ValueKey('member-audio-mute')))
@@ -385,7 +385,7 @@ void main() {
     );
 
     expect(find.text(_zh.memberLocalVolume), findsOneWidget);
-    expect(find.text('0%'), findsOneWidget);
+    expect(find.text('+0%'), findsOneWidget);
     expect(find.byType(Slider), findsNothing);
 
     unawaited(
