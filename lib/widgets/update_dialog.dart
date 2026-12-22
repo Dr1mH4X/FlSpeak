@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart'
         FilledButton,
         IconButton,
         OutlinedButton,
+        SelectableText,
         Switch,
         TextButton;
 

@@ -11,6 +11,7 @@ import 'package:material_ui/material_ui.dart'
         InputDecoration,
         OutlinedButton,
         PopupMenuItem,
+        SelectionArea,
         Switch,
         TextButton,
         TextField;

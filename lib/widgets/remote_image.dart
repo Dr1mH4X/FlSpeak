@@ -13,7 +13,6 @@ import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart'
     hide AlertDialog, ButtonStyle, SelectableText, TextButton;
-import 'package:prism_ui/prism_ui.dart' as prism_ui show SelectableText;
 
 import '../core/image_host.dart';
 import '../core/models.dart';
@@ -130,7 +129,7 @@ Future<bool> showExternalImageConfirmDialog(
                 child: ConstrainedBox(
                   constraints: const BoxConstraints(maxHeight: 240),
                   child: SingleChildScrollView(
-                    child: prism_ui.SelectableText(
+                    child: SelectableText(
                       url,
                       style: texts.bodyMedium?.copyWith(
                         color: scheme.onSurface,
@@ -642,7 +641,7 @@ class _RemoteImageState extends ConsumerState<RemoteImage> {
             ),
             if (showRawUrl) ...[
               const SizedBox(height: 4),
-              prism_ui.SelectableText(
+              SelectableText(
                 widget.url,
                 maxLines: 2,
                 style: TextStyle(color: color, fontSize: 12),

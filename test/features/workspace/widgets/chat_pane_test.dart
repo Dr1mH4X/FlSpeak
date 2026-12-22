@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart'
         FilledButton,
         IconButton,
         OutlinedButton,
+        SelectionArea,
         Switch,
         TextButton,
         TextField;
@@ -1608,8 +1609,13 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // 聊天列表由统一的 SelectionArea 托管，消息正文不各自隔离 SelectableText。
-      expect(find.byType(SelectionArea), findsOneWidget);
+      // 聊天列表由统一的 prism_ui SelectionArea 托管，消息正文不各自隔离 SelectableText。
+      final selectionAreaFinder = find.byType(SelectionArea);
+      expect(selectionAreaFinder, findsOneWidget);
+      expect(
+        tester.widget<SelectionArea>(selectionAreaFinder).contextMenuBuilder,
+        TextSelectionMenu.selectableRegion,
+      );
       for (final widget in tester.widgetList<MessageContent>(
         find.byType(MessageContent),
       )) {
@@ -1685,6 +1691,62 @@ void main() {
         const TextSelection.collapsed(offset: expectedWithDraft.length),
       );
     },
+  );
+
+  testWidgets(
+    'desktop right-click on selected chat header opens prism_ui PopupMenu',
+    (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.light),
+          locale: const Locale('zh'),
+          localizationsDelegates: appLocalizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          builder: (context, child) =>
+              PrismRootScope(brightness: Brightness.light, child: child!),
+          home: Scaffold(
+            body: ChatPane(
+              channelName: 'Lobby',
+              messages: const [],
+              scope: ChatScope.channel,
+              canSendChannel: true,
+              busy: false,
+              recipients: const [],
+              recipientUid: null,
+              onRecipientChanged: (_) {},
+              onScopeChanged: (_) {},
+              onSend: (_) async => true,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final welcomeFinder = find.text(_zh.chatWelcomeTitle('Lobby'));
+      expect(welcomeFinder, findsOneWidget);
+      final rect = tester.getRect(welcomeFinder);
+
+      final drag = await tester.startGesture(
+        Offset(rect.left + 4, rect.center.dy),
+        kind: PointerDeviceKind.mouse,
+      );
+      await drag.moveTo(Offset(rect.right - 4, rect.center.dy));
+      await drag.up();
+      await tester.pumpAndSettle();
+
+      final secondary = await tester.createGesture(
+        kind: PointerDeviceKind.mouse,
+        buttons: kSecondaryMouseButton,
+      );
+      await secondary.down(rect.center);
+      await secondary.up();
+      await tester.pumpAndSettle();
+
+      expect(find.byType(PopupMenu), findsOneWidget);
+      expect(find.byType(AdaptiveTextSelectionToolbar), findsNothing);
+      expect(find.text(_zh.commonCopy), findsOneWidget);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.macOS),
   );
 
   testWidgets(
