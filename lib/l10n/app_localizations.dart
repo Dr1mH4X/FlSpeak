@@ -3305,6 +3305,30 @@ abstract class AppLocalizations {
   /// **'Image is only available in its original channel'**
   String get chatImageChannelUnavailable;
 
+  /// No description provided for @chatExternalImageTapToLoad.
+  ///
+  /// In en, this message translates to:
+  /// **'Tap to load external image'**
+  String get chatExternalImageTapToLoad;
+
+  /// No description provided for @chatExternalImageConfirmTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Load external image'**
+  String get chatExternalImageConfirmTitle;
+
+  /// No description provided for @chatExternalImageConfirmLoad.
+  ///
+  /// In en, this message translates to:
+  /// **'Load image'**
+  String get chatExternalImageConfirmLoad;
+
+  /// No description provided for @chatExternalImageCopyLink.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy link'**
+  String get chatExternalImageCopyLink;
+
   /// No description provided for @streamViewersTitle.
   ///
   /// In en, this message translates to:
@@ -3610,6 +3634,138 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Unsupported or unreadable audio file.'**
   String get soundCueUnsupportedFormat;
+
+  /// No description provided for @imageUploadModeCloud.
+  ///
+  /// In en, this message translates to:
+  /// **'Cloud host'**
+  String get imageUploadModeCloud;
+
+  /// No description provided for @cloudImageCdkLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Redemption code'**
+  String get cloudImageCdkLabel;
+
+  /// No description provided for @cloudImageCdkHint.
+  ///
+  /// In en, this message translates to:
+  /// **'FLS-XXXX-XXXX-XXXX-XXXX'**
+  String get cloudImageCdkHint;
+
+  /// No description provided for @cloudImageCdkRequired.
+  ///
+  /// In en, this message translates to:
+  /// **'Cloud host needs a redemption code — tap to open settings'**
+  String get cloudImageCdkRequired;
+
+  /// No description provided for @cloudImageCdkMissingGuide.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter a redemption code to start using Cloud host'**
+  String get cloudImageCdkMissingGuide;
+
+  /// No description provided for @cloudImageGetCode.
+  ///
+  /// In en, this message translates to:
+  /// **'Get redemption code'**
+  String get cloudImageGetCode;
+
+  /// No description provided for @cloudImageErrorInvalid.
+  ///
+  /// In en, this message translates to:
+  /// **'Invalid redemption code.'**
+  String get cloudImageErrorInvalid;
+
+  /// No description provided for @cloudImageErrorExpired.
+  ///
+  /// In en, this message translates to:
+  /// **'This redemption code has expired.'**
+  String get cloudImageErrorExpired;
+
+  /// No description provided for @cloudImageErrorBlocked.
+  ///
+  /// In en, this message translates to:
+  /// **'This redemption code has been disabled.'**
+  String get cloudImageErrorBlocked;
+
+  /// No description provided for @cloudImageStatusActive.
+  ///
+  /// In en, this message translates to:
+  /// **'Active'**
+  String get cloudImageStatusActive;
+
+  /// No description provided for @cloudImageStatusExpired.
+  ///
+  /// In en, this message translates to:
+  /// **'Expired'**
+  String get cloudImageStatusExpired;
+
+  /// No description provided for @cloudImageStatusBlocked.
+  ///
+  /// In en, this message translates to:
+  /// **'Disabled'**
+  String get cloudImageStatusBlocked;
+
+  /// No description provided for @cloudImageExpiresAt.
+  ///
+  /// In en, this message translates to:
+  /// **'Expires {date}'**
+  String cloudImageExpiresAt(String date);
+
+  /// No description provided for @cloudImageQuotaUsage.
+  ///
+  /// In en, this message translates to:
+  /// **'{used} / {total}'**
+  String cloudImageQuotaUsage(String used, String total);
+
+  /// No description provided for @cloudImageQuotaRemaining.
+  ///
+  /// In en, this message translates to:
+  /// **'Remaining {remaining}'**
+  String cloudImageQuotaRemaining(String remaining);
+
+  /// No description provided for @cloudImageQuotaResetsAt.
+  ///
+  /// In en, this message translates to:
+  /// **'Resets {date}'**
+  String cloudImageQuotaResetsAt(String date);
+
+  /// No description provided for @cloudImageQuotaRefresh.
+  ///
+  /// In en, this message translates to:
+  /// **'Refresh quota'**
+  String get cloudImageQuotaRefresh;
+
+  /// No description provided for @cloudImageQuotaUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not load quota'**
+  String get cloudImageQuotaUnavailable;
+
+  /// No description provided for @imageUploadModeLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Upload mode'**
+  String get imageUploadModeLabel;
+
+  /// No description provided for @imageHostSaved.
+  ///
+  /// In en, this message translates to:
+  /// **'Image upload settings saved'**
+  String get imageHostSaved;
+
+  /// No description provided for @cloudImageShowCode.
+  ///
+  /// In en, this message translates to:
+  /// **'Show redemption code'**
+  String get cloudImageShowCode;
+
+  /// No description provided for @cloudImageHideCode.
+  ///
+  /// In en, this message translates to:
+  /// **'Hide redemption code'**
+  String get cloudImageHideCode;
 }
 
 class _AppLocalizationsDelegate

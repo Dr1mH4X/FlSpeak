@@ -570,6 +570,14 @@ pub enum CoreError {
     },
     /// 聊天图片不是受支持的 PNG / JPEG / GIF / WebP 格式。
     ImageUnsupportedFormat,
+    /// 外部图片未命中本地缓存且不在自动加载白名单内，需用户确认后才可联网加载。
+    ExternalImageConfirmationRequired,
+    /// 云图床兑换码无效或格式错误。
+    CloudCdkInvalid,
+    /// 云图床兑换码已过期。
+    CloudCdkExpired,
+    /// 云图床兑换码已被停用。
+    CloudCdkBlocked,
     /// 目标文件或目录已存在。
     FileAlreadyExists,
     /// 远端文件或目录不存在。
@@ -1448,6 +1456,65 @@ impl CoreSession {
             .await?)
     }
 
+    /// 流式上传频道聊天图片并推送字节进度。
+    pub fn upload_channel_image_stream(
+        &self,
+        channel_id: u64,
+        bytes: Vec<u8>,
+        password: Option<String>,
+        sink: StreamSink<CoreImageTransferEvent, SseCodec>,
+    ) -> Result<(), CoreError> {
+        let handle = Arc::clone(&self.handle);
+        let progress = image_progress_callback(sink.clone());
+        super::FLUTTER_RUST_BRIDGE_HANDLER
+            .async_runtime()
+            .spawn(async move {
+                match handle
+                    .upload_channel_image_with_progress(channel_id, bytes, password, Some(progress))
+                    .await
+                {
+                    Ok(url) => {
+                        let _ = sink.add(CoreImageTransferEvent::Uploaded { url });
+                    }
+                    Err(err) => {
+                        let _ = sink.add(CoreImageTransferEvent::Failed {
+                            error: CoreError::from(err),
+                        });
+                    }
+                }
+            });
+        Ok(())
+    }
+
+    /// 流式下载频道聊天图片并推送字节进度。
+    pub fn fetch_channel_image_stream(
+        &self,
+        channel_id: u64,
+        remote_path: String,
+        sink: StreamSink<CoreImageTransferEvent, SseCodec>,
+    ) -> Result<(), CoreError> {
+        let handle = Arc::clone(&self.handle);
+        let progress = image_progress_callback(sink.clone());
+        super::FLUTTER_RUST_BRIDGE_HANDLER
+            .async_runtime()
+            .spawn(async move {
+                match handle
+                    .fetch_channel_image_with_progress(channel_id, remote_path, Some(progress))
+                    .await
+                {
+                    Ok(bytes) => {
+                        let _ = sink.add(CoreImageTransferEvent::Downloaded { bytes });
+                    }
+                    Err(err) => {
+                        let _ = sink.add(CoreImageTransferEvent::Failed {
+                            error: CoreError::from(err),
+                        });
+                    }
+                }
+            });
+        Ok(())
+    }
+
     pub async fn join_stream(&self, stream_id: String, source_clid: i32) -> Result<(), CoreError> {
         Ok(self.handle.join_stream(stream_id, source_clid).await?)
     }
@@ -1556,13 +1623,218 @@ impl CoreSession {
     }
 }
 
+/// 聊天图片上传/下载流式事件：节流字节进度、最终结果与结构化错误。
+///
+/// FRB 2.x 的 `StreamSink<_, SseCodec>::add_error` 固定以 `AnyhowException`（UTF-8 字符串）
+/// 解码，因此失败必须经 `sink.add` 传回 `CoreError` 变体，避免丢失类型信息。
+#[derive(Debug, Clone)]
+pub enum CoreImageTransferEvent {
+    Progress {
+        transferred: u64,
+        total: Option<u64>,
+    },
+    Uploaded {
+        url: String,
+    },
+    Downloaded {
+        bytes: Vec<u8>,
+    },
+    Failed {
+        error: CoreError,
+    },
+}
+
+fn image_progress_callback(
+    sink: StreamSink<CoreImageTransferEvent, SseCodec>,
+) -> session::ProgressCallback {
+    Arc::new(move |transferred, total| {
+        let _ = sink.add(CoreImageTransferEvent::Progress { transferred, total });
+    })
+}
+
 /// 抓取第三方图片 URL。myTS 的 `ts.file.myts` 附件不经过这里。
-pub async fn fetch_image(url: String) -> Result<Vec<u8>, CoreError> {
-    Ok(session::fetch_image(&url).await?)
+pub async fn fetch_image(
+    url: String,
+    allow_untrusted_network: bool,
+    bypass_negative_cache: bool,
+) -> Result<Vec<u8>, CoreError> {
+    let options = session::FetchImageOptions {
+        allow_untrusted_network,
+        bypass_negative_cache,
+    };
+    Ok(session::fetch_image_with_options(&url, options, None).await?)
+}
+
+/// 流式抓取第三方图片 URL 并推送字节进度。
+pub fn fetch_image_stream(
+    url: String,
+    allow_untrusted_network: bool,
+    bypass_negative_cache: bool,
+    sink: StreamSink<CoreImageTransferEvent, SseCodec>,
+) -> Result<(), CoreError> {
+    let progress = image_progress_callback(sink.clone());
+    let options = session::FetchImageOptions {
+        allow_untrusted_network,
+        bypass_negative_cache,
+    };
+    super::FLUTTER_RUST_BRIDGE_HANDLER
+        .async_runtime()
+        .spawn(async move {
+            match session::fetch_image_with_options(&url, options, Some(progress)).await {
+                Ok(bytes) => {
+                    let _ = sink.add(CoreImageTransferEvent::Downloaded { bytes });
+                }
+                Err(err) => {
+                    let _ = sink.add(CoreImageTransferEvent::Failed {
+                        error: CoreError::from(err),
+                    });
+                }
+            }
+        });
+    Ok(())
+}
+
+/// 聊天图片上传模式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CoreImageUploadMode {
+    TsServer,
+    FlspeakCloud,
+    CustomHttpPut,
+}
+
+impl From<session::ImageUploadMode> for CoreImageUploadMode {
+    fn from(mode: session::ImageUploadMode) -> Self {
+        match mode {
+            session::ImageUploadMode::TsServer => Self::TsServer,
+            session::ImageUploadMode::FlspeakCloud => Self::FlspeakCloud,
+            session::ImageUploadMode::CustomHttpPut => Self::CustomHttpPut,
+        }
+    }
+}
+
+impl From<CoreImageUploadMode> for session::ImageUploadMode {
+    fn from(mode: CoreImageUploadMode) -> Self {
+        match mode {
+            CoreImageUploadMode::TsServer => Self::TsServer,
+            CoreImageUploadMode::FlspeakCloud => Self::FlspeakCloud,
+            CoreImageUploadMode::CustomHttpPut => Self::CustomHttpPut,
+        }
+    }
+}
+
+/// 跨 FFI 传递的图片上传设置（非敏感配置与受保护凭据的统一视图）。
+#[derive(Clone, PartialEq, Eq)]
+pub struct CoreImageUploadSettings {
+    pub mode: CoreImageUploadMode,
+    pub mode_explicit: bool,
+    pub http_put_upload_base: Option<String>,
+    pub http_put_public_base: Option<String>,
+    pub http_put_token: Option<String>,
+    pub cloud_cdk: Option<String>,
+}
+
+impl std::fmt::Debug for CoreImageUploadSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mark = |opt: &Option<String>| {
+            if opt.as_deref().is_some_and(|v| !v.is_empty()) {
+                "[redacted]"
+            } else {
+                "None"
+            }
+        };
+        f.debug_struct("CoreImageUploadSettings")
+            .field("mode", &self.mode)
+            .field("mode_explicit", &self.mode_explicit)
+            .field("http_put_upload_base", &self.http_put_upload_base)
+            .field("http_put_public_base", &self.http_put_public_base)
+            .field("http_put_token", &mark(&self.http_put_token))
+            .field("cloud_cdk", &mark(&self.cloud_cdk))
+            .finish()
+    }
+}
+
+impl From<session::ResolvedImageUploadSettings> for CoreImageUploadSettings {
+    fn from(settings: session::ResolvedImageUploadSettings) -> Self {
+        Self {
+            mode: settings.mode.into(),
+            mode_explicit: settings.mode_explicit,
+            http_put_upload_base: settings.http_put_upload_base,
+            http_put_public_base: settings.http_put_public_base,
+            http_put_token: settings.http_put_token,
+            cloud_cdk: settings.cloud_cdk,
+        }
+    }
+}
+
+impl From<CoreImageUploadSettings> for session::ResolvedImageUploadSettings {
+    fn from(settings: CoreImageUploadSettings) -> Self {
+        Self {
+            mode: settings.mode.into(),
+            mode_explicit: settings.mode_explicit,
+            http_put_upload_base: settings.http_put_upload_base,
+            http_put_public_base: settings.http_put_public_base,
+            http_put_token: settings.http_put_token,
+            cloud_cdk: settings.cloud_cdk,
+        }
+    }
+}
+
+/// 从内存快照读取当前图片上传设置（零磁盘 IO、零钥匙串访问）。
+#[frb(sync)]
+pub fn get_image_upload_settings() -> Result<CoreImageUploadSettings, CoreError> {
+    session::SettingsManager::get_image_upload_settings()
+        .map(CoreImageUploadSettings::from)
+        .map_err(|e| CoreError::Internal {
+            message: format!("get_image_upload_settings failed: {e}"),
+        })
+}
+
+/// 原子保存图片上传设置：凭据写入 `SecretStore`，非敏感字段写入 `preferences.json`。
+pub async fn save_image_upload_settings(
+    settings: CoreImageUploadSettings,
+) -> Result<CoreImageUploadSettings, CoreError> {
+    let resolved: session::ResolvedImageUploadSettings = settings.into();
+    let saved = tokio::task::spawn_blocking(move || {
+        session::SettingsManager::save_image_upload_settings(resolved)
+    })
+    .await
+    .map_err(|e| CoreError::Internal {
+        message: format!("save_image_upload_settings join failed: {e}"),
+    })?
+    .map_err(|e| match e {
+        session::SecretStoreError::Locked(message) => CoreError::SecretsLocked { message },
+        other => CoreError::Internal {
+            message: format!("save_image_upload_settings failed: {other}"),
+        },
+    })?;
+    Ok(saved.into())
 }
 
 pub fn validate_image_host(upload_base: String, public_base: String) -> Result<(), CoreError> {
     Ok(session::validate_image_host(&upload_base, &public_base)?)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CloudImageQuotaView {
+    pub status: String,
+    pub expires_at: u64,
+    pub period_resets_at: u64,
+    pub monthly_quota_bytes: u64,
+    pub used_bytes: u64,
+    pub max_single_bytes: u64,
+}
+
+impl From<session::CloudQuotaStatus> for CloudImageQuotaView {
+    fn from(status: session::CloudQuotaStatus) -> Self {
+        Self {
+            status: status.status,
+            expires_at: status.expires_at,
+            period_resets_at: status.period_resets_at,
+            monthly_quota_bytes: status.monthly_quota_bytes,
+            used_bytes: status.used_bytes,
+            max_single_bytes: status.max_single_bytes,
+        }
+    }
 }
 
 pub async fn upload_image(
@@ -1572,6 +1844,74 @@ pub async fn upload_image(
     bytes: Vec<u8>,
 ) -> Result<String, CoreError> {
     Ok(session::upload_image(&upload_base, &public_base, token.as_deref(), bytes).await?)
+}
+
+/// 流式上传图片至自定义 HTTP PUT 图床并推送字节进度。
+pub fn upload_image_stream(
+    upload_base: String,
+    public_base: String,
+    token: Option<String>,
+    bytes: Vec<u8>,
+    sink: StreamSink<CoreImageTransferEvent, SseCodec>,
+) -> Result<(), CoreError> {
+    let progress = image_progress_callback(sink.clone());
+    super::FLUTTER_RUST_BRIDGE_HANDLER
+        .async_runtime()
+        .spawn(async move {
+            match session::upload_image_with_progress(
+                &upload_base,
+                &public_base,
+                token.as_deref(),
+                bytes,
+                Some(progress),
+            )
+            .await
+            {
+                Ok(url) => {
+                    let _ = sink.add(CoreImageTransferEvent::Uploaded { url });
+                }
+                Err(err) => {
+                    let _ = sink.add(CoreImageTransferEvent::Failed {
+                        error: CoreError::from(err),
+                    });
+                }
+            }
+        });
+    Ok(())
+}
+
+/// 使用云图床兑换码预处理并上传聊天图片。
+pub async fn upload_cloud_image(cdk: String, bytes: Vec<u8>) -> Result<String, CoreError> {
+    Ok(session::upload_cloud_image(&cdk, bytes).await?)
+}
+
+/// 流式预处理并上传图片至云图床，推送字节进度。
+pub fn upload_cloud_image_stream(
+    cdk: String,
+    bytes: Vec<u8>,
+    sink: StreamSink<CoreImageTransferEvent, SseCodec>,
+) -> Result<(), CoreError> {
+    let progress = image_progress_callback(sink.clone());
+    super::FLUTTER_RUST_BRIDGE_HANDLER
+        .async_runtime()
+        .spawn(async move {
+            match session::upload_cloud_image_with_progress(&cdk, bytes, Some(progress)).await {
+                Ok(url) => {
+                    let _ = sink.add(CoreImageTransferEvent::Uploaded { url });
+                }
+                Err(err) => {
+                    let _ = sink.add(CoreImageTransferEvent::Failed {
+                        error: CoreError::from(err),
+                    });
+                }
+            }
+        });
+    Ok(())
+}
+
+/// 查询云图床兑换码状态、有效期与滚动配额。
+pub async fn check_cloud_image_quota(cdk: String) -> Result<CloudImageQuotaView, CoreError> {
+    Ok(session::check_cloud_image_quota(&cdk).await?.into())
 }
 
 impl From<session::ImageError> for CoreError {
@@ -1589,6 +1929,9 @@ impl From<session::ImageError> for CoreError {
                 max_bytes: session::MAX_IMAGE_BYTES as u64,
             },
             session::ImageError::UnsupportedContent(_) => CoreError::ImageUnsupportedFormat,
+            session::ImageError::ConfirmationRequired => {
+                CoreError::ExternalImageConfirmationRequired
+            }
             _ => CoreError::Connection {
                 message: err.to_string(),
             },
@@ -2276,6 +2619,9 @@ impl From<SessionError> for CoreError {
             SessionError::AvatarUnavailable => CoreError::AvatarUnavailable,
             SessionError::ImageTooLarge { max_bytes } => CoreError::ImageTooLarge { max_bytes },
             SessionError::ImageUnsupportedFormat => CoreError::ImageUnsupportedFormat,
+            SessionError::CloudCdkInvalid => CoreError::CloudCdkInvalid,
+            SessionError::CloudCdkExpired => CoreError::CloudCdkExpired,
+            SessionError::CloudCdkBlocked => CoreError::CloudCdkBlocked,
             SessionError::FileAlreadyExists => CoreError::FileAlreadyExists,
             SessionError::FileNotFound => CoreError::FileNotFound,
             SessionError::FilePermissionDenied => CoreError::FilePermissionDenied,
@@ -2320,12 +2666,21 @@ impl From<ConnectError> for CoreError {
     }
 }
 
-/// 初始化全局设置单例（幂等，兼容 Flutter Hot Restart）。
+/// 初始化全局设置单例（幂等，兼容 Flutter Hot Restart），并可选登记 OS 媒体缓存目录。
 #[frb(sync)]
-pub fn init_settings(store_path: String) -> Result<(), CoreError> {
-    session::SettingsManager::init(PathBuf::from(store_path)).map_err(|e| CoreError::Internal {
+pub fn init_settings(store_path: String, cache_dir: Option<String>) -> Result<(), CoreError> {
+    let store_path_buf = PathBuf::from(store_path);
+    session::SettingsManager::init(store_path_buf.clone()).map_err(|e| CoreError::Internal {
         message: format!("init_settings failed: {e}"),
     })?;
+    if let Some(dir) = cache_dir.filter(|d| !d.trim().is_empty()) {
+        if let Some(data_dir) = store_path_buf
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+        {
+            session::configure_media_cache_dir(data_dir.to_path_buf(), PathBuf::from(dir.trim()));
+        }
+    }
     Ok(())
 }
 
@@ -2436,6 +2791,12 @@ pub fn max_avatar_bytes() -> u64 {
 #[frb(sync)]
 pub fn max_chat_image_bytes() -> u64 {
     session::MAX_IMAGE_BYTES as u64
+}
+
+/// 云图床单张聊天图片上传上限（字节）。
+#[frb(sync)]
+pub fn max_cloud_chat_image_bytes() -> u64 {
+    session::CLOUD_MAX_IMAGE_BYTES as u64
 }
 
 /// 每个会话在内存与本地历史中保留的最大聊天消息条数。
@@ -2650,8 +3011,55 @@ mod tests {
             )),
             CoreError::ImageUnsupportedFormat
         ));
+        assert!(matches!(
+            CoreError::from(session::ImageError::ConfirmationRequired),
+            CoreError::ExternalImageConfirmationRequired
+        ));
         assert_eq!(max_avatar_bytes(), 1_048_576);
         assert_eq!(max_chat_image_bytes(), 20_971_520);
+        assert_eq!(max_cloud_chat_image_bytes(), 5_242_880);
+        assert!(matches!(
+            CoreError::from(SessionError::CloudCdkInvalid),
+            CoreError::CloudCdkInvalid
+        ));
+        assert!(matches!(
+            CoreError::from(SessionError::CloudCdkExpired),
+            CoreError::CloudCdkExpired
+        ));
+        assert!(matches!(
+            CoreError::from(SessionError::CloudCdkBlocked),
+            CoreError::CloudCdkBlocked
+        ));
+        let quota_view = CloudImageQuotaView::from(session::CloudQuotaStatus {
+            status: "active".into(),
+            expires_at: 2_000_000_000,
+            period_resets_at: 1_900_000_000,
+            monthly_quota_bytes: 2_147_483_648,
+            used_bytes: 512,
+            max_single_bytes: 5_242_880,
+        });
+        assert_eq!(quota_view.status, "active");
+        assert_eq!(quota_view.used_bytes, 512);
+        assert_eq!(quota_view.max_single_bytes, 5_242_880);
+        let core_image_settings =
+            CoreImageUploadSettings::from(session::ResolvedImageUploadSettings {
+                mode: session::ImageUploadMode::FlspeakCloud,
+                mode_explicit: true,
+                http_put_upload_base: Some("https://upload.example.com/".into()),
+                http_put_public_base: Some("https://images.example.com/".into()),
+                http_put_token: Some("tok-secret".into()),
+                cloud_cdk: Some("cdk-secret".into()),
+            });
+        let redacted = format!("{core_image_settings:?}");
+        assert!(!redacted.contains("tok-secret"));
+        assert!(!redacted.contains("cdk-secret"));
+        assert!(redacted.contains("[redacted]"));
+        let round_tripped: session::ResolvedImageUploadSettings =
+            core_image_settings.clone().into();
+        assert_eq!(
+            CoreImageUploadSettings::from(round_tripped),
+            core_image_settings
+        );
         assert_eq!(history_limit(), 500);
         assert_eq!(default_max_stream_viewers(), 0);
         assert_eq!(ts_escaped_len("a b\x07".into()), 5);

@@ -33,7 +33,7 @@ Dart 只负责 UI、纯 UI 偏好、OS 文件/剪贴板/热键/托盘桥接与 W
 
 ## 尚未接线
 
-- 聊天图片：磁盘 LRU 缓存、解码后最大像素上限与 EXIF 剥离（见 [images.md](images.md)）。
+- 第三方图片尺寸守卫：AVIF 文件头尺寸校验（见 [images.md](images.md)）。
 - TSDNS：当前仅解析标准 SRV，未实现 TSDNS 回退。
 - 文件传输：普通文件上传 UI、断点续传与长期传输历史（见 [channels.md](channels.md)）。
 - 历史清除：设置页尚无清除本地聊天历史入口。

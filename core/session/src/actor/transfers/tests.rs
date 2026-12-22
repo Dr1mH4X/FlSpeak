@@ -68,7 +68,7 @@ async fn image_queue_is_bounded_and_invalidated_with_the_connection() {
         port: 9987,
     });
     let mut replies = Vec::new();
-    for _ in 0..32 {
+    for _ in 0..IMAGE_QUEUE_CAPACITY {
         let (reply, result) = oneshot::channel();
         actor.media.enqueue_image("/avatar_test", reply, 0);
         replies.push(result);
@@ -1535,6 +1535,7 @@ async fn media_state_reset_on_disconnect_drains_waiters_and_clears_session_state
     let (active_tx, active_rx) = oneshot::channel();
     media.set_active_image(ActiveImage {
         remote_path: "/icon_1".into(),
+        priority: ImagePriority::High,
         negotiation: Box::pin(std::future::pending()),
         reply: active_tx,
         preempt_retries: 1,
@@ -1721,6 +1722,7 @@ async fn media_state_image_queue_capacity_and_interrupt_preempt_retries() {
     assert_eq!(first.remote_path, "/img_0");
     media.set_active_image(ActiveImage {
         remote_path: first.remote_path,
+        priority: first.priority,
         negotiation: Box::pin(std::future::pending()),
         reply: first.reply,
         preempt_retries: first.preempt_retries,
@@ -1734,6 +1736,7 @@ async fn media_state_image_queue_capacity_and_interrupt_preempt_retries() {
     assert_eq!(requeued.preempt_retries, 0);
     media.set_active_image(ActiveImage {
         remote_path: requeued.remote_path,
+        priority: requeued.priority,
         negotiation: Box::pin(std::future::pending()),
         reply: requeued.reply,
         preempt_retries: requeued.preempt_retries,
@@ -1889,7 +1892,7 @@ async fn s3_server_image_download_handles_ok_404_and_disconnect() {
 
     tokio::task::LocalSet::new()
         .run_until(async {
-            let actor = audio_actor();
+            let mut actor = audio_actor();
 
             // 200 OK returns exact bytes.
             let ok_socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -2314,4 +2317,213 @@ async fn tcp_upload_cancels_immediately_on_disconnect_or_server_switch() {
     assert!(matches!(cancelled, Err(SessionError::TransferCancelled)));
 
     let _ = tokio::fs::remove_dir_all(&dir).await;
+}
+
+#[test]
+fn media_pacer_settle_spacing_interactive_yield_and_aimd_circuit_breaker() {
+    let base = tokio::time::Instant::now();
+    let mut pacer = MediaPacer::new();
+    assert!(pacer.can_dispatch(base));
+    assert_eq!(pacer.next_ready_at(base), None);
+
+    // 1. Post-connect 500ms settle window.
+    pacer.on_connected(base);
+    assert!(!pacer.can_dispatch(base));
+    assert_eq!(
+        pacer.next_ready_at(base),
+        Some(base + MEDIA_PACER_CONNECT_SETTLE)
+    );
+    assert!(!pacer.can_dispatch(base + MEDIA_PACER_CONNECT_SETTLE - Duration::from_millis(1)));
+    assert!(pacer.can_dispatch(base + MEDIA_PACER_CONNECT_SETTLE));
+
+    // 2. Steady-state 500ms spacing between dispatches.
+    let t1 = base + MEDIA_PACER_CONNECT_SETTLE;
+    pacer.record_dispatch(t1);
+    assert!(!pacer.can_dispatch(t1 + MEDIA_PACER_BASE_INTERVAL - Duration::from_millis(1)));
+    assert!(pacer.can_dispatch(t1 + MEDIA_PACER_BASE_INTERVAL));
+
+    // 3. Shared 524 exponential pause (2s -> 4s -> 8s -> 16s -> 30s cap) and interval doubling.
+    let f1 = pacer.on_flood_524(t1);
+    assert_eq!(f1, MEDIA_PACER_FLOOD_BASE_PAUSE);
+    assert_eq!(pacer.current_interval(), Duration::from_millis(1_000));
+    assert_eq!(pacer.remaining_pause(t1), Duration::from_secs(2));
+
+    // Interactive yield postpones next_allowed_at by 600ms without clearing flood pause or AIMD interval.
+    pacer.defer_for_interactive(t1 + Duration::from_millis(100));
+    assert_eq!(
+        pacer.remaining_pause(t1 + Duration::from_millis(100)),
+        Duration::from_millis(1_900)
+    );
+    assert_eq!(pacer.current_interval(), Duration::from_millis(1_000));
+    assert_eq!(pacer.next_ready_at(t1), Some(t1 + Duration::from_secs(2)));
+
+    // Deferring when no flood pause is active postpones by 600ms.
+    let mut yield_pacer = MediaPacer::new();
+    yield_pacer.defer_for_interactive(base);
+    assert_eq!(
+        yield_pacer.next_ready_at(base),
+        Some(base + MEDIA_PACER_INTERACTIVE_YIELD)
+    );
+
+    let f2 = pacer.on_flood_524(t1);
+    let f3 = pacer.on_flood_524(t1);
+    let f4 = pacer.on_flood_524(t1);
+    let f5 = pacer.on_flood_524(t1);
+    let f6 = pacer.on_flood_524(t1);
+    assert_eq!(f2, Duration::from_secs(4));
+    assert_eq!(f3, Duration::from_secs(8));
+    assert_eq!(f4, Duration::from_secs(16));
+    assert_eq!(f5, MEDIA_PACER_FLOOD_MAX_PAUSE);
+    assert_eq!(f6, MEDIA_PACER_FLOOD_MAX_PAUSE);
+    assert_eq!(pacer.current_interval(), MEDIA_PACER_MAX_INTERVAL);
+
+    // 4. AIMD recovers by -50ms every 3 consecutive successes back down to 500ms.
+    for _ in 0..MEDIA_PACER_AIMD_RECOVERY_SUCCESSES {
+        pacer.on_success();
+    }
+    assert_eq!(
+        pacer.current_interval(),
+        MEDIA_PACER_MAX_INTERVAL - MEDIA_PACER_AIMD_STEP_DOWN
+    );
+    for _ in 0..(100 * MEDIA_PACER_AIMD_RECOVERY_SUCCESSES) {
+        pacer.on_success();
+    }
+    assert_eq!(pacer.current_interval(), MEDIA_PACER_BASE_INTERVAL);
+
+    // 5. Reset clears flood pause and interval on disconnect.
+    pacer.on_flood_524(t1);
+    pacer.reset();
+    assert_eq!(pacer.current_interval(), MEDIA_PACER_BASE_INTERVAL);
+    assert_eq!(pacer.remaining_pause(t1), Duration::ZERO);
+    assert_eq!(pacer.next_ready_at(t1), None);
+}
+
+#[test]
+fn image_priority_queue_orders_tiers_fifo_and_zero_idle_deadline_when_empty() {
+    let mut media = MediaTransferState::new(&PathBuf::new(), &[]);
+    let now = tokio::time::Instant::now();
+    assert_eq!(IMAGE_QUEUE_CAPACITY, 256);
+
+    // Empty queues produce no deadline even if pacer is paused.
+    media.pacer.on_flood_524(now);
+    assert_eq!(media.next_pacer_deadline(now), None);
+
+    let make_tx = || oneshot::channel::<Result<Vec<u8>, ImageFetchError>>().0;
+    media.enqueue_image_with_priority("/avatar_1", ImagePriority::Low, make_tx(), 0);
+    media.enqueue_image_with_priority("/icon_1", ImagePriority::Normal, make_tx(), 0);
+    media.enqueue_image_with_priority("/avatar_2", ImagePriority::Low, make_tx(), 0);
+    media.enqueue_image_with_priority("/server_1", ImagePriority::High, make_tx(), 0);
+    media.enqueue_image_with_priority("/icon_2", ImagePriority::Normal, make_tx(), 0);
+    media.enqueue_image_with_priority("/server_2", ImagePriority::High, make_tx(), 0);
+
+    // Waiting item exposes pacer deadline.
+    assert!(media.next_pacer_deadline(now).is_some());
+
+    let popped: Vec<String> = std::iter::from_fn(|| media.pop_next_image())
+        .map(|item| item.remote_path)
+        .collect();
+    assert_eq!(
+        popped,
+        vec![
+            "/server_1",
+            "/server_2",
+            "/icon_1",
+            "/icon_2",
+            "/avatar_1",
+            "/avatar_2",
+        ]
+    );
+    assert_eq!(media.next_pacer_deadline(now), None);
+}
+
+#[tokio::test]
+async fn channel_image_524_pauses_shared_pacer_and_requeues_until_retry_cap() {
+    struct FloodMiddleware;
+
+    impl tsclient_rs::CommandMiddleware for FloodMiddleware {
+        fn wrap(&self, _: TestCommandHandler) -> TestCommandHandler {
+            Arc::new(move |_command| {
+                Box::pin(async move {
+                    Err(tsclient_rs::Error::ServerError {
+                        id: "524".into(),
+                        server_message: "flooding".into(),
+                        extra_message: None,
+                    })
+                })
+            })
+        }
+    }
+
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let client = tsclient_rs::Client::new(
+                tsclient_rs::generateIdentity(0),
+                "127.0.0.1:9987".into(),
+                "test".into(),
+                tsclient_rs::ClientOptions {
+                    command_middleware: vec![Box::new(FloodMiddleware)],
+                    ..Default::default()
+                },
+            );
+            client.mark_connected();
+            let mut actor = audio_actor();
+            actor.client = Some(Arc::new(client));
+            actor.active_server_id = Some("srv".into());
+            actor.transfer_target = Some(ServerTarget {
+                host: "127.0.0.1".into(),
+                port: 9987,
+            });
+            let epoch = actor.connection_epoch;
+            let key = (
+                epoch,
+                "srv".to_string(),
+                7u64,
+                "/flspeak-images/a.png".to_string(),
+            );
+            let (tx, mut rx) = oneshot::channel();
+            actor.media.in_flight_channel_images.insert(
+                key,
+                ChannelImageEntry {
+                    waiters: vec![tx],
+                    progress: Arc::new(std::sync::Mutex::new(Vec::new())),
+                },
+            );
+            actor
+                .media
+                .pending_channel_images
+                .push_back(PendingChannelImage {
+                    epoch,
+                    server_id: "srv".into(),
+                    channel_id: 7,
+                    remote_path: "/flspeak-images/a.png".into(),
+                    flood_retries: 0,
+                });
+
+            for expected_retry in 1..=MAX_CHANNEL_IMAGE_FLOOD_RETRIES {
+                actor.pump_channel_image_downloads().await;
+                assert!(
+                    actor
+                        .media
+                        .pacer
+                        .remaining_pause(tokio::time::Instant::now())
+                        > Duration::ZERO
+                );
+                assert_eq!(actor.media.pending_channel_images.len(), 1);
+                assert_eq!(
+                    actor.media.pending_channel_images[0].flood_retries,
+                    expected_retry
+                );
+                assert!(rx.try_recv().is_err());
+                // Clear pause window between deterministic retries while keeping retry counter.
+                let interval = actor.media.pacer.current_interval();
+                actor.media.pacer.reset();
+                assert!(interval >= MEDIA_PACER_BASE_INTERVAL);
+            }
+
+            // Final attempt exhausts MAX_CHANNEL_IMAGE_FLOOD_RETRIES and notifies waiter.
+            actor.pump_channel_image_downloads().await;
+            assert!(actor.media.pending_channel_images.is_empty());
+            assert!(rx.await.unwrap().is_err());
+        })
+        .await;
 }

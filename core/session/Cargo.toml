@@ -28,12 +28,14 @@ tracing.workspace = true
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json", "chrono"] }
 tracing-appender = "0.2"
 zeroize.workspace = true
+image.workspace = true
+zenwebp.workspace = true
 
 [target.'cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))'.dependencies]
 sysproxy = { workspace = true }
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
-security-framework = "3"
+security-framework = { version = "3", features = ["OSX_10_15"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Credentials"] }

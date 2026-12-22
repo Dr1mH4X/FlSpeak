@@ -1,5 +1,5 @@
 // 用 Playwright 逐帧渲染官网首页的桌面演示窗口，再经 ffmpeg 压成 README 用的明暗两张 GIF。
-// 手动或 CI 运行：pnpm capture-preview（不挂在 dev/build 上）；需要 PATH 里有 ffmpeg。
+// 手动或 CI 运行：bun run capture-preview（不挂在 dev/build 上）；需要 PATH 里有 ffmpeg。
 // 动画时间轴用 Playwright 的假时钟推进，逐帧截图不受截图耗时影响。
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';

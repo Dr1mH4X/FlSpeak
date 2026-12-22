@@ -95,6 +95,10 @@ String? parseImageUrl(String raw, {int? pinnedChannelId}) {
       pinnedChannelId: pinnedChannelId,
     );
   }
+  final selfLink = _selfTitledHttpImageUrl(text);
+  if (selfLink != null) {
+    return selfLink;
+  }
   if (!text.contains('\n')) {
     final url = _httpImageUrl(text);
     if (url != null && _looksLikeImagePath(url)) {
@@ -102,6 +106,67 @@ String? parseImageUrl(String raw, {int? pinnedChannelId}) {
     }
   }
   return null;
+}
+
+String? _selfTitledHttpImageUrl(String text) {
+  final match = RegExp(r'^\[([^\]]+)\]\(\s*<?(\S+?)>?\s*\)$').firstMatch(text);
+  if (match == null) {
+    return null;
+  }
+  final label = match.group(1)!.trim();
+  final href = match.group(2)!.trim();
+  if (label != href) {
+    return null;
+  }
+  final url = _httpImageUrl(href);
+  if (url != null && _looksLikeImagePath(url)) {
+    return url;
+  }
+  return null;
+}
+
+String _promoteStandaloneImageLines(String text) {
+  if (!text.contains('\n')) {
+    return text;
+  }
+  final lines = text.split('\n');
+  final out = <String>[];
+  String? activeFence;
+  for (var i = 0; i < lines.length; i++) {
+    final line = lines[i];
+    final trimmed = line.trim();
+    final fenceMatch = RegExp(r'^(`{3,}|~{3,})').firstMatch(trimmed);
+    if (fenceMatch != null) {
+      final marker = fenceMatch.group(1)!;
+      if (activeFence == null) {
+        activeFence = marker[0] * marker.length;
+      } else if (marker[0] == activeFence[0] &&
+          marker.length >= activeFence.length) {
+        activeFence = null;
+      }
+      out.add(line);
+      continue;
+    }
+    if (activeFence == null) {
+      final bare = _httpImageUrl(trimmed);
+      final promoted =
+          _selfTitledHttpImageUrl(trimmed) ??
+          (bare != null && _looksLikeImagePath(bare) ? bare : null);
+      if (promoted != null) {
+        // 前后空行保证图片独立成段，避免软换行将其并入相邻文本。
+        if (out.isNotEmpty && out.last.trim().isNotEmpty) {
+          out.add('');
+        }
+        out.add('![](<$promoted>)');
+        if (i + 1 < lines.length && lines[i + 1].trim().isNotEmpty) {
+          out.add('');
+        }
+        continue;
+      }
+    }
+    out.add(line);
+  }
+  return out.join('\n');
 }
 
 String? _allowedImageUrl(String raw, {int? pinnedChannelId}) {
@@ -351,7 +416,7 @@ class _MessageContentState extends State<MessageContent> {
     );
 
     return MarkdownBody(
-      data: text,
+      data: _promoteStandaloneImageLines(text),
       selectable: widget.selectable,
       softLineBreak: true,
       styleSheet: sheet,

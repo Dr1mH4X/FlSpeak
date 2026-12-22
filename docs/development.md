@@ -5,7 +5,7 @@
 ## 环境与平台细节
 
 - **Cargo 工作目录**：`rust-toolchain.toml` 与 `rustfmt.toml` 位于 `plugins/flspeak_ffi/rust/`（native assets 钩子只在该目录查找工具链），手跑 `cargo` 须在该目录执行以命中锁定工具链。
-- **Linux 构建依赖**：桌面端需要 `libsecret-1-dev`（图片上传凭据安全存储）、`libgtk-3-dev`、`libx11-dev`、`libxi-dev`；音频全量测试另需 `libasound2-dev` 与 `pkg-config`。
+- **Linux 构建依赖**：桌面端需要 `libgtk-3-dev`、`libx11-dev`、`libxi-dev`；音频全量测试另需 `libasound2-dev` 与 `pkg-config`。
 - **跳过 native assets 编译**：`flutter build` 默认经 native assets 钩子编译 Rust；需跳过时在 `pubspec.yaml` 中将 `hooks.user_defines.flspeak_ffi.build_assets` 设为 `false`（`--dart-define` 无效）。
 - **`.cargo/config.toml`**：只保留确有需要的跨平台参数，严禁写入本机绝对路径；跨平台环境变量由 CI 或 `setup.dart` 注入。
 

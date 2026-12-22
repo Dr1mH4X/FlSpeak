@@ -172,7 +172,11 @@ fn markdown_to_bbcode_blocks(markdown: &str) -> Vec<String> {
                         current_block.push_str(&format!("[url={dest_url}]"));
                     }
                     Tag::Image { dest_url, .. } => {
-                        current_block.push_str(&format!("[img]{dest_url}[/img]"));
+                        if is_http_url(&dest_url) {
+                            current_block.push_str(&format!("[url]{dest_url}[/url]"));
+                        } else {
+                            current_block.push_str(&format!("[img]{dest_url}[/img]"));
+                        }
                         ignore_text_depth += 1;
                     }
                     _ => {}
@@ -322,35 +326,36 @@ pub fn bbcode_to_markdown(raw: &str) -> String {
         return text.into_owned();
     }
 
-    // 1. [hr] -> ---
+    // 1. 抽取并保护 [code]...[/code]，避免代码块内容被后续 BBCode 规则改写。
+    let (protected, code_blocks) = protect_code_blocks(&text);
+    text = Cow::Owned(protected);
+
+    // 2. [hr] -> ---
     text = Cow::Owned(replace_tag_simple(&text, "[hr]", "---"));
 
-    // 2. 颜色 [color=...]...[/color] -> 归一化为统一的 <color hex="#RRGGBB">...</color>
+    // 3. 颜色 [color=...]...[/color] -> 归一化为统一的 <color hex="#RRGGBB">...</color>
     text = Cow::Owned(transform_color_tag(&text));
 
-    // 3. 字号 [size=...]...[/size] -> 若为大字号映射为 ###，其余保留内部文本
+    // 4. 字号 [size=...]...[/size] -> 若为大字号映射为 ###，其余保留内部文本
     text = Cow::Owned(transform_size_tag(&text));
 
-    // 4. [b]...[/b] -> **...**
+    // 5. [b]...[/b] -> **...**
     text = Cow::Owned(replace_paired_tag(&text, "b", "**", "**"));
 
-    // 5. [i]...[/i] -> *...*
+    // 6. [i]...[/i] -> *...*
     text = Cow::Owned(replace_paired_tag(&text, "i", "*", "*"));
 
-    // 6. [u]...[/u] -> <u>...</u>
+    // 7. [u]...[/u] -> <u>...</u>
     text = Cow::Owned(replace_paired_tag(&text, "u", "<u>", "</u>"));
 
-    // 7. [s]...[/s] -> ~~...~~
+    // 8. [s]...[/s] -> ~~...~~
     text = Cow::Owned(replace_paired_tag(&text, "s", "~~", "~~"));
 
-    // 8. [url=href]label[/url] -> [label](href) & [url]href[/url] -> [href](href)
+    // 9. [url=href]label[/url] -> [label](href) & 整行裸 [url]img[/url] -> ![image](<img-url>)
     text = Cow::Owned(transform_url_tag(&text));
 
-    // 9. [img]href[/img] -> ![image](href)
+    // 10. [img]href[/img] -> ![image](href)
     text = Cow::Owned(transform_img_tag(&text));
-
-    // 10. [code]...[/code] -> ```\n...\n```
-    text = Cow::Owned(transform_code_tag(&text));
 
     // 11. [quote]...[/quote] -> > ...
     text = Cow::Owned(transform_quote_tag(&text));
@@ -364,7 +369,7 @@ pub fn bbcode_to_markdown(raw: &str) -> String {
     text = Cow::Owned(strip_paired_tag(&text, "right"));
     text = Cow::Owned(strip_paired_tag(&text, "font"));
 
-    text.into_owned()
+    restore_code_blocks(&text, &code_blocks)
 }
 
 fn replace_tag_simple(source: &str, target: &str, replacement: &str) -> String {
@@ -695,6 +700,43 @@ fn transform_size_tag(source: &str) -> String {
     result
 }
 
+fn is_http_url(raw: &str) -> bool {
+    let lower = raw.trim().to_ascii_lowercase();
+    lower.starts_with("http://") || lower.starts_with("https://")
+}
+
+fn is_http_image_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if !is_http_url(trimmed) {
+        return false;
+    }
+    let without_fragment = trimmed.split('#').next().unwrap_or(trimmed);
+    let without_query = without_fragment
+        .split('?')
+        .next()
+        .unwrap_or(without_fragment);
+    let lower = without_query.to_ascii_lowercase();
+    lower.ends_with(".png")
+        || lower.ends_with(".jpg")
+        || lower.ends_with(".jpeg")
+        || lower.ends_with(".gif")
+        || lower.ends_with(".webp")
+        || lower.ends_with(".avif")
+}
+
+fn is_standalone_span(source: &str, start: usize, end: usize) -> bool {
+    let line_start = source[..start].rfind('\n').map_or(0, |pos| pos + 1);
+    let line_end = source[end..]
+        .find('\n')
+        .map_or(source.len(), |rel| end + rel);
+    source[line_start..start]
+        .bytes()
+        .all(|b| b == b' ' || b == b'\t')
+        && source[end..line_end]
+            .bytes()
+            .all(|b| b == b' ' || b == b'\t')
+}
+
 fn transform_url_tag(source: &str) -> String {
     let lower = source.to_ascii_lowercase();
     let mut result = String::with_capacity(source.len());
@@ -728,8 +770,14 @@ fn transform_url_tag(source: &str) -> String {
                 if let Some(close_rel) = lower[content_start..].find("[/url]") {
                     let close_pos = content_start + close_rel;
                     let url = &source[content_start..close_pos];
-                    result.push_str(&format!("[{url}]({url})"));
-                    idx = close_pos + 6;
+                    let trimmed = url.trim();
+                    let tag_end = close_pos + 6;
+                    if is_standalone_span(source, open_pos, tag_end) && is_http_image_url(trimmed) {
+                        result.push_str(&format!("![image](<{trimmed}>)"));
+                    } else {
+                        result.push_str(&format!("[{url}]({url})"));
+                    }
+                    idx = tag_end;
                 } else {
                     result.push_str(&source[open_pos..content_start]);
                     idx = content_start;
@@ -745,6 +793,61 @@ fn transform_url_tag(source: &str) -> String {
     }
 
     result
+}
+
+fn protect_code_blocks(source: &str) -> (String, Vec<(String, String)>) {
+    let lower = source.to_ascii_lowercase();
+    if !lower.contains("[code]") {
+        return (source.to_string(), Vec::new());
+    }
+    let mut prefix = "FLSCODEBLOCK".to_string();
+    while source.contains(&prefix) {
+        prefix.push('_');
+    }
+    let mut blocks = Vec::new();
+    let mut result = String::with_capacity(source.len());
+    let mut idx = 0;
+
+    while idx < source.len() {
+        if let Some(open_rel) = lower[idx..].find("[code]") {
+            let open_pos = idx + open_rel;
+            result.push_str(&source[idx..open_pos]);
+            let content_start = open_pos + 6;
+
+            if let Some(close_rel) = lower[content_start..].find("[/code]") {
+                let close_pos = content_start + close_rel;
+                let code = &source[content_start..close_pos];
+                let rendered = if code.contains('\n') {
+                    format!("```\n{code}\n```")
+                } else {
+                    format!("`{code}`")
+                };
+                let token = format!("\u{E000}{prefix}_{}\u{E001}", blocks.len());
+                result.push_str(&token);
+                blocks.push((token, rendered));
+                idx = close_pos + 7;
+            } else {
+                result.push_str(&source[open_pos..content_start]);
+                idx = content_start;
+            }
+        } else {
+            result.push_str(&source[idx..]);
+            break;
+        }
+    }
+
+    (result, blocks)
+}
+
+fn restore_code_blocks(source: &str, blocks: &[(String, String)]) -> String {
+    if blocks.is_empty() {
+        return source.to_string();
+    }
+    let mut out = source.to_string();
+    for (token, rendered) in blocks {
+        out = out.replace(token, rendered);
+    }
+    out
 }
 
 fn transform_img_tag(source: &str) -> String {
@@ -763,39 +866,6 @@ fn transform_img_tag(source: &str) -> String {
                 let url = &source[content_start..close_pos];
                 result.push_str(&format!("![image]({url})"));
                 idx = close_pos + 6;
-            } else {
-                result.push_str(&source[open_pos..content_start]);
-                idx = content_start;
-            }
-        } else {
-            result.push_str(&source[idx..]);
-            break;
-        }
-    }
-
-    result
-}
-
-fn transform_code_tag(source: &str) -> String {
-    let lower = source.to_ascii_lowercase();
-    let mut result = String::with_capacity(source.len());
-    let mut idx = 0;
-
-    while idx < source.len() {
-        if let Some(open_rel) = lower[idx..].find("[code]") {
-            let open_pos = idx + open_rel;
-            result.push_str(&source[idx..open_pos]);
-            let content_start = open_pos + 6;
-
-            if let Some(close_rel) = lower[content_start..].find("[/code]") {
-                let close_pos = content_start + close_rel;
-                let code = &source[content_start..close_pos];
-                if code.contains('\n') {
-                    result.push_str(&format!("```\n{code}\n```"));
-                } else {
-                    result.push_str(&format!("`{code}`"));
-                }
-                idx = close_pos + 7;
             } else {
                 result.push_str(&source[open_pos..content_start]);
                 idx = content_start;
@@ -1155,5 +1225,65 @@ mod tests {
         for packet in &packets {
             assert!(ts_escaped_len(packet) <= 512);
         }
+    }
+
+    #[test]
+    fn http_images_use_url_wire_format_and_preserve_tsfile_and_legacy_img() {
+        let http_img = "![](https://i.146514.xyz/202612/abc.webp)";
+        let packets = markdown_to_bbcode_packets(http_img, 1024);
+        assert_eq!(
+            packets,
+            vec!["[url]https://i.146514.xyz/202612/abc.webp[/url]"]
+        );
+        assert_eq!(
+            bbcode_to_markdown(&packets[0]),
+            "![image](<https://i.146514.xyz/202612/abc.webp>)"
+        );
+
+        let tsfile = "![](tsfile://42/flspeak-images/shot.png)";
+        assert_eq!(
+            markdown_to_bbcode_packets(tsfile, 1024),
+            vec!["[img]tsfile://42/flspeak-images/shot.png[/img]"]
+        );
+        assert_eq!(
+            bbcode_to_markdown("[img]https://example.com/legacy.png[/img]"),
+            "![image](https://example.com/legacy.png)"
+        );
+        assert_eq!(
+            bbcode_to_markdown("[url]http://example.com/pic.PNG?w=200#top[/url]"),
+            "![image](<http://example.com/pic.PNG?w=200#top>)"
+        );
+        assert_eq!(
+            bbcode_to_markdown("[url]https://example.com/pic.avif[/url]"),
+            "![image](<https://example.com/pic.avif>)"
+        );
+        assert_eq!(
+            bbcode_to_markdown("[url=https://example.com/pic.png]Open image[/url]"),
+            "[Open image](https://example.com/pic.png)"
+        );
+        assert_eq!(
+            bbcode_to_markdown("[url]https://example.com/page?next=a.png[/url]"),
+            "[https://example.com/page?next=a.png](https://example.com/page?next=a.png)"
+        );
+        assert_eq!(
+            bbcode_to_markdown("see [url]https://example.com/inline.png[/url] here"),
+            "see [https://example.com/inline.png](https://example.com/inline.png) here"
+        );
+        assert_eq!(
+            bbcode_to_markdown("before\n  [url]https://example.com/line.png[/url]  \nafter"),
+            "before\n  ![image](<https://example.com/line.png>)  \nafter"
+        );
+        assert_eq!(
+            bbcode_to_markdown("[code][url]https://example.com/code.png[/url][/code]"),
+            "`[url]https://example.com/code.png[/url]`"
+        );
+        assert_eq!(
+            bbcode_to_markdown("[code][img]https://example.com/code.png[/img][/code]"),
+            "`[img]https://example.com/code.png[/img]`"
+        );
+        assert_eq!(
+            bbcode_to_markdown("[code]\n[url]https://example.com/code.png[/url]\n[/code]"),
+            "```\n\n[url]https://example.com/code.png[/url]\n\n```"
+        );
     }
 }

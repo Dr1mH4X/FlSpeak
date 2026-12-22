@@ -1770,6 +1770,18 @@ class AppLocalizationsEn extends AppLocalizations {
       'Image is only available in its original channel';
 
   @override
+  String get chatExternalImageTapToLoad => 'Tap to load external image';
+
+  @override
+  String get chatExternalImageConfirmTitle => 'Load external image';
+
+  @override
+  String get chatExternalImageConfirmLoad => 'Load image';
+
+  @override
+  String get chatExternalImageCopyLink => 'Copy link';
+
+  @override
   String get streamViewersTitle => 'Viewers';
 
   @override
@@ -1926,4 +1938,81 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get soundCueUnsupportedFormat =>
       'Unsupported or unreadable audio file.';
+
+  @override
+  String get imageUploadModeCloud => 'Cloud host';
+
+  @override
+  String get cloudImageCdkLabel => 'Redemption code';
+
+  @override
+  String get cloudImageCdkHint => 'FLS-XXXX-XXXX-XXXX-XXXX';
+
+  @override
+  String get cloudImageCdkRequired =>
+      'Cloud host needs a redemption code — tap to open settings';
+
+  @override
+  String get cloudImageCdkMissingGuide =>
+      'Enter a redemption code to start using Cloud host';
+
+  @override
+  String get cloudImageGetCode => 'Get redemption code';
+
+  @override
+  String get cloudImageErrorInvalid => 'Invalid redemption code.';
+
+  @override
+  String get cloudImageErrorExpired => 'This redemption code has expired.';
+
+  @override
+  String get cloudImageErrorBlocked =>
+      'This redemption code has been disabled.';
+
+  @override
+  String get cloudImageStatusActive => 'Active';
+
+  @override
+  String get cloudImageStatusExpired => 'Expired';
+
+  @override
+  String get cloudImageStatusBlocked => 'Disabled';
+
+  @override
+  String cloudImageExpiresAt(String date) {
+    return 'Expires $date';
+  }
+
+  @override
+  String cloudImageQuotaUsage(String used, String total) {
+    return '$used / $total';
+  }
+
+  @override
+  String cloudImageQuotaRemaining(String remaining) {
+    return 'Remaining $remaining';
+  }
+
+  @override
+  String cloudImageQuotaResetsAt(String date) {
+    return 'Resets $date';
+  }
+
+  @override
+  String get cloudImageQuotaRefresh => 'Refresh quota';
+
+  @override
+  String get cloudImageQuotaUnavailable => 'Could not load quota';
+
+  @override
+  String get imageUploadModeLabel => 'Upload mode';
+
+  @override
+  String get imageHostSaved => 'Image upload settings saved';
+
+  @override
+  String get cloudImageShowCode => 'Show redemption code';
+
+  @override
+  String get cloudImageHideCode => 'Hide redemption code';
 }

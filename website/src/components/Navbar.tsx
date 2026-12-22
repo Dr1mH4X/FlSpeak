@@ -9,8 +9,10 @@ import { FaGithub, FaStar } from 'react-icons/fa6';
 import { LuGlobe, LuMoon, LuSun } from 'react-icons/lu';
 import type { Locale, TranslationKey } from '../i18n/translations';
 import type { ThemeMode } from '../hooks/useTheme';
+import type { SiteView } from '../hooks/useUrlState';
 
 interface NavbarProps {
+  currentView: SiteView;
   locale: Locale;
   onToggleLocale: () => void;
   theme: ThemeMode;
@@ -21,6 +23,7 @@ interface NavbarProps {
 }
 
 export const Navbar: React.FC<NavbarProps> = ({
+  currentView,
   locale,
   onToggleLocale,
   theme,
@@ -233,10 +236,20 @@ export const Navbar: React.FC<NavbarProps> = ({
 
           <a
             href="#/changelog"
-            className="nav-item-link"
+            className={`nav-item-link ${currentView === 'changelog' ? 'is-active' : ''}`}
+            aria-current={currentView === 'changelog' ? 'page' : undefined}
             onMouseEnter={handleItemEnter}
           >
             {t('navChangelog')}
+          </a>
+
+          <a
+            href="#/sponsor"
+            className={`nav-item-link ${currentView === 'sponsor' ? 'is-active' : ''}`}
+            aria-current={currentView === 'sponsor' ? 'page' : undefined}
+            onMouseEnter={handleItemEnter}
+          >
+            {t('navSponsor')}
           </a>
 
           <a

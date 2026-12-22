@@ -1,6 +1,7 @@
 //! 设置 Schema：子结构体挂到 `AppSettings`，全部带 `#[serde(default, rename_all = "camelCase")]`。
 
 use std::collections::{BTreeMap, HashMap};
+use std::fmt;
 
 use serde::{Deserialize, Serialize};
 use server::ServerProfile;
@@ -17,6 +18,9 @@ pub struct AppSettings {
     pub audio: AudioSettings,
     /// 用户界面与交互偏好。
     pub ui: UiSettings,
+    /// 非敏感图片上传偏好（敏感凭据独立存于 `SecretStore`）。
+    #[serde(default)]
+    pub image_upload: ImageUploadSettings,
 }
 
 impl Default for AppSettings {
@@ -26,7 +30,61 @@ impl Default for AppSettings {
             network: NetworkSettings::default(),
             audio: AudioSettings::default(),
             ui: UiSettings::default(),
+            image_upload: ImageUploadSettings::default(),
         }
+    }
+}
+
+/// 聊天图片上传模式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ImageUploadMode {
+    TsServer,
+    #[default]
+    FlspeakCloud,
+    CustomHttpPut,
+}
+
+/// 持久化于 `preferences.json` 的非敏感图片上传设置。
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ImageUploadSettings {
+    pub mode: ImageUploadMode,
+    pub mode_explicit: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_put_upload_base: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_put_public_base: Option<String>,
+}
+
+/// 内存合并后的完整图片上传设置（含受保护凭据字段，仅用于跨边界读取与写入）。
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct ResolvedImageUploadSettings {
+    pub mode: ImageUploadMode,
+    pub mode_explicit: bool,
+    pub http_put_upload_base: Option<String>,
+    pub http_put_public_base: Option<String>,
+    pub http_put_token: Option<String>,
+    pub cloud_cdk: Option<String>,
+}
+
+impl fmt::Debug for ResolvedImageUploadSettings {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mark = |opt: &Option<String>| {
+            if opt.as_deref().is_some_and(|v| !v.is_empty()) {
+                "[redacted]"
+            } else {
+                "None"
+            }
+        };
+        f.debug_struct("ResolvedImageUploadSettings")
+            .field("mode", &self.mode)
+            .field("mode_explicit", &self.mode_explicit)
+            .field("http_put_upload_base", &self.http_put_upload_base)
+            .field("http_put_public_base", &self.http_put_public_base)
+            .field("http_put_token", &mark(&self.http_put_token))
+            .field("cloud_cdk", &mark(&self.cloud_cdk))
+            .finish()
     }
 }
 

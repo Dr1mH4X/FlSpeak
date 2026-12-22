@@ -7,9 +7,13 @@ use std::sync::{OnceLock, RwLock};
 use serde::Serialize;
 use server::ServerProfile;
 
-use crate::settings::schema::{AppSettings, AudioSettings, UiSettings};
+use crate::settings::schema::{
+    AppSettings, AudioSettings, ImageUploadSettings, ResolvedImageUploadSettings, UiSettings,
+};
+#[cfg(test)]
+use crate::settings::secrets::SecretDriver;
 use crate::settings::secrets::{
-    SecretDriver, SecretStore, SecretStoreError, ServerSecrets, write_atomic_0600,
+    ImageHostSecrets, SecretStore, SecretStoreError, ServerSecrets, write_atomic_0600,
 };
 
 static SETTINGS_MANAGER: OnceLock<SettingsManager> = OnceLock::new();
@@ -54,14 +58,29 @@ impl SettingsManager {
     ///
     /// 若单例已存在，将重新读取 `path` 处的配置文件与受保护凭据库并更新内存缓存，返回已有的单例。
     pub fn init(path: PathBuf) -> Result<&'static Self, String> {
-        Self::init_with_driver(path, SecretDriver::for_current_platform())
+        let dir = path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let secret_store = SecretStore::open_for_current_platform(dir);
+        Self::init_with_store(path, secret_store)
     }
 
+    #[cfg(test)]
     pub(crate) fn init_with_driver(
         path: PathBuf,
         driver: SecretDriver,
     ) -> Result<&'static Self, String> {
-        let (loaded, secret_store) = Self::load_with_secrets(&path, driver)?;
+        let dir = path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let secret_store = SecretStore::open(dir, driver);
+        Self::init_with_store(path, secret_store)
+    }
+
+    fn init_with_store(path: PathBuf, secret_store: SecretStore) -> Result<&'static Self, String> {
+        let (loaded, secret_store) = Self::load_with_store(&path, secret_store)?;
 
         if let Some(existing) = SETTINGS_MANAGER.get() {
             {
@@ -114,6 +133,105 @@ impl SettingsManager {
                 .read()
                 .ok()
                 .and_then(|s| s.lock_reason().map(str::to_string))
+        })
+    }
+
+    /// 原子保存图片上传设置：
+    /// - 敏感字段（`cloud_cdk`、`http_put_token`）仅写入受保护 `SecretStore`；
+    /// - 非敏感字段（`mode`、`mode_explicit`、`http_put_upload_base`、`http_put_public_base`）仅写入 `preferences.json`；
+    /// - 当凭据库处于 `Locked` 状态且请求修改敏感字段时返回 `SecretStoreError::Locked`，不修改非敏感配置。
+    pub fn save_image_upload_settings(
+        next: ResolvedImageUploadSettings,
+    ) -> Result<ResolvedImageUploadSettings, SecretStoreError> {
+        let manager = Self::global().map_err(SecretStoreError::Io)?;
+        let path_guard = manager
+            .path
+            .read()
+            .map_err(|e| SecretStoreError::Io(format!("settings path lock failed: {e}")))?;
+        let mut secrets_guard = manager
+            .secrets
+            .write()
+            .map_err(|e| SecretStoreError::Io(format!("secret store write lock failed: {e}")))?;
+        let mut inner_guard = manager
+            .inner
+            .write()
+            .map_err(|e| SecretStoreError::Io(format!("settings write lock failed: {e}")))?;
+
+        let cloud_cdk = next
+            .cloud_cdk
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty());
+        let upload_base = next
+            .http_put_upload_base
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty());
+        let public_base = next
+            .http_put_public_base
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty());
+        let (http_put_upload_base, http_put_public_base, http_put_token) =
+            match (upload_base, public_base) {
+                (Some(u), Some(p)) => (
+                    Some(u),
+                    Some(p),
+                    next.http_put_token
+                        .map(|v| v.trim().to_string())
+                        .filter(|v| !v.is_empty()),
+                ),
+                _ => (None, None, None),
+            };
+
+        let next_secrets = ImageHostSecrets {
+            cloud_cdk: cloud_cdk.clone(),
+            http_put_token: http_put_token.clone(),
+        }
+        .normalized();
+        if next_secrets != *secrets_guard.image_host() {
+            secrets_guard.set_image_host(next_secrets)?;
+        }
+
+        let next_public = ImageUploadSettings {
+            mode: next.mode,
+            mode_explicit: next.mode_explicit,
+            http_put_upload_base: http_put_upload_base.clone(),
+            http_put_public_base: http_put_public_base.clone(),
+        };
+        let mut candidate = inner_guard.clone();
+        candidate.image_upload = next_public;
+        if candidate != *inner_guard || !path_guard.exists() {
+            Self::save_atomic(&path_guard, &candidate).map_err(SecretStoreError::Io)?;
+            *inner_guard = candidate;
+        }
+
+        Ok(ResolvedImageUploadSettings {
+            mode: next.mode,
+            mode_explicit: next.mode_explicit,
+            http_put_upload_base,
+            http_put_public_base,
+            http_put_token,
+            cloud_cdk,
+        })
+    }
+
+    /// 从内存快照合并返回图片上传设置与受保护凭据（零磁盘 IO、零钥匙串调用）。
+    pub fn get_image_upload_settings() -> Result<ResolvedImageUploadSettings, String> {
+        let manager = Self::global()?;
+        let secrets_guard = manager
+            .secrets
+            .read()
+            .map_err(|e| format!("failed to acquire the secret store read lock: {e}"))?;
+        let inner_guard = manager
+            .inner
+            .read()
+            .map_err(|e| format!("failed to acquire the settings read lock: {e}"))?;
+        let image_secrets = secrets_guard.image_host();
+        Ok(ResolvedImageUploadSettings {
+            mode: inner_guard.image_upload.mode,
+            mode_explicit: inner_guard.image_upload.mode_explicit,
+            http_put_upload_base: inner_guard.image_upload.http_put_upload_base.clone(),
+            http_put_public_base: inner_guard.image_upload.http_put_public_base.clone(),
+            http_put_token: image_secrets.http_put_token.clone(),
+            cloud_cdk: image_secrets.cloud_cdk.clone(),
         })
     }
 
@@ -387,17 +505,11 @@ impl SettingsManager {
     }
 
     /// 加载配置并按严格顺序完成旧明文凭据迁移：
-    /// 先原子写完并校验 `secrets.enc`（Linux 为 `secrets.json`），再原子重写剥离凭据后的 `preferences.json`。
-    fn load_with_secrets(
+    /// 先原子写完并校验 `secrets.enc`（Linux / macOS ad-hoc 为 `secrets.json`），再原子重写剥离凭据后的 `preferences.json`。
+    fn load_with_store(
         path: &Path,
-        driver: SecretDriver,
+        mut secret_store: SecretStore,
     ) -> Result<(AppSettings, SecretStore), String> {
-        let dir = path
-            .parent()
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| PathBuf::from("."));
-        let mut secret_store = SecretStore::open(dir, driver);
-
         let (mut settings, _file_existed) = Self::parse_settings_file(path)?;
         let legacy_secrets = extract_secrets_map(&settings.network.servers);
 
@@ -1516,6 +1628,157 @@ mod tests {
             SettingsManager::with(|s| s.network.servers[0].server_password.clone()).unwrap(),
             Some("fresh-secret".into())
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn image_upload_settings_split_public_and_secret_storage_and_respect_lock() {
+        use crate::settings::schema::{ImageUploadMode, ResolvedImageUploadSettings};
+        use crate::settings::secrets::{InMemoryKeychain, KeychainProvider};
+        use std::sync::Arc;
+
+        let _guard = TEST_SETTINGS_LOCK.lock().await;
+        let dir = std::env::temp_dir().join(format!(
+            "flspeak-settings-image-upload-{:x}",
+            rand::random::<u64>()
+        ));
+        let path = dir.join("preferences.json");
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let kc = Arc::new(InMemoryKeychain::default());
+        SettingsManager::init_with_driver(
+            path.clone(),
+            SecretDriver::Keychain {
+                provider: Arc::clone(&kc) as Arc<dyn KeychainProvider>,
+                cached_key: None,
+            },
+        )
+        .unwrap();
+
+        // Save both cloud CDK and HTTP PUT config + token.
+        let saved = SettingsManager::save_image_upload_settings(ResolvedImageUploadSettings {
+            mode: ImageUploadMode::CustomHttpPut,
+            mode_explicit: true,
+            http_put_upload_base: Some("  https://upload.example.com/  ".into()),
+            http_put_public_base: Some("  https://images.example.com/  ".into()),
+            http_put_token: Some("  super-secret-token  ".into()),
+            cloud_cdk: Some("  FLS-SECRET-CODE  ".into()),
+        })
+        .unwrap();
+        assert_eq!(
+            saved.http_put_upload_base.as_deref(),
+            Some("https://upload.example.com/")
+        );
+        assert_eq!(
+            saved.http_put_public_base.as_deref(),
+            Some("https://images.example.com/")
+        );
+        assert_eq!(saved.http_put_token.as_deref(), Some("super-secret-token"));
+        assert_eq!(saved.cloud_cdk.as_deref(), Some("FLS-SECRET-CODE"));
+
+        // Non-sensitive fields live in preferences.json; secrets MUST NOT appear there or in get_json().
+        let prefs_raw = std::fs::read_to_string(&path).unwrap();
+        assert!(prefs_raw.contains("customHttpPut"));
+        assert!(prefs_raw.contains("https://upload.example.com/"));
+        assert!(!prefs_raw.contains("super-secret-token"));
+        assert!(!prefs_raw.contains("FLS-SECRET-CODE"));
+        assert!(!prefs_raw.contains("httpPutToken"));
+        assert!(!prefs_raw.contains("cloudCdk"));
+
+        let public_json = SettingsManager::get_json().unwrap();
+        assert!(!public_json.contains("super-secret-token"));
+        assert!(!public_json.contains("FLS-SECRET-CODE"));
+        assert!(!public_json.contains("imageUpload"));
+
+        // Reloading rehydrates both non-sensitive fields and secrets.
+        SettingsManager::init_with_driver(
+            path.clone(),
+            SecretDriver::Keychain {
+                provider: Arc::clone(&kc) as Arc<dyn KeychainProvider>,
+                cached_key: None,
+            },
+        )
+        .unwrap();
+        let reloaded = SettingsManager::get_image_upload_settings().unwrap();
+        assert_eq!(reloaded, saved);
+
+        // Saving servers preserves image upload secrets.
+        let mut servers = SettingsManager::with(|s| s.network.servers.clone()).unwrap();
+        servers.push(server::ServerProfile {
+            id: "s1".into(),
+            label: "Home".into(),
+            host: "ts.example.com".into(),
+            port: 9987,
+            server_password: Some("srv-pw".into()),
+            ..server::ServerProfile::default()
+        });
+        SettingsManager::save_servers(servers, true).unwrap();
+        assert_eq!(
+            SettingsManager::get_image_upload_settings()
+                .unwrap()
+                .cloud_cdk
+                .as_deref(),
+            Some("FLS-SECRET-CODE")
+        );
+
+        // Clearing HTTP PUT bases also clears the HTTP PUT token while keeping cloud CDK.
+        let cleared_http =
+            SettingsManager::save_image_upload_settings(ResolvedImageUploadSettings {
+                mode: ImageUploadMode::FlspeakCloud,
+                mode_explicit: true,
+                http_put_upload_base: None,
+                http_put_public_base: None,
+                http_put_token: Some("ignored-orphan-token".into()),
+                cloud_cdk: Some("FLS-SECRET-CODE".into()),
+            })
+            .unwrap();
+        assert!(cleared_http.http_put_token.is_none());
+        assert_eq!(cleared_http.cloud_cdk.as_deref(), Some("FLS-SECRET-CODE"));
+
+        // Lock store by switching keychain: secret mutation fails with Locked; mode-only switch succeeds.
+        let wrong_kc = Arc::new(InMemoryKeychain::default());
+        SettingsManager::init_with_driver(
+            path.clone(),
+            SecretDriver::Keychain {
+                provider: wrong_kc,
+                cached_key: None,
+            },
+        )
+        .unwrap();
+        assert!(SettingsManager::is_secrets_locked());
+
+        let locked_err = SettingsManager::save_image_upload_settings(ResolvedImageUploadSettings {
+            mode: ImageUploadMode::FlspeakCloud,
+            mode_explicit: true,
+            http_put_upload_base: None,
+            http_put_public_base: None,
+            http_put_token: None,
+            cloud_cdk: Some("NEW-CODE".into()),
+        });
+        assert!(matches!(locked_err, Err(SecretStoreError::Locked(_))));
+
+        SettingsManager::save_image_upload_settings(ResolvedImageUploadSettings {
+            mode: ImageUploadMode::TsServer,
+            mode_explicit: true,
+            http_put_upload_base: None,
+            http_put_public_base: None,
+            http_put_token: None,
+            cloud_cdk: None,
+        })
+        .unwrap();
+        assert_eq!(
+            SettingsManager::get_image_upload_settings().unwrap().mode,
+            ImageUploadMode::TsServer
+        );
+
+        // Reset clears secrets while keeping non-sensitive settings.
+        SettingsManager::reset_secret_store().unwrap();
+        let after_reset = SettingsManager::get_image_upload_settings().unwrap();
+        assert_eq!(after_reset.mode, ImageUploadMode::TsServer);
+        assert!(after_reset.mode_explicit);
+        assert!(after_reset.cloud_cdk.is_none());
+        assert!(after_reset.http_put_token.is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

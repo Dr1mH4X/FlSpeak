@@ -109,8 +109,8 @@ bump-version-test:
 # 检查全仓 Markdown 正文段落单物理行格式
 [group('lint')]
 md-wrap-check:
-    pnpm --dir website install --frozen-lockfile
-    pnpm --dir website run verify-md-wrap
+    bun install --cwd website --frozen-lockfile
+    bun run --cwd website verify-md-wrap
 
 # 桌面运行，按当前平台自动选设备；显式传 -d 会覆盖（flutter 取最后一个 -d）
 [group('flutter')]
@@ -131,12 +131,18 @@ setup platform arch version:
 
 # ── 官网 (website/) ──────────────────────────────────────────────────────────
 
+# 启动官网本地开发服务器
+[group('website')]
+website-dev:
+    bun install --cwd website --frozen-lockfile
+    bun run --cwd website dev
+
 [group('website')]
 website-check:
-    pnpm --dir website install --frozen-lockfile
-    pnpm --dir website run typecheck
-    pnpm --dir website run build
-    pnpm --dir website run test
+    bun install --cwd website --frozen-lockfile
+    bun run --cwd website typecheck
+    bun run --cwd website build
+    bun run --cwd website test
 
 # ── 聚合 ────────────────────────────────────────────────────────────────────
 

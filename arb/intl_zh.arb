@@ -852,6 +852,10 @@
   "chatImageTsChannelOnly": "仅当前频道支持服务器文件发图，请切换为自定义图床。",
   "chatImageChannelLocked": "需先在频道文件中解锁以查看图片",
   "chatImageChannelUnavailable": "图片仅可在原频道查看",
+  "chatExternalImageTapToLoad": "点击加载外部图片",
+  "chatExternalImageConfirmTitle": "加载外部图片",
+  "chatExternalImageConfirmLoad": "加载图片",
+  "chatExternalImageCopyLink": "复制链接",
   "streamViewersTitle": "观看成员",
   "streamViewersEmpty": "暂无观看成员",
   "streamViewerKick": "移出观看",
@@ -916,5 +920,58 @@
       }
     }
   },
-  "soundCueUnsupportedFormat": "不支持的音频格式或文件无法读取。"
+  "soundCueUnsupportedFormat": "不支持的音频格式或文件无法读取。",
+  "imageUploadModeCloud": "云图床",
+  "cloudImageCdkLabel": "兑换码",
+  "cloudImageCdkHint": "FLS-XXXX-XXXX-XXXX-XXXX",
+  "cloudImageCdkRequired": "云图床未填写兑换码，点击前往设置",
+  "cloudImageCdkMissingGuide": "尚未填写兑换码，填写后即可使用云图床",
+  "cloudImageGetCode": "获取兑换码",
+  "cloudImageErrorInvalid": "兑换码无效。",
+  "cloudImageErrorExpired": "兑换码已过期。",
+  "cloudImageErrorBlocked": "兑换码已停用。",
+  "cloudImageStatusActive": "有效",
+  "cloudImageStatusExpired": "已过期",
+  "cloudImageStatusBlocked": "已停用",
+  "cloudImageExpiresAt": "有效期至 {date}",
+  "@cloudImageExpiresAt": {
+    "placeholders": {
+      "date": {
+        "type": "String"
+      }
+    }
+  },
+  "cloudImageQuotaUsage": "{used} / {total}",
+  "@cloudImageQuotaUsage": {
+    "placeholders": {
+      "used": {
+        "type": "String"
+      },
+      "total": {
+        "type": "String"
+      }
+    }
+  },
+  "cloudImageQuotaRemaining": "剩余额度 {remaining}",
+  "@cloudImageQuotaRemaining": {
+    "placeholders": {
+      "remaining": {
+        "type": "String"
+      }
+    }
+  },
+  "cloudImageQuotaResetsAt": "重置于 {date}",
+  "@cloudImageQuotaResetsAt": {
+    "placeholders": {
+      "date": {
+        "type": "String"
+      }
+    }
+  },
+  "cloudImageQuotaRefresh": "刷新额度",
+  "cloudImageQuotaUnavailable": "暂时无法查询额度",
+  "imageUploadModeLabel": "上传方式",
+  "imageHostSaved": "图片上传设置已保存",
+  "cloudImageShowCode": "显示兑换码",
+  "cloudImageHideCode": "隐藏兑换码"
 }

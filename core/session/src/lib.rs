@@ -18,8 +18,9 @@ mod streams;
 mod updates;
 
 pub use settings::{
-    AppSettings, AudioSettings, HotkeyBinding, MemberAudioOverride, NetworkSettings,
-    SettingsManager, SoundCueEventToggles, SoundCuesSettings, UiSettings,
+    AppSettings, AudioSettings, HotkeyBinding, ImageHostSecrets, ImageUploadMode,
+    ImageUploadSettings, MemberAudioOverride, NetworkSettings, ResolvedImageUploadSettings,
+    SecretStoreError, SettingsManager, SoundCueEventToggles, SoundCuesSettings, UiSettings,
 };
 pub use streams::{PublisherSignal, StreamEndReason, StreamView};
 
@@ -45,8 +46,13 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::LocalSet;
 
 pub use media::{
-    HttpPutUploader, ImageError, ImageUploader, MAX_AVATAR_BYTES, MAX_IMAGE_BYTES,
-    TsServerUploader, fetch_image, upload_image, validate_image_host,
+    CLOUD_API_ORIGIN, CLOUD_MAX_EDGE_PX, CLOUD_MAX_IMAGE_BYTES, CLOUD_PUBLIC_ORIGIN,
+    CLOUD_WEBP_QUALITY, CloudImageUploader, CloudQuotaStatus, FetchImageOptions, HttpPutUploader,
+    ImageError, ImageUploader, MAX_AVATAR_BYTES, MAX_IMAGE_BYTES, ProgressCallback,
+    TsServerUploader, check_cloud_image_quota, configure_cache_root as configure_media_cache_dir,
+    fetch_image, fetch_image_with_options, fetch_image_with_progress, prepare_cloud_image,
+    upload_cloud_image, upload_cloud_image_with_progress, upload_image, upload_image_with_progress,
+    validate_cloud_public_url, validate_image_host,
 };
 pub use proto::ConnectError;
 pub use streams::DEFAULT_MAX_STREAM_VIEWERS;
@@ -736,11 +742,13 @@ pub enum SessionCommand {
         channel_id: u64,
         bytes: Vec<u8>,
         password: Option<String>,
+        on_progress: Option<ProgressCallback>,
         reply: oneshot::Sender<Result<String, SessionError>>,
     },
     FetchChannelImage {
         channel_id: u64,
         remote_path: String,
+        on_progress: Option<ProgressCallback>,
         reply: oneshot::Sender<Result<Vec<u8>, SessionError>>,
     },
     FetchIcon {
@@ -936,6 +944,15 @@ pub enum SessionError {
 
     #[error("unsupported image format")]
     ImageUnsupportedFormat,
+
+    #[error("invalid cloud image redemption code")]
+    CloudCdkInvalid,
+
+    #[error("cloud image redemption code has expired")]
+    CloudCdkExpired,
+
+    #[error("cloud image redemption code has been disabled")]
+    CloudCdkBlocked,
 
     #[error("avatar is too large (limit: {max_bytes:?})")]
     AvatarTooLarge { max_bytes: Option<u64> },
@@ -1721,11 +1738,23 @@ impl SessionHandle {
         bytes: Vec<u8>,
         password: Option<String>,
     ) -> Result<String, SessionError> {
+        self.upload_channel_image_with_progress(channel_id, bytes, password, None)
+            .await
+    }
+
+    pub async fn upload_channel_image_with_progress(
+        &self,
+        channel_id: u64,
+        bytes: Vec<u8>,
+        password: Option<String>,
+        on_progress: Option<ProgressCallback>,
+    ) -> Result<String, SessionError> {
         let (reply, rx) = oneshot::channel();
         self.send(SessionCommand::UploadChannelImage {
             channel_id,
             bytes,
             password,
+            on_progress,
             reply,
         })?;
         rx.await.map_err(|_| SessionError::Closed)?
@@ -1736,10 +1765,21 @@ impl SessionHandle {
         channel_id: u64,
         remote_path: String,
     ) -> Result<Vec<u8>, SessionError> {
+        self.fetch_channel_image_with_progress(channel_id, remote_path, None)
+            .await
+    }
+
+    pub async fn fetch_channel_image_with_progress(
+        &self,
+        channel_id: u64,
+        remote_path: String,
+        on_progress: Option<ProgressCallback>,
+    ) -> Result<Vec<u8>, SessionError> {
         let (reply, rx) = oneshot::channel();
         self.send(SessionCommand::FetchChannelImage {
             channel_id,
             remote_path,
+            on_progress,
             reply,
         })?;
         rx.await.map_err(|_| SessionError::Closed)?

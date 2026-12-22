@@ -21,8 +21,11 @@ final _png = base64Decode(
 
 class _MockRustApi extends FakeRustLibApi {
   @override
-  Future<Uint8List> crateApiSessionFetchImage({required String url}) async =>
-      _png;
+  Future<Uint8List> crateApiSessionFetchImage({
+    required String url,
+    required bool allowUntrustedNetwork,
+    required bool bypassNegativeCache,
+  }) async => _png;
 }
 
 class _FakePathProvider extends PathProviderPlatform {

@@ -8,12 +8,41 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 part 'session.freezed.dart';
 
-// These functions are ignored because they are not marked as `pub`: `cancel_events`, `from_snapshot`, `map_avatar_error`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
+// These functions are ignored because they are not marked as `pub`: `cancel_events`, `from_snapshot`, `image_progress_callback`, `map_avatar_error`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
 
 /// 抓取第三方图片 URL。myTS 的 `ts.file.myts` 附件不经过这里。
-Future<Uint8List> fetchImage({required String url}) =>
-    RustLib.instance.api.crateApiSessionFetchImage(url: url);
+Future<Uint8List> fetchImage({
+  required String url,
+  required bool allowUntrustedNetwork,
+  required bool bypassNegativeCache,
+}) => RustLib.instance.api.crateApiSessionFetchImage(
+  url: url,
+  allowUntrustedNetwork: allowUntrustedNetwork,
+  bypassNegativeCache: bypassNegativeCache,
+);
+
+/// 流式抓取第三方图片 URL 并推送字节进度。
+Stream<CoreImageTransferEvent> fetchImageStream({
+  required String url,
+  required bool allowUntrustedNetwork,
+  required bool bypassNegativeCache,
+}) => RustLib.instance.api.crateApiSessionFetchImageStream(
+  url: url,
+  allowUntrustedNetwork: allowUntrustedNetwork,
+  bypassNegativeCache: bypassNegativeCache,
+);
+
+/// 从内存快照读取当前图片上传设置（零磁盘 IO、零钥匙串访问）。
+CoreImageUploadSettings getImageUploadSettings() =>
+    RustLib.instance.api.crateApiSessionGetImageUploadSettings();
+
+/// 原子保存图片上传设置：凭据写入 `SecretStore`，非敏感字段写入 `preferences.json`。
+Future<CoreImageUploadSettings> saveImageUploadSettings({
+  required CoreImageUploadSettings settings,
+}) => RustLib.instance.api.crateApiSessionSaveImageUploadSettings(
+  settings: settings,
+);
 
 Future<void> validateImageHost({
   required String uploadBase,
@@ -35,9 +64,46 @@ Future<String> uploadImage({
   bytes: bytes,
 );
 
-/// 初始化全局设置单例（幂等，兼容 Flutter Hot Restart）。
-void initSettings({required String storePath}) =>
-    RustLib.instance.api.crateApiSessionInitSettings(storePath: storePath);
+/// 流式上传图片至自定义 HTTP PUT 图床并推送字节进度。
+Stream<CoreImageTransferEvent> uploadImageStream({
+  required String uploadBase,
+  required String publicBase,
+  String? token,
+  required List<int> bytes,
+}) => RustLib.instance.api.crateApiSessionUploadImageStream(
+  uploadBase: uploadBase,
+  publicBase: publicBase,
+  token: token,
+  bytes: bytes,
+);
+
+/// 使用云图床兑换码预处理并上传聊天图片。
+Future<String> uploadCloudImage({
+  required String cdk,
+  required List<int> bytes,
+}) => RustLib.instance.api.crateApiSessionUploadCloudImage(
+  cdk: cdk,
+  bytes: bytes,
+);
+
+/// 流式预处理并上传图片至云图床，推送字节进度。
+Stream<CoreImageTransferEvent> uploadCloudImageStream({
+  required String cdk,
+  required List<int> bytes,
+}) => RustLib.instance.api.crateApiSessionUploadCloudImageStream(
+  cdk: cdk,
+  bytes: bytes,
+);
+
+/// 查询云图床兑换码状态、有效期与滚动配额。
+Future<CloudImageQuotaView> checkCloudImageQuota({required String cdk}) =>
+    RustLib.instance.api.crateApiSessionCheckCloudImageQuota(cdk: cdk);
+
+/// 初始化全局设置单例（幂等，兼容 Flutter Hot Restart），并可选登记 OS 媒体缓存目录。
+void initSettings({required String storePath, String? cacheDir}) => RustLib
+    .instance
+    .api
+    .crateApiSessionInitSettings(storePath: storePath, cacheDir: cacheDir);
 
 /// 初始化全局日志（幂等，兼容 Flutter Hot Restart）。
 Future<void> initLogging({required String logDir}) =>
@@ -98,6 +164,10 @@ int maxAvatarBytes() => RustLib.instance.api.crateApiSessionMaxAvatarBytes();
 /// 聊天图片大小安全上限（字节）。
 int maxChatImageBytes() =>
     RustLib.instance.api.crateApiSessionMaxChatImageBytes();
+
+/// 云图床单张聊天图片上传上限（字节）。
+int maxCloudChatImageBytes() =>
+    RustLib.instance.api.crateApiSessionMaxCloudChatImageBytes();
 
 /// 每个会话在内存与本地历史中保留的最大聊天消息条数。
 int historyLimit() => RustLib.instance.api.crateApiSessionHistoryLimit();
@@ -178,6 +248,12 @@ abstract class CoreSession implements RustOpaqueInterface {
   });
 
   Future<Uint8List> fetchChannelImage({
+    required int channelId,
+    required String remotePath,
+  });
+
+  /// 流式下载频道聊天图片并推送字节进度。
+  Stream<CoreImageTransferEvent> fetchChannelImageStream({
     required int channelId,
     required String remotePath,
   });
@@ -393,6 +469,13 @@ abstract class CoreSession implements RustOpaqueInterface {
   Future<void> uploadAvatar({required List<int> bytes});
 
   Future<String> uploadChannelImage({
+    required int channelId,
+    required List<int> bytes,
+    String? password,
+  });
+
+  /// 流式上传频道聊天图片并推送字节进度。
+  Stream<CoreImageTransferEvent> uploadChannelImageStream({
     required int channelId,
     required List<int> bytes,
     String? password,
@@ -895,6 +978,45 @@ class ClientView {
           botCommandPrefix == other.botCommandPrefix;
 }
 
+class CloudImageQuotaView {
+  final String status;
+  final int expiresAt;
+  final int periodResetsAt;
+  final int monthlyQuotaBytes;
+  final int usedBytes;
+  final int maxSingleBytes;
+
+  const CloudImageQuotaView({
+    required this.status,
+    required this.expiresAt,
+    required this.periodResetsAt,
+    required this.monthlyQuotaBytes,
+    required this.usedBytes,
+    required this.maxSingleBytes,
+  });
+
+  @override
+  int get hashCode =>
+      status.hashCode ^
+      expiresAt.hashCode ^
+      periodResetsAt.hashCode ^
+      monthlyQuotaBytes.hashCode ^
+      usedBytes.hashCode ^
+      maxSingleBytes.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CloudImageQuotaView &&
+          runtimeType == other.runtimeType &&
+          status == other.status &&
+          expiresAt == other.expiresAt &&
+          periodResetsAt == other.periodResetsAt &&
+          monthlyQuotaBytes == other.monthlyQuotaBytes &&
+          usedBytes == other.usedBytes &&
+          maxSingleBytes == other.maxSingleBytes;
+}
+
 class ConnectAuthOptionsView {
   final String? serverPassword;
   final String? defaultChannelPassword;
@@ -1007,6 +1129,19 @@ sealed class CoreError with _$CoreError implements FrbException {
   /// 聊天图片不是受支持的 PNG / JPEG / GIF / WebP 格式。
   const factory CoreError.imageUnsupportedFormat() =
       CoreError_ImageUnsupportedFormat;
+
+  /// 外部图片未命中本地缓存且不在自动加载白名单内，需用户确认后才可联网加载。
+  const factory CoreError.externalImageConfirmationRequired() =
+      CoreError_ExternalImageConfirmationRequired;
+
+  /// 云图床兑换码无效或格式错误。
+  const factory CoreError.cloudCdkInvalid() = CoreError_CloudCdkInvalid;
+
+  /// 云图床兑换码已过期。
+  const factory CoreError.cloudCdkExpired() = CoreError_CloudCdkExpired;
+
+  /// 云图床兑换码已被停用。
+  const factory CoreError.cloudCdkBlocked() = CoreError_CloudCdkBlocked;
 
   /// 目标文件或目录已存在。
   const factory CoreError.fileAlreadyExists() = CoreError_FileAlreadyExists;
@@ -1221,6 +1356,65 @@ sealed class CoreEvent with _$CoreEvent {
   }) = CoreEvent_Log;
   const factory CoreEvent.denied({required String message}) = CoreEvent_Denied;
   const factory CoreEvent.failed({required String message}) = CoreEvent_Failed;
+}
+
+@freezed
+sealed class CoreImageTransferEvent with _$CoreImageTransferEvent {
+  const CoreImageTransferEvent._();
+
+  const factory CoreImageTransferEvent.progress({
+    required int transferred,
+    int? total,
+  }) = CoreImageTransferEvent_Progress;
+  const factory CoreImageTransferEvent.uploaded({required String url}) =
+      CoreImageTransferEvent_Uploaded;
+  const factory CoreImageTransferEvent.downloaded({required Uint8List bytes}) =
+      CoreImageTransferEvent_Downloaded;
+  const factory CoreImageTransferEvent.failed({required CoreError error}) =
+      CoreImageTransferEvent_Failed;
+}
+
+/// 聊天图片上传模式。
+enum CoreImageUploadMode { tsServer, flspeakCloud, customHttpPut }
+
+/// 跨 FFI 传递的图片上传设置（非敏感配置与受保护凭据的统一视图）。
+class CoreImageUploadSettings {
+  final CoreImageUploadMode mode;
+  final bool modeExplicit;
+  final String? httpPutUploadBase;
+  final String? httpPutPublicBase;
+  final String? httpPutToken;
+  final String? cloudCdk;
+
+  const CoreImageUploadSettings({
+    required this.mode,
+    required this.modeExplicit,
+    this.httpPutUploadBase,
+    this.httpPutPublicBase,
+    this.httpPutToken,
+    this.cloudCdk,
+  });
+
+  @override
+  int get hashCode =>
+      mode.hashCode ^
+      modeExplicit.hashCode ^
+      httpPutUploadBase.hashCode ^
+      httpPutPublicBase.hashCode ^
+      httpPutToken.hashCode ^
+      cloudCdk.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CoreImageUploadSettings &&
+          runtimeType == other.runtimeType &&
+          mode == other.mode &&
+          modeExplicit == other.modeExplicit &&
+          httpPutUploadBase == other.httpPutUploadBase &&
+          httpPutPublicBase == other.httpPutPublicBase &&
+          httpPutToken == other.httpPutToken &&
+          cloudCdk == other.cloudCdk;
 }
 
 enum CoreKickKind { channel, server, ban }

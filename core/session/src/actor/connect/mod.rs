@@ -635,6 +635,7 @@ impl Actor {
                     self.push_recent_message(welcome.clone());
                     self.emit(SessionEvent::TextMessage(welcome));
                 }
+                self.media.pacer.on_connected(tokio::time::Instant::now());
                 Ok(())
             }
             Ok(Err(err)) => {

@@ -36,6 +36,7 @@ import '../../../theme/app_motion.dart';
 import '../../../theme/app_theme.dart';
 import '../../../widgets/monogram.dart';
 import '../../../widgets/prism.dart' hide Divider;
+import '../../../widgets/progress_ring.dart';
 import 'media_viewer.dart';
 import 'message_content.dart';
 
@@ -115,7 +116,11 @@ class ChatPane extends StatefulWidget {
   final String description;
   final Future<PickedChatImage?> Function()? onPickImage;
   final Future<ChatImagePasteResult> Function()? onPasteImage;
-  final Future<String?> Function(Uint8List)? onUploadImage;
+  final Future<String?> Function(
+    Uint8List, {
+    ImageUploadProgressCallback? onProgress,
+  })?
+  onUploadImage;
   final VoidCallback? onMessagesCopied;
   final Widget Function(ChatMessage message)? avatarBuilder;
   final TextEditingValue? initialDraft;
@@ -145,6 +150,8 @@ abstract class _ChatPaneStateBase extends State<ChatPane> {
   String _dragSelection = '';
 
   bool _sending = false;
+  bool _uploadingImage = false;
+  double? _uploadProgress;
   bool _restoringDraft = false;
   bool _clearingAfterSend = false;
   String _lastObservedText = '';
@@ -601,7 +608,20 @@ abstract class _ChatPaneStateBase extends State<ChatPane> {
     var sent = false;
     try {
       if (image != null) {
-        uploadedUrl ??= await widget.onUploadImage?.call(image.bytes);
+        if (uploadedUrl == null) {
+          setState(() {
+            _uploadingImage = true;
+            _uploadProgress = null;
+          });
+          uploadedUrl = await widget.onUploadImage?.call(
+            image.bytes,
+            onProgress: (progress) {
+              if (mounted && _uploadingImage) {
+                setState(() => _uploadProgress = progress);
+              }
+            },
+          );
+        }
         if (!mounted || uploadedUrl == null || destination != _target(widget)) {
           return;
         }
@@ -613,7 +633,11 @@ abstract class _ChatPaneStateBase extends State<ChatPane> {
         restoreDraft();
       }
       if (mounted) {
-        setState(() => _sending = false);
+        setState(() {
+          _sending = false;
+          _uploadingImage = false;
+          _uploadProgress = null;
+        });
       }
     }
   }
@@ -889,6 +913,8 @@ class _ChatPaneState extends _ChatPaneStateBase with _ChatComposerMixin {
                                     focusNode: _focus,
                                     canSend: _canSend,
                                     sending: _sending,
+                                    uploadingImage: _uploadingImage,
+                                    uploadProgress: _uploadProgress,
                                     busy: widget.busy,
                                     hasImage: _image != null,
                                     hintText: _composerHintText(context, l10n),

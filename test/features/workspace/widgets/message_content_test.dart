@@ -4,9 +4,13 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart' show SelectableText;
 import 'package:material_ui/material_ui.dart' hide SelectableText;
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:flspeak/features/workspace/widgets/message_content.dart';
+import 'package:flspeak/l10n/app_localizations.dart';
+import 'package:flspeak/localization.dart';
+import 'package:flspeak/widgets/remote_image.dart';
 
 void main() {
   Widget buildFrame(Widget child) {
@@ -419,6 +423,75 @@ void main() {
         // Unmounting removes every recognizer-bearing text span from the tree.
         await tester.pumpWidget(const MaterialApp(home: SizedBox.shrink()));
         expect(find.byType(SelectableText), findsNothing);
+      },
+    );
+
+    test('parseImageUrl recognizes self-titled image links and rejects labeled links', () {
+      expect(
+        parseImageUrl(
+          '[https://i.146514.xyz/202612/pic.webp](https://i.146514.xyz/202612/pic.webp)',
+        ),
+        'https://i.146514.xyz/202612/pic.webp',
+      );
+      expect(
+        parseImageUrl(
+          '[https://i.146514.xyz/202612/pic.WEBP?v=1](https://i.146514.xyz/202612/pic.WEBP?v=1)',
+        ),
+        'https://i.146514.xyz/202612/pic.WEBP?v=1',
+      );
+      expect(
+        parseImageUrl('[view image](https://i.146514.xyz/202612/pic.webp)'),
+        isNull,
+      );
+      expect(
+        parseImageUrl('[https://example.com/page](https://example.com/page)'),
+        isNull,
+      );
+    });
+
+    testWidgets(
+      'multi-line bare and self-titled image URLs render inline while fenced code and labeled links stay non-image',
+      (tester) async {
+        const msg =
+            '看看这个\n'
+            'https://i.146514.xyz/202612/one.webp\n'
+            '[https://i.146514.xyz/202612/two.webp](https://i.146514.xyz/202612/two.webp)\n'
+            '[查看原图](https://i.146514.xyz/202612/label.webp)\n'
+            '```\n'
+            'https://i.146514.xyz/202612/code.webp\n'
+            '```';
+        await tester.pumpWidget(
+          const ProviderScope(
+            child: MaterialApp(
+              locale: Locale('zh'),
+              localizationsDelegates: appLocalizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: Scaffold(
+                body: SingleChildScrollView(
+                  child: MessageContent(
+                    text: msg,
+                    style: TextStyle(fontSize: 14),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        final renderedUrls = tester
+            .widgetList<RemoteImage>(find.byType(RemoteImage))
+            .map((widget) => widget.url)
+            .toList();
+        expect(renderedUrls, [
+          'https://i.146514.xyz/202612/one.webp',
+          'https://i.146514.xyz/202612/two.webp',
+        ]);
+        expect(find.textContaining('看看这个', findRichText: true), findsOneWidget);
+        expect(find.textContaining('查看原图', findRichText: true), findsOneWidget);
+        expect(
+          find.textContaining('code.webp', findRichText: true),
+          findsOneWidget,
+        );
       },
     );
   });

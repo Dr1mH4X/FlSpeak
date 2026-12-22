@@ -631,6 +631,11 @@ String describeCoreError(
     formatByteSize(maxBytes),
   ),
   CoreError_ImageUnsupportedFormat() => l10n.chatImageUnsupportedFormat,
+  CoreError_ExternalImageConfirmationRequired() =>
+    l10n.chatExternalImageTapToLoad,
+  CoreError_CloudCdkInvalid() => l10n.cloudImageErrorInvalid,
+  CoreError_CloudCdkExpired() => l10n.cloudImageErrorExpired,
+  CoreError_CloudCdkBlocked() => l10n.cloudImageErrorBlocked,
   CoreError_FileAlreadyExists() => l10n.fileAlreadyExists,
   CoreError_FileNotFound() => l10n.fileNotFound,
   CoreError_FilePermissionDenied() => l10n.filePermissionDenied,

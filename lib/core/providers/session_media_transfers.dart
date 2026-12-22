@@ -25,7 +25,10 @@ mixin _SessionMediaTransfersMixin on _SessionControllerBase {
         : null,
   );
 
-  Future<String?> uploadChatImage(Uint8List bytes) async {
+  Future<String?> uploadChatImage(
+    Uint8List bytes, {
+    ImageUploadProgressCallback? onProgress,
+  }) async {
     final l10n = ref.read(appLocalizationsProvider);
     ref.read(activeChatImageUploadsProvider.notifier).increment();
     try {
@@ -45,15 +48,29 @@ mixin _SessionMediaTransfersMixin on _SessionControllerBase {
             core: ref.read(coreSessionProvider),
             channelId: channelId,
           );
+        case ImageUploadMode.flspeakCloud:
+          final cdk = settings.cloudCdk?.trim() ?? '';
+          if (cdk.isEmpty) {
+            _notify(
+              l10n.cloudImageCdkRequired,
+              tone: NoticeTone.info,
+              action: NoticeAction.openImageUploadSettings,
+            );
+            return null;
+          }
+          uploader = CloudChatImageUploader(cdk);
         case ImageUploadMode.customHttpPut:
           final config = settings.httpPut;
           if (config == null) {
-            _notify(l10n.imageHostRequired);
+            _notify(
+              l10n.imageHostRequired,
+              action: NoticeAction.openImageUploadSettings,
+            );
             return null;
           }
           uploader = HttpPutChatImageUploader(config);
       }
-      return await uploader.upload(bytes);
+      return await uploader.upload(bytes, onProgress: onProgress);
     } on CoreError catch (error) {
       if (ref.mounted) {
         _notifyCoreError(error);
@@ -104,9 +121,22 @@ mixin _SessionMediaTransfersMixin on _SessionControllerBase {
             return false;
           }
           return true;
+        case ImageUploadMode.flspeakCloud:
+          if ((settings.cloudCdk?.trim() ?? '').isEmpty) {
+            _notify(
+              l10n.cloudImageCdkRequired,
+              tone: NoticeTone.info,
+              action: NoticeAction.openImageUploadSettings,
+            );
+            return false;
+          }
+          return true;
         case ImageUploadMode.customHttpPut:
           if (settings.httpPut == null) {
-            _notify(l10n.imageHostRequired);
+            _notify(
+              l10n.imageHostRequired,
+              action: NoticeAction.openImageUploadSettings,
+            );
             return false;
           }
           return true;

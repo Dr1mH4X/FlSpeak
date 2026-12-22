@@ -199,7 +199,8 @@ impl Actor {
         attempt: u8,
     ) {
         let (tx, rx) = oneshot::channel();
-        self.media.enqueue_image(&remote_path, tx, 0);
+        self.media
+            .enqueue_image_with_priority(&remote_path, ImagePriority::Low, tx, 0);
         let signals = self.signals.clone();
         tokio::task::spawn_local(async move {
             let result = match rx.await {
@@ -252,9 +253,18 @@ impl Actor {
             && reason.is_prompt_retryable()
             && attempt < MAX_AVATAR_TRANSIENT_RETRIES
         {
+            let wait = if matches!(reason, ImageTransientReason::ServerBusy(_)) {
+                AVATAR_TRANSIENT_RETRY_DELAY.max(
+                    self.media
+                        .pacer
+                        .remaining_pause(tokio::time::Instant::now()),
+                )
+            } else {
+                AVATAR_TRANSIENT_RETRY_DELAY
+            };
             let signals = self.signals.clone();
             tokio::task::spawn_local(async move {
-                tokio::time::sleep(AVATAR_TRANSIENT_RETRY_DELAY).await;
+                tokio::time::sleep(wait).await;
                 let _ = signals.send(SessionSignal::RetryAvatarFetch(AvatarRetry {
                     epoch,
                     server_id,

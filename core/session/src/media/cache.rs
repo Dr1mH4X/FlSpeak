@@ -1,10 +1,178 @@
-//! 按服隔离的媒体磁盘缓存原语：`Sha1` 目录隔离、临时文件原子替换与 LRU 淘汰。
+//! 媒体磁盘缓存原语：OS 缓存目录路由、通用 FIFO 磁盘队列、原子替换与 LRU 淘汰。
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::sync::{Once, RwLock};
+use std::time::{Duration, SystemTime};
 
 use sha1::{Digest, Sha1};
+use tokio::sync::mpsc;
+
+#[derive(Debug, Clone)]
+struct ConfiguredCacheRoot {
+    data_dir: PathBuf,
+    cache_dir: PathBuf,
+}
+
+static CONFIGURED_CACHE_ROOT: RwLock<Option<ConfiguredCacheRoot>> = RwLock::new(None);
+static LEGACY_CLEANUP_ONCE: Once = Once::new();
+
+const LEGACY_CACHE_DIR_NAMES: [&str; 3] = ["avatars", "channel-icons", "channel-images"];
+
+fn paths_match(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(ca), Ok(cb)) => ca == cb,
+        _ => false,
+    }
+}
+
+/// 在启动阶段登记数据目录与可重建 OS 媒体缓存目录的映射关系。
+///
+/// 若 `cache_dir` 与 `data_dir` 不同，则在后台一次性尽力清理旧版落在 `data_dir` 下的可重建缓存子目录。
+pub fn configure_cache_root(data_dir: PathBuf, cache_dir: PathBuf) {
+    if data_dir.as_os_str().is_empty() || cache_dir.as_os_str().is_empty() {
+        return;
+    }
+    let should_cleanup = !paths_match(&data_dir, &cache_dir);
+    let mut guard = CONFIGURED_CACHE_ROOT
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    *guard = Some(ConfiguredCacheRoot {
+        data_dir: data_dir.clone(),
+        cache_dir: cache_dir.clone(),
+    });
+    drop(guard);
+
+    if should_cleanup {
+        LEGACY_CLEANUP_ONCE.call_once(move || {
+            let _ = std::thread::Builder::new()
+                .name("flspeak-legacy-cache-clean".into())
+                .spawn(move || {
+                    for name in LEGACY_CACHE_DIR_NAMES {
+                        let legacy = data_dir.join(name);
+                        let target = cache_dir.join(name);
+                        if !legacy.exists() || paths_match(&legacy, &target) {
+                            continue;
+                        }
+                        if let Err(error) = std::fs::remove_dir_all(&legacy)
+                            && error.kind() != std::io::ErrorKind::NotFound
+                        {
+                            tracing::warn!(
+                                target: "session",
+                                cache = name,
+                                error = %error,
+                                "failed to clean legacy media cache directory"
+                            );
+                        }
+                    }
+                });
+        });
+    }
+}
+
+fn resolve_cache_base_with(
+    configured: Option<&ConfiguredCacheRoot>,
+    store_path: &Path,
+) -> Option<PathBuf> {
+    if !has_store_path(store_path) {
+        return None;
+    }
+    let parent = store_path.parent().filter(|p| !p.as_os_str().is_empty())?;
+    if let Some(cfg) = configured
+        && paths_match(parent, &cfg.data_dir)
+    {
+        return Some(cfg.cache_dir.clone());
+    }
+    Some(parent.to_path_buf())
+}
+
+/// 解析给定 `store_path` 对应的可重建媒体缓存根目录；隔离单测路径自动回退至同级目录。
+pub(super) fn resolve_cache_base(store_path: &Path) -> Option<PathBuf> {
+    let guard = CONFIGURED_CACHE_ROOT
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    resolve_cache_base_with(guard.as_ref(), store_path)
+}
+
+/// 解析全局可重建媒体缓存根目录（供跨服共享的 `remote-images/` 使用）。
+pub(super) fn global_cache_root() -> Option<PathBuf> {
+    let configured = CONFIGURED_CACHE_ROOT
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_ref()
+        .map(|cfg| cfg.cache_dir.clone());
+    configured.or_else(|| crate::settings::SettingsManager::data_dir().ok())
+}
+
+/// 单线程 FIFO 后台磁盘任务契约。
+pub(crate) trait DiskJob: Send + 'static {
+    fn run(self);
+}
+
+enum QueueMsg<J> {
+    Job(J),
+    #[cfg(test)]
+    Flush(tokio::sync::oneshot::Sender<()>),
+}
+
+/// 具名 FIFO 磁盘工作线程队列：保证同域读写/删除严格有序，启动或投递失败时回退内联执行。
+pub(crate) struct DiskQueue<J: DiskJob> {
+    tx: Option<mpsc::UnboundedSender<QueueMsg<J>>>,
+}
+
+impl<J: DiskJob> DiskQueue<J> {
+    pub(crate) fn new(thread_name: &'static str) -> Self {
+        let (tx, mut rx) = mpsc::unbounded_channel::<QueueMsg<J>>();
+        match std::thread::Builder::new()
+            .name(thread_name.into())
+            .spawn(move || {
+                while let Some(msg) = rx.blocking_recv() {
+                    match msg {
+                        QueueMsg::Job(job) => job.run(),
+                        #[cfg(test)]
+                        QueueMsg::Flush(reply) => {
+                            let _ = reply.send(());
+                        }
+                    }
+                }
+            }) {
+            Ok(_) => Self { tx: Some(tx) },
+            Err(error) => {
+                tracing::warn!(
+                    target: "session",
+                    worker = thread_name,
+                    error = %error,
+                    "failed to spawn disk worker thread; falling back to inline IO"
+                );
+                Self { tx: None }
+            }
+        }
+    }
+
+    pub(crate) fn dispatch(&self, job: J) {
+        if let Some(tx) = &self.tx {
+            if let Err(mpsc::error::SendError(QueueMsg::Job(job))) = tx.send(QueueMsg::Job(job)) {
+                job.run();
+            }
+        } else {
+            job.run();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn flush(&self) {
+        let Some(tx) = &self.tx else {
+            return;
+        };
+        let (reply, rx) = tokio::sync::oneshot::channel();
+        if tx.send(QueueMsg::Flush(reply)).is_ok() {
+            let _ = rx.await;
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct MediaCacheSpec {
@@ -12,6 +180,15 @@ pub(super) struct MediaCacheSpec {
     pub(super) max_entry_bytes: usize,
     pub(super) max_files_per_server: usize,
     pub(super) max_bytes_per_server: u64,
+    pub(super) sync_all: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct FlatCacheSpec {
+    pub(super) dir_name: &'static str,
+    pub(super) max_entry_bytes: usize,
+    pub(super) max_files: usize,
+    pub(super) max_bytes: u64,
     pub(super) sync_all: bool,
 }
 
@@ -36,27 +213,54 @@ pub(super) fn sha1_hex(input: &str) -> String {
     hex
 }
 
+pub(super) fn sha256_hex(input: &str) -> String {
+    let digest = ring::digest::digest(&ring::digest::SHA256, input.as_bytes());
+    let mut hex = String::with_capacity(digest.as_ref().len() * 2);
+    for byte in digest.as_ref() {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    hex
+}
+
 fn cache_root(store_path: &Path, spec: MediaCacheSpec) -> PathBuf {
-    store_path.with_file_name(spec.dir_name)
+    match resolve_cache_base(store_path) {
+        Some(base) => base.join(spec.dir_name),
+        None => store_path.with_file_name(spec.dir_name),
+    }
 }
 
 pub(super) fn server_dir(store_path: &Path, spec: MediaCacheSpec, server_id: &str) -> PathBuf {
     cache_root(store_path, spec).join(sha1_hex(server_id))
 }
 
-pub(super) fn load_hit(
-    store_path: &Path,
-    spec: MediaCacheSpec,
-    server_id: &str,
+pub(super) fn flat_dir(cache_base: &Path, spec: FlatCacheSpec) -> PathBuf {
+    cache_base.join(spec.dir_name)
+}
+
+pub(super) fn load_hit_in_dir(
+    dir: &Path,
     file_name: &str,
+    max_entry_bytes: usize,
+    mtime_touch_interval: Duration,
 ) -> Option<Vec<u8>> {
-    if !has_store_path(store_path) || !is_valid_file_name(file_name) {
+    if !is_valid_file_name(file_name) {
         return None;
     }
-    let path = server_dir(store_path, spec, server_id).join(file_name);
+    let path = dir.join(file_name);
     match std::fs::read(&path) {
-        Ok(bytes) if !bytes.is_empty() && bytes.len() <= spec.max_entry_bytes => {
-            if let Ok(file) = std::fs::OpenOptions::new().write(true).open(&path) {
+        Ok(bytes) if !bytes.is_empty() && bytes.len() <= max_entry_bytes => {
+            let should_touch = if mtime_touch_interval.is_zero() {
+                true
+            } else {
+                let now = SystemTime::now();
+                std::fs::metadata(&path)
+                    .and_then(|meta| meta.modified())
+                    .ok()
+                    .and_then(|modified| now.duration_since(modified).ok())
+                    .is_none_or(|age| age >= mtime_touch_interval)
+            };
+            if should_touch && let Ok(file) = std::fs::OpenOptions::new().write(true).open(&path) {
                 let _ = file.set_modified(SystemTime::now());
             }
             Some(bytes)
@@ -67,6 +271,44 @@ pub(super) fn load_hit(
         }
         Err(_) => None,
     }
+}
+
+pub(super) fn remove_file_in_dir(dir: &Path, file_name: &str) {
+    if !is_valid_file_name(file_name) {
+        return;
+    }
+    let _ = std::fs::remove_file(dir.join(file_name));
+}
+
+pub(super) fn load_hit(
+    store_path: &Path,
+    spec: MediaCacheSpec,
+    server_id: &str,
+    file_name: &str,
+) -> Option<Vec<u8>> {
+    if !has_store_path(store_path) {
+        return None;
+    }
+    load_hit_in_dir(
+        &server_dir(store_path, spec, server_id),
+        file_name,
+        spec.max_entry_bytes,
+        Duration::ZERO,
+    )
+}
+
+pub(super) fn load_flat_hit(
+    cache_base: &Path,
+    spec: FlatCacheSpec,
+    file_name: &str,
+    mtime_touch_interval: Duration,
+) -> Option<Vec<u8>> {
+    load_hit_in_dir(
+        &flat_dir(cache_base, spec),
+        file_name,
+        spec.max_entry_bytes,
+        mtime_touch_interval,
+    )
 }
 
 /// 写入临时文件后原子替换目标；`label` 只用于错误与日志文案。
@@ -84,6 +326,59 @@ pub(super) fn write_atomic(
     .map_err(|err| format!("failed to persist the {label} cache: {err}"))
 }
 
+pub(super) fn save_atomic_in_dir(
+    dir: &Path,
+    file_name: &str,
+    bytes: &[u8],
+    max_entry_bytes: usize,
+    sync_all: bool,
+    label: &str,
+) -> Result<(), String> {
+    if !is_valid_file_name(file_name) || bytes.is_empty() || bytes.len() > max_entry_bytes {
+        return Err(format!("invalid {label} cache data"));
+    }
+    write_atomic(&dir.join(file_name), bytes, sync_all, label)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn save_in_dir(
+    dir: &Path,
+    file_name: &str,
+    bytes: &[u8],
+    max_entry_bytes: usize,
+    max_files: usize,
+    max_bytes: u64,
+    sync_all: bool,
+    label: &str,
+) -> Result<(), String> {
+    save_atomic_in_dir(dir, file_name, bytes, max_entry_bytes, sync_all, label)?;
+    evict_over_budget(dir, max_files, max_bytes);
+    Ok(())
+}
+
+pub(super) fn save_flat(
+    cache_base: &Path,
+    spec: FlatCacheSpec,
+    file_name: &str,
+    bytes: &[u8],
+) -> Result<(), String> {
+    let dir = flat_dir(cache_base, spec);
+    save_in_dir(
+        &dir,
+        file_name,
+        bytes,
+        spec.max_entry_bytes,
+        spec.max_files,
+        spec.max_bytes,
+        spec.sync_all,
+        spec.dir_name,
+    )
+}
+
+pub(super) fn remove_flat_entry(cache_base: &Path, spec: FlatCacheSpec, file_name: &str) {
+    remove_file_in_dir(&flat_dir(cache_base, spec), file_name);
+}
+
 pub(super) fn save_atomic(
     store_path: &Path,
     spec: MediaCacheSpec,
@@ -94,11 +389,15 @@ pub(super) fn save_atomic(
     if !has_store_path(store_path) {
         return Err("cache store path is empty".to_string());
     }
-    if !is_valid_file_name(file_name) || bytes.is_empty() || bytes.len() > spec.max_entry_bytes {
-        return Err(format!("invalid {} cache data", spec.dir_name));
-    }
     let dir = server_dir(store_path, spec, server_id);
-    write_atomic(&dir.join(file_name), bytes, spec.sync_all, spec.dir_name)?;
+    save_atomic_in_dir(
+        &dir,
+        file_name,
+        bytes,
+        spec.max_entry_bytes,
+        spec.sync_all,
+        spec.dir_name,
+    )?;
     Ok(dir)
 }
 
@@ -323,8 +622,6 @@ pub(super) fn move_server(store_path: &Path, spec: MediaCacheSpec, old_id: &str,
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use super::*;
 
     const TEST_SPEC: MediaCacheSpec = MediaCacheSpec {
@@ -338,6 +635,14 @@ mod tests {
     const SYNC_SPEC: MediaCacheSpec = MediaCacheSpec {
         sync_all: true,
         ..TEST_SPEC
+    };
+
+    const FLAT_SPEC: FlatCacheSpec = FlatCacheSpec {
+        dir_name: "test-flat",
+        max_entry_bytes: 16,
+        max_files: 2,
+        max_bytes: 32,
+        sync_all: false,
     };
 
     fn temp_store_path(label: &str) -> (PathBuf, PathBuf) {
@@ -361,6 +666,103 @@ mod tests {
     }
 
     #[test]
+    fn resolves_configured_cache_root_only_for_matching_data_dir() {
+        let data_dir =
+            std::env::temp_dir().join(format!("flspeak-data-{:x}", rand::random::<u64>()));
+        let cache_dir =
+            std::env::temp_dir().join(format!("flspeak-cache-{:x}", rand::random::<u64>()));
+        let other_dir =
+            std::env::temp_dir().join(format!("flspeak-other-{:x}", rand::random::<u64>()));
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&cache_dir).unwrap();
+        std::fs::create_dir_all(&other_dir).unwrap();
+
+        let cfg = ConfiguredCacheRoot {
+            data_dir: data_dir.clone(),
+            cache_dir: cache_dir.clone(),
+        };
+        assert_eq!(
+            resolve_cache_base_with(Some(&cfg), &data_dir.join("preferences.json")),
+            Some(cache_dir.clone())
+        );
+        assert_eq!(
+            resolve_cache_base_with(Some(&cfg), &other_dir.join("preferences.json")),
+            Some(other_dir.clone())
+        );
+        assert_eq!(
+            resolve_cache_base_with(None, &data_dir.join("preferences.json")),
+            Some(data_dir.clone())
+        );
+
+        let _ = std::fs::remove_dir_all(&data_dir);
+        let _ = std::fs::remove_dir_all(&cache_dir);
+        let _ = std::fs::remove_dir_all(&other_dir);
+    }
+
+    #[test]
+    fn flat_cache_respects_sha256_keys_mtime_throttle_and_eviction() {
+        let (dir, _) = temp_store_path("flat");
+        let h1 = sha256_hex("https://example.com/a.png");
+        let h2 = sha256_hex("https://example.com/b.png");
+        let h3 = sha256_hex("https://example.com/c.png");
+        assert_eq!(h1.len(), 64);
+        assert_ne!(h1, h2);
+
+        save_flat(&dir, FLAT_SPEC, &format!("{h1}.bin"), &[1, 2, 3]).unwrap();
+        let entry1 = flat_dir(&dir, FLAT_SPEC).join(format!("{h1}.bin"));
+        let recent = SystemTime::now() - Duration::from_secs(10);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&entry1)
+            .unwrap()
+            .set_modified(recent)
+            .unwrap();
+        assert_eq!(
+            load_flat_hit(
+                &dir,
+                FLAT_SPEC,
+                &format!("{h1}.bin"),
+                Duration::from_secs(3600)
+            ),
+            Some(vec![1, 2, 3])
+        );
+        let after_hit = std::fs::metadata(&entry1).unwrap().modified().unwrap();
+        assert!(after_hit.duration_since(recent).unwrap() < Duration::from_secs(2));
+
+        let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&entry1)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        assert_eq!(
+            load_flat_hit(
+                &dir,
+                FLAT_SPEC,
+                &format!("{h1}.bin"),
+                Duration::from_secs(3600)
+            ),
+            Some(vec![1, 2, 3])
+        );
+        assert!(std::fs::metadata(&entry1).unwrap().modified().unwrap() > old);
+
+        save_flat(&dir, FLAT_SPEC, &format!("{h2}.bin"), &[4, 5]).unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&entry1)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        save_flat(&dir, FLAT_SPEC, &format!("{h3}.bin"), &[6, 7]).unwrap();
+        assert!(!entry1.exists());
+        remove_flat_entry(&dir, FLAT_SPEC, &format!("{h2}.bin"));
+        assert!(!flat_dir(&dir, FLAT_SPEC).join(format!("{h2}.bin")).exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn isolates_servers_supports_sync_and_unsynced_atomic_writes_and_cleans_corrupt_entries() {
         let (dir, store_path) = temp_store_path("roundtrip");
         save(&store_path, TEST_SPEC, "a.example:9987", "1.bin", &[1, 2]).unwrap();
@@ -379,7 +781,6 @@ mod tests {
             None
         );
 
-        // 写入空文件或超上限文件后命中读取会自动清理损坏条目
         let s_dir = server_dir(&store_path, TEST_SPEC, "a.example:9987");
         std::fs::write(s_dir.join("empty.bin"), []).unwrap();
         std::fs::write(s_dir.join("huge.bin"), [7u8; 32]).unwrap();
@@ -394,7 +795,6 @@ mod tests {
         assert!(!s_dir.join("empty.bin").exists());
         assert!(!s_dir.join("huge.bin").exists());
 
-        // 同目录下不应残留 .tmp 文件
         let has_tmp = std::fs::read_dir(&s_dir)
             .unwrap()
             .flatten()
@@ -422,14 +822,12 @@ mod tests {
                 .unwrap();
         }
 
-        // 超过数量上限 (3)：最旧的 a.bin 被淘汰
         save_with_limits(&store_path, TEST_SPEC, "srv:9987", "d.bin", &[2; 4], 3, 100).unwrap();
         assert!(!s_dir.join("a.bin").exists());
         assert!(s_dir.join("b.bin").exists());
         assert!(s_dir.join("c.bin").exists());
         assert!(s_dir.join("d.bin").exists());
 
-        // 把 b.bin 设为最旧再命中刷新 mtime，写入超字节上限 (8 字节) 后应保留 b.bin 和新写入的 e.bin
         for (name, offset) in [("b.bin", 10u64), ("c.bin", 20), ("d.bin", 30)] {
             let file = std::fs::OpenOptions::new()
                 .write(true)

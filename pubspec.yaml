@@ -1,7 +1,7 @@
 name: flspeak
 description: flspeak
 publish_to: 'none'
-version: 0.1.21+1
+version: 0.1.24+1
 
 environment:
   sdk: ^3.13.4
@@ -14,7 +14,6 @@ hooks:
 dependencies:
   file_selector: ^1.1.0
   pasteboard: ^0.6.2
-  flutter_secure_storage: ^11.2.0
   flutter_markdown_plus: ^1.0.12
   markdown: ^7.3.0
   flutter:

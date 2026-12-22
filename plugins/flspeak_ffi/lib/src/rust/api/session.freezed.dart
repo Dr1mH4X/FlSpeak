@@ -56,7 +56,7 @@ extension CoreErrorPatterns on CoreError {
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( CoreError_InvalidAddress value)?  invalidAddress,TResult Function( CoreError_BlockedAddress value)?  blockedAddress,TResult Function( CoreError_Connection value)?  connection,TResult Function( CoreError_ServerPasswordRequired value)?  serverPasswordRequired,TResult Function( CoreError_ChannelPasswordRequired value)?  channelPasswordRequired,TResult Function( CoreError_PrivilegeKeyInvalid value)?  privilegeKeyInvalid,TResult Function( CoreError_PrivilegeKeyPermissionDenied value)?  privilegeKeyPermissionDenied,TResult Function( CoreError_SecretsLocked value)?  secretsLocked,TResult Function( CoreError_AvatarTooLarge value)?  avatarTooLarge,TResult Function( CoreError_AvatarPermissionDenied value)?  avatarPermissionDenied,TResult Function( CoreError_AvatarUnsupportedFormat value)?  avatarUnsupportedFormat,TResult Function( CoreError_AvatarUnavailable value)?  avatarUnavailable,TResult Function( CoreError_ImageTooLarge value)?  imageTooLarge,TResult Function( CoreError_ImageUnsupportedFormat value)?  imageUnsupportedFormat,TResult Function( CoreError_FileAlreadyExists value)?  fileAlreadyExists,TResult Function( CoreError_FileNotFound value)?  fileNotFound,TResult Function( CoreError_FilePermissionDenied value)?  filePermissionDenied,TResult Function( CoreError_FileQuotaExceeded value)?  fileQuotaExceeded,TResult Function( CoreError_FileInvalidPath value)?  fileInvalidPath,TResult Function( CoreError_OperationUnsupported value)?  operationUnsupported,TResult Function( CoreError_TransferCancelled value)?  transferCancelled,TResult Function( CoreError_SoundCueTooLarge value)?  soundCueTooLarge,TResult Function( CoreError_SoundCueTooLong value)?  soundCueTooLong,TResult Function( CoreError_SoundCueUnsupportedFormat value)?  soundCueUnsupportedFormat,TResult Function( CoreError_Internal value)?  internal,required TResult orElse(),}){
+@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( CoreError_InvalidAddress value)?  invalidAddress,TResult Function( CoreError_BlockedAddress value)?  blockedAddress,TResult Function( CoreError_Connection value)?  connection,TResult Function( CoreError_ServerPasswordRequired value)?  serverPasswordRequired,TResult Function( CoreError_ChannelPasswordRequired value)?  channelPasswordRequired,TResult Function( CoreError_PrivilegeKeyInvalid value)?  privilegeKeyInvalid,TResult Function( CoreError_PrivilegeKeyPermissionDenied value)?  privilegeKeyPermissionDenied,TResult Function( CoreError_SecretsLocked value)?  secretsLocked,TResult Function( CoreError_AvatarTooLarge value)?  avatarTooLarge,TResult Function( CoreError_AvatarPermissionDenied value)?  avatarPermissionDenied,TResult Function( CoreError_AvatarUnsupportedFormat value)?  avatarUnsupportedFormat,TResult Function( CoreError_AvatarUnavailable value)?  avatarUnavailable,TResult Function( CoreError_ImageTooLarge value)?  imageTooLarge,TResult Function( CoreError_ImageUnsupportedFormat value)?  imageUnsupportedFormat,TResult Function( CoreError_ExternalImageConfirmationRequired value)?  externalImageConfirmationRequired,TResult Function( CoreError_CloudCdkInvalid value)?  cloudCdkInvalid,TResult Function( CoreError_CloudCdkExpired value)?  cloudCdkExpired,TResult Function( CoreError_CloudCdkBlocked value)?  cloudCdkBlocked,TResult Function( CoreError_FileAlreadyExists value)?  fileAlreadyExists,TResult Function( CoreError_FileNotFound value)?  fileNotFound,TResult Function( CoreError_FilePermissionDenied value)?  filePermissionDenied,TResult Function( CoreError_FileQuotaExceeded value)?  fileQuotaExceeded,TResult Function( CoreError_FileInvalidPath value)?  fileInvalidPath,TResult Function( CoreError_OperationUnsupported value)?  operationUnsupported,TResult Function( CoreError_TransferCancelled value)?  transferCancelled,TResult Function( CoreError_SoundCueTooLarge value)?  soundCueTooLarge,TResult Function( CoreError_SoundCueTooLong value)?  soundCueTooLong,TResult Function( CoreError_SoundCueUnsupportedFormat value)?  soundCueUnsupportedFormat,TResult Function( CoreError_Internal value)?  internal,required TResult orElse(),}){
 final _that = this;
 switch (_that) {
 case CoreError_InvalidAddress() when invalidAddress != null:
@@ -73,7 +73,11 @@ return avatarPermissionDenied(_that);case CoreError_AvatarUnsupportedFormat() wh
 return avatarUnsupportedFormat(_that);case CoreError_AvatarUnavailable() when avatarUnavailable != null:
 return avatarUnavailable(_that);case CoreError_ImageTooLarge() when imageTooLarge != null:
 return imageTooLarge(_that);case CoreError_ImageUnsupportedFormat() when imageUnsupportedFormat != null:
-return imageUnsupportedFormat(_that);case CoreError_FileAlreadyExists() when fileAlreadyExists != null:
+return imageUnsupportedFormat(_that);case CoreError_ExternalImageConfirmationRequired() when externalImageConfirmationRequired != null:
+return externalImageConfirmationRequired(_that);case CoreError_CloudCdkInvalid() when cloudCdkInvalid != null:
+return cloudCdkInvalid(_that);case CoreError_CloudCdkExpired() when cloudCdkExpired != null:
+return cloudCdkExpired(_that);case CoreError_CloudCdkBlocked() when cloudCdkBlocked != null:
+return cloudCdkBlocked(_that);case CoreError_FileAlreadyExists() when fileAlreadyExists != null:
 return fileAlreadyExists(_that);case CoreError_FileNotFound() when fileNotFound != null:
 return fileNotFound(_that);case CoreError_FilePermissionDenied() when filePermissionDenied != null:
 return filePermissionDenied(_that);case CoreError_FileQuotaExceeded() when fileQuotaExceeded != null:
@@ -102,7 +106,7 @@ return internal(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( CoreError_InvalidAddress value)  invalidAddress,required TResult Function( CoreError_BlockedAddress value)  blockedAddress,required TResult Function( CoreError_Connection value)  connection,required TResult Function( CoreError_ServerPasswordRequired value)  serverPasswordRequired,required TResult Function( CoreError_ChannelPasswordRequired value)  channelPasswordRequired,required TResult Function( CoreError_PrivilegeKeyInvalid value)  privilegeKeyInvalid,required TResult Function( CoreError_PrivilegeKeyPermissionDenied value)  privilegeKeyPermissionDenied,required TResult Function( CoreError_SecretsLocked value)  secretsLocked,required TResult Function( CoreError_AvatarTooLarge value)  avatarTooLarge,required TResult Function( CoreError_AvatarPermissionDenied value)  avatarPermissionDenied,required TResult Function( CoreError_AvatarUnsupportedFormat value)  avatarUnsupportedFormat,required TResult Function( CoreError_AvatarUnavailable value)  avatarUnavailable,required TResult Function( CoreError_ImageTooLarge value)  imageTooLarge,required TResult Function( CoreError_ImageUnsupportedFormat value)  imageUnsupportedFormat,required TResult Function( CoreError_FileAlreadyExists value)  fileAlreadyExists,required TResult Function( CoreError_FileNotFound value)  fileNotFound,required TResult Function( CoreError_FilePermissionDenied value)  filePermissionDenied,required TResult Function( CoreError_FileQuotaExceeded value)  fileQuotaExceeded,required TResult Function( CoreError_FileInvalidPath value)  fileInvalidPath,required TResult Function( CoreError_OperationUnsupported value)  operationUnsupported,required TResult Function( CoreError_TransferCancelled value)  transferCancelled,required TResult Function( CoreError_SoundCueTooLarge value)  soundCueTooLarge,required TResult Function( CoreError_SoundCueTooLong value)  soundCueTooLong,required TResult Function( CoreError_SoundCueUnsupportedFormat value)  soundCueUnsupportedFormat,required TResult Function( CoreError_Internal value)  internal,}){
+@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( CoreError_InvalidAddress value)  invalidAddress,required TResult Function( CoreError_BlockedAddress value)  blockedAddress,required TResult Function( CoreError_Connection value)  connection,required TResult Function( CoreError_ServerPasswordRequired value)  serverPasswordRequired,required TResult Function( CoreError_ChannelPasswordRequired value)  channelPasswordRequired,required TResult Function( CoreError_PrivilegeKeyInvalid value)  privilegeKeyInvalid,required TResult Function( CoreError_PrivilegeKeyPermissionDenied value)  privilegeKeyPermissionDenied,required TResult Function( CoreError_SecretsLocked value)  secretsLocked,required TResult Function( CoreError_AvatarTooLarge value)  avatarTooLarge,required TResult Function( CoreError_AvatarPermissionDenied value)  avatarPermissionDenied,required TResult Function( CoreError_AvatarUnsupportedFormat value)  avatarUnsupportedFormat,required TResult Function( CoreError_AvatarUnavailable value)  avatarUnavailable,required TResult Function( CoreError_ImageTooLarge value)  imageTooLarge,required TResult Function( CoreError_ImageUnsupportedFormat value)  imageUnsupportedFormat,required TResult Function( CoreError_ExternalImageConfirmationRequired value)  externalImageConfirmationRequired,required TResult Function( CoreError_CloudCdkInvalid value)  cloudCdkInvalid,required TResult Function( CoreError_CloudCdkExpired value)  cloudCdkExpired,required TResult Function( CoreError_CloudCdkBlocked value)  cloudCdkBlocked,required TResult Function( CoreError_FileAlreadyExists value)  fileAlreadyExists,required TResult Function( CoreError_FileNotFound value)  fileNotFound,required TResult Function( CoreError_FilePermissionDenied value)  filePermissionDenied,required TResult Function( CoreError_FileQuotaExceeded value)  fileQuotaExceeded,required TResult Function( CoreError_FileInvalidPath value)  fileInvalidPath,required TResult Function( CoreError_OperationUnsupported value)  operationUnsupported,required TResult Function( CoreError_TransferCancelled value)  transferCancelled,required TResult Function( CoreError_SoundCueTooLarge value)  soundCueTooLarge,required TResult Function( CoreError_SoundCueTooLong value)  soundCueTooLong,required TResult Function( CoreError_SoundCueUnsupportedFormat value)  soundCueUnsupportedFormat,required TResult Function( CoreError_Internal value)  internal,}){
 final _that = this;
 switch (_that) {
 case CoreError_InvalidAddress():
@@ -119,7 +123,11 @@ return avatarPermissionDenied(_that);case CoreError_AvatarUnsupportedFormat():
 return avatarUnsupportedFormat(_that);case CoreError_AvatarUnavailable():
 return avatarUnavailable(_that);case CoreError_ImageTooLarge():
 return imageTooLarge(_that);case CoreError_ImageUnsupportedFormat():
-return imageUnsupportedFormat(_that);case CoreError_FileAlreadyExists():
+return imageUnsupportedFormat(_that);case CoreError_ExternalImageConfirmationRequired():
+return externalImageConfirmationRequired(_that);case CoreError_CloudCdkInvalid():
+return cloudCdkInvalid(_that);case CoreError_CloudCdkExpired():
+return cloudCdkExpired(_that);case CoreError_CloudCdkBlocked():
+return cloudCdkBlocked(_that);case CoreError_FileAlreadyExists():
 return fileAlreadyExists(_that);case CoreError_FileNotFound():
 return fileNotFound(_that);case CoreError_FilePermissionDenied():
 return filePermissionDenied(_that);case CoreError_FileQuotaExceeded():
@@ -144,7 +152,7 @@ return internal(_that);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( CoreError_InvalidAddress value)?  invalidAddress,TResult? Function( CoreError_BlockedAddress value)?  blockedAddress,TResult? Function( CoreError_Connection value)?  connection,TResult? Function( CoreError_ServerPasswordRequired value)?  serverPasswordRequired,TResult? Function( CoreError_ChannelPasswordRequired value)?  channelPasswordRequired,TResult? Function( CoreError_PrivilegeKeyInvalid value)?  privilegeKeyInvalid,TResult? Function( CoreError_PrivilegeKeyPermissionDenied value)?  privilegeKeyPermissionDenied,TResult? Function( CoreError_SecretsLocked value)?  secretsLocked,TResult? Function( CoreError_AvatarTooLarge value)?  avatarTooLarge,TResult? Function( CoreError_AvatarPermissionDenied value)?  avatarPermissionDenied,TResult? Function( CoreError_AvatarUnsupportedFormat value)?  avatarUnsupportedFormat,TResult? Function( CoreError_AvatarUnavailable value)?  avatarUnavailable,TResult? Function( CoreError_ImageTooLarge value)?  imageTooLarge,TResult? Function( CoreError_ImageUnsupportedFormat value)?  imageUnsupportedFormat,TResult? Function( CoreError_FileAlreadyExists value)?  fileAlreadyExists,TResult? Function( CoreError_FileNotFound value)?  fileNotFound,TResult? Function( CoreError_FilePermissionDenied value)?  filePermissionDenied,TResult? Function( CoreError_FileQuotaExceeded value)?  fileQuotaExceeded,TResult? Function( CoreError_FileInvalidPath value)?  fileInvalidPath,TResult? Function( CoreError_OperationUnsupported value)?  operationUnsupported,TResult? Function( CoreError_TransferCancelled value)?  transferCancelled,TResult? Function( CoreError_SoundCueTooLarge value)?  soundCueTooLarge,TResult? Function( CoreError_SoundCueTooLong value)?  soundCueTooLong,TResult? Function( CoreError_SoundCueUnsupportedFormat value)?  soundCueUnsupportedFormat,TResult? Function( CoreError_Internal value)?  internal,}){
+@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( CoreError_InvalidAddress value)?  invalidAddress,TResult? Function( CoreError_BlockedAddress value)?  blockedAddress,TResult? Function( CoreError_Connection value)?  connection,TResult? Function( CoreError_ServerPasswordRequired value)?  serverPasswordRequired,TResult? Function( CoreError_ChannelPasswordRequired value)?  channelPasswordRequired,TResult? Function( CoreError_PrivilegeKeyInvalid value)?  privilegeKeyInvalid,TResult? Function( CoreError_PrivilegeKeyPermissionDenied value)?  privilegeKeyPermissionDenied,TResult? Function( CoreError_SecretsLocked value)?  secretsLocked,TResult? Function( CoreError_AvatarTooLarge value)?  avatarTooLarge,TResult? Function( CoreError_AvatarPermissionDenied value)?  avatarPermissionDenied,TResult? Function( CoreError_AvatarUnsupportedFormat value)?  avatarUnsupportedFormat,TResult? Function( CoreError_AvatarUnavailable value)?  avatarUnavailable,TResult? Function( CoreError_ImageTooLarge value)?  imageTooLarge,TResult? Function( CoreError_ImageUnsupportedFormat value)?  imageUnsupportedFormat,TResult? Function( CoreError_ExternalImageConfirmationRequired value)?  externalImageConfirmationRequired,TResult? Function( CoreError_CloudCdkInvalid value)?  cloudCdkInvalid,TResult? Function( CoreError_CloudCdkExpired value)?  cloudCdkExpired,TResult? Function( CoreError_CloudCdkBlocked value)?  cloudCdkBlocked,TResult? Function( CoreError_FileAlreadyExists value)?  fileAlreadyExists,TResult? Function( CoreError_FileNotFound value)?  fileNotFound,TResult? Function( CoreError_FilePermissionDenied value)?  filePermissionDenied,TResult? Function( CoreError_FileQuotaExceeded value)?  fileQuotaExceeded,TResult? Function( CoreError_FileInvalidPath value)?  fileInvalidPath,TResult? Function( CoreError_OperationUnsupported value)?  operationUnsupported,TResult? Function( CoreError_TransferCancelled value)?  transferCancelled,TResult? Function( CoreError_SoundCueTooLarge value)?  soundCueTooLarge,TResult? Function( CoreError_SoundCueTooLong value)?  soundCueTooLong,TResult? Function( CoreError_SoundCueUnsupportedFormat value)?  soundCueUnsupportedFormat,TResult? Function( CoreError_Internal value)?  internal,}){
 final _that = this;
 switch (_that) {
 case CoreError_InvalidAddress() when invalidAddress != null:
@@ -161,7 +169,11 @@ return avatarPermissionDenied(_that);case CoreError_AvatarUnsupportedFormat() wh
 return avatarUnsupportedFormat(_that);case CoreError_AvatarUnavailable() when avatarUnavailable != null:
 return avatarUnavailable(_that);case CoreError_ImageTooLarge() when imageTooLarge != null:
 return imageTooLarge(_that);case CoreError_ImageUnsupportedFormat() when imageUnsupportedFormat != null:
-return imageUnsupportedFormat(_that);case CoreError_FileAlreadyExists() when fileAlreadyExists != null:
+return imageUnsupportedFormat(_that);case CoreError_ExternalImageConfirmationRequired() when externalImageConfirmationRequired != null:
+return externalImageConfirmationRequired(_that);case CoreError_CloudCdkInvalid() when cloudCdkInvalid != null:
+return cloudCdkInvalid(_that);case CoreError_CloudCdkExpired() when cloudCdkExpired != null:
+return cloudCdkExpired(_that);case CoreError_CloudCdkBlocked() when cloudCdkBlocked != null:
+return cloudCdkBlocked(_that);case CoreError_FileAlreadyExists() when fileAlreadyExists != null:
 return fileAlreadyExists(_that);case CoreError_FileNotFound() when fileNotFound != null:
 return fileNotFound(_that);case CoreError_FilePermissionDenied() when filePermissionDenied != null:
 return filePermissionDenied(_that);case CoreError_FileQuotaExceeded() when fileQuotaExceeded != null:
@@ -189,7 +201,7 @@ return internal(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( String message)?  invalidAddress,TResult Function( String message)?  blockedAddress,TResult Function( String message)?  connection,TResult Function( String message)?  serverPasswordRequired,TResult Function( String message)?  channelPasswordRequired,TResult Function( String message)?  privilegeKeyInvalid,TResult Function( String message)?  privilegeKeyPermissionDenied,TResult Function( String message)?  secretsLocked,TResult Function( int? maxBytes)?  avatarTooLarge,TResult Function()?  avatarPermissionDenied,TResult Function()?  avatarUnsupportedFormat,TResult Function()?  avatarUnavailable,TResult Function( int maxBytes)?  imageTooLarge,TResult Function()?  imageUnsupportedFormat,TResult Function()?  fileAlreadyExists,TResult Function()?  fileNotFound,TResult Function()?  filePermissionDenied,TResult Function()?  fileQuotaExceeded,TResult Function()?  fileInvalidPath,TResult Function()?  operationUnsupported,TResult Function()?  transferCancelled,TResult Function( int maxBytes)?  soundCueTooLarge,TResult Function( int maxSecs)?  soundCueTooLong,TResult Function()?  soundCueUnsupportedFormat,TResult Function( String message)?  internal,required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( String message)?  invalidAddress,TResult Function( String message)?  blockedAddress,TResult Function( String message)?  connection,TResult Function( String message)?  serverPasswordRequired,TResult Function( String message)?  channelPasswordRequired,TResult Function( String message)?  privilegeKeyInvalid,TResult Function( String message)?  privilegeKeyPermissionDenied,TResult Function( String message)?  secretsLocked,TResult Function( int? maxBytes)?  avatarTooLarge,TResult Function()?  avatarPermissionDenied,TResult Function()?  avatarUnsupportedFormat,TResult Function()?  avatarUnavailable,TResult Function( int maxBytes)?  imageTooLarge,TResult Function()?  imageUnsupportedFormat,TResult Function()?  externalImageConfirmationRequired,TResult Function()?  cloudCdkInvalid,TResult Function()?  cloudCdkExpired,TResult Function()?  cloudCdkBlocked,TResult Function()?  fileAlreadyExists,TResult Function()?  fileNotFound,TResult Function()?  filePermissionDenied,TResult Function()?  fileQuotaExceeded,TResult Function()?  fileInvalidPath,TResult Function()?  operationUnsupported,TResult Function()?  transferCancelled,TResult Function( int maxBytes)?  soundCueTooLarge,TResult Function( int maxSecs)?  soundCueTooLong,TResult Function()?  soundCueUnsupportedFormat,TResult Function( String message)?  internal,required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case CoreError_InvalidAddress() when invalidAddress != null:
 return invalidAddress(_that.message);case CoreError_BlockedAddress() when blockedAddress != null:
@@ -205,7 +217,11 @@ return avatarPermissionDenied();case CoreError_AvatarUnsupportedFormat() when av
 return avatarUnsupportedFormat();case CoreError_AvatarUnavailable() when avatarUnavailable != null:
 return avatarUnavailable();case CoreError_ImageTooLarge() when imageTooLarge != null:
 return imageTooLarge(_that.maxBytes);case CoreError_ImageUnsupportedFormat() when imageUnsupportedFormat != null:
-return imageUnsupportedFormat();case CoreError_FileAlreadyExists() when fileAlreadyExists != null:
+return imageUnsupportedFormat();case CoreError_ExternalImageConfirmationRequired() when externalImageConfirmationRequired != null:
+return externalImageConfirmationRequired();case CoreError_CloudCdkInvalid() when cloudCdkInvalid != null:
+return cloudCdkInvalid();case CoreError_CloudCdkExpired() when cloudCdkExpired != null:
+return cloudCdkExpired();case CoreError_CloudCdkBlocked() when cloudCdkBlocked != null:
+return cloudCdkBlocked();case CoreError_FileAlreadyExists() when fileAlreadyExists != null:
 return fileAlreadyExists();case CoreError_FileNotFound() when fileNotFound != null:
 return fileNotFound();case CoreError_FilePermissionDenied() when filePermissionDenied != null:
 return filePermissionDenied();case CoreError_FileQuotaExceeded() when fileQuotaExceeded != null:
@@ -234,7 +250,7 @@ return internal(_that.message);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( String message)  invalidAddress,required TResult Function( String message)  blockedAddress,required TResult Function( String message)  connection,required TResult Function( String message)  serverPasswordRequired,required TResult Function( String message)  channelPasswordRequired,required TResult Function( String message)  privilegeKeyInvalid,required TResult Function( String message)  privilegeKeyPermissionDenied,required TResult Function( String message)  secretsLocked,required TResult Function( int? maxBytes)  avatarTooLarge,required TResult Function()  avatarPermissionDenied,required TResult Function()  avatarUnsupportedFormat,required TResult Function()  avatarUnavailable,required TResult Function( int maxBytes)  imageTooLarge,required TResult Function()  imageUnsupportedFormat,required TResult Function()  fileAlreadyExists,required TResult Function()  fileNotFound,required TResult Function()  filePermissionDenied,required TResult Function()  fileQuotaExceeded,required TResult Function()  fileInvalidPath,required TResult Function()  operationUnsupported,required TResult Function()  transferCancelled,required TResult Function( int maxBytes)  soundCueTooLarge,required TResult Function( int maxSecs)  soundCueTooLong,required TResult Function()  soundCueUnsupportedFormat,required TResult Function( String message)  internal,}) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( String message)  invalidAddress,required TResult Function( String message)  blockedAddress,required TResult Function( String message)  connection,required TResult Function( String message)  serverPasswordRequired,required TResult Function( String message)  channelPasswordRequired,required TResult Function( String message)  privilegeKeyInvalid,required TResult Function( String message)  privilegeKeyPermissionDenied,required TResult Function( String message)  secretsLocked,required TResult Function( int? maxBytes)  avatarTooLarge,required TResult Function()  avatarPermissionDenied,required TResult Function()  avatarUnsupportedFormat,required TResult Function()  avatarUnavailable,required TResult Function( int maxBytes)  imageTooLarge,required TResult Function()  imageUnsupportedFormat,required TResult Function()  externalImageConfirmationRequired,required TResult Function()  cloudCdkInvalid,required TResult Function()  cloudCdkExpired,required TResult Function()  cloudCdkBlocked,required TResult Function()  fileAlreadyExists,required TResult Function()  fileNotFound,required TResult Function()  filePermissionDenied,required TResult Function()  fileQuotaExceeded,required TResult Function()  fileInvalidPath,required TResult Function()  operationUnsupported,required TResult Function()  transferCancelled,required TResult Function( int maxBytes)  soundCueTooLarge,required TResult Function( int maxSecs)  soundCueTooLong,required TResult Function()  soundCueUnsupportedFormat,required TResult Function( String message)  internal,}) {final _that = this;
 switch (_that) {
 case CoreError_InvalidAddress():
 return invalidAddress(_that.message);case CoreError_BlockedAddress():
@@ -250,7 +266,11 @@ return avatarPermissionDenied();case CoreError_AvatarUnsupportedFormat():
 return avatarUnsupportedFormat();case CoreError_AvatarUnavailable():
 return avatarUnavailable();case CoreError_ImageTooLarge():
 return imageTooLarge(_that.maxBytes);case CoreError_ImageUnsupportedFormat():
-return imageUnsupportedFormat();case CoreError_FileAlreadyExists():
+return imageUnsupportedFormat();case CoreError_ExternalImageConfirmationRequired():
+return externalImageConfirmationRequired();case CoreError_CloudCdkInvalid():
+return cloudCdkInvalid();case CoreError_CloudCdkExpired():
+return cloudCdkExpired();case CoreError_CloudCdkBlocked():
+return cloudCdkBlocked();case CoreError_FileAlreadyExists():
 return fileAlreadyExists();case CoreError_FileNotFound():
 return fileNotFound();case CoreError_FilePermissionDenied():
 return filePermissionDenied();case CoreError_FileQuotaExceeded():
@@ -275,7 +295,7 @@ return internal(_that.message);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( String message)?  invalidAddress,TResult? Function( String message)?  blockedAddress,TResult? Function( String message)?  connection,TResult? Function( String message)?  serverPasswordRequired,TResult? Function( String message)?  channelPasswordRequired,TResult? Function( String message)?  privilegeKeyInvalid,TResult? Function( String message)?  privilegeKeyPermissionDenied,TResult? Function( String message)?  secretsLocked,TResult? Function( int? maxBytes)?  avatarTooLarge,TResult? Function()?  avatarPermissionDenied,TResult? Function()?  avatarUnsupportedFormat,TResult? Function()?  avatarUnavailable,TResult? Function( int maxBytes)?  imageTooLarge,TResult? Function()?  imageUnsupportedFormat,TResult? Function()?  fileAlreadyExists,TResult? Function()?  fileNotFound,TResult? Function()?  filePermissionDenied,TResult? Function()?  fileQuotaExceeded,TResult? Function()?  fileInvalidPath,TResult? Function()?  operationUnsupported,TResult? Function()?  transferCancelled,TResult? Function( int maxBytes)?  soundCueTooLarge,TResult? Function( int maxSecs)?  soundCueTooLong,TResult? Function()?  soundCueUnsupportedFormat,TResult? Function( String message)?  internal,}) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( String message)?  invalidAddress,TResult? Function( String message)?  blockedAddress,TResult? Function( String message)?  connection,TResult? Function( String message)?  serverPasswordRequired,TResult? Function( String message)?  channelPasswordRequired,TResult? Function( String message)?  privilegeKeyInvalid,TResult? Function( String message)?  privilegeKeyPermissionDenied,TResult? Function( String message)?  secretsLocked,TResult? Function( int? maxBytes)?  avatarTooLarge,TResult? Function()?  avatarPermissionDenied,TResult? Function()?  avatarUnsupportedFormat,TResult? Function()?  avatarUnavailable,TResult? Function( int maxBytes)?  imageTooLarge,TResult? Function()?  imageUnsupportedFormat,TResult? Function()?  externalImageConfirmationRequired,TResult? Function()?  cloudCdkInvalid,TResult? Function()?  cloudCdkExpired,TResult? Function()?  cloudCdkBlocked,TResult? Function()?  fileAlreadyExists,TResult? Function()?  fileNotFound,TResult? Function()?  filePermissionDenied,TResult? Function()?  fileQuotaExceeded,TResult? Function()?  fileInvalidPath,TResult? Function()?  operationUnsupported,TResult? Function()?  transferCancelled,TResult? Function( int maxBytes)?  soundCueTooLarge,TResult? Function( int maxSecs)?  soundCueTooLong,TResult? Function()?  soundCueUnsupportedFormat,TResult? Function( String message)?  internal,}) {final _that = this;
 switch (_that) {
 case CoreError_InvalidAddress() when invalidAddress != null:
 return invalidAddress(_that.message);case CoreError_BlockedAddress() when blockedAddress != null:
@@ -291,7 +311,11 @@ return avatarPermissionDenied();case CoreError_AvatarUnsupportedFormat() when av
 return avatarUnsupportedFormat();case CoreError_AvatarUnavailable() when avatarUnavailable != null:
 return avatarUnavailable();case CoreError_ImageTooLarge() when imageTooLarge != null:
 return imageTooLarge(_that.maxBytes);case CoreError_ImageUnsupportedFormat() when imageUnsupportedFormat != null:
-return imageUnsupportedFormat();case CoreError_FileAlreadyExists() when fileAlreadyExists != null:
+return imageUnsupportedFormat();case CoreError_ExternalImageConfirmationRequired() when externalImageConfirmationRequired != null:
+return externalImageConfirmationRequired();case CoreError_CloudCdkInvalid() when cloudCdkInvalid != null:
+return cloudCdkInvalid();case CoreError_CloudCdkExpired() when cloudCdkExpired != null:
+return cloudCdkExpired();case CoreError_CloudCdkBlocked() when cloudCdkBlocked != null:
+return cloudCdkBlocked();case CoreError_FileAlreadyExists() when fileAlreadyExists != null:
 return fileAlreadyExists();case CoreError_FileNotFound() when fileNotFound != null:
 return fileNotFound();case CoreError_FilePermissionDenied() when filePermissionDenied != null:
 return filePermissionDenied();case CoreError_FileQuotaExceeded() when fileQuotaExceeded != null:
@@ -1110,6 +1134,134 @@ int get hashCode => runtimeType.hashCode;
 @override
 String toString() {
     return 'CoreError.imageUnsupportedFormat()';
+}
+
+
+}
+
+
+
+
+/// @nodoc
+
+
+class CoreError_ExternalImageConfirmationRequired extends CoreError {
+  const CoreError_ExternalImageConfirmationRequired(): super._();
+  
+
+
+
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is CoreError_ExternalImageConfirmationRequired);
+}
+
+
+@override
+int get hashCode => runtimeType.hashCode;
+
+@override
+String toString() {
+    return 'CoreError.externalImageConfirmationRequired()';
+}
+
+
+}
+
+
+
+
+/// @nodoc
+
+
+class CoreError_CloudCdkInvalid extends CoreError {
+  const CoreError_CloudCdkInvalid(): super._();
+  
+
+
+
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is CoreError_CloudCdkInvalid);
+}
+
+
+@override
+int get hashCode => runtimeType.hashCode;
+
+@override
+String toString() {
+    return 'CoreError.cloudCdkInvalid()';
+}
+
+
+}
+
+
+
+
+/// @nodoc
+
+
+class CoreError_CloudCdkExpired extends CoreError {
+  const CoreError_CloudCdkExpired(): super._();
+  
+
+
+
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is CoreError_CloudCdkExpired);
+}
+
+
+@override
+int get hashCode => runtimeType.hashCode;
+
+@override
+String toString() {
+    return 'CoreError.cloudCdkExpired()';
+}
+
+
+}
+
+
+
+
+/// @nodoc
+
+
+class CoreError_CloudCdkBlocked extends CoreError {
+  const CoreError_CloudCdkBlocked(): super._();
+  
+
+
+
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is CoreError_CloudCdkBlocked);
+}
+
+
+@override
+int get hashCode => runtimeType.hashCode;
+
+@override
+String toString() {
+    return 'CoreError.cloudCdkBlocked()';
 }
 
 
@@ -5059,6 +5211,461 @@ as String,
 }
 
 
+}
+
+/// @nodoc
+mixin _$CoreImageTransferEvent {
+
+
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is CoreImageTransferEvent);
+}
+
+
+@override
+int get hashCode => runtimeType.hashCode;
+
+@override
+String toString() {
+    return 'CoreImageTransferEvent()';
+}
+
+
+}
+
+/// @nodoc
+class $CoreImageTransferEventCopyWith<$Res>  {
+$CoreImageTransferEventCopyWith(CoreImageTransferEvent _, $Res Function(CoreImageTransferEvent) __);
+}
+
+
+/// Adds pattern-matching-related methods to [CoreImageTransferEvent].
+extension CoreImageTransferEventPatterns on CoreImageTransferEvent {
+/// A variant of `map` that fallback to returning `orElse`.
+///
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case final Subclass value:
+///     return ...;
+///   case _:
+///     return orElse();
+/// }
+/// ```
+
+@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( CoreImageTransferEvent_Progress value)?  progress,TResult Function( CoreImageTransferEvent_Uploaded value)?  uploaded,TResult Function( CoreImageTransferEvent_Downloaded value)?  downloaded,TResult Function( CoreImageTransferEvent_Failed value)?  failed,required TResult orElse(),}){
+final _that = this;
+switch (_that) {
+case CoreImageTransferEvent_Progress() when progress != null:
+return progress(_that);case CoreImageTransferEvent_Uploaded() when uploaded != null:
+return uploaded(_that);case CoreImageTransferEvent_Downloaded() when downloaded != null:
+return downloaded(_that);case CoreImageTransferEvent_Failed() when failed != null:
+return failed(_that);case _:
+  return orElse();
+
+}
+}
+/// A `switch`-like method, using callbacks.
+///
+/// Callbacks receives the raw object, upcasted.
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case final Subclass value:
+///     return ...;
+///   case final Subclass2 value:
+///     return ...;
+/// }
+/// ```
+
+@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( CoreImageTransferEvent_Progress value)  progress,required TResult Function( CoreImageTransferEvent_Uploaded value)  uploaded,required TResult Function( CoreImageTransferEvent_Downloaded value)  downloaded,required TResult Function( CoreImageTransferEvent_Failed value)  failed,}){
+final _that = this;
+switch (_that) {
+case CoreImageTransferEvent_Progress():
+return progress(_that);case CoreImageTransferEvent_Uploaded():
+return uploaded(_that);case CoreImageTransferEvent_Downloaded():
+return downloaded(_that);case CoreImageTransferEvent_Failed():
+return failed(_that);}
+}
+/// A variant of `map` that fallback to returning `null`.
+///
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case final Subclass value:
+///     return ...;
+///   case _:
+///     return null;
+/// }
+/// ```
+
+@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( CoreImageTransferEvent_Progress value)?  progress,TResult? Function( CoreImageTransferEvent_Uploaded value)?  uploaded,TResult? Function( CoreImageTransferEvent_Downloaded value)?  downloaded,TResult? Function( CoreImageTransferEvent_Failed value)?  failed,}){
+final _that = this;
+switch (_that) {
+case CoreImageTransferEvent_Progress() when progress != null:
+return progress(_that);case CoreImageTransferEvent_Uploaded() when uploaded != null:
+return uploaded(_that);case CoreImageTransferEvent_Downloaded() when downloaded != null:
+return downloaded(_that);case CoreImageTransferEvent_Failed() when failed != null:
+return failed(_that);case _:
+  return null;
+
+}
+}
+/// A variant of `when` that fallback to an `orElse` callback.
+///
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case Subclass(:final field):
+///     return ...;
+///   case _:
+///     return orElse();
+/// }
+/// ```
+
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( int transferred,  int? total)?  progress,TResult Function( String url)?  uploaded,TResult Function( Uint8List bytes)?  downloaded,TResult Function( CoreError error)?  failed,required TResult orElse(),}) {final _that = this;
+switch (_that) {
+case CoreImageTransferEvent_Progress() when progress != null:
+return progress(_that.transferred,_that.total);case CoreImageTransferEvent_Uploaded() when uploaded != null:
+return uploaded(_that.url);case CoreImageTransferEvent_Downloaded() when downloaded != null:
+return downloaded(_that.bytes);case CoreImageTransferEvent_Failed() when failed != null:
+return failed(_that.error);case _:
+  return orElse();
+
+}
+}
+/// A `switch`-like method, using callbacks.
+///
+/// As opposed to `map`, this offers destructuring.
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case Subclass(:final field):
+///     return ...;
+///   case Subclass2(:final field2):
+///     return ...;
+/// }
+/// ```
+
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( int transferred,  int? total)  progress,required TResult Function( String url)  uploaded,required TResult Function( Uint8List bytes)  downloaded,required TResult Function( CoreError error)  failed,}) {final _that = this;
+switch (_that) {
+case CoreImageTransferEvent_Progress():
+return progress(_that.transferred,_that.total);case CoreImageTransferEvent_Uploaded():
+return uploaded(_that.url);case CoreImageTransferEvent_Downloaded():
+return downloaded(_that.bytes);case CoreImageTransferEvent_Failed():
+return failed(_that.error);}
+}
+/// A variant of `when` that fallback to returning `null`
+///
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case Subclass(:final field):
+///     return ...;
+///   case _:
+///     return null;
+/// }
+/// ```
+
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( int transferred,  int? total)?  progress,TResult? Function( String url)?  uploaded,TResult? Function( Uint8List bytes)?  downloaded,TResult? Function( CoreError error)?  failed,}) {final _that = this;
+switch (_that) {
+case CoreImageTransferEvent_Progress() when progress != null:
+return progress(_that.transferred,_that.total);case CoreImageTransferEvent_Uploaded() when uploaded != null:
+return uploaded(_that.url);case CoreImageTransferEvent_Downloaded() when downloaded != null:
+return downloaded(_that.bytes);case CoreImageTransferEvent_Failed() when failed != null:
+return failed(_that.error);case _:
+  return null;
+
+}
+}
+
+}
+
+/// @nodoc
+
+
+class CoreImageTransferEvent_Progress extends CoreImageTransferEvent {
+  const CoreImageTransferEvent_Progress({required this.transferred, this.total}): super._();
+  
+
+ final  int transferred;
+ final  int? total;
+
+/// Create a copy of CoreImageTransferEvent
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$CoreImageTransferEvent_ProgressCopyWith<CoreImageTransferEvent_Progress> get copyWith => _$CoreImageTransferEvent_ProgressCopyWithImpl<CoreImageTransferEvent_Progress>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is CoreImageTransferEvent_Progress&&(identical(other.transferred, transferred) || other.transferred == transferred)&&(identical(other.total, total) || other.total == total));
+}
+
+
+@override
+int get hashCode {
+    return Object.hash(runtimeType,transferred,total);
+}
+
+@override
+String toString() {
+    return 'CoreImageTransferEvent.progress(transferred: $transferred, total: $total)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $CoreImageTransferEvent_ProgressCopyWith<$Res> implements $CoreImageTransferEventCopyWith<$Res> {
+  factory $CoreImageTransferEvent_ProgressCopyWith(CoreImageTransferEvent_Progress value, $Res Function(CoreImageTransferEvent_Progress) _then) = _$CoreImageTransferEvent_ProgressCopyWithImpl;
+@useResult
+$Res call({
+ int transferred, int? total
+});
+
+
+
+
+}
+/// @nodoc
+class _$CoreImageTransferEvent_ProgressCopyWithImpl<$Res>
+    implements $CoreImageTransferEvent_ProgressCopyWith<$Res> {
+  _$CoreImageTransferEvent_ProgressCopyWithImpl(this._self, this._then);
+
+  final CoreImageTransferEvent_Progress _self;
+  final $Res Function(CoreImageTransferEvent_Progress) _then;
+
+/// Create a copy of CoreImageTransferEvent
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? transferred = null,Object? total = freezed,}) {
+  return _then(CoreImageTransferEvent_Progress(
+transferred: null == transferred ? _self.transferred : transferred // ignore: cast_nullable_to_non_nullable
+as int,total: freezed == total ? _self.total : total // ignore: cast_nullable_to_non_nullable
+as int?,
+  ));
+}
+
+
+}
+
+/// @nodoc
+
+
+class CoreImageTransferEvent_Uploaded extends CoreImageTransferEvent {
+  const CoreImageTransferEvent_Uploaded({required this.url}): super._();
+  
+
+ final  String url;
+
+/// Create a copy of CoreImageTransferEvent
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$CoreImageTransferEvent_UploadedCopyWith<CoreImageTransferEvent_Uploaded> get copyWith => _$CoreImageTransferEvent_UploadedCopyWithImpl<CoreImageTransferEvent_Uploaded>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is CoreImageTransferEvent_Uploaded&&(identical(other.url, url) || other.url == url));
+}
+
+
+@override
+int get hashCode {
+    return Object.hash(runtimeType,url);
+}
+
+@override
+String toString() {
+    return 'CoreImageTransferEvent.uploaded(url: $url)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $CoreImageTransferEvent_UploadedCopyWith<$Res> implements $CoreImageTransferEventCopyWith<$Res> {
+  factory $CoreImageTransferEvent_UploadedCopyWith(CoreImageTransferEvent_Uploaded value, $Res Function(CoreImageTransferEvent_Uploaded) _then) = _$CoreImageTransferEvent_UploadedCopyWithImpl;
+@useResult
+$Res call({
+ String url
+});
+
+
+
+
+}
+/// @nodoc
+class _$CoreImageTransferEvent_UploadedCopyWithImpl<$Res>
+    implements $CoreImageTransferEvent_UploadedCopyWith<$Res> {
+  _$CoreImageTransferEvent_UploadedCopyWithImpl(this._self, this._then);
+
+  final CoreImageTransferEvent_Uploaded _self;
+  final $Res Function(CoreImageTransferEvent_Uploaded) _then;
+
+/// Create a copy of CoreImageTransferEvent
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? url = null,}) {
+  return _then(CoreImageTransferEvent_Uploaded(
+url: null == url ? _self.url : url // ignore: cast_nullable_to_non_nullable
+as String,
+  ));
+}
+
+
+}
+
+/// @nodoc
+
+
+class CoreImageTransferEvent_Downloaded extends CoreImageTransferEvent {
+  const CoreImageTransferEvent_Downloaded({required this.bytes}): super._();
+  
+
+ final  Uint8List bytes;
+
+/// Create a copy of CoreImageTransferEvent
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$CoreImageTransferEvent_DownloadedCopyWith<CoreImageTransferEvent_Downloaded> get copyWith => _$CoreImageTransferEvent_DownloadedCopyWithImpl<CoreImageTransferEvent_Downloaded>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is CoreImageTransferEvent_Downloaded&&const DeepCollectionEquality().equals(other.bytes, bytes));
+}
+
+
+@override
+int get hashCode {
+    return Object.hash(runtimeType,const DeepCollectionEquality().hash(bytes));
+}
+
+@override
+String toString() {
+    return 'CoreImageTransferEvent.downloaded(bytes: $bytes)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $CoreImageTransferEvent_DownloadedCopyWith<$Res> implements $CoreImageTransferEventCopyWith<$Res> {
+  factory $CoreImageTransferEvent_DownloadedCopyWith(CoreImageTransferEvent_Downloaded value, $Res Function(CoreImageTransferEvent_Downloaded) _then) = _$CoreImageTransferEvent_DownloadedCopyWithImpl;
+@useResult
+$Res call({
+ Uint8List bytes
+});
+
+
+
+
+}
+/// @nodoc
+class _$CoreImageTransferEvent_DownloadedCopyWithImpl<$Res>
+    implements $CoreImageTransferEvent_DownloadedCopyWith<$Res> {
+  _$CoreImageTransferEvent_DownloadedCopyWithImpl(this._self, this._then);
+
+  final CoreImageTransferEvent_Downloaded _self;
+  final $Res Function(CoreImageTransferEvent_Downloaded) _then;
+
+/// Create a copy of CoreImageTransferEvent
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? bytes = null,}) {
+  return _then(CoreImageTransferEvent_Downloaded(
+bytes: null == bytes ? _self.bytes : bytes // ignore: cast_nullable_to_non_nullable
+as Uint8List,
+  ));
+}
+
+
+}
+
+/// @nodoc
+
+
+class CoreImageTransferEvent_Failed extends CoreImageTransferEvent {
+  const CoreImageTransferEvent_Failed({required this.error}): super._();
+  
+
+ final  CoreError error;
+
+/// Create a copy of CoreImageTransferEvent
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$CoreImageTransferEvent_FailedCopyWith<CoreImageTransferEvent_Failed> get copyWith => _$CoreImageTransferEvent_FailedCopyWithImpl<CoreImageTransferEvent_Failed>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is CoreImageTransferEvent_Failed&&(identical(other.error, error) || other.error == error));
+}
+
+
+@override
+int get hashCode {
+    return Object.hash(runtimeType,error);
+}
+
+@override
+String toString() {
+    return 'CoreImageTransferEvent.failed(error: $error)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $CoreImageTransferEvent_FailedCopyWith<$Res> implements $CoreImageTransferEventCopyWith<$Res> {
+  factory $CoreImageTransferEvent_FailedCopyWith(CoreImageTransferEvent_Failed value, $Res Function(CoreImageTransferEvent_Failed) _then) = _$CoreImageTransferEvent_FailedCopyWithImpl;
+@useResult
+$Res call({
+ CoreError error
+});
+
+
+$CoreErrorCopyWith<$Res> get error;
+
+}
+/// @nodoc
+class _$CoreImageTransferEvent_FailedCopyWithImpl<$Res>
+    implements $CoreImageTransferEvent_FailedCopyWith<$Res> {
+  _$CoreImageTransferEvent_FailedCopyWithImpl(this._self, this._then);
+
+  final CoreImageTransferEvent_Failed _self;
+  final $Res Function(CoreImageTransferEvent_Failed) _then;
+
+/// Create a copy of CoreImageTransferEvent
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? error = null,}) {
+  return _then(CoreImageTransferEvent_Failed(
+error: null == error ? _self.error : error // ignore: cast_nullable_to_non_nullable
+as CoreError,
+  ));
+}
+
+/// Create a copy of CoreImageTransferEvent
+/// with the given fields replaced by the non-null parameter values.
+@override
+@pragma('vm:prefer-inline')
+$CoreErrorCopyWith<$Res> get error {
+  
+  return $CoreErrorCopyWith<$Res>(_self.error, (value) {
+    return _then(_self.copyWith(error: value));
+  });
+}
 }
 
 /// @nodoc

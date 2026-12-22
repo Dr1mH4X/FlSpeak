@@ -2,9 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use tokio::sync::mpsc;
-
-use super::cache::{self, MediaCacheSpec};
+use super::cache::{self, DiskJob, DiskQueue, MediaCacheSpec};
 use super::self_avatar;
 
 /// 头像字节大小安全上限。
@@ -218,11 +216,9 @@ enum AvatarDiskJob {
     ClearSelfSnapshot {
         store_path: PathBuf,
     },
-    #[cfg(test)]
-    Flush(tokio::sync::oneshot::Sender<()>),
 }
 
-impl AvatarDiskJob {
+impl DiskJob for AvatarDiskJob {
     fn run(self) {
         match self {
             AvatarDiskJob::LoadHit {
@@ -303,10 +299,6 @@ impl AvatarDiskJob {
                     );
                 }
             }
-            #[cfg(test)]
-            AvatarDiskJob::Flush(reply) => {
-                let _ = reply.send(());
-            }
         }
     }
 }
@@ -314,29 +306,18 @@ impl AvatarDiskJob {
 /// 单一 FIFO 阻塞工作线程队列：保证 `remove_uid` / `save` / `load_hit` 顺序严格一致，
 /// 同时不让任何磁盘读写或目录清理阻塞 Actor 主线程。
 pub(crate) struct AvatarDiskQueue {
-    tx: Option<mpsc::UnboundedSender<AvatarDiskJob>>,
+    inner: DiskQueue<AvatarDiskJob>,
 }
 
 impl AvatarDiskQueue {
     pub(crate) fn new() -> Self {
-        let Ok(handle) = tokio::runtime::Handle::try_current() else {
-            return Self { tx: None };
-        };
-        let (tx, mut rx) = mpsc::unbounded_channel::<AvatarDiskJob>();
-        handle.spawn_blocking(move || {
-            while let Some(job) = rx.blocking_recv() {
-                job.run();
-            }
-        });
-        Self { tx: Some(tx) }
+        Self {
+            inner: DiskQueue::new("flspeak-avatar-disk"),
+        }
     }
 
     fn dispatch(&self, job: AvatarDiskJob) {
-        if let Some(tx) = &self.tx {
-            let _ = tx.send(job);
-        } else {
-            job.run();
-        }
+        self.inner.dispatch(job);
     }
 
     pub(crate) fn load_hit(
@@ -424,13 +405,7 @@ impl AvatarDiskQueue {
 
     #[cfg(test)]
     pub(crate) async fn flush(&self) {
-        let Some(tx) = &self.tx else {
-            return;
-        };
-        let (reply, rx) = tokio::sync::oneshot::channel();
-        if tx.send(AvatarDiskJob::Flush(reply)).is_ok() {
-            let _ = rx.await;
-        }
+        self.inner.flush().await;
     }
 }
 

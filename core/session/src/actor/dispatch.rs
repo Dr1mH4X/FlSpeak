@@ -560,16 +560,21 @@ impl Actor {
                 channel_id,
                 bytes,
                 password,
+                on_progress,
                 reply,
             } => {
-                let _ = reply.send(self.upload_channel_image(channel_id, bytes, password).await);
+                let _ = reply.send(
+                    self.upload_channel_image(channel_id, bytes, password, on_progress)
+                        .await,
+                );
             }
             SessionCommand::FetchChannelImage {
                 channel_id,
                 remote_path,
+                on_progress,
                 reply,
             } => {
-                self.fetch_channel_image(channel_id, remote_path, reply);
+                self.fetch_channel_image(channel_id, remote_path, on_progress, reply);
             }
             SessionCommand::JoinStream {
                 stream_id,

@@ -2,6 +2,7 @@ import 'dart:async' show unawaited;
 import 'dart:io';
 import 'dart:math' as math;
 
+import 'package:flspeak_ffi/flspeak_ffi.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart'
@@ -189,6 +190,7 @@ class _MediaViewerState extends ConsumerState<MediaViewer> {
     initialPage: widget.initialIndex,
   );
   late int _index = widget.initialIndex;
+  final Set<String> _loadedUrls = <String>{};
   bool _isZoomed = false;
   bool _saving = false;
 
@@ -222,36 +224,56 @@ class _MediaViewerState extends ConsumerState<MediaViewer> {
     );
   }
 
-  Uint8List? _watchCurrentImageBytes(MediaImageItem item) {
+  Future<Uint8List> _readCurrentImageBytes(MediaImageItem item) async {
     final tsRef = parseTsFileImageRef(item.url);
     if (tsRef != null) {
       if (item.channelId == null || tsRef.channelId != item.channelId) {
-        return null;
+        throw const CoreError.fileNotFound();
       }
-      final (serverId, epoch) = ref.watch(
-        sessionViewProvider.select(
-          (view) => (view.activeServerId, view.connectionEpoch),
-        ),
-      );
-      final key = (
-        serverId: serverId,
-        connectionEpoch: epoch,
-        channelId: item.channelId!,
-        remotePath: tsRef.remotePath,
-      );
-      return ref.watch(channelImageProvider(key)).asData?.value;
+      return ref
+          .read(coreSessionProvider)
+          .fetchChannelImage(
+            channelId: item.channelId!,
+            remotePath: tsRef.remotePath,
+          );
     }
-    return ref.watch(remoteImageProvider(item.url)).asData?.value;
+    final approved = ref
+        .read(externalImageApprovalsProvider)
+        .contains(item.url.trim());
+    try {
+      return await fetchImage(
+        url: item.url,
+        allowUntrustedNetwork: approved,
+        bypassNegativeCache: false,
+      );
+    } on CoreError_ExternalImageConfirmationRequired {
+      if (!mounted) rethrow;
+      final confirmed = await showExternalImageConfirmDialog(
+        context,
+        url: item.url.trim(),
+      );
+      if (!confirmed || !mounted) {
+        throw const CoreError.transferCancelled();
+      }
+      ref.read(externalImageApprovalsProvider.notifier).approve(item.url);
+      return fetchImage(
+        url: item.url,
+        allowUntrustedNetwork: true,
+        bypassNegativeCache: true,
+      );
+    }
   }
 
-  Future<void> _saveCurrentImage(MediaImageItem item, Uint8List bytes) async {
-    if (_saving || bytes.isEmpty) return;
+  Future<void> _saveCurrentImage(MediaImageItem item) async {
+    if (_saving) return;
     final l10n = AppLocalizations.of(context);
     final export = ref.read(fileExportProvider);
-    final suggestedName = suggestedMediaExportFileName(item.url, bytes);
     setState(() => _saving = true);
     Directory? tempDir;
     try {
+      final bytes = await _readCurrentImageBytes(item);
+      if (bytes.isEmpty) return;
+      final suggestedName = suggestedMediaExportFileName(item.url, bytes);
       final root = await getTemporaryDirectory();
       tempDir = await Directory(root.path).createTemp('flspeak-media-');
       final tempFile = File('${tempDir.path}/image');
@@ -261,6 +283,10 @@ class _MediaViewerState extends ConsumerState<MediaViewer> {
         ref
             .read(noticeCenterProvider.notifier)
             .show(l10n.mediaSaveSuccess, tone: NoticeTone.info);
+      }
+    } on CoreError {
+      if (mounted) {
+        ref.read(noticeCenterProvider.notifier).show(l10n.mediaSaveFailed);
       }
     } on Exception {
       if (mounted) {
@@ -293,7 +319,7 @@ class _MediaViewerState extends ConsumerState<MediaViewer> {
     final items = _resolvedItems;
     final currentIndex = _index.clamp(0, items.length - 1);
     final currentItem = items[currentIndex];
-    final currentBytes = _watchCurrentImageBytes(currentItem);
+    final currentLoaded = _loadedUrls.contains(currentItem.url);
     final hasPrevious = currentIndex > 0;
     final hasNext = currentIndex < items.length - 1;
 
@@ -359,16 +385,9 @@ class _MediaViewerState extends ConsumerState<MediaViewer> {
                         ElasticButton(
                           child: IconButton(
                             key: const ValueKey('media-viewer-save'),
-                            onPressed:
-                                currentBytes != null &&
-                                    currentBytes.isNotEmpty &&
-                                    !_saving
-                                ? () => unawaited(
-                                    _saveCurrentImage(
-                                      currentItem,
-                                      currentBytes,
-                                    ),
-                                  )
+                            onPressed: currentLoaded && !_saving
+                                ? () =>
+                                      unawaited(_saveCurrentImage(currentItem))
                                 : null,
                             style: ButtonStyle.from(
                               minimumSize: const Size(Sizes.touch, Sizes.touch),
@@ -415,6 +434,13 @@ class _MediaViewerState extends ConsumerState<MediaViewer> {
                               key: ValueKey('media-page-$index'),
                               item: items[index],
                               isActive: index == currentIndex,
+                              isLoaded: _loadedUrls.contains(items[index].url),
+                              onLoaded: () {
+                                final url = items[index].url;
+                                if (mounted && _loadedUrls.add(url)) {
+                                  setState(() {});
+                                }
+                              },
                               onZoomChanged: (zoomed) {
                                 if (index == _index && zoomed != _isZoomed) {
                                   setState(() => _isZoomed = zoomed);
@@ -469,12 +495,16 @@ class _ZoomableMediaPage extends StatefulWidget {
   const _ZoomableMediaPage({
     required this.item,
     required this.isActive,
+    required this.isLoaded,
+    required this.onLoaded,
     required this.onZoomChanged,
     super.key,
   });
 
   final MediaImageItem item;
   final bool isActive;
+  final bool isLoaded;
+  final VoidCallback onLoaded;
   final ValueChanged<bool> onZoomChanged;
 
   @override
@@ -507,7 +537,8 @@ class _ZoomableMediaPageState extends State<_ZoomableMediaPage>
   @override
   void didUpdateWidget(covariant _ZoomableMediaPage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.isActive && !widget.isActive) {
+    if ((oldWidget.isActive && !widget.isActive) ||
+        (oldWidget.isLoaded && !widget.isLoaded)) {
       _zoomAnim.stop();
       _transform.value = Matrix4.identity();
     }
@@ -592,21 +623,23 @@ class _ZoomableMediaPageState extends State<_ZoomableMediaPage>
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: () {},
-        onDoubleTapDown: (details) =>
-            _doubleTapPosition = details.localPosition,
-        onDoubleTap: _handleDoubleTap,
+        onDoubleTapDown: widget.isLoaded
+            ? (details) => _doubleTapPosition = details.localPosition
+            : null,
+        onDoubleTap: widget.isLoaded ? _handleDoubleTap : null,
         child: InteractiveViewer(
           key: ValueKey('media-interactive-${widget.item.url}'),
           transformationController: _transform,
           minScale: _minViewerScale,
           maxScale: _maxViewerScale,
-          panEnabled: _zoomed,
-          scaleEnabled: true,
+          panEnabled: widget.isLoaded && _zoomed,
+          scaleEnabled: widget.isLoaded,
           child: Center(
             child: RemoteImage(
               url: widget.item.url,
               channelId: widget.item.channelId,
               foregroundColor: _viewerForeground,
+              onLoaded: widget.onLoaded,
             ),
           ),
         ),

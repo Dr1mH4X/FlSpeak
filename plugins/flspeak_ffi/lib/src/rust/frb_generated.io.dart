@@ -51,6 +51,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   RustStreamSink<CoreEvent> dco_decode_StreamSink_core_event_Sse(dynamic raw);
 
   @protected
+  RustStreamSink<CoreImageTransferEvent>
+  dco_decode_StreamSink_core_image_transfer_event_Sse(dynamic raw);
+
+  @protected
   String dco_decode_String(dynamic raw);
 
   @protected
@@ -79,6 +83,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ConnectAuthOptionsView dco_decode_box_autoadd_connect_auth_options_view(
+    dynamic raw,
+  );
+
+  @protected
+  CoreError dco_decode_box_autoadd_core_error(dynamic raw);
+
+  @protected
+  CoreImageUploadSettings dco_decode_box_autoadd_core_image_upload_settings(
     dynamic raw,
   );
 
@@ -148,6 +160,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ClientView dco_decode_client_view(dynamic raw);
 
   @protected
+  CloudImageQuotaView dco_decode_cloud_image_quota_view(dynamic raw);
+
+  @protected
   ConnectAuthOptionsView dco_decode_connect_auth_options_view(dynamic raw);
 
   @protected
@@ -161,6 +176,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   CoreEvent dco_decode_core_event(dynamic raw);
+
+  @protected
+  CoreImageTransferEvent dco_decode_core_image_transfer_event(dynamic raw);
+
+  @protected
+  CoreImageUploadMode dco_decode_core_image_upload_mode(dynamic raw);
+
+  @protected
+  CoreImageUploadSettings dco_decode_core_image_upload_settings(dynamic raw);
 
   @protected
   CoreKickKind dco_decode_core_kick_kind(dynamic raw);
@@ -413,6 +437,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  RustStreamSink<CoreImageTransferEvent>
+  sse_decode_StreamSink_core_image_transfer_event_Sse(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   String sse_decode_String(SseDeserializer deserializer);
 
   @protected
@@ -443,6 +473,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ConnectAuthOptionsView sse_decode_box_autoadd_connect_auth_options_view(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  CoreError sse_decode_box_autoadd_core_error(SseDeserializer deserializer);
+
+  @protected
+  CoreImageUploadSettings sse_decode_box_autoadd_core_image_upload_settings(
     SseDeserializer deserializer,
   );
 
@@ -526,6 +564,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ClientView sse_decode_client_view(SseDeserializer deserializer);
 
   @protected
+  CloudImageQuotaView sse_decode_cloud_image_quota_view(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   ConnectAuthOptionsView sse_decode_connect_auth_options_view(
     SseDeserializer deserializer,
   );
@@ -545,6 +588,21 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   CoreEvent sse_decode_core_event(SseDeserializer deserializer);
+
+  @protected
+  CoreImageTransferEvent sse_decode_core_image_transfer_event(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  CoreImageUploadMode sse_decode_core_image_upload_mode(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  CoreImageUploadSettings sse_decode_core_image_upload_settings(
+    SseDeserializer deserializer,
+  );
 
   @protected
   CoreKickKind sse_decode_core_kick_kind(SseDeserializer deserializer);
@@ -848,6 +906,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_StreamSink_core_image_transfer_event_Sse(
+    RustStreamSink<CoreImageTransferEvent> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_String(String self, SseSerializer serializer);
 
   @protected
@@ -892,6 +956,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_connect_auth_options_view(
     ConnectAuthOptionsView self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_core_error(
+    CoreError self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_core_image_upload_settings(
+    CoreImageUploadSettings self,
     SseSerializer serializer,
   );
 
@@ -989,6 +1065,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_client_view(ClientView self, SseSerializer serializer);
 
   @protected
+  void sse_encode_cloud_image_quota_view(
+    CloudImageQuotaView self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_connect_auth_options_view(
     ConnectAuthOptionsView self,
     SseSerializer serializer,
@@ -1011,6 +1093,24 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_core_event(CoreEvent self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_core_image_transfer_event(
+    CoreImageTransferEvent self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_core_image_upload_mode(
+    CoreImageUploadMode self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_core_image_upload_settings(
+    CoreImageUploadSettings self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_core_kick_kind(CoreKickKind self, SseSerializer serializer);

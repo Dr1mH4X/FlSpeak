@@ -11,10 +11,52 @@ import 'package:flutter_test/flutter_test.dart';
 class FakeRustLibApi extends Fake implements RustLibApi {
   static const int maxAvatarBytes = 1024 * 1024;
   static const int maxChatImageBytes = 20 * 1024 * 1024;
+  static const int maxCloudChatImageBytes = 5 * 1024 * 1024;
   static const int historyLimit = 500;
   static const int defaultMaxStreamViewers = 0;
   static const int maxCommandLineBytes = 9150;
   static const int streamOfferCommandOverheadBytes = 160;
+
+  CoreImageUploadSettings imageUploadSettings = const CoreImageUploadSettings(
+    mode: CoreImageUploadMode.flspeakCloud,
+    modeExplicit: false,
+  );
+  CoreError? imageUploadSaveError;
+
+  static CoreImageUploadSettings _normalizeImageUploadSettings(
+    CoreImageUploadSettings settings,
+  ) {
+    final cloudCdk = settings.cloudCdk?.trim();
+    final uploadBase = settings.httpPutUploadBase?.trim();
+    final publicBase = settings.httpPutPublicBase?.trim();
+    final hasHttpPut =
+        uploadBase != null &&
+        uploadBase.isNotEmpty &&
+        publicBase != null &&
+        publicBase.isNotEmpty;
+    final token = hasHttpPut ? settings.httpPutToken?.trim() : null;
+    return CoreImageUploadSettings(
+      mode: settings.mode,
+      modeExplicit: settings.modeExplicit,
+      httpPutUploadBase: hasHttpPut ? uploadBase : null,
+      httpPutPublicBase: hasHttpPut ? publicBase : null,
+      httpPutToken: (token == null || token.isEmpty) ? null : token,
+      cloudCdk: (cloudCdk == null || cloudCdk.isEmpty) ? null : cloudCdk,
+    );
+  }
+
+  @override
+  CoreImageUploadSettings crateApiSessionGetImageUploadSettings() =>
+      imageUploadSettings;
+
+  @override
+  Future<CoreImageUploadSettings> crateApiSessionSaveImageUploadSettings({
+    required CoreImageUploadSettings settings,
+  }) async {
+    if (imageUploadSaveError != null) throw imageUploadSaveError!;
+    imageUploadSettings = _normalizeImageUploadSettings(settings);
+    return imageUploadSettings;
+  }
 
   static const Set<int> _escapedBytes = <int>{
     0x20, // ' '
@@ -36,6 +78,9 @@ class FakeRustLibApi extends Fake implements RustLibApi {
   int crateApiSessionMaxChatImageBytes() => maxChatImageBytes;
 
   @override
+  int crateApiSessionMaxCloudChatImageBytes() => maxCloudChatImageBytes;
+
+  @override
   int crateApiSessionHistoryLimit() => historyLimit;
 
   @override
@@ -55,6 +100,97 @@ class FakeRustLibApi extends Fake implements RustLibApi {
       crateApiSessionTsEscapedLen(text: sdp) +
           streamOfferCommandOverheadBytes <=
       maxCommandLineBytes;
+
+  @override
+  Stream<CoreImageTransferEvent> crateApiSessionFetchImageStream({
+    required String url,
+    required bool allowUntrustedNetwork,
+    required bool bypassNegativeCache,
+  }) async* {
+    try {
+      final bytes = await crateApiSessionFetchImage(
+        url: url,
+        allowUntrustedNetwork: allowUntrustedNetwork,
+        bypassNegativeCache: bypassNegativeCache,
+      );
+      yield CoreImageTransferEvent.downloaded(bytes: bytes);
+    } on CoreError catch (error) {
+      yield CoreImageTransferEvent.failed(error: error);
+    }
+  }
+
+  @override
+  Stream<CoreImageTransferEvent> crateApiSessionUploadCloudImageStream({
+    required String cdk,
+    required List<int> bytes,
+  }) async* {
+    try {
+      final url = await crateApiSessionUploadCloudImage(cdk: cdk, bytes: bytes);
+      yield CoreImageTransferEvent.uploaded(url: url);
+    } on CoreError catch (error) {
+      yield CoreImageTransferEvent.failed(error: error);
+    }
+  }
+
+  @override
+  Stream<CoreImageTransferEvent> crateApiSessionUploadImageStream({
+    required String uploadBase,
+    required String publicBase,
+    String? token,
+    required List<int> bytes,
+  }) async* {
+    try {
+      final url = await crateApiSessionUploadImage(
+        uploadBase: uploadBase,
+        publicBase: publicBase,
+        token: token,
+        bytes: bytes,
+      );
+      yield CoreImageTransferEvent.uploaded(url: url);
+    } on CoreError catch (error) {
+      yield CoreImageTransferEvent.failed(error: error);
+    }
+  }
+
+  @override
+  Stream<CoreImageTransferEvent>
+  crateApiSessionCoreSessionUploadChannelImageStream({
+    required CoreSession that,
+    required int channelId,
+    required List<int> bytes,
+    String? password,
+  }) async* {
+    try {
+      final url = await crateApiSessionCoreSessionUploadChannelImage(
+        that: that,
+        channelId: channelId,
+        bytes: bytes,
+        password: password,
+      );
+      yield CoreImageTransferEvent.uploaded(url: url);
+    } on CoreError catch (error) {
+      yield CoreImageTransferEvent.failed(error: error);
+    }
+  }
+
+  @override
+  Stream<CoreImageTransferEvent>
+  crateApiSessionCoreSessionFetchChannelImageStream({
+    required CoreSession that,
+    required int channelId,
+    required String remotePath,
+  }) async* {
+    try {
+      final bytes = await crateApiSessionCoreSessionFetchChannelImage(
+        that: that,
+        channelId: channelId,
+        remotePath: remotePath,
+      );
+      yield CoreImageTransferEvent.downloaded(bytes: bytes);
+    } on CoreError catch (error) {
+      yield CoreImageTransferEvent.failed(error: error);
+    }
+  }
 }
 
 RustLibApi? _activeTestRustLibApi;

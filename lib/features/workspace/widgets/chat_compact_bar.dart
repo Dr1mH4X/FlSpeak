@@ -7,6 +7,8 @@ class _CompactWorkspaceBottomBar extends ConsumerStatefulWidget {
     required this.focusNode,
     required this.canSend,
     required this.sending,
+    this.uploadingImage = false,
+    this.uploadProgress,
     required this.busy,
     required this.hasImage,
     required this.hintText,
@@ -27,6 +29,8 @@ class _CompactWorkspaceBottomBar extends ConsumerStatefulWidget {
   final FocusNode focusNode;
   final bool canSend;
   final bool sending;
+  final bool uploadingImage;
+  final double? uploadProgress;
   final bool busy;
   final bool hasImage;
   final String hintText;
@@ -258,10 +262,13 @@ class _CompactWorkspaceBottomBarState
     return ValueListenableBuilder<TextEditingValue>(
       valueListenable: widget.input,
       builder: (context, value, _) {
-        final hasContent = value.text.trim().isNotEmpty || widget.hasImage;
+        final hasContent =
+            value.text.trim().isNotEmpty ||
+            widget.hasImage ||
+            widget.uploadingImage;
         if (hasContent) {
           final canSubmit = !widget.busy && !widget.sending && widget.canSend;
-          return _buildCircleSlot(
+          final slot = _buildCircleSlot(
             context,
             floating: floating,
             color: canSubmit ? scheme.primary : null,
@@ -281,6 +288,15 @@ class _CompactWorkspaceBottomBarState
               ),
             ),
           );
+          return widget.uploadingImage
+              ? ProgressRing(
+                  progress: widget.uploadProgress,
+                  size: _slotHeight,
+                  strokeWidth: 2.5,
+                  color: scheme.primary,
+                  child: slot,
+                )
+              : slot;
         }
 
         if (!pttMode) {

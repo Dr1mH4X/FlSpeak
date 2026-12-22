@@ -11,6 +11,9 @@ enum NoticeCode {
   screenShareAudioEnded,
 }
 
+/// 瞬时提示点击后触发的导航动作。
+enum NoticeAction { openImageUploadSettings }
+
 /// 一条瞬时提示。`id` 每次展示都递增，让宿主桥接识别新提示并重新触发横幅。
 @immutable
 class AppNotice {
@@ -19,12 +22,14 @@ class AppNotice {
     required this.message,
     required this.tone,
     this.code,
+    this.action,
   });
 
   final int id;
   final String message;
   final NoticeTone tone;
   final NoticeCode? code;
+  final NoticeAction? action;
 }
 
 /// 页面级瞬时提示的门面入口，按新到旧保留最近几条供横幅宿主消费。
@@ -50,27 +55,45 @@ class NoticeCenter extends Notifier<List<AppNotice>> {
   @override
   List<AppNotice> build() => const [];
 
-  void show(String message, {NoticeTone tone = NoticeTone.error}) {
+  void show(
+    String message, {
+    NoticeTone tone = NoticeTone.error,
+    NoticeAction? action,
+  }) {
     final text = message.trim();
     if (text.isEmpty) {
       return;
     }
-    // 同文案同 tone 视为同一条：换新 id 插到队首，让 BannerHost 重新计时。
+    // 同文案同 tone 同 action 视为同一条：换新 id 插到队首，让 BannerHost 重新计时。
     state = [
-      AppNotice(id: _nextId++, message: text, tone: tone),
+      AppNotice(id: _nextId++, message: text, tone: tone, action: action),
       for (final notice in state)
         if (notice.code != null ||
             notice.message != text ||
-            notice.tone != tone)
+            notice.tone != tone ||
+            notice.action != action)
           notice,
     ].take(limit).toList();
   }
 
-  void showCode(NoticeCode code, {NoticeTone tone = NoticeTone.info}) {
+  void showCode(
+    NoticeCode code, {
+    NoticeTone tone = NoticeTone.info,
+    NoticeAction? action,
+  }) {
     state = [
-      AppNotice(id: _nextId++, message: '', tone: tone, code: code),
+      AppNotice(
+        id: _nextId++,
+        message: '',
+        tone: tone,
+        code: code,
+        action: action,
+      ),
       for (final notice in state)
-        if (notice.code != code || notice.tone != tone) notice,
+        if (notice.code != code ||
+            notice.tone != tone ||
+            notice.action != action)
+          notice,
     ].take(limit).toList();
   }
 }

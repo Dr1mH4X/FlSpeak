@@ -75,6 +75,7 @@ mixin _SessionConnectionChatMixin on _SessionControllerBase {
     );
     if (ok && ref.mounted) {
       state = state.copyWith(secretsLocked: false);
+      ref.invalidate(imageUploadSettingsProvider);
       _notify(
         ref.read(appLocalizationsProvider).secretsResetSuccess,
         tone: NoticeTone.info,

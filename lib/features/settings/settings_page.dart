@@ -30,8 +30,8 @@ import '../../widgets/scaffold/scaffold.dart';
 import '../../widgets/update_dot.dart';
 import 'settings_state.dart';
 import 'widgets/about_card.dart';
-import 'widgets/image_host_dialog.dart';
 import 'widgets/hotkey_recorder.dart';
+import 'widgets/image_host_settings_view.dart';
 import 'widgets/mic_test_meter.dart';
 import 'widgets/settings_dialogs.dart';
 import 'widgets/settings_section.dart';
@@ -43,7 +43,7 @@ part 'settings_voice_subpage.dart';
 
 enum SettingsCategory { appearance, general, about }
 
-enum GeneralSubcategory { voice, soundCues, hotkeys, screenShare }
+enum GeneralSubcategory { voice, soundCues, hotkeys, screenShare, imageUpload }
 
 /// 设置项页面：宽屏为左侧全局导航侧边栏 + 右侧总览；窄屏为总览。
 /// 二三级详情通过 `showExtend(forceFull: true)` 整页推入，窄屏为 CardPageRoute，
@@ -247,7 +247,8 @@ class _SettingsPageState extends _SettingsPageStateBase
               SettingsTile(
                 icon: Icons.cloud_upload_outlined,
                 title: l10n.imageHostTitle,
-                onTap: () => showImageHostSettings(context),
+                onTap: () =>
+                    _enterGeneralSubcategory(GeneralSubcategory.imageUpload),
               ),
               if (showDesktopTray)
                 SettingsTile(
@@ -310,6 +311,7 @@ class _SettingsPageState extends _SettingsPageStateBase
       GeneralSubcategory.soundCues => l10n.settingsSoundCues,
       GeneralSubcategory.hotkeys => l10n.settingsHotkeys,
       GeneralSubcategory.screenShare => l10n.settingsScreenShare,
+      GeneralSubcategory.imageUpload => l10n.imageHostTitle,
       null => switch (_activeCategory) {
         SettingsCategory.appearance => l10n.settingsTheme,
         SettingsCategory.general => l10n.settingsGeneral,
@@ -342,6 +344,7 @@ class _SettingsPageState extends _SettingsPageStateBase
           GeneralSubcategory.screenShare => _buildScreenShareSubpageContent(
             l10n,
           ),
+          GeneralSubcategory.imageUpload => const ImageHostSettingsView(),
         },
         SettingsCategory.about => const AboutCard(),
         null => const SizedBox.shrink(),

@@ -150,23 +150,24 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
 
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
         with:
-          version: 10
+          bun-version: '1.4.5'
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - name: Cache Bun dependencies
+        uses: actions/cache@v5
         with:
-          node-version: '22'
-          cache: 'pnpm'
-          cache-dependency-path: website/pnpm-lock.yaml
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('website/bun.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-bun-
 
       - name: Install dependencies
-        run: pnpm --dir website install --frozen-lockfile
+        run: bun install --cwd website --frozen-lockfile
 
       - name: Check Markdown wrap
-        run: pnpm --dir website run verify-md-wrap
+        run: bun run --cwd website verify-md-wrap
 
       - name: Website tests
-        run: pnpm --dir website run test
+        run: bun run --cwd website test

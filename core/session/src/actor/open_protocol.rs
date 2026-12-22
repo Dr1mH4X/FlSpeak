@@ -160,6 +160,7 @@ impl Actor {
         }
         if flood_halted {
             self.open_protocol_flood_halted = true;
+            self.media.pacer.on_flood_524(tokio::time::Instant::now());
             self.emit(SessionEvent::Log {
                 level: "warn".into(),
                 message: "server flood control triggered; paused automatic cross-channel member discovery".into(),

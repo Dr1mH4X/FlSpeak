@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 /**
  * Build-time data synchronization script for FlSpeak website.
  * Extracts real repository metadata, releases, and commit history from local git

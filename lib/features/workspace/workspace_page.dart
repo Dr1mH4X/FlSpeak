@@ -30,6 +30,7 @@ import '../../widgets/common.dart';
 import '../../widgets/glyph_segmented_control.dart';
 import '../../widgets/monogram.dart';
 import '../../widgets/prism.dart';
+import '../../widgets/remote_image.dart';
 import '../../widgets/scaffold/scaffold.dart' as app_scaffold;
 import '../../widgets/window_header.dart';
 import 'widgets/chat_pane.dart';
@@ -183,6 +184,48 @@ class _WorkspacePageState extends ConsumerState<WorkspacePage> {
         }
       },
     );
+
+    // 切换频道、聊天目标或断线重连立即清空外部图片临时确认状态，确保重新进入时再次确认。
+    ref.listen(
+      sessionViewProvider.select(
+        (view) => (
+          connected: view.connected,
+          serverId: view.activeServerId,
+          connectionEpoch: view.connectionEpoch,
+          chatScope: view.chatScope,
+          directRecipientUid: view.chatScope == ChatScope.direct
+              ? view.directRecipientUid
+              : null,
+        ),
+      ),
+      (previous, next) {
+        if (previous != next) {
+          ref.read(externalImageApprovalsProvider.notifier).setActiveScope((
+            connected: next.connected,
+            serverId: next.serverId,
+            connectionEpoch: next.connectionEpoch,
+            channelId: ref.read(activeChannelIdProvider),
+            chatScope: next.chatScope,
+            directRecipientUid: next.directRecipientUid,
+          ));
+        }
+      },
+    );
+    ref.listen<int?>(activeChannelIdProvider, (previous, next) {
+      if (previous != next) {
+        final view = ref.read(sessionViewProvider);
+        ref.read(externalImageApprovalsProvider.notifier).setActiveScope((
+          connected: view.connected,
+          serverId: view.activeServerId,
+          connectionEpoch: view.connectionEpoch,
+          channelId: next,
+          chatScope: view.chatScope,
+          directRecipientUid: view.chatScope == ChatScope.direct
+              ? view.directRecipientUid
+              : null,
+        ));
+      }
+    });
 
     if (ref.watch(isAppDeepSleepProvider)) {
       return ColoredBox(color: context.pageColor);
