@@ -13,7 +13,7 @@ FlSpeak 是 TeamSpeak 第三方客户端：Flutter 负责 UI、纯 UI 偏好、O
 ## 协作与流程
 
 - **改动前查阅**：按改动面查 [docs/defensive-patterns/README.md](docs/defensive-patterns/README.md) 映射表及对应子树入口（[core/AGENTS.md](core/AGENTS.md)、[lib/AGENTS.md](lib/AGENTS.md)、[plugins/flspeak_ffi/AGENTS.md](plugins/flspeak_ffi/AGENTS.md)、[docs/AGENTS.md](docs/AGENTS.md)）。
-- **技能**：UI 改动用 [fls-client-ui-ux](.agents/skills/fls-client-ui-ux/SKILL.md)，性能排查用 [fls-ui-performance](.agents/skills/fls-ui-performance/SKILL.md)，审查用 [fls-code-review](.agents/skills/fls-code-review/SKILL.md)，推前验证用 [fls-pre-push-checks](.agents/skills/fls-pre-push-checks/SKILL.md)，发版日志用 [fls-release-log](.agents/skills/fls-release-log/SKILL.md)，去 CoT 泄漏用 [fls-trim-cot-leakage](.agents/skills/fls-trim-cot-leakage/SKILL.md)。
+- **技能**：UI 改动用 [fls-client-ui-ux](.agents/skills/fls-client-ui-ux/SKILL.md)，性能排查用 [fls-ui-performance](.agents/skills/fls-ui-performance/SKILL.md)，审查用 [fls-code-review](.agents/skills/fls-code-review/SKILL.md)，推前验证用 [fls-pre-push-checks](.agents/skills/fls-pre-push-checks/SKILL.md)，发版与发版日志用 [fls-release](.agents/skills/fls-release/SKILL.md)，去 CoT 泄漏用 [fls-trim-cot-leakage](.agents/skills/fls-trim-cot-leakage/SKILL.md)。
 - **AI PR 声明**：AI 编写或辅助编写的 PR，创建前必须请用户明确提供 **Agent、模型名称/版本、思考强度** 并填入 [.github/pull_request_template.md](.github/pull_request_template.md) 末尾；信息不全时等待用户补充，禁止自行推测补全。
 - **Issue 与术语**：GitHub issue 位于 `Dr1mH4X/FlSpeak`（`origin`），用 `gh` 操作；领域术语以 [GLOSSARY.md](GLOSSARY.md) 为准。
 - **验证入口**：按改动面选最小检查集，全量门禁为 `just check`。
