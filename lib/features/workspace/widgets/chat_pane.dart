@@ -1414,35 +1414,57 @@ class _ChatPaneState extends _ChatPaneStateBase with _ChatComposerMixin {
                               onPressed: widget.onLoadOlderHistory,
                               child: Text(l10n.chatLoadOlder),
                             ),
-                          IconButton(
-                            key: const ValueKey('chat-search-previous'),
-                            onPressed: _searchMatches.isEmpty
-                                ? null
-                                : () => _stepSearch(previous: true),
-                            icon: Icon(
-                              Icons.keyboard_arrow_up_rounded,
-                              size: IconSizes.toolbar,
-                              semanticLabel: l10n.chatSearchPrevious,
-                            ),
-                          ),
-                          IconButton(
-                            key: const ValueKey('chat-search-next'),
-                            onPressed: _searchMatches.isEmpty
-                                ? null
-                                : () => _stepSearch(previous: false),
-                            icon: Icon(
-                              Icons.keyboard_arrow_down_rounded,
-                              size: IconSizes.toolbar,
-                              semanticLabel: l10n.chatSearchNext,
-                            ),
-                          ),
-                          IconButton(
-                            key: const ValueKey('chat-search-close'),
-                            onPressed: () => _setSearchOpen(false),
-                            icon: Icon(
-                              Icons.close_rounded,
-                              size: IconSizes.toolbar,
-                              semanticLabel: l10n.commonCancel,
+                          const SizedBox(width: 4),
+                          SurfaceScope(
+                            level: SurfaceLevel.block,
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                TonalButtonGroup(
+                                  size: TonalButtonSize.compact,
+                                  children: [
+                                    IconButton(
+                                      key: const ValueKey(
+                                        'chat-search-previous',
+                                      ),
+                                      onPressed: _searchMatches.isEmpty
+                                          ? null
+                                          : () => _stepSearch(previous: true),
+                                      icon: Icon(
+                                        Icons.keyboard_arrow_up_rounded,
+                                        size: IconSizes.toolbar,
+                                        semanticLabel: l10n.chatSearchPrevious,
+                                      ),
+                                    ),
+                                    IconButton(
+                                      key: const ValueKey('chat-search-next'),
+                                      onPressed: _searchMatches.isEmpty
+                                          ? null
+                                          : () => _stepSearch(previous: false),
+                                      icon: Icon(
+                                        Icons.keyboard_arrow_down_rounded,
+                                        size: IconSizes.toolbar,
+                                        semanticLabel: l10n.chatSearchNext,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(width: 6),
+                                TonalButtonTheme(
+                                  size: TonalButtonSize.compact,
+                                  child: ElasticPress(
+                                    child: IconButton(
+                                      key: const ValueKey('chat-search-close'),
+                                      onPressed: () => _setSearchOpen(false),
+                                      icon: Icon(
+                                        Icons.close_rounded,
+                                        size: IconSizes.toolbar,
+                                        semanticLabel: l10n.commonCancel,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
                         ],

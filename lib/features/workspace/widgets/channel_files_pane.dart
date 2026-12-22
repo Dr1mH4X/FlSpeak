@@ -604,6 +604,35 @@ class _ChannelFilesPaneState extends ConsumerState<ChannelFilesPane> {
             },
           );
 
+    final toolbarActions = <Widget>[
+      if (access.canUpload)
+        IconButton(
+          onPressed: canUpload ? _pickAndUpload : null,
+          icon: Icon(Icons.upload_file_rounded, semanticLabel: l10n.fileUpload),
+        ),
+      if (showCreateFolder)
+        IconButton(
+          onPressed: !canInteract || _mutating
+              ? null
+              : showS3FolderHint
+              ? () => ref
+                    .read(noticeCenterProvider.notifier)
+                    .show(l10n.fileNewFolderUnsupported, tone: NoticeTone.info)
+              : _promptCreateDirectory,
+          icon: Icon(
+            Icons.create_new_folder_outlined,
+            color: showS3FolderHint ? context.scheme.onSurfaceVariant : null,
+            semanticLabel: showS3FolderHint
+                ? '${l10n.fileNewFolder}: ${l10n.fileNewFolderUnsupported}'
+                : l10n.fileNewFolder,
+          ),
+        ),
+      IconButton(
+        onPressed: _loading ? null : _load,
+        icon: Icon(Icons.refresh_rounded, semanticLabel: l10n.commonRetry),
+      ),
+    ];
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -611,27 +640,31 @@ class _ChannelFilesPaneState extends ConsumerState<ChannelFilesPane> {
           padding: const EdgeInsets.all(16),
           child: Row(
             children: [
-              ElasticButton(
-                child: IconButton(
-                  onPressed: _path == '/' || _loading
-                      ? null
-                      : () {
-                          setState(
-                            () => _path =
-                                _path
-                                    .substring(0, _path.lastIndexOf('/'))
-                                    .isEmpty
-                                ? '/'
-                                : _path.substring(0, _path.lastIndexOf('/')),
-                          );
-                          _load();
-                        },
-                  icon: Icon(
-                    Icons.arrow_upward_rounded,
-                    semanticLabel: l10n.fileParent,
+              TonalButtonTheme(
+                size: TonalButtonSize.section,
+                child: ElasticPress(
+                  child: IconButton(
+                    onPressed: _path == '/' || _loading
+                        ? null
+                        : () {
+                            setState(
+                              () => _path =
+                                  _path
+                                      .substring(0, _path.lastIndexOf('/'))
+                                      .isEmpty
+                                  ? '/'
+                                  : _path.substring(0, _path.lastIndexOf('/')),
+                            );
+                            _load();
+                          },
+                    icon: Icon(
+                      Icons.arrow_upward_rounded,
+                      semanticLabel: l10n.fileParent,
+                    ),
                   ),
                 ),
               ),
+              const SizedBox(width: 10),
               Expanded(
                 child: Text(
                   _path,
@@ -639,48 +672,10 @@ class _ChannelFilesPaneState extends ConsumerState<ChannelFilesPane> {
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
-              if (access.canUpload)
-                ElasticButton(
-                  child: IconButton(
-                    onPressed: canUpload ? _pickAndUpload : null,
-                    icon: Icon(
-                      Icons.upload_file_rounded,
-                      semanticLabel: l10n.fileUpload,
-                    ),
-                  ),
-                ),
-              if (showCreateFolder)
-                ElasticButton(
-                  child: IconButton(
-                    onPressed: !canInteract || _mutating
-                        ? null
-                        : showS3FolderHint
-                        ? () => ref
-                              .read(noticeCenterProvider.notifier)
-                              .show(
-                                l10n.fileNewFolderUnsupported,
-                                tone: NoticeTone.info,
-                              )
-                        : _promptCreateDirectory,
-                    icon: Icon(
-                      Icons.create_new_folder_outlined,
-                      color: showS3FolderHint
-                          ? context.scheme.onSurfaceVariant
-                          : null,
-                      semanticLabel: showS3FolderHint
-                          ? '${l10n.fileNewFolder}: ${l10n.fileNewFolderUnsupported}'
-                          : l10n.fileNewFolder,
-                    ),
-                  ),
-                ),
-              ElasticButton(
-                child: IconButton(
-                  onPressed: _loading ? null : _load,
-                  icon: Icon(
-                    Icons.refresh_rounded,
-                    semanticLabel: l10n.commonRetry,
-                  ),
-                ),
+              const SizedBox(width: 10),
+              TonalButtonGroup(
+                size: TonalButtonSize.section,
+                children: toolbarActions,
               ),
             ],
           ),

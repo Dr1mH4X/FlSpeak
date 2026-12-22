@@ -283,6 +283,39 @@ class _WorkspacePageState extends ConsumerState<WorkspacePage> {
       final fullScreen = ref.watch(
         streamViewerProvider.select((state) => state.isFullScreen),
       );
+      final menuItems = channel == null
+          ? const <PopupMenuItem>[]
+          : <PopupMenuItem>[
+              PopupMenuItem(
+                glyph: AppGlyphs.info,
+                label: l10n.channelDetails,
+                onPressed: () =>
+                    unawaited(showChannelDetailsSheet(context, channel)),
+              ),
+              PopupMenuItem(
+                glyph: AppGlyphs.folder,
+                label: l10n.chatTabFiles,
+                onPressed: () =>
+                    unawaited(showChannelFilesSheet(context, channel.id)),
+              ),
+              PopupMenuItem(
+                glyph: AppGlyphs.photos,
+                label: l10n.chatTabMedia,
+                onPressed: () => unawaited(
+                  showWorkspaceDetailSheet(
+                    context,
+                    title: l10n.chatTabMedia,
+                    glyph: AppGlyphs.photos,
+                    child: _ChannelMediaBody(channelId: channel.id),
+                  ),
+                ),
+              ),
+            ];
+      final trailingGroup = <Widget>[
+        if (connected && selfChannelId != null)
+          const _CompactScreenShareButton(),
+        if (menuItems.isNotEmpty) _CompactMoreMenuButton(items: menuItems),
+      ];
       return PopScope(
         canPop: !fullScreen,
         onPopInvokedWithResult: (didPop, _) {
@@ -311,36 +344,8 @@ class _WorkspacePageState extends ConsumerState<WorkspacePage> {
                   semanticLabel: l10n.chatSearchMessages,
                 ),
               ),
-            if (connected && selfChannelId != null)
-              const _CompactScreenShareButton(),
-          ],
-          menuItems: [
-            if (channel != null) ...[
-              PopupMenuItem(
-                glyph: AppGlyphs.info,
-                label: l10n.channelDetails,
-                onPressed: () =>
-                    unawaited(showChannelDetailsSheet(context, channel)),
-              ),
-              PopupMenuItem(
-                glyph: AppGlyphs.folder,
-                label: l10n.chatTabFiles,
-                onPressed: () =>
-                    unawaited(showChannelFilesSheet(context, channel.id)),
-              ),
-              PopupMenuItem(
-                glyph: AppGlyphs.photos,
-                label: l10n.chatTabMedia,
-                onPressed: () => unawaited(
-                  showWorkspaceDetailSheet(
-                    context,
-                    title: l10n.chatTabMedia,
-                    glyph: AppGlyphs.photos,
-                    child: _ChannelMediaBody(channelId: channel.id),
-                  ),
-                ),
-              ),
-            ],
+            if (trailingGroup.isNotEmpty)
+              TonalButtonGroup(children: trailingGroup),
           ],
           body: Builder(
             builder: (context) => Material(

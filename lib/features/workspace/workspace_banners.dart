@@ -443,3 +443,23 @@ class _CompactScreenShareButton extends ConsumerWidget {
     );
   }
 }
+
+class _CompactMoreMenuButton extends StatelessWidget {
+  const _CompactMoreMenuButton({required this.items});
+
+  final List<PopupMenuItem> items;
+
+  @override
+  Widget build(BuildContext context) {
+    return PopupAnchor(
+      targetBuilder: (open) => IconButton(
+        onPressed: open,
+        icon: Semantics(
+          label: UiLocalizations.of(context).more,
+          child: const BarItemGlyph(child: GlyphIcon(Glyphs.more)),
+        ),
+      ),
+      popupBuilder: (_) => PopupMenu(items: items),
+    );
+  }
+}

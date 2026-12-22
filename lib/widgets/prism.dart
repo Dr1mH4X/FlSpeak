@@ -153,6 +153,7 @@ export 'package:prism_ui/prism_ui.dart'
         TonalButtonSize,
         TonalButtonTheme,
         TonalChip,
+        UiLocalizations,
         ViewScope,
         WidthBuilder,
         dockShadows,

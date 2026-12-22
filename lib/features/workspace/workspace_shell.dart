@@ -214,8 +214,9 @@ class _WorkspaceShellState extends ConsumerState<WorkspaceShell> {
             serverLabel: activeServerLabel ?? l10n.navWorkspace,
           ),
           actions: [
-            const _CompactMicButton(),
-            const _CompactSpeakerButton(),
+            const TonalButtonGroup(
+              children: [_CompactMicButton(), _CompactSpeakerButton()],
+            ),
             _CompactDisconnectButton(
               onDisconnect: () => unawaited(disconnect()),
             ),
@@ -452,24 +453,21 @@ class _CompactMicButton extends ConsumerWidget {
         (view) => (muted: view.muted, selfSpeaking: view.selfSpeaking),
       ),
     );
+    final active = muted || selfSpeaking;
     final foreground = muted
         ? scheme.onErrorContainer
-        : selfSpeaking
-        ? scheme.onPrimaryContainer
-        : scheme.onSurfaceVariant;
-    final background = muted
-        ? scheme.errorContainer
-        : selfSpeaking
-        ? scheme.primaryContainer
-        : null;
+        : scheme.onPrimaryContainer;
+    final background = muted ? scheme.errorContainer : scheme.primaryContainer;
     return IconButton(
       onPressed: () =>
           unawaited(ref.read(sessionViewProvider.notifier).setMuted(!muted)),
-      isSelected: muted || selfSpeaking,
-      style: ButtonStyle.from(
-        backgroundColor: background,
-        foregroundColor: foreground,
-      ),
+      isSelected: active,
+      style: active
+          ? ButtonStyle.from(
+              backgroundColor: background,
+              foregroundColor: foreground,
+            )
+          : null,
       icon: Icon(
         muted ? Icons.mic_off_rounded : Icons.mic_rounded,
         size: IconSizes.toolbar,

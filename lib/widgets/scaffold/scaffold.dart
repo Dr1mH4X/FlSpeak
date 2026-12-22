@@ -625,7 +625,10 @@ class ScaffoldState extends State<Scaffold>
               : null,
         ),
       ...selection.build(),
-      for (final action in widgets) ElasticPress(child: action),
+      for (final action in widgets)
+        action is TonalButtonGroup || action is ElasticPress
+            ? action
+            : ElasticPress(child: action),
       if (fold.overflow.isNotEmpty)
         ElasticPress(child: _OverflowMenuButton(items: fold.overflow)),
     ];

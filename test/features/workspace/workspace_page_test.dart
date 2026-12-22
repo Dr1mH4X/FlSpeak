@@ -1866,4 +1866,48 @@ void main() {
       expect(headerTitle(), 'Alice');
     },
   );
+
+  testWidgets(
+    'compact workspace groups screen share and more menu into one TonalButtonGroup with droplet popup',
+    (tester) async {
+      await _mount(tester, size: const Size(390, 844));
+
+      final shareBtn = find.byKey(
+        const ValueKey('compact-screen-share-toggle'),
+      );
+      final moreIcon = find.byWidgetPredicate(
+        (w) => w is GlyphIcon && w.glyph == Glyphs.more,
+      );
+      final searchBtn = find.bySemanticsLabel(_zh.chatSearchMessages);
+
+      expect(shareBtn, findsOneWidget);
+      expect(moreIcon, findsOneWidget);
+      expect(searchBtn, findsOneWidget);
+
+      final shareGroup = find.ancestor(
+        of: shareBtn,
+        matching: find.byType(TonalButtonGroup),
+      );
+      final moreGroup = find.ancestor(
+        of: moreIcon,
+        matching: find.byType(TonalButtonGroup),
+      );
+      expect(shareGroup, findsOneWidget);
+      expect(moreGroup, findsOneWidget);
+      expect(
+        tester.widget<TonalButtonGroup>(shareGroup),
+        same(tester.widget<TonalButtonGroup>(moreGroup)),
+      );
+      expect(
+        find.ancestor(of: searchBtn, matching: find.byType(TonalButtonGroup)),
+        findsNothing,
+      );
+
+      await tester.tap(moreIcon);
+      await tester.pumpAndSettle();
+      expect(find.text(_zh.channelDetails), findsOneWidget);
+      expect(find.text(_zh.chatTabFiles), findsOneWidget);
+      expect(find.text(_zh.chatTabMedia), findsOneWidget);
+    },
+  );
 }
