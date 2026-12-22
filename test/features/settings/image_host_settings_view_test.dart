@@ -598,4 +598,40 @@ void main() {
       expect(find.widgetWithText(TonalChip, '有效'), findsOneWidget);
     },
   );
+
+  testWidgets(
+    'non-validation save errors route through NoticeCenter instead of inline form text',
+    (tester) async {
+      final container = await pumpSettings(tester);
+      await openImageUploadSubpage(tester);
+
+      // 1. CoreError.internal
+      api.imageUploadSaveError = const CoreError.internal(
+        message: 'write failed',
+      );
+      await tester.enterText(find.byType(TextField), 'FLS-1111-2222-3333-4444');
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pumpAndSettle();
+
+      expect(find.text('图床操作失败。'), findsNothing);
+      final internalNotice = container.read(noticeCenterProvider).first;
+      expect(internalNotice.tone, NoticeTone.error);
+      expect(internalNotice.message, '图床操作失败。');
+      expect(find.byType(ActivityIndicator), findsNothing);
+
+      // 2. CoreError.secretsLocked
+      api.imageUploadSaveError = const CoreError.secretsLocked(
+        message: 'locked',
+      );
+      await tester.enterText(find.byType(TextField), 'FLS-5555-6666-7777-8888');
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pumpAndSettle();
+
+      final lockedNotice = container.read(noticeCenterProvider).first;
+      expect(lockedNotice.tone, NoticeTone.error);
+      expect(lockedNotice.message, '重置本地凭据库后才能保存新密码');
+      expect(find.text('重置本地凭据库后才能保存新密码'), findsNothing);
+      expect(find.byType(ActivityIndicator), findsNothing);
+    },
+  );
 }

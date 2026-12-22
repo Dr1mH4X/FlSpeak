@@ -59,6 +59,15 @@ String _describeImageHostError(
   CoreError_Internal() => l10n.imageHostErrorInternal,
 };
 
+bool _isInlineValidationError(CoreError error) => switch (error) {
+  CoreError_InvalidAddress() ||
+  CoreError_BlockedAddress() ||
+  CoreError_CloudCdkInvalid() ||
+  CoreError_CloudCdkExpired() ||
+  CoreError_CloudCdkBlocked() => true,
+  _ => false,
+};
+
 String _modeLabel(ImageUploadMode mode, AppLocalizations l10n) =>
     switch (mode) {
       ImageUploadMode.tsServer => l10n.imageUploadModeTsServer,
@@ -237,11 +246,24 @@ class _ImageHostSettingsViewState extends ConsumerState<ImageHostSettingsView> {
           _cloudCdk.text.trim() != cdk) {
         return;
       }
-      setState(() {
-        _quota = null;
-        _quotaLoading = false;
-        _error = _describeImageHostError(error, AppLocalizations.of(context));
-      });
+      final message = _describeImageHostError(
+        error,
+        AppLocalizations.of(context),
+      );
+      if (_isInlineValidationError(error)) {
+        setState(() {
+          _quota = null;
+          _quotaLoading = false;
+          _error = message;
+        });
+      } else {
+        setState(() {
+          _quota = null;
+          _quotaLoading = false;
+          _error = null;
+        });
+        ref.read(noticeCenterProvider.notifier).show(message);
+      }
     } on Exception {
       if (!mounted ||
           seq != _cloudSaveSeq ||
@@ -251,8 +273,11 @@ class _ImageHostSettingsViewState extends ConsumerState<ImageHostSettingsView> {
       }
       setState(() {
         _quotaLoading = false;
-        _error = AppLocalizations.of(context).imageHostStorageFailed;
+        _error = null;
       });
+      ref
+          .read(noticeCenterProvider.notifier)
+          .show(AppLocalizations.of(context).imageHostStorageFailed);
     }
   }
 
@@ -280,11 +305,16 @@ class _ImageHostSettingsViewState extends ConsumerState<ImageHostSettingsView> {
         _quotaLoading = false;
         _error = null;
       });
+    } on CoreError catch (error) {
+      if (!mounted || seq != _cloudSaveSeq) return;
+      ref
+          .read(noticeCenterProvider.notifier)
+          .show(_describeImageHostError(error, AppLocalizations.of(context)));
     } on Exception {
       if (!mounted || seq != _cloudSaveSeq) return;
-      setState(
-        () => _error = AppLocalizations.of(context).imageHostStorageFailed,
-      );
+      ref
+          .read(noticeCenterProvider.notifier)
+          .show(AppLocalizations.of(context).imageHostStorageFailed);
     }
   }
 
@@ -309,12 +339,9 @@ class _ImageHostSettingsViewState extends ConsumerState<ImageHostSettingsView> {
       setState(() => _savedCloudCdk = null);
     } on CoreError catch (error) {
       if (mounted) {
-        setState(
-          () => _error = _describeImageHostError(
-            error,
-            AppLocalizations.of(context),
-          ),
-        );
+        ref
+            .read(noticeCenterProvider.notifier)
+            .show(_describeImageHostError(error, AppLocalizations.of(context)));
       }
     } on Exception {
       if (mounted) {
@@ -465,12 +492,16 @@ class _ImageHostSettingsViewState extends ConsumerState<ImageHostSettingsView> {
           .show(l10n.imageHostSaved, tone: NoticeTone.info);
     } on CoreError catch (error) {
       if (mounted) {
-        setState(
-          () => _error = _describeImageHostError(
-            error,
-            AppLocalizations.of(context),
-          ),
+        final message = _describeImageHostError(
+          error,
+          AppLocalizations.of(context),
         );
+        if (_isInlineValidationError(error)) {
+          setState(() => _error = message);
+        } else {
+          setState(() => _error = null);
+          ref.read(noticeCenterProvider.notifier).show(message);
+        }
       }
     } on Exception {
       if (mounted) {
@@ -502,12 +533,9 @@ class _ImageHostSettingsViewState extends ConsumerState<ImageHostSettingsView> {
       });
     } on CoreError catch (error) {
       if (mounted) {
-        setState(
-          () => _error = _describeImageHostError(
-            error,
-            AppLocalizations.of(context),
-          ),
-        );
+        ref
+            .read(noticeCenterProvider.notifier)
+            .show(_describeImageHostError(error, AppLocalizations.of(context)));
       }
     } on Exception {
       if (mounted) {
