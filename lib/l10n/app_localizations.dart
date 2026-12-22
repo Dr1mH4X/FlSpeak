@@ -1421,6 +1421,12 @@ abstract class AppLocalizations {
   /// **'{name} poked you: {message}'**
   String pokeReceived(String name, String message);
 
+  /// No description provided for @pokeReceivedEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'{name} poked you'**
+  String pokeReceivedEmpty(String name);
+
   /// No description provided for @memberActions.
   ///
   /// In en, this message translates to:
@@ -3053,12 +3059,6 @@ abstract class AppLocalizations {
   /// **'Local credentials reset.'**
   String get secretsResetSuccess;
 
-  /// No description provided for @serverMenu.
-  ///
-  /// In en, this message translates to:
-  /// **'Server actions'**
-  String get serverMenu;
-
   /// No description provided for @memberStatusPrioritySpeaker.
   ///
   /// In en, this message translates to:
@@ -3848,7 +3848,7 @@ abstract class AppLocalizations {
   /// No description provided for @settingsClearChatHistoryBody.
   ///
   /// In en, this message translates to:
-  /// **'This deletes all locally saved chat history for every server. This cannot be undone.'**
+  /// **'This cannot be undone.'**
   String get settingsClearChatHistoryBody;
 
   /// No description provided for @settingsClearChatHistoryConfirm.

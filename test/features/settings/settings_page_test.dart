@@ -2145,7 +2145,7 @@ void main() {
         await tester.tap(find.widgetWithText(SettingsTile, '清除聊天记录'));
         await tester.pumpAndSettle();
         expect(find.text('清除本地聊天记录？'), findsOneWidget);
-        expect(find.text('将删除本机保存的所有服务器聊天记录，无法恢复。'), findsOneWidget);
+        expect(find.text('该操作无法恢复。'), findsOneWidget);
         await tester.tap(find.text('取消'));
         await tester.pumpAndSettle();
         expect(core.clearHistoryCalls, equals(0));

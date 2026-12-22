@@ -35,7 +35,6 @@ import 'client_actions.dart';
 import 'member_avatar.dart';
 import 'member_status_flags.dart';
 import 'network_status.dart';
-import 'privilege_key_dialog.dart';
 import 'screen_share_picker_dialog.dart';
 import 'voice_activity_ribbon.dart';
 
@@ -119,11 +118,8 @@ class _ChannelHeader extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = AppLocalizations.of(context);
-    final (:serverLabel, :connected) = ref.watch(
-      sessionViewProvider.select(
-        (view) =>
-            (serverLabel: view.activeServer?.label, connected: view.connected),
-      ),
+    final serverLabel = ref.watch(
+      sessionViewProvider.select((view) => view.activeServer?.label),
     );
     return SafeArea(
       bottom: false,
@@ -131,70 +127,31 @@ class _ChannelHeader extends ConsumerWidget {
       right: false,
       child: SizedBox(
         height: Sizes.header,
-        child: Row(
-          children: [
-            Expanded(
-              child: WindowDragRegion(
-                child: Padding(
-                  padding: const EdgeInsets.only(left: 16, right: 4),
-                  child: Row(
-                    children: [
-                      Icon(
-                        Icons.dns_outlined,
-                        size: IconSizes.medium,
-                        color: context.scheme.primary,
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          serverLabel ?? l10n.appName,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: context.texts.titleMedium?.copyWith(
-                            fontSize: 15,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                    ],
+        child: WindowDragRegion(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Row(
+              children: [
+                Icon(
+                  Icons.dns_outlined,
+                  size: IconSizes.medium,
+                  color: context.scheme.primary,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    serverLabel ?? l10n.appName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: context.texts.titleMedium?.copyWith(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                 ),
-              ),
+              ],
             ),
-            if (connected)
-              Padding(
-                padding: const EdgeInsets.only(right: 4),
-                child: PopupAnchor(
-                  bare: true,
-                  targetBuilder: (open) => IconButton(
-                    onPressed: open,
-                    iconSize: IconSizes.toolbar,
-                    style: ButtonStyle.from(
-                      minimumSize: const Size(Sizes.touch, Sizes.touch),
-                      maximumSize: const Size(Sizes.touch, Sizes.touch),
-                      padding: EdgeInsets.zero,
-                    ),
-                    icon: Semantics(
-                      label: l10n.serverMenu,
-                      child: const GlyphIcon(
-                        Glyphs.more,
-                        size: IconSizes.toolbar,
-                      ),
-                    ),
-                  ),
-                  popupBuilder: (_) => PopupMenu(
-                    items: [
-                      PopupMenuItem(
-                        glyph: AppGlyphs.key,
-                        label: l10n.privilegeKeyMenu,
-                        onPressed: () =>
-                            unawaited(showPrivilegeKeyDialog(context, ref)),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-          ],
+          ),
         ),
       ),
     );

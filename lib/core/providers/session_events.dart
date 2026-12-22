@@ -274,8 +274,12 @@ mixin _SessionEventsMixin on _SessionControllerBase {
         );
       case CoreEvent_Poked(:final from, :final message):
         if (allowSideEffects) {
+          final l10n = ref.read(appLocalizationsProvider);
+          final trimmed = message.trim();
           _notify(
-            ref.read(appLocalizationsProvider).pokeReceived(from, message),
+            trimmed.isEmpty
+                ? l10n.pokeReceivedEmpty(from)
+                : l10n.pokeReceived(from, trimmed),
             tone: NoticeTone.info,
           );
         }

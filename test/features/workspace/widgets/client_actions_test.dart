@@ -302,4 +302,51 @@ void main() {
       );
     },
   );
+
+  testWidgets('poke dialog allows sending an empty poke message', (
+    tester,
+  ) async {
+    final controller = _Controller()..succeed = true;
+    final container = ProviderContainer(
+      overrides: [sessionViewProvider.overrideWith(() => controller)],
+    );
+    addTearDown(container.dispose);
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: buildAppTheme(Brightness.light),
+          locale: const Locale('zh'),
+          localizationsDelegates: appLocalizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          builder: (context, child) =>
+              PrismRootScope(brightness: Brightness.light, child: child!),
+          home: const Scaffold(
+            body: ClientActionsButton(
+              client: ClientView(
+                id: 2,
+                nickname: 'Peer',
+                uid: 'peer',
+                channelId: 1,
+              ),
+              child: SizedBox(width: 240, height: 40, child: Text('Peer')),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('Peer'), buttons: kSecondaryButton);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('戳一戳'));
+    await tester.pumpAndSettle();
+
+    final submitButton = find.widgetWithText(FilledButton, '戳一戳');
+    expect(tester.widget<FilledButton>(submitButton).onPressed, isNotNull);
+    await tester.tap(submitButton);
+    await tester.pumpAndSettle();
+
+    expect(find.byType(TextField), findsNothing);
+    expect(controller.calls, [(uid: 'peer', clientId: 2, message: '')]);
+  });
 }

@@ -729,6 +729,11 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String pokeReceivedEmpty(String name) {
+    return '$name poked you';
+  }
+
+  @override
   String memberActions(String name) {
     return 'Actions for $name';
   }
@@ -1621,9 +1626,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get secretsResetSuccess => 'Local credentials reset.';
 
   @override
-  String get serverMenu => 'Server actions';
-
-  @override
   String get memberStatusPrioritySpeaker => 'Priority speaker';
 
   @override
@@ -2068,8 +2070,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get settingsClearChatHistoryTitle => 'Clear local chat history?';
 
   @override
-  String get settingsClearChatHistoryBody =>
-      'This deletes all locally saved chat history for every server. This cannot be undone.';
+  String get settingsClearChatHistoryBody => 'This cannot be undone.';
 
   @override
   String get settingsClearChatHistoryConfirm => 'Clear';

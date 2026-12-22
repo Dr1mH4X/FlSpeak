@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:typed_data';
+import 'dart:ui' show Locale;
 
 import 'package:flspeak_ffi/flspeak_ffi.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -14,6 +15,7 @@ import 'package:flspeak/core/platform/android_session_service.dart';
 import 'package:flspeak/core/preferences.dart';
 import 'package:flspeak/core/providers.dart';
 import 'package:flspeak/core/stream_publisher.dart';
+import 'package:flspeak/l10n/app_localizations.dart';
 
 class _Core extends Fake implements CoreSession {
   _Core(this.eventsController);
@@ -1024,6 +1026,36 @@ void main() {
       isTrue,
     );
     expect(core.groupUpdates.single.clientId, 3);
+  });
+
+  test('empty poked event omits trailing colon while non-empty poke preserves message', () async {
+    final events = StreamController<CoreEvent>.broadcast(sync: true);
+    final core = _Core(events);
+    final container = ProviderContainer(
+      overrides: [
+        coreSessionProvider.overrideWithValue(core),
+        appLocalizationsProvider.overrideWithValue(
+          lookupAppLocalizations(const Locale('en')),
+        ),
+      ],
+    );
+    addTearDown(() async {
+      container.dispose();
+      await events.close();
+    });
+    container.read(sessionViewProvider);
+
+    events.add(const CoreEvent.poked(from: 'Alice', message: '   '));
+    expect(
+      container.read(noticeCenterProvider).first.message,
+      equals('Alice poked you'),
+    );
+
+    events.add(const CoreEvent.poked(from: 'Alice', message: 'hi'));
+    expect(
+      container.read(noticeCenterProvider).first.message,
+      equals('Alice poked you: hi'),
+    );
   });
 
   test('sessionAccessProvider and memberGroupsProvider update via accessRevision without circular dependency', () async {

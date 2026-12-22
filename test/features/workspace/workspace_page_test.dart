@@ -1724,4 +1724,16 @@ void main() {
       expect(find.byType(SearchField), findsOneWidget);
     },
   );
+
+  testWidgets(
+    'desktop channel header omits three-dots overflow menu next to server name',
+    (tester) async {
+      await _mount(tester, size: const Size(1280, 800));
+      expect(find.bySemanticsLabel('服务器操作'), findsNothing);
+      expect(
+        find.byWidgetPredicate((w) => w is GlyphIcon && w.glyph == Glyphs.more),
+        findsNothing,
+      );
+    },
+  );
 }

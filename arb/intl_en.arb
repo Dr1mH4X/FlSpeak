@@ -351,6 +351,14 @@
       }
     }
   },
+  "pokeReceivedEmpty": "{name} poked you",
+  "@pokeReceivedEmpty": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
   "memberActions": "Actions for {name}",
   "@memberActions": {
     "placeholders": {
@@ -755,7 +763,6 @@
   "secretsResetWarning": "Saved server passwords and keys will be cleared.",
   "secretsResetConfirm": "Reset",
   "secretsResetSuccess": "Local credentials reset.",
-  "serverMenu": "Server actions",
   "memberStatusPrioritySpeaker": "Priority speaker",
   "chatTyping": "{name} is typing…",
   "@chatTyping": {
@@ -1018,7 +1025,7 @@
   "chatLoadOlder": "Load older messages",
   "settingsClearChatHistory": "Clear chat history",
   "settingsClearChatHistoryTitle": "Clear local chat history?",
-  "settingsClearChatHistoryBody": "This deletes all locally saved chat history for every server. This cannot be undone.",
+  "settingsClearChatHistoryBody": "This cannot be undone.",
   "settingsClearChatHistoryConfirm": "Clear",
   "settingsChatHistoryCleared": "Local chat history cleared",
   "settingsHotkeyDisconnect": "Disconnect",

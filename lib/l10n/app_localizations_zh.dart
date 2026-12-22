@@ -718,6 +718,11 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
+  String pokeReceivedEmpty(String name) {
+    return '$name 戳了你一下';
+  }
+
+  @override
   String memberActions(String name) {
     return '$name 的操作';
   }
@@ -1570,9 +1575,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get secretsResetSuccess => '已重置本地凭据库';
 
   @override
-  String get serverMenu => '服务器操作';
-
-  @override
   String get memberStatusPrioritySpeaker => '优先发言人';
 
   @override
@@ -2000,7 +2002,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsClearChatHistoryTitle => '清除本地聊天记录？';
 
   @override
-  String get settingsClearChatHistoryBody => '将删除本机保存的所有服务器聊天记录，无法恢复。';
+  String get settingsClearChatHistoryBody => '该操作无法恢复。';
 
   @override
   String get settingsClearChatHistoryConfirm => '清除';

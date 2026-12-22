@@ -315,7 +315,7 @@ class _PokeFormState extends ConsumerState<_PokeForm> {
   }
 
   Future<void> _send() async {
-    if (_busy || _message.text.trim().isEmpty) return;
+    if (_busy) return;
     setState(() => _busy = true);
     final sent = await ref
         .read(sessionViewProvider.notifier)
@@ -352,21 +352,18 @@ class _PokeFormState extends ConsumerState<_PokeForm> {
           onSubmitted: (_) => _send(),
         ),
         const SizedBox(height: 16),
-        ValueListenableBuilder(
-          valueListenable: _message,
-          builder: (context, value, _) => ModalActionBar(
-            actions: [
-              ModalAction(
-                label: l10n.commonCancel,
-                onPressed: _busy ? null : () => Navigator.of(context).pop(),
-              ),
-              ModalAction(
-                label: l10n.pokeAction,
-                tone: ModalActionTone.primary,
-                onPressed: _busy || value.text.trim().isEmpty ? null : _send,
-              ),
-            ],
-          ),
+        ModalActionBar(
+          actions: [
+            ModalAction(
+              label: l10n.commonCancel,
+              onPressed: _busy ? null : () => Navigator.of(context).pop(),
+            ),
+            ModalAction(
+              label: l10n.pokeAction,
+              tone: ModalActionTone.primary,
+              onPressed: _busy ? null : _send,
+            ),
+          ],
         ),
       ],
     );

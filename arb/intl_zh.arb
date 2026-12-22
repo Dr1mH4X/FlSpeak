@@ -351,6 +351,14 @@
       }
     }
   },
+  "pokeReceivedEmpty": "{name} 戳了你一下",
+  "@pokeReceivedEmpty": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
   "memberActions": "{name} 的操作",
   "@memberActions": {
     "placeholders": {
@@ -748,7 +756,6 @@
   "secretsResetWarning": "将清空已保存的服务器密码与密钥。",
   "secretsResetConfirm": "重置",
   "secretsResetSuccess": "已重置本地凭据库",
-  "serverMenu": "服务器操作",
   "memberStatusPrioritySpeaker": "优先发言人",
   "chatTyping": "{name} 正在输入…",
   "@chatTyping": {
@@ -1011,7 +1018,7 @@
   "chatLoadOlder": "加载更早消息",
   "settingsClearChatHistory": "清除聊天记录",
   "settingsClearChatHistoryTitle": "清除本地聊天记录？",
-  "settingsClearChatHistoryBody": "将删除本机保存的所有服务器聊天记录，无法恢复。",
+  "settingsClearChatHistoryBody": "该操作无法恢复。",
   "settingsClearChatHistoryConfirm": "清除",
   "settingsChatHistoryCleared": "已清除本地聊天记录",
   "settingsHotkeyDisconnect": "断开连接",
