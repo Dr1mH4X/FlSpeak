@@ -25,16 +25,18 @@ import 'package:flspeak/core/stream_viewer.dart';
 import 'package:flspeak/core/update_check.dart';
 import 'package:flspeak/features/connect/connect_page.dart';
 import 'package:flspeak/features/settings/settings_page.dart';
-import 'package:flspeak/features/settings/widgets/settings_section.dart';
 import 'package:flspeak/features/workspace/widgets/channel_pane.dart';
 import 'package:flspeak/features/workspace/widgets/chat_pane.dart';
 import 'package:flspeak/features/workspace/workspace_page.dart';
+import 'package:flspeak/l10n/app_localizations.dart';
 import 'package:flspeak/router.dart';
 import 'package:flspeak/widgets/app_navigation_sidebar.dart';
 import 'package:flspeak/widgets/common.dart';
 import 'package:flspeak/widgets/compact_navigation_shell.dart';
 import 'package:flspeak/widgets/prism.dart';
 import 'package:flspeak_ffi/flspeak_ffi.dart';
+
+final _zh = lookupAppLocalizations(const Locale('zh'));
 
 class _Core extends Fake implements CoreSession {}
 
@@ -237,7 +239,7 @@ void main() {
       await tester.tap(
         find.descendant(
           of: find.byType(NavigationDock),
-          matching: find.text('设置'),
+          matching: find.text(_zh.settingsTitle),
         ),
       );
       // 验证淡入淡出中途存在透明帧。
@@ -248,7 +250,7 @@ void main() {
       expect(find.byType(SettingsPage), findsOneWidget);
 
       // 钻入外观二级页面走卡片路由推入，覆盖根底栏；返回后底栏重新显现。
-      await tester.tap(find.widgetWithText(SettingsTile, '外观'));
+      await tester.tap(find.byKey(const ValueKey('settings-theme')));
       await tester.pumpAndSettle();
       expect(find.byType(NavigationDock), findsNothing);
 
@@ -265,7 +267,7 @@ void main() {
       await tester.tap(
         find.descendant(
           of: find.byType(NavigationDock),
-          matching: find.text('主页'),
+          matching: find.text(_zh.homeTitle),
         ),
       );
       await tester.pumpAndSettle();
@@ -275,12 +277,12 @@ void main() {
       await tester.tap(
         find.descendant(
           of: find.byType(NavigationDock),
-          matching: find.text('工作区'),
+          matching: find.text(_zh.navWorkspace),
         ),
       );
       await tester.pumpAndSettle();
       expect(find.byType(EmptyState), findsOneWidget);
-      expect(find.text('连接丢失'), findsOneWidget);
+      expect(find.text(_zh.workspaceDropped), findsOneWidget);
       expect(find.byType(NavigationDock), findsOneWidget);
       expect(
         tester
@@ -476,12 +478,9 @@ void main() {
         ),
         findsOneWidget,
       );
+      expect(find.byKey(const ValueKey('compact-voice-mute')), findsOneWidget);
       expect(
-        find.descendant(of: find.byType(ChatPane), matching: find.text('静音')),
-        findsOneWidget,
-      );
-      expect(
-        find.descendant(of: find.byType(ChatPane), matching: find.text('关闭声音')),
+        find.byKey(const ValueKey('compact-voice-deafen')),
         findsOneWidget,
       );
       expect(
@@ -497,9 +496,9 @@ void main() {
           .read(preferencesProvider.notifier)
           .setFloatingNavigationBar(false);
       await tester.pumpAndSettle();
-      await tester.tap(find.text('静音'));
+      await tester.tap(find.byKey(const ValueKey('compact-voice-mute')));
       await tester.pumpAndSettle();
-      expect(find.text('取消静音'), findsOneWidget);
+      expect(find.text(_zh.voiceUnmute), findsOneWidget);
 
       // 退回一级总览后切为 PTT，再进入二级频道页：初始直接处于语音控制模式（全宽按住说话）。
       await tester.tap(
@@ -514,25 +513,21 @@ void main() {
 
       await tester.tap(find.text('大厅'));
       await tester.pumpAndSettle();
-      expect(find.text('按住说话'), findsOneWidget);
+      expect(find.byKey(const ValueKey('compact-voice-ptt')), findsOneWidget);
+      expect(find.text(_zh.voiceHoldToTalk), findsOneWidget);
 
       final holdGesture = await tester.startGesture(
-        tester.getCenter(find.text('按住说话')),
+        tester.getCenter(find.byKey(const ValueKey('compact-voice-ptt'))),
       );
       await tester.pump();
       expect(container.read(sessionViewProvider).selfSpeaking, isTrue);
-      expect(find.text('正在说话…'), findsOneWidget);
+      expect(find.text(_zh.voiceTalking), findsOneWidget);
       await holdGesture.up();
       await tester.pump();
       expect(container.read(sessionViewProvider).selfSpeaking, isFalse);
 
       // 左槽键盘按钮切到文字输入模式，再点按右槽切回语音控制模式。
-      await tester.tap(
-        find.descendant(
-          of: find.byType(ChatPane),
-          matching: find.byIcon(Icons.keyboard_alt_outlined),
-        ),
-      );
+      await tester.tap(find.byKey(const ValueKey('compact-voice-keyboard')));
       await tester.pumpAndSettle();
       expect(
         find.descendant(
@@ -548,7 +543,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('按住说话'), findsOneWidget);
+      expect(find.byKey(const ValueKey('compact-voice-ptt')), findsOneWidget);
     },
   );
 
@@ -635,26 +630,29 @@ void main() {
       await tester.tap(
         find.descendant(
           of: find.byType(NavigationDock),
-          matching: find.text('设置'),
+          matching: find.text(_zh.settingsTitle),
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.widgetWithText(SettingsTile, '通用'));
+      await tester.tap(find.byKey(const ValueKey('settings-general')));
       await tester.pumpAndSettle();
-      await tester.tap(find.widgetWithText(SettingsTile, '语音'));
+      await tester.tap(find.byKey(const ValueKey('settings-general-voice')));
       await tester.pumpAndSettle();
       expect(find.byType(NavigationDock), findsNothing);
 
       // 三级 -> 二级
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
-      expect(find.widgetWithText(SettingsTile, '语音'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('settings-general-voice')),
+        findsOneWidget,
+      );
       expect(find.byType(NavigationDock), findsNothing);
 
       // 二级 -> 一级概览，底栏重新显现
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
-      expect(find.widgetWithText(SettingsTile, '通用'), findsOneWidget);
+      expect(find.byKey(const ValueKey('settings-general')), findsOneWidget);
       expect(find.byType(NavigationDock), findsOneWidget);
 
       // 一级概览侧滑 -> 切回主页标签，不退出应用
@@ -705,7 +703,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(lifecycle.moveToBackgroundCalls, 1);
       expect(lifecycle.exitAppCalls, 0);
-      expect(find.text('再按一次返回退出应用'), findsNothing);
+      expect(find.text(_zh.pressBackAgainToExit), findsNothing);
 
       // 2. 断开连接后：首次返回展示提示，超时后需重新计时，2 秒内连按两次退出。
       (container.read(sessionViewProvider.notifier) as _Session).setView(
@@ -715,7 +713,7 @@ void main() {
 
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
-      expect(find.text('再按一次返回退出应用'), findsOneWidget);
+      expect(find.text(_zh.pressBackAgainToExit), findsOneWidget);
       expect(lifecycle.exitAppCalls, 0);
 
       // 超过 2 秒后再次返回，不退出。

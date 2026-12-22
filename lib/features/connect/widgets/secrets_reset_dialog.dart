@@ -28,10 +28,12 @@ Future<bool> showResetSecretStoreDialog(
         footer: (context) => ModalActionBar(
           actions: [
             ModalAction(
+              key: const ValueKey('secrets-reset-cancel'),
               label: l10n.commonCancel,
               onPressed: () => Navigator.of(context).pop(false),
             ),
             ModalAction(
+              key: const ValueKey('secrets-reset-confirm'),
               label: l10n.secretsResetConfirm,
               tone: ModalActionTone.destructive,
               onPressed: () => Navigator.of(context).pop(true),
@@ -108,6 +110,7 @@ class SecretsLockedBanner extends ConsumerWidget {
             ),
             const SizedBox(width: 8),
             TextButton(
+              key: const ValueKey('secrets-locked-reset'),
               onPressed: busy
                   ? null
                   : () => showResetSecretStoreDialog(context, ref),

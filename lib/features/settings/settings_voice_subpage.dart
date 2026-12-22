@@ -56,6 +56,7 @@ mixin _SettingsVoiceSubpageMixin
             title: l10n.settingsVoiceMicrophone,
             items: [
               SettingsTile(
+                key: const ValueKey('settings-voice-ptt-mode'),
                 icon: Icons.record_voice_over_rounded,
                 title: l10n.settingsPttMode,
                 trailing: Switch(
@@ -93,6 +94,7 @@ mixin _SettingsVoiceSubpageMixin
                   },
                 ),
               SettingsTile(
+                key: const ValueKey('settings-voice-noise-suppression'),
                 icon: Icons.settings_voice_rounded,
                 title: l10n.settingsNoiseSuppression,
                 trailing: Switch(
@@ -107,6 +109,7 @@ mixin _SettingsVoiceSubpageMixin
               ),
               const _MicGainTile(),
               SettingsTile(
+                key: const ValueKey('settings-voice-mic-test'),
                 icon: Icons.hearing_rounded,
                 title: l10n.settingsMicTest,
                 trailing: Row(
@@ -121,6 +124,7 @@ mixin _SettingsVoiceSubpageMixin
                       const SizedBox(width: 8),
                     ],
                     TonalButton(
+                      key: const ValueKey('settings-voice-mic-test-toggle'),
                       size: TonalButtonSize.compact,
                       label: testingMic
                           ? l10n.settingsMicTestStop
@@ -145,6 +149,7 @@ mixin _SettingsVoiceSubpageMixin
             title: l10n.settingsVoiceDevices,
             items: [
               SettingsTile(
+                key: const ValueKey('settings-voice-input-device'),
                 icon: Icons.mic_rounded,
                 title: l10n.settingsInputDevice,
                 subtitle:
@@ -152,6 +157,7 @@ mixin _SettingsVoiceSubpageMixin
                 onTap: () => unawaited(_pickAudioDevice(output: false)),
               ),
               SettingsTile(
+                key: const ValueKey('settings-voice-output-device'),
                 icon: Icons.volume_up_rounded,
                 title: l10n.settingsOutputDevice,
                 subtitle:
@@ -171,6 +177,7 @@ mixin _SettingsVoiceSubpageMixin
           return generateSection(
             items: [
               SettingsOptionsTile<VoiceMeterSource>(
+                key: const ValueKey('settings-voice-meter'),
                 icon: Icons.graphic_eq_rounded,
                 title: l10n.settingsVoiceMeter,
                 options: VoiceMeterSource.values,
@@ -341,6 +348,7 @@ class _MicGainTileState extends ConsumerState<_MicGainTile> {
     final formatted = formatMicGainDb(effectiveGainDb);
 
     return DecorationListItem(
+      key: const ValueKey('settings-voice-mic-gain'),
       leading: Icon(
         Icons.tune_rounded,
         size: IconSizes.standard,
@@ -368,6 +376,7 @@ class _MicGainTileState extends ConsumerState<_MicGainTile> {
                   size: TonalButtonSize.section,
                   child: ElasticPress(
                     child: IconButton(
+                      key: const ValueKey('settings-voice-mic-gain-reset'),
                       onPressed: () {
                         setState(() => _draggingGainDb = null);
                         unawaited(
@@ -387,6 +396,7 @@ class _MicGainTileState extends ConsumerState<_MicGainTile> {
               ],
               Text(
                 formatted,
+                key: const ValueKey('settings-voice-mic-gain-value'),
                 style: AppTextStyle.subheadline
                     .of(context, emphasized: effectiveGainDb != 0)
                     .copyWith(
@@ -400,6 +410,7 @@ class _MicGainTileState extends ConsumerState<_MicGainTile> {
             child: Semantics(
               label: l10n.settingsMicGain,
               child: Slider(
+                key: const ValueKey('settings-voice-mic-gain-slider'),
                 min: _minGainDb.toDouble(),
                 max: _maxGainDb.toDouble(),
                 divisions: _divisions,

@@ -128,6 +128,7 @@ class _PrivilegeKeyFormState extends ConsumerState<_PrivilegeKeyForm> {
         ),
         const SizedBox(height: 6),
         TextField(
+          key: const ValueKey('privilege-key-field'),
           controller: _token,
           autofocus: true,
           autocorrect: false,
@@ -145,10 +146,12 @@ class _PrivilegeKeyFormState extends ConsumerState<_PrivilegeKeyForm> {
         ModalActionBar(
           actions: [
             ModalAction(
+              key: const ValueKey('privilege-key-cancel'),
               label: l10n.commonCancel,
               onPressed: _busy ? null : () => Navigator.of(context).pop(false),
             ),
             ModalAction(
+              key: const ValueKey('privilege-key-submit'),
               label: l10n.privilegeKeyRedeem,
               tone: ModalActionTone.primary,
               onPressed: _busy ? null : _submit,

@@ -13,6 +13,8 @@ import 'package:flspeak/theme/app_theme.dart';
 import 'package:flspeak/widgets/app_navigation_sidebar.dart';
 import 'package:flspeak/widgets/prism.dart';
 
+final _en = lookupAppLocalizations(const Locale('en'));
+
 class _FakeCore extends Fake implements CoreSession {}
 
 class _TestSessionController extends SessionController {
@@ -128,14 +130,15 @@ void main() {
       expect(sidebarBox.size.width, 78.0);
 
       // 桌面端点击折叠按钮就地展开至 220px
-      final toggle = find.bySemanticsLabel('Expand sidebar');
+      final toggle = find.byKey(const ValueKey('sidebar-toggle'));
       if (toggle.evaluate().isNotEmpty) {
+        expect(find.bySemanticsLabel(_en.sidebarExpand), findsOneWidget);
         await tester.tap(toggle);
         await tester.pumpAndSettle();
         expect(sidebarBox.size.width, 220.0);
 
-        final collapseToggle = find.bySemanticsLabel('Collapse sidebar');
-        await tester.tap(collapseToggle);
+        expect(find.bySemanticsLabel(_en.sidebarCollapse), findsOneWidget);
+        await tester.tap(toggle);
         await tester.pumpAndSettle();
         expect(sidebarBox.size.width, 78.0);
       }
@@ -196,8 +199,9 @@ void main() {
       expect(sidebarBox.size.width, 48.0);
 
       // 点击展开按钮触发 OverlayPortal 浮层
-      final toggle = find.bySemanticsLabel('Expand sidebar');
+      final toggle = find.byKey(const ValueKey('sidebar-toggle'));
       expect(toggle, findsOneWidget);
+      expect(find.bySemanticsLabel(_en.sidebarExpand), findsOneWidget);
       await tester.tap(toggle);
       await tester.pumpAndSettle();
 
@@ -274,12 +278,12 @@ void main() {
         quality: LiquidGlassQuality.standard,
       );
       expect(find.byType(LiquidGlass), findsNothing);
-      await tester.tap(find.bySemanticsLabel('Expand sidebar'));
+      await tester.tap(find.byKey(const ValueKey('sidebar-toggle')));
       await tester.pumpAndSettle();
       expect(find.byType(LiquidGlass), findsNothing);
 
       // 收起桌面展开状态后再测窄屏浮层。
-      await tester.tap(find.bySemanticsLabel('Collapse sidebar'));
+      await tester.tap(find.byKey(const ValueKey('sidebar-toggle')));
       await tester.pumpAndSettle();
 
       await mount(
@@ -287,7 +291,7 @@ void main() {
         quality: LiquidGlassQuality.standard,
       );
       expect(find.byType(LiquidGlass), findsNothing);
-      await tester.tap(find.bySemanticsLabel('Expand sidebar'));
+      await tester.tap(find.byKey(const ValueKey('sidebar-toggle')));
       await tester.pumpAndSettle();
       expect(find.byType(LiquidGlass), findsOneWidget);
 
@@ -297,7 +301,7 @@ void main() {
 
       // 关闭玻璃开关时窄屏浮层回退为 Surface。
       await mount(size: const Size(500, 800), quality: null);
-      await tester.tap(find.bySemanticsLabel('Expand sidebar'));
+      await tester.tap(find.byKey(const ValueKey('sidebar-toggle')));
       await tester.pumpAndSettle();
       expect(find.byType(LiquidGlass), findsNothing);
     },
@@ -361,7 +365,7 @@ void main() {
 
       expect(readSidebarDivider(), closeTo(8.5, 0.001));
 
-      await tester.tap(find.bySemanticsLabel('Expand sidebar'));
+      await tester.tap(find.byKey(const ValueKey('sidebar-toggle')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 125));
       final expandingDivider = readSidebarDivider();
@@ -371,7 +375,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(readSidebarDivider(), closeTo(11.5, 0.001));
 
-      await tester.tap(find.bySemanticsLabel('Collapse sidebar'));
+      await tester.tap(find.byKey(const ValueKey('sidebar-toggle')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 125));
       final collapsingDivider = readSidebarDivider();

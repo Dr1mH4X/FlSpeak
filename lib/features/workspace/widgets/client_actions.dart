@@ -345,6 +345,7 @@ class _PokeFormState extends ConsumerState<_PokeForm> {
         ),
         const SizedBox(height: 6),
         TextField(
+          key: const ValueKey('poke-message-field'),
           controller: _message,
           autofocus: true,
           enabled: !_busy,
@@ -355,10 +356,12 @@ class _PokeFormState extends ConsumerState<_PokeForm> {
         ModalActionBar(
           actions: [
             ModalAction(
+              key: const ValueKey('poke-cancel'),
               label: l10n.commonCancel,
               onPressed: _busy ? null : () => Navigator.of(context).pop(),
             ),
             ModalAction(
+              key: const ValueKey('poke-submit'),
               label: l10n.pokeAction,
               tone: ModalActionTone.primary,
               onPressed: _busy ? null : _send,

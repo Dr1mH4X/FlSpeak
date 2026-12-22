@@ -76,6 +76,7 @@ class NetworkStatus extends StatelessWidget {
             children: [
               Text(
                 label,
+                key: const ValueKey('network-status-label'),
                 style: context.texts.labelMedium?.copyWith(color: color),
               ),
               Text(
@@ -346,6 +347,7 @@ class _NetworkTelemetryPanelState extends ConsumerState<NetworkTelemetryPanel> {
                   ),
                   const SizedBox(height: 4),
                   _MetricTraceRow(
+                    key: const ValueKey('network-metric-ping'),
                     label: l10n.networkPing,
                     value: formatNetworkPing(l10n, telemetry?.roundTripMs),
                     history: _pingHistory,
@@ -356,6 +358,7 @@ class _NetworkTelemetryPanelState extends ConsumerState<NetworkTelemetryPanel> {
                     valueStyle: valueStyle,
                   ),
                   _MetricTraceRow(
+                    key: const ValueKey('network-metric-jitter'),
                     label: l10n.networkJitter,
                     value: formatNetworkPing(l10n, telemetry?.jitterMs),
                     history: _jitterHistory,
@@ -366,6 +369,7 @@ class _NetworkTelemetryPanelState extends ConsumerState<NetworkTelemetryPanel> {
                     valueStyle: valueStyle,
                   ),
                   _MetricTraceRow(
+                    key: const ValueKey('network-metric-loss-in'),
                     label: l10n.networkLossIn,
                     value: _formatPercent(l10n, telemetry?.lossInPercent),
                     history: _lossInHistory,
@@ -376,6 +380,7 @@ class _NetworkTelemetryPanelState extends ConsumerState<NetworkTelemetryPanel> {
                     valueStyle: valueStyle,
                   ),
                   _MetricTraceRow(
+                    key: const ValueKey('network-metric-loss-out'),
                     label: l10n.networkLossOut,
                     value: _formatPercent(l10n, telemetry?.lossOutPercent),
                     history: _lossOutHistory,
@@ -397,6 +402,7 @@ class _NetworkTelemetryPanelState extends ConsumerState<NetworkTelemetryPanel> {
 
 class _MetricTraceRow extends StatelessWidget {
   const _MetricTraceRow({
+    super.key,
     required this.label,
     required this.value,
     required this.history,

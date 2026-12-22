@@ -155,14 +155,14 @@ void main() {
                       'https://example.com/two.png',
                     ],
                   ),
-                  child: const Text('open'),
+                  child: const Text('open', key: ValueKey('open-viewer')),
                 ),
               ),
             ),
           ),
         ),
       );
-      await tester.tap(find.text('open'));
+      await tester.tap(find.byKey(const ValueKey('open-viewer')));
       await tester.pump();
       await tester.runAsync(() async {
         await precacheImage(
@@ -173,17 +173,23 @@ void main() {
       });
       await tester.pump();
       await tester.pump();
-      expect(find.text('1 / 2'), findsOneWidget);
+      String pageCounter() => tester
+          .widget<Text>(find.byKey(const ValueKey('media-viewer-page-counter')))
+          .data!;
+      final firstPage = pageCounter();
+      expect(firstPage, allOf(contains('1'), contains('2')));
 
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
       await tester.pump();
       await tester.pump();
-      expect(find.text('2 / 2'), findsOneWidget);
+      final secondPage = pageCounter();
+      expect(secondPage, isNot(firstPage));
+      expect(secondPage, contains('2'));
 
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
       await tester.pump();
       await tester.pump();
-      expect(find.text('1 / 2'), findsOneWidget);
+      expect(pageCounter(), firstPage);
 
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);
       await tester.pump();

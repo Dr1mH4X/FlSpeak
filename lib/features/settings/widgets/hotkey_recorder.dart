@@ -186,6 +186,7 @@ class _HotkeyRecorderState extends ConsumerState<HotkeyRecorder> {
     final error = _error;
 
     return Focus(
+      key: const ValueKey('hotkey-recorder'),
       focusNode: _focus,
       autofocus: true,
       onKeyEvent: _handleKey,
@@ -219,6 +220,7 @@ class _HotkeyRecorderState extends ConsumerState<HotkeyRecorder> {
               padding: const EdgeInsets.only(bottom: 8),
               child: Text(
                 _errorMessage(l10n, error),
+                key: const ValueKey('hotkey-recorder-error'),
                 style: context.texts.bodySmall?.copyWith(color: scheme.error),
               ),
             ),
@@ -227,6 +229,7 @@ class _HotkeyRecorderState extends ConsumerState<HotkeyRecorder> {
             ModalActionBar(
               actions: [
                 ModalAction(
+                  key: const ValueKey('hotkey-recorder-clear'),
                   label: l10n.settingsPttHotkeyClear,
                   tone: ModalActionTone.destructive,
                   onPressed: _clear,

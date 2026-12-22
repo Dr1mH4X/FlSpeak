@@ -20,6 +20,8 @@ import 'package:flspeak/localization.dart';
 import 'package:flspeak/theme/app_theme.dart';
 import 'package:flspeak/widgets/prism.dart';
 
+final _zh = lookupAppLocalizations(const Locale('zh'));
+
 class _Controller extends SessionController {
   final changes = <({String uid, int? clientId, int group, bool enabled})>[];
   @override
@@ -130,14 +132,14 @@ void main() {
     final button = tester
         .widget<PopupMenu>(find.byType(PopupMenu))
         .items
-        .firstWhere((item) => item.label == '权限管理');
+        .firstWhere((item) => item.label == _zh.memberPermissions);
     expect(button.onPressed, isNull);
   });
   testWidgets('authorized manager can change only assignable roles', (
     tester,
   ) async {
     final container = await _mount(tester, allowed: true);
-    await tester.tap(find.text('权限管理'));
+    await tester.tap(find.text(_zh.memberPermissions));
     await tester.pumpAndSettle();
     final switches = tester.widgetList<Switch>(find.byType(Switch)).toList();
     expect(switches[0].onChanged, isNull);

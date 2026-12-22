@@ -334,6 +334,7 @@ class _SidebarColors {
 
 class _SidebarButton extends StatelessWidget {
   const _SidebarButton({
+    super.key,
     required this.colors,
     required this.height,
     required this.sideInset,
@@ -477,6 +478,7 @@ class _SidebarPane extends StatelessWidget {
           Align(
             alignment: AlignmentDirectional.centerStart,
             child: _SidebarButton(
+              key: const ValueKey('sidebar-toggle'),
               colors: colors,
               height: _itemSize,
               sideInset: sideInset,
@@ -494,6 +496,7 @@ class _SidebarPane extends StatelessWidget {
 
           // 3. 首页导航项
           _SidebarButton(
+            key: const ValueKey('sidebar-home'),
             colors: colors,
             height: _itemSize,
             sideInset: sideInset,
@@ -558,6 +561,7 @@ class _SidebarPane extends StatelessWidget {
                           colors.indicator,
                         ],
                         builder: (context) => _SidebarServerTile(
+                          key: ValueKey('sidebar-server-${server.id}'),
                           server: server,
                           selected: isSelected,
                           connected: isConnected,
@@ -580,6 +584,7 @@ class _SidebarPane extends StatelessWidget {
 
           // 6. 添加服务器项
           _SidebarButton(
+            key: const ValueKey('sidebar-add-server'),
             colors: colors,
             height: _itemSize,
             sideInset: sideInset,
@@ -598,6 +603,7 @@ class _SidebarPane extends StatelessWidget {
 
           // 7. 设置项
           _SidebarButton(
+            key: const ValueKey('sidebar-settings'),
             colors: colors,
             height: _itemSize,
             sideInset: sideInset,
@@ -684,6 +690,7 @@ class _SidebarNavRow extends StatelessWidget {
 
 class _SidebarServerTile extends StatelessWidget {
   const _SidebarServerTile({
+    super.key,
     required this.server,
     required this.selected,
     required this.connected,

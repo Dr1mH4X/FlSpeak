@@ -86,6 +86,7 @@ Future<bool> showExternalImageConfirmDialog(
 
         final isCompact = dialogContext.isCompact;
         final cancelButton = TextButton(
+          key: const ValueKey('external-image-cancel'),
           style: modalActionButtonStyle(
             dialogContext,
             tone: ModalActionTone.secondary,
@@ -94,6 +95,7 @@ Future<bool> showExternalImageConfirmDialog(
           child: actionLabel(l10n.commonCancel),
         );
         final copyButton = TextButton(
+          key: const ValueKey('external-image-copy'),
           style: modalActionButtonStyle(
             dialogContext,
             tone: ModalActionTone.secondary,
@@ -107,6 +109,7 @@ Future<bool> showExternalImageConfirmDialog(
           child: actionLabel(l10n.chatExternalImageCopyLink),
         );
         final loadButton = TextButton(
+          key: const ValueKey('external-image-load'),
           style: modalActionButtonStyle(
             dialogContext,
             tone: ModalActionTone.primary,
@@ -582,6 +585,7 @@ class _RemoteImageState extends ConsumerState<RemoteImage> {
     );
 
     Widget confirmationRequired({required VoidCallback onTap}) => Semantics(
+      key: const ValueKey('remote-image-placeholder'),
       button: true,
       label: l10n.chatExternalImageTapToLoad,
       child: PressSurface(
@@ -632,6 +636,7 @@ class _RemoteImageState extends ConsumerState<RemoteImage> {
             const SizedBox(height: 8),
             Text(
               message ?? l10n.chatImageLoadFailed,
+              key: const ValueKey('remote-image-failed-message'),
               textAlign: TextAlign.center,
               style: TextStyle(color: color),
             ),
@@ -645,6 +650,7 @@ class _RemoteImageState extends ConsumerState<RemoteImage> {
             ],
             if (onRetry != null)
               TextButton.icon(
+                key: const ValueKey('remote-image-retry'),
                 onPressed: onRetry,
                 style: ButtonStyle.from(foregroundColor: color),
                 icon: const Icon(Icons.refresh_rounded, size: IconSizes.medium),

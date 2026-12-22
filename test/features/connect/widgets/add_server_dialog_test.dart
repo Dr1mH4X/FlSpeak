@@ -26,6 +26,8 @@ import 'package:flspeak/widgets/app_navigation_sidebar.dart';
 import 'package:flspeak/widgets/monogram.dart';
 import 'package:flspeak/widgets/prism.dart';
 
+final _zh = lookupAppLocalizations(const Locale('zh'));
+
 const _original = ServerProfileView(
   id: 'old.example.com:9987',
   label: 'Original',
@@ -116,7 +118,7 @@ Future<void> _openEditor(WidgetTester tester, {required bool homeRow}) async {
         );
   await tester.tap(target, buttons: kSecondaryButton);
   await tester.pumpAndSettle();
-  await tester.tap(find.text('编辑服务器'));
+  await tester.tap(find.text(_zh.serverEdit));
   await tester.pumpAndSettle();
 }
 
@@ -131,21 +133,19 @@ void main() {
         final sheet = find.byWidgetPredicate(
           (w) => w is Surface && w.shape == formSheetShape,
         );
-        final fields = find.descendant(
-          of: sheet,
-          matching: find.byType(TextField),
-        );
+        final addressField = find.byKey(const ValueKey('server-address-field'));
+        final labelField = find.byKey(const ValueKey('server-label-field'));
         expect(
-          tester.widget<TextField>(fields.first).controller!.text,
+          tester.widget<TextField>(addressField).controller!.text,
           'old.example.com:9987',
         );
         expect(
-          tester.widget<TextField>(fields.last).controller!.text,
+          tester.widget<TextField>(labelField).controller!.text,
           'Original',
         );
-        await tester.enterText(fields.first, 'new.example.com:9999');
-        await tester.enterText(fields.last, 'Renamed');
-        await tester.tap(find.widgetWithText(FilledButton, '保存'));
+        await tester.enterText(addressField, 'new.example.com:9999');
+        await tester.enterText(labelField, 'Renamed');
+        await tester.tap(find.byKey(const ValueKey('server-dialog-submit')));
         await tester.pumpAndSettle();
         expect(sheet, findsNothing);
         expect(core.edits, [
@@ -178,24 +178,21 @@ void main() {
       final sheet = find.byWidgetPredicate(
         (w) => w is Surface && w.shape == formSheetShape,
       );
-      final fields = find.descendant(
-        of: sheet,
-        matching: find.byType(TextField),
-      );
-      await tester.enterText(fields.first, 'nickname');
-      await tester.tap(find.widgetWithText(FilledButton, '保存'));
+      final addressField = find.byKey(const ValueKey('server-address-field'));
+      await tester.enterText(addressField, 'nickname');
+      await tester.tap(find.byKey(const ValueKey('server-dialog-submit')));
       await tester.pumpAndSettle();
       expect(core.edits, isEmpty);
-      await tester.enterText(fields.first, 'new.example.com:9999');
-      await tester.tap(find.widgetWithText(FilledButton, '保存'));
+      await tester.enterText(addressField, 'new.example.com:9999');
+      await tester.tap(find.byKey(const ValueKey('server-dialog-submit')));
       await tester.pumpAndSettle();
       expect(sheet, findsOneWidget);
       expect(container.read(sessionViewProvider).servers.single, _original);
       expect(
-        tester.widget<TextField>(fields.first).controller!.text,
+        tester.widget<TextField>(addressField).controller!.text,
         'new.example.com:9999',
       );
-      await tester.tap(find.text('取消'));
+      await tester.tap(find.byKey(const ValueKey('server-dialog-cancel')));
       await tester.pumpAndSettle();
       expect(core.edits, hasLength(1));
     },

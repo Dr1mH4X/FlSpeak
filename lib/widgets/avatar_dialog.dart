@@ -115,6 +115,7 @@ class _AvatarDialogContentState extends ConsumerState<_AvatarDialogContent> {
               ),
               const SizedBox(height: 12),
               TextButton.icon(
+                key: const ValueKey('avatar-choose'),
                 onPressed: _busy ? null : _pick,
                 icon: const Icon(Icons.photo_library_outlined),
                 label: Text(l10n.avatarChoose),
@@ -126,15 +127,18 @@ class _AvatarDialogContentState extends ConsumerState<_AvatarDialogContent> {
         ModalActionBar(
           actions: [
             ModalAction(
+              key: const ValueKey('avatar-delete'),
               label: l10n.avatarDelete,
               tone: ModalActionTone.destructive,
               onPressed: _busy ? null : _delete,
             ),
             ModalAction(
+              key: const ValueKey('avatar-cancel'),
               label: l10n.commonCancel,
               onPressed: _busy ? null : () => Navigator.of(context).pop(),
             ),
             ModalAction(
+              key: const ValueKey('avatar-save'),
               label: l10n.commonSave,
               tone: ModalActionTone.primary,
               onPressed: _busy || _picked == null ? null : _save,

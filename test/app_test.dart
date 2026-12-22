@@ -22,12 +22,14 @@ import 'package:flspeak/core/logging/logger.dart';
 import 'package:flspeak/core/hotkey_runtime.dart';
 import 'package:flspeak/core/hotkeys.dart';
 import 'package:flspeak/features/settings/settings_page.dart';
+import 'package:flspeak/features/settings/widgets/settings_section.dart';
 import 'package:flspeak/features/settings/widgets/image_host_settings_view.dart';
 import 'package:flspeak/theme/app_theme.dart';
 import 'package:flspeak/core/models.dart';
 import 'package:flspeak/core/notices.dart';
 import 'package:flspeak/core/providers.dart';
 import 'package:flspeak/core/preferences.dart';
+import 'package:flspeak/l10n/app_localizations.dart';
 import 'package:flspeak/core/stream_publisher.dart';
 import 'package:flspeak/core/update_check.dart';
 import 'package:flspeak/router.dart';
@@ -276,14 +278,15 @@ void main() {
       await tester.pump();
       expect(controller.presses, <bool>[true]);
 
+      final zh = lookupAppLocalizations(const Locale('zh'));
       container.read(routerProvider).go(AppRoutes.settings);
       await tester.pumpAndSettle();
-      await tester.tap(find.text('通用'));
+      await tester.tap(find.byKey(const ValueKey('settings-general')));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('语音'));
+      await tester.tap(find.byKey(const ValueKey('settings-general-voice')));
       await tester.pumpAndSettle();
 
-      final shortcut = find.text('按住说话快捷键');
+      final shortcut = find.byKey(const ValueKey('settings-hotkey-pushToTalk'));
       await tester.ensureVisible(shortcut);
       await tester.tap(shortcut);
       await tester.pumpAndSettle();
@@ -294,7 +297,8 @@ void main() {
       await tester.sendKeyDownEvent(LogicalKeyboardKey.keyB, platform: 'macos');
       await tester.sendKeyUpEvent(LogicalKeyboardKey.keyB, platform: 'macos');
       await tester.pumpAndSettle();
-      expect(find.text('录制快捷键'), findsNothing);
+      expect(find.byKey(const ValueKey('hotkey-recorder')), findsNothing);
+      expect(find.text(zh.settingsPttHotkeyRecordTitle), findsNothing);
       expect(
         container
             .read(preferencesProvider)
@@ -436,24 +440,35 @@ void main() {
       await tester.pumpAndSettle();
       expect(syncCalls, 1);
 
+      final zh = lookupAppLocalizations(const Locale('zh'));
       container.read(routerProvider).go(AppRoutes.settings);
       await tester.pumpAndSettle();
-      await tester.tap(find.text('通用'));
+      await tester.tap(find.byKey(const ValueKey('settings-general')));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('语音'));
+      await tester.tap(find.byKey(const ValueKey('settings-general-voice')));
       await tester.pumpAndSettle();
       expect(syncCalls, 1);
-      expect(find.text('A · 全局快捷键未授权'), findsOneWidget);
+      final shortcutTile = tester.widget<SettingsTile>(
+        find.byKey(const ValueKey('settings-hotkey-pushToTalk')),
+      );
+      expect(shortcutTile.subtitle, contains('A'));
+      expect(
+        shortcutTile.subtitle,
+        contains(zh.settingsPttHotkeyPortalPermissionRequired),
+      );
 
       response = <String, Object?>{
         'ok': true,
         'reason': 'registered',
         'code': null,
       };
-      await tester.tap(find.text('去授权'));
+      final authorize = find.byKey(
+        const ValueKey('settings-hotkey-pushToTalk-authorize'),
+      );
+      await tester.tap(authorize);
       await tester.pumpAndSettle();
       expect(syncCalls, 2);
-      expect(find.text('去授权'), findsNothing);
+      expect(authorize, findsNothing);
       expect(
         container.read(hotkeyStatusesProvider)[HotkeyAction.pushToTalk]?.state,
         HotkeyRegistrationState.registered,
@@ -522,7 +537,12 @@ void main() {
         nativeHotkeyCode(LogicalKeyboardKey.keyM),
       );
       expect(logs.single.fields?['code'], -9878);
-      expect(find.text('全局快捷键不可用，当前仅应用内生效'), findsOneWidget);
+      expect(
+        find.text(
+          lookupAppLocalizations(const Locale('zh')).noticeHotkeyInAppOnly,
+        ),
+        findsOneWidget,
+      );
 
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await tester.pumpAndSettle();
@@ -694,8 +714,9 @@ void main() {
         },
       );
 
-      expect(find.text('全局快捷键不可用，当前仅应用内生效'), findsOneWidget);
-      expect(find.text('全局快捷键未授权，在系统设置中重置'), findsNothing);
+      final zh = lookupAppLocalizations(const Locale('zh'));
+      expect(find.text(zh.noticeHotkeyInAppOnly), findsOneWidget);
+      expect(find.text(zh.noticePttHotkeyPortalPermissionDenied), findsNothing);
       expect(
         container
             .read(hotkeyStatusesProvider)[HotkeyAction.toggleMic]
@@ -1037,7 +1058,10 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('文件日志不可用。'), findsOneWidget);
+    expect(
+      find.text(lookupAppLocalizations(const Locale('zh')).loggingUnavailable),
+      findsOneWidget,
+    );
   });
 
   testWidgets(
@@ -1091,26 +1115,27 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      final zh = lookupAppLocalizations(const Locale('zh'));
       expect(checkCalls, 1);
-      expect(find.text('发现新版本'), findsOneWidget);
+      expect(find.text(zh.updateDiscoverNewVersion), findsOneWidget);
       expect(find.textContaining('v0.2.0'), findsOneWidget);
       expect(find.textContaining('弹窗更新提示'), findsOneWidget);
-      expect(find.text('不再提醒'), findsOneWidget);
-      expect(find.text('前往下载'), findsOneWidget);
+      expect(find.text(zh.updateNoLongerRemind), findsOneWidget);
+      expect(find.text(zh.updateGoDownload), findsOneWidget);
 
-      await tester.tap(find.text('前往下载'));
+      await tester.tap(find.byKey(const ValueKey('update-dialog-download')));
       await tester.pumpAndSettle();
 
       expect(opened, [
         'https://github.com/Dr1mH4X/FlSpeak/releases/tag/v0.2.0',
       ]);
-      expect(find.text('发现新版本'), findsNothing);
+      expect(find.text(zh.updateDiscoverNewVersion), findsNothing);
       expect(container.read(preferencesProvider).autoCheckUpdate, isTrue);
 
       container.read(routerProvider).go(AppRoutes.settings);
       await tester.pumpAndSettle();
 
-      final aboutCategory = find.text('关于');
+      final aboutCategory = find.byKey(const ValueKey('settings-about'));
       await tester.ensureVisible(aboutCategory);
       await tester.tap(aboutCategory);
       await tester.pumpAndSettle();
@@ -1163,11 +1188,12 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('发现新版本'), findsOneWidget);
-      await tester.tap(find.text('不再提醒'));
+      final zh = lookupAppLocalizations(const Locale('zh'));
+      expect(find.text(zh.updateDiscoverNewVersion), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('update-dialog-no-remind')));
       await tester.pumpAndSettle();
 
-      expect(find.text('发现新版本'), findsNothing);
+      expect(find.text(zh.updateDiscoverNewVersion), findsNothing);
       expect(container.read(preferencesProvider).autoCheckUpdate, isFalse);
     },
   );
@@ -1212,7 +1238,12 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(checkCalls, 0);
-    expect(find.text('发现新版本'), findsNothing);
+    expect(
+      find.text(
+        lookupAppLocalizations(const Locale('zh')).updateDiscoverNewVersion,
+      ),
+      findsNothing,
+    );
   });
 
   testWidgets(
@@ -1267,7 +1298,8 @@ void main() {
         tester.element(find.byType(AppNavigationSidebar)),
       );
 
-      final generalCategory = find.text('通用');
+      final zh = lookupAppLocalizations(const Locale('zh'));
+      final generalCategory = find.byKey(const ValueKey('settings-general'));
       await tester.ensureVisible(generalCategory);
       await tester.tap(generalCategory);
       await tester.pumpAndSettle();
@@ -1284,7 +1316,7 @@ void main() {
       expect(
         find.descendant(
           of: find.byType(ScaffoldBar),
-          matching: find.text('通用'),
+          matching: find.text(zh.settingsGeneral),
         ),
         findsOneWidget,
       );
@@ -1298,7 +1330,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(sidebarSurface().color, baselineSidebarColor);
-      expect(find.text('通用'), findsOneWidget);
+      expect(find.byKey(const ValueKey('settings-general')), findsOneWidget);
     },
   );
 
@@ -1340,15 +1372,17 @@ void main() {
       expect(host.topInset, 32 + Sizes.header + 8);
 
       container.read(noticeCenterProvider.notifier)
-        ..show('操作已完成', tone: NoticeTone.info)
-        ..show('连接失败', tone: NoticeTone.error);
+        ..show('notice-fixture-info', tone: NoticeTone.info)
+        ..show('notice-fixture-error', tone: NoticeTone.error);
       await tester.pumpAndSettle();
 
-      expect(find.text('操作已完成'), findsOneWidget);
-      expect(find.text('连接失败'), findsOneWidget);
+      expect(find.text('notice-fixture-info'), findsOneWidget);
+      expect(find.text('notice-fixture-error'), findsOneWidget);
 
       // BannerHost 位于标题栏之上，topInset 计入 Windows 32px 标题栏，横幅从 32 + 56 = 88 下方展开。
-      final topBannerY = tester.getTopLeft(find.text('连接失败')).dy;
+      final topBannerY = tester
+          .getTopLeft(find.text('notice-fixture-error'))
+          .dy;
       expect(topBannerY, greaterThanOrEqualTo(32 + Sizes.header + 8));
       expect(topBannerY, lessThan(32 + 32 + Sizes.header + 8));
     },
@@ -1384,16 +1418,18 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      final bannerMessage = lookupAppLocalizations(const Locale('zh'))
+          .cloudImageCdkRequired;
       container
           .read(noticeCenterProvider.notifier)
           .show(
-            '云图床未填写兑换码，点击前往设置',
+            bannerMessage,
             tone: NoticeTone.info,
             action: NoticeAction.openImageUploadSettings,
           );
       await tester.pumpAndSettle();
 
-      final bannerText = find.text('云图床未填写兑换码，点击前往设置');
+      final bannerText = find.text(bannerMessage);
       expect(bannerText, findsOneWidget);
       await tester.tap(bannerText);
       await tester.pumpAndSettle();
@@ -1504,7 +1540,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      await tester.tap(find.bySemanticsLabel('搜索服务器'));
+      await tester.tap(find.byKey(const ValueKey('connect-search-button')));
       await tester.pumpAndSettle();
 
       final fieldFinder = find.byType(TextField);
@@ -1622,21 +1658,21 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      container.read(noticeCenterProvider.notifier).show('连接失败：连接超时');
+      container.read(noticeCenterProvider.notifier).show('notice-timeout');
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
-      expect(find.text('连接失败：连接超时'), findsOneWidget);
+      expect(find.text('notice-timeout'), findsOneWidget);
       expect(container.read(noticeCenterProvider.notifier).forwardedId, 0);
 
       // 等错误横幅自动收起并完成退场动画。
       await tester.pump(const Duration(seconds: 7));
       await tester.pumpAndSettle();
-      expect(find.text('连接失败：连接超时'), findsNothing);
+      expect(find.text('notice-timeout'), findsNothing);
 
       // 跨过 compact 断点：macOS 标题栏出现，BannerHost 与桥接状态必须保留。
       tester.view.physicalSize = const Size(600, 800);
       await tester.pumpAndSettle();
-      expect(find.text('连接失败：连接超时'), findsNothing);
+      expect(find.text('notice-timeout'), findsNothing);
     },
   );
 
@@ -1975,7 +2011,13 @@ void main() {
   testWidgets(
     'NoticeBannerBridge translates NoticeCode values in both zh and en locales',
     (tester) async {
-      Future<void> verifyLocale(String locale, List<String> expected) async {
+      Future<void> verifyLocale(String locale) async {
+        final l10n = lookupAppLocalizations(Locale(locale));
+        final expected = [
+          l10n.noticeScreenShareAudioEchoWarning,
+          l10n.noticeScreenShareWindowAudioUnavailable,
+          l10n.noticeScreenShareAudioEnded,
+        ];
         final container = ProviderContainer(
           overrides: [
             coreSessionProvider.overrideWithValue(_PttCore()),
@@ -2016,16 +2058,8 @@ void main() {
         await tester.pumpAndSettle();
       }
 
-      await verifyLocale('zh', const [
-        '系统声音可能包含频道语音并产生回声。',
-        '无法采集该窗口声音，当前仅共享画面。',
-        '共享声音已中断，画面继续共享。',
-      ]);
-      await verifyLocale('en', const [
-        'System audio may include channel voice and cause echo.',
-        "Could not capture this window's audio; sharing video only.",
-        'Shared audio stopped; continuing with video only.',
-      ]);
+      await verifyLocale('zh');
+      await verifyLocale('en');
     },
   );
 

@@ -24,6 +24,8 @@ import 'package:flspeak/theme/app_theme.dart';
 import 'package:flspeak/features/workspace/widgets/client_actions.dart';
 import 'package:flspeak/widgets/prism.dart';
 
+final _zh = lookupAppLocalizations(const Locale('zh'));
+
 class _FakeCore extends Fake implements CoreSession {
   @override
   Future<Uint8List?> fetchAvatar({required String uid}) async => null;
@@ -92,7 +94,14 @@ void main() {
       await tester.pumpAndSettle();
       final popupMenu = tester.widget<PopupMenu>(find.byType(PopupMenu));
       final menuItems = popupMenu.items.map((item) => item.label).toList();
-      expect(menuItems, ['私信', '戳一戳', '本地音频', '权限管理', '踢出频道', '踢出服务器']);
+      expect(menuItems, [
+        _zh.chatDirectAction,
+        _zh.pokeAction,
+        _zh.memberLocalAudio,
+        _zh.memberPermissions,
+        _zh.kickChannel,
+        _zh.kickServer,
+      ]);
       final chatIcon = tester.widget<GlyphIcon>(
         find.descendant(
           of: find.byType(PopupMenu),
@@ -102,21 +111,19 @@ void main() {
         ),
       );
       expect(chatIcon.size, IconSizes.toolbar);
-      await tester.tap(find.text('戳一戳'));
+      await tester.tap(find.text(_zh.pokeAction));
       await tester.pumpAndSettle();
-      await tester.enterText(find.byType(TextField), 'hello 🌍');
+      final pokeField = find.byKey(const ValueKey('poke-message-field'));
+      await tester.enterText(pokeField, 'hello 🌍');
       await tester.pump();
-      await tester.tap(find.widgetWithText(FilledButton, '戳一戳'));
+      await tester.tap(find.byKey(const ValueKey('poke-submit')));
       await tester.pumpAndSettle();
-      expect(find.byType(TextField), findsOneWidget);
-      expect(
-        tester.widget<TextField>(find.byType(TextField)).controller!.text,
-        'hello 🌍',
-      );
+      expect(pokeField, findsOneWidget);
+      expect(tester.widget<TextField>(pokeField).controller!.text, 'hello 🌍');
       final controller =
           container.read(sessionViewProvider.notifier) as _Controller;
       controller.succeed = true;
-      await tester.tap(find.widgetWithText(FilledButton, '戳一戳'));
+      await tester.tap(find.byKey(const ValueKey('poke-submit')));
       await tester.pumpAndSettle();
       expect(find.byType(TextField), findsNothing);
       expect(controller.calls, [
@@ -227,23 +234,26 @@ void main() {
       final popupMenu = tester.widget<PopupMenu>(find.byType(PopupMenu));
       expect(
         popupMenu.items.map((item) => item.label).toList(),
-        equals(['修改昵称', '管理头像']),
+        equals([_zh.identityRename, _zh.avatarManage]),
       );
 
-      await tester.tap(find.text('修改昵称'));
+      await tester.tap(find.text(_zh.identityRename));
       await tester.pumpAndSettle();
-      expect(find.byType(TextField), findsOneWidget);
-      await tester.enterText(find.byType(TextField), 'NewSelf');
-      await tester.tap(find.widgetWithText(FilledButton, '完成'));
+      final nicknameField = find.byKey(
+        const ValueKey('identity-nickname-field'),
+      );
+      expect(nicknameField, findsOneWidget);
+      await tester.enterText(nicknameField, 'NewSelf');
+      await tester.tap(find.byKey(const ValueKey('identity-dialog-done')));
       await tester.pumpAndSettle();
       expect(controller.renameCalls, equals(['NewSelf']));
-      expect(find.text('身份'), findsNothing);
+      expect(find.text(_zh.identityTitle), findsNothing);
 
       await tester.tap(find.text('Self'), buttons: kSecondaryButton);
       await tester.pumpAndSettle();
-      await tester.tap(find.text('管理头像'));
+      await tester.tap(find.text(_zh.avatarManage));
       await tester.pumpAndSettle();
-      expect(find.text('头像'), findsOneWidget);
+      expect(find.byKey(const ValueKey('avatar-choose')), findsOneWidget);
     },
   );
 
@@ -298,7 +308,7 @@ void main() {
       final popupMenu = tester.widget<PopupMenu>(find.byType(PopupMenu));
       expect(
         popupMenu.items.map((item) => item.label).toList(),
-        equals(['用户详情', '修改昵称', '管理头像']),
+        equals([_zh.memberDetails, _zh.identityRename, _zh.avatarManage]),
       );
     },
   );
@@ -338,10 +348,10 @@ void main() {
 
     await tester.tap(find.text('Peer'), buttons: kSecondaryButton);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('戳一戳'));
+    await tester.tap(find.text(_zh.pokeAction));
     await tester.pumpAndSettle();
 
-    final submitButton = find.widgetWithText(FilledButton, '戳一戳');
+    final submitButton = find.byKey(const ValueKey('poke-submit'));
     expect(tester.widget<FilledButton>(submitButton).onPressed, isNotNull);
     await tester.tap(submitButton);
     await tester.pumpAndSettle();

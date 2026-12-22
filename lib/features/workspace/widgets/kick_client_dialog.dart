@@ -116,6 +116,7 @@ class _KickFormState extends ConsumerState<_KickForm> {
         ),
         const SizedBox(height: 6),
         TextField(
+          key: const ValueKey('kick-reason-field'),
           controller: _reason,
           enabled: !_busy && sameConnection,
           maxLines: 2,
@@ -135,10 +136,12 @@ class _KickFormState extends ConsumerState<_KickForm> {
         ModalActionBar(
           actions: [
             ModalAction(
+              key: const ValueKey('kick-cancel'),
               label: l10n.commonCancel,
               onPressed: _busy ? null : () => Navigator.of(context).pop(),
             ),
             ModalAction(
+              key: const ValueKey('kick-confirm'),
               label: l10n.kickConfirm,
               tone: ModalActionTone.destructive,
               onPressed:

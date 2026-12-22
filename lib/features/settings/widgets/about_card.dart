@@ -153,6 +153,7 @@ class _AboutCardState extends ConsumerState<AboutCard> {
             // 3. 版本号胶囊
             Center(
               child: _VersionPill(
+                key: const ValueKey('about-version-pill'),
                 version: displayVersion,
                 hasUpdate: update.available,
                 updateLabel: latestVersion == null
@@ -180,6 +181,7 @@ class _AboutCardState extends ConsumerState<AboutCard> {
             // 5. 检查更新按钮
             Center(
               child: TonalButton(
+                key: const ValueKey('about-check-update'),
                 size: TonalButtonSize.bar,
                 glyph: AppGlyphs.sync,
                 label: l10n.updateCheck,
@@ -197,6 +199,8 @@ class _AboutCardState extends ConsumerState<AboutCard> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   _BulletLinkRow(
+                    key: const ValueKey('about-row-website'),
+                    linkKey: const ValueKey('about-link-website'),
                     label: '${l10n.aboutWebsite}: ',
                     linkText: l10n.aboutWebsiteAction,
                     url: _websiteUrl,
@@ -204,6 +208,8 @@ class _AboutCardState extends ConsumerState<AboutCard> {
                   ),
                   const SizedBox(height: 8),
                   _BulletLinkRow(
+                    key: const ValueKey('about-row-source'),
+                    linkKey: const ValueKey('about-link-source'),
                     label: '${l10n.aboutSourceCode}: ',
                     linkText: 'GitHub',
                     url: _repoUrl,
@@ -211,6 +217,8 @@ class _AboutCardState extends ConsumerState<AboutCard> {
                   ),
                   const SizedBox(height: 8),
                   _BulletLinkRow(
+                    key: const ValueKey('about-row-issues'),
+                    linkKey: const ValueKey('about-link-issues'),
                     label: '${l10n.aboutIssueTracker}: ',
                     linkText: 'GitHub Issue',
                     url: _issuesUrl,
@@ -229,6 +237,7 @@ class _AboutCardState extends ConsumerState<AboutCard> {
               child: MouseRegion(
                 cursor: SystemMouseCursors.click,
                 child: Semantics(
+                  key: const ValueKey('about-link-license'),
                   link: true,
                   label: 'GNU Affero General Public License v3.0 (AGPL-3.0)',
                   child: AnimatedInkWell(
@@ -287,6 +296,7 @@ class _AboutCardState extends ConsumerState<AboutCard> {
                     ),
                   ),
                   _InteractiveLink(
+                    key: const ValueKey('about-link-tsclient'),
                     text: 'tsclient-rs',
                     url: _tsclientUrl,
                     onTap: () => _openUrl(_tsclientUrl),
@@ -304,6 +314,7 @@ class _AboutCardState extends ConsumerState<AboutCard> {
                     ),
                   ),
                   _InteractiveLink(
+                    key: const ValueKey('about-link-openprotocol'),
                     text: 'OpenProtocol',
                     url: _openProtocolUrl,
                     onTap: () => _openUrl(_openProtocolUrl),
@@ -374,12 +385,15 @@ class _InfoSection extends StatelessWidget {
 
 class _BulletLinkRow extends StatelessWidget {
   const _BulletLinkRow({
+    super.key,
+    required this.linkKey,
     required this.label,
     required this.linkText,
     required this.url,
     required this.onTap,
   });
 
+  final Key linkKey;
   final String label;
   final String linkText;
   final String url;
@@ -404,7 +418,7 @@ class _BulletLinkRow extends StatelessWidget {
             color: scheme.onSurfaceVariant,
           ),
         ),
-        _InteractiveLink(text: linkText, url: url, onTap: onTap),
+        _InteractiveLink(key: linkKey, text: linkText, url: url, onTap: onTap),
       ],
     );
   }
@@ -412,6 +426,7 @@ class _BulletLinkRow extends StatelessWidget {
 
 class _InteractiveLink extends StatefulWidget {
   const _InteractiveLink({
+    super.key,
     required this.text,
     required this.url,
     required this.onTap,
@@ -480,6 +495,7 @@ class _InteractiveLinkState extends State<_InteractiveLink> {
 
 class _VersionPill extends StatelessWidget {
   const _VersionPill({
+    super.key,
     required this.version,
     required this.hasUpdate,
     this.updateLabel,

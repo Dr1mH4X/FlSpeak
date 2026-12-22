@@ -30,6 +30,8 @@ import 'package:flspeak/localization.dart';
 import 'package:flspeak/theme/app_theme.dart';
 import 'package:flspeak/widgets/prism.dart' hide Divider;
 
+final _zh = lookupAppLocalizations(const Locale('zh'));
+
 typedef _MemberAudioCall = ({String uid, int offset, bool muted, bool persist});
 
 class _MemberAudioCore extends Fake implements CoreSession {
@@ -152,12 +154,12 @@ void main() {
 
       final popupMenu = tester.widget<PopupMenu>(find.byType(PopupMenu));
       expect(popupMenu.items.map((item) => item.label).toList(), [
-        '私信',
-        '戳一戳',
-        '本地音频',
-        '权限管理',
-        '踢出频道',
-        '踢出服务器',
+        _zh.chatDirectAction,
+        _zh.pokeAction,
+        _zh.memberLocalAudio,
+        _zh.memberPermissions,
+        _zh.kickChannel,
+        _zh.kickServer,
       ]);
       expect(popupMenu.items.every((item) => item.section == null), isTrue);
       expect(
@@ -168,7 +170,7 @@ void main() {
         findsNothing,
       );
 
-      await tester.tap(find.text('本地音频'));
+      await tester.tap(find.text(_zh.memberLocalAudio));
       await tester.pumpAndSettle();
       expect(find.byType(Slider), findsOneWidget);
       expect(find.byType(Switch), findsOneWidget);
@@ -197,16 +199,21 @@ void main() {
       Future<void> openAudioDialog() async {
         await tester.tap(find.text('Peer'), buttons: kSecondaryButton);
         await tester.pumpAndSettle();
-        await tester.tap(find.text('本地音频'));
+        await tester.tap(find.text(_zh.memberLocalAudio));
         await tester.pumpAndSettle();
       }
 
       await openAudioDialog();
-      expect(find.bySemanticsLabel('重置本地音量'), findsNothing);
+      expect(find.byKey(const ValueKey('member-audio-reset')), findsNothing);
       expect(find.text('0%'), findsOneWidget);
-      expect(tester.widget<Switch>(find.byType(Switch)).value, isFalse);
+      expect(
+        tester
+            .widget<Switch>(find.byKey(const ValueKey('member-audio-mute')))
+            .value,
+        isFalse,
+      );
 
-      final sliderFinder = find.byType(Slider);
+      final sliderFinder = find.byKey(const ValueKey('member-audio-slider'));
       expect(sliderFinder, findsOneWidget);
       final slider = tester.widget<Slider>(sliderFinder);
       expect(slider.min, -100);
@@ -216,7 +223,7 @@ void main() {
       slider.onChanged!(35);
       await tester.pump();
       expect(find.text('+35%'), findsOneWidget);
-      expect(find.bySemanticsLabel('重置本地音量'), findsOneWidget);
+      expect(find.byKey(const ValueKey('member-audio-reset')), findsOneWidget);
       expect(controller.calls.last, (
         uid: 'peer-uid',
         offset: 35,
@@ -234,7 +241,7 @@ void main() {
       ));
 
       // Reset sets volume offset to 0 with persist: true.
-      await tester.tap(find.bySemanticsLabel('重置本地音量'));
+      await tester.tap(find.byKey(const ValueKey('member-audio-reset')));
       await tester.pump();
       expect(controller.calls.last, (
         uid: 'peer-uid',
@@ -259,7 +266,8 @@ void main() {
 
       // Mute toggle keeps the current offset; slider -100 keeps muted while > -100 auto-unmutes.
       await openAudioDialog();
-      await tester.tap(find.byType(Switch));
+      final muteToggle = find.byKey(const ValueKey('member-audio-mute'));
+      await tester.tap(muteToggle);
       await tester.pump();
       expect(controller.calls.last, (
         uid: 'peer-uid',
@@ -267,9 +275,9 @@ void main() {
         muted: true,
         persist: true,
       ));
-      expect(tester.widget<Switch>(find.byType(Switch)).value, isTrue);
+      expect(tester.widget<Switch>(muteToggle).value, isTrue);
 
-      tester.widget<Slider>(find.byType(Slider)).onChanged!(-100);
+      tester.widget<Slider>(sliderFinder).onChanged!(-100);
       await tester.pump();
       expect(controller.calls.last, (
         uid: 'peer-uid',
@@ -277,9 +285,9 @@ void main() {
         muted: true,
         persist: false,
       ));
-      expect(tester.widget<Switch>(find.byType(Switch)).value, isTrue);
+      expect(tester.widget<Switch>(muteToggle).value, isTrue);
 
-      tester.widget<Slider>(find.byType(Slider)).onChanged!(-99);
+      tester.widget<Slider>(sliderFinder).onChanged!(-99);
       await tester.pump();
       expect(controller.calls.last, (
         uid: 'peer-uid',
@@ -287,9 +295,9 @@ void main() {
         muted: false,
         persist: false,
       ));
-      expect(tester.widget<Switch>(find.byType(Switch)).value, isFalse);
+      expect(tester.widget<Switch>(muteToggle).value, isFalse);
 
-      tester.widget<Slider>(find.byType(Slider)).onChangeEnd!(-99);
+      tester.widget<Slider>(sliderFinder).onChangeEnd!(-99);
       await tester.pump();
       expect(controller.calls.last, (
         uid: 'peer-uid',
@@ -346,7 +354,7 @@ void main() {
             (w) =>
                 w is Icon &&
                 w.icon == Icons.voice_over_off_rounded &&
-                w.semanticLabel == '已本地静音',
+                w.semanticLabel == _zh.memberLocallyMuted,
           ),
         ),
         findsNWidgets(2),
@@ -354,7 +362,7 @@ void main() {
       expect(
         find.descendant(
           of: find.byType(MemberDetailsPane),
-          matching: find.widgetWithText(TonalChip, '已本地静音'),
+          matching: find.widgetWithText(TonalChip, _zh.memberLocallyMuted),
         ),
         findsOneWidget,
       );
@@ -376,7 +384,7 @@ void main() {
       child: const MemberDetailsPane(client: peer),
     );
 
-    expect(find.text('本地音量'), findsOneWidget);
+    expect(find.text(_zh.memberLocalVolume), findsOneWidget);
     expect(find.text('0%'), findsOneWidget);
     expect(find.byType(Slider), findsNothing);
 
@@ -391,7 +399,7 @@ void main() {
           ),
     );
     await tester.pumpAndSettle();
-    expect(find.text('本地音量'), findsOneWidget);
+    expect(find.text(_zh.memberLocalVolume), findsOneWidget);
     expect(find.text('+35%'), findsOneWidget);
     expect(find.byType(Slider), findsNothing);
 
@@ -406,7 +414,7 @@ void main() {
           ),
     );
     await tester.pumpAndSettle();
-    expect(find.text('本地音量'), findsOneWidget);
+    expect(find.text(_zh.memberLocalVolume), findsOneWidget);
     expect(find.text('-40%'), findsOneWidget);
   });
 }

@@ -104,6 +104,7 @@ class _PasswordFormState extends ConsumerState<_PasswordForm> {
         ),
         const SizedBox(height: 6),
         TextField(
+          key: const ValueKey('channel-password-field'),
           controller: _password,
           autofocus: true,
           obscureText: true,
@@ -117,10 +118,12 @@ class _PasswordFormState extends ConsumerState<_PasswordForm> {
         ModalActionBar(
           actions: [
             ModalAction(
+              key: const ValueKey('channel-password-cancel'),
               label: l10n.commonCancel,
               onPressed: _busy ? null : () => Navigator.of(context).pop(false),
             ),
             ModalAction(
+              key: const ValueKey('channel-password-submit'),
               label: l10n.channelJoinMenu,
               tone: ModalActionTone.primary,
               onPressed: _busy ? null : _join,

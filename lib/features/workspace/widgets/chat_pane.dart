@@ -1313,6 +1313,7 @@ class _ChatPaneState extends _ChatPaneStateBase with _ChatComposerMixin {
                               skipTraversal: true,
                               onKeyEvent: _handleSearchFieldKeyEvent,
                               child: SearchField(
+                                key: const ValueKey('chat-search-field'),
                                 controller: _searchController,
                                 focusNode: _searchFocus,
                                 hintText: l10n.chatSearchHint,
@@ -1338,6 +1339,7 @@ class _ChatPaneState extends _ChatPaneStateBase with _ChatComposerMixin {
                                       : _searchCursor + 1,
                                   _searchMatches.length,
                                 ),
+                                key: const ValueKey('chat-search-match-count'),
                                 style: context.texts.labelSmall?.copyWith(
                                   color: context.scheme.onSurfaceVariant,
                                   fontFeatures: tabularFigures,
@@ -1347,10 +1349,12 @@ class _ChatPaneState extends _ChatPaneStateBase with _ChatComposerMixin {
                           if (widget.hasMoreHistory &&
                               !widget.loadingOlderHistory)
                             TextButton(
+                              key: const ValueKey('chat-load-older'),
                               onPressed: widget.onLoadOlderHistory,
                               child: Text(l10n.chatLoadOlder),
                             ),
                           IconButton(
+                            key: const ValueKey('chat-search-previous'),
                             onPressed: _searchMatches.isEmpty
                                 ? null
                                 : () => _stepSearch(previous: true),
@@ -1361,6 +1365,7 @@ class _ChatPaneState extends _ChatPaneStateBase with _ChatComposerMixin {
                             ),
                           ),
                           IconButton(
+                            key: const ValueKey('chat-search-next'),
                             onPressed: _searchMatches.isEmpty
                                 ? null
                                 : () => _stepSearch(previous: false),
@@ -1371,6 +1376,7 @@ class _ChatPaneState extends _ChatPaneStateBase with _ChatComposerMixin {
                             ),
                           ),
                           IconButton(
+                            key: const ValueKey('chat-search-close'),
                             onPressed: () => _setSearchOpen(false),
                             icon: Icon(
                               Icons.close_rounded,
@@ -1421,6 +1427,7 @@ class _ChatPaneState extends _ChatPaneStateBase with _ChatComposerMixin {
                             shadows: menuShadowsOf(context),
                             clip: true,
                             child: AnimatedInkWell(
+                              key: const ValueKey('chat-scroll-pill'),
                               customBorder: AppShape.xl,
                               onTap: () {
                                 _scrollPillState.value = (
@@ -1447,6 +1454,9 @@ class _ChatPaneState extends _ChatPaneStateBase with _ChatComposerMixin {
                                     const SizedBox(width: 6),
                                     Text(
                                       label,
+                                      key: const ValueKey(
+                                        'chat-scroll-pill-label',
+                                      ),
                                       maxLines: 1,
                                       style: context.texts.labelMedium
                                           ?.copyWith(

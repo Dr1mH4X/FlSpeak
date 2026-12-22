@@ -61,6 +61,7 @@ mixin _ChatComposerMixin on _ChatPaneStateBase {
               child: Row(
                 children: [
                   IconButton(
+                    key: const ValueKey('chat-selection-cancel'),
                     onPressed: _exitSelectionMode,
                     icon: Icon(
                       Icons.close_rounded,
@@ -72,6 +73,7 @@ mixin _ChatComposerMixin on _ChatPaneStateBase {
                   Expanded(
                     child: Text(
                       l10n.chatSelectedCount(count),
+                      key: const ValueKey('chat-selected-count'),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: texts.titleSmall,
@@ -79,6 +81,7 @@ mixin _ChatComposerMixin on _ChatPaneStateBase {
                   ),
                   const SizedBox(width: 8),
                   FilledButton(
+                    key: const ValueKey('chat-selected-copy'),
                     onPressed: count == 0
                         ? null
                         : () => unawaited(_copySelectedMessages()),
@@ -406,6 +409,7 @@ mixin _ChatComposerMixin on _ChatPaneStateBase {
                             skipTraversal: true,
                             onKeyEvent: _handleKeyEvent,
                             child: TextField(
+                              key: const ValueKey('chat-composer-field'),
                               controller: _input,
                               focusNode: _focus,
                               enabled: _canSend,

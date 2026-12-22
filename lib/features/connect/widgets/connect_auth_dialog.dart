@@ -187,6 +187,7 @@ class _ConnectPasswordFormState extends State<_ConnectPasswordForm> {
         ),
         const SizedBox(height: 6),
         TextField(
+          key: const ValueKey('connect-auth-password-field'),
           controller: _password,
           autofocus: true,
           obscureText: true,
@@ -208,6 +209,7 @@ class _ConnectPasswordFormState extends State<_ConnectPasswordForm> {
             child: Row(
               children: [
                 Checkbox(
+                  key: const ValueKey('connect-auth-save-checkbox'),
                   value: _save,
                   onChanged: (value) => setState(() => _save = value ?? false),
                 ),
@@ -229,15 +231,18 @@ class _ConnectPasswordFormState extends State<_ConnectPasswordForm> {
           actions: [
             if (!isServer)
               ModalAction(
+                key: const ValueKey('connect-auth-skip'),
                 label: l10n.serverSkipDefaultChannel,
                 onPressed: () =>
                     Navigator.of(context).pop(const _SkipDefaultChannel()),
               ),
             ModalAction(
+              key: const ValueKey('connect-auth-cancel'),
               label: l10n.commonCancel,
               onPressed: () => Navigator.of(context).pop(),
             ),
             ModalAction(
+              key: const ValueKey('connect-auth-submit'),
               label: l10n.serverConnectAction,
               tone: ModalActionTone.primary,
               onPressed: _submit,

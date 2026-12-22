@@ -7,6 +7,7 @@ import 'package:flspeak/widgets/prism.dart';
 import 'package:flspeak/widgets/update_dialog.dart';
 
 void main() {
+  final zh = lookupAppLocalizations(const Locale('zh'));
   test(
     'parseReleaseNotes parses FlSpeak release format and ignores contributors',
     () {
@@ -106,21 +107,33 @@ void main() {
       await tester.tap(find.text('open-auto'));
       await tester.pumpAndSettle();
       expect(find.byType(Tooltip), findsNothing);
-      expect(find.text('发现新版本'), findsOneWidget);
+      expect(find.text(zh.updateDiscoverNewVersion), findsOneWidget);
       expect(find.textContaining('v0.2.0'), findsOneWidget);
       expect(find.textContaining('特性 A'), findsOneWidget);
-      expect(find.text('不再提醒'), findsOneWidget);
-      expect(find.text('前往下载'), findsOneWidget);
-      await tester.tap(find.text('不再提醒'));
+      expect(
+        find.byKey(const ValueKey('update-dialog-no-remind')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('update-dialog-download')),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(const ValueKey('update-dialog-no-remind')));
       await tester.pumpAndSettle();
       expect(autoResult, isFalse);
 
       await tester.tap(find.text('open-manual'));
       await tester.pumpAndSettle();
-      expect(find.text('不再提醒'), findsNothing);
-      expect(find.text('取消'), findsOneWidget);
-      expect(find.textContaining('有新版本 0.2.0'), findsOneWidget);
-      await tester.tap(find.text('前往下载'));
+      expect(
+        find.byKey(const ValueKey('update-dialog-no-remind')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('update-dialog-cancel')),
+        findsOneWidget,
+      );
+      expect(find.textContaining('0.2.0'), findsWidgets);
+      await tester.tap(find.byKey(const ValueKey('update-dialog-download')));
       await tester.pumpAndSettle();
       expect(manualResult, isTrue);
     },

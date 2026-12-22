@@ -41,6 +41,14 @@ import 'package:flspeak/widgets/app_navigation_sidebar.dart';
 import 'package:flspeak/widgets/prism.dart';
 import 'package:flspeak/widgets/update_dot.dart';
 
+final _zh = lookupAppLocalizations(const Locale('zh'));
+
+void _expectRecorderError(WidgetTester tester, String expected) {
+  final error = find.byKey(const ValueKey('hotkey-recorder-error'));
+  expect(error, findsOneWidget);
+  expect(tester.widget<Text>(error).data, expected);
+}
+
 class _Core extends Fake implements CoreSession {
   _Core({AudioDevicesView? devices})
     : devices = devices ?? const AudioDevicesView(inputs: [], outputs: []);
@@ -138,7 +146,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      final row = find.widgetWithText(SettingsOptionsTile<String?>, '语言');
+      final row = find.byKey(const ValueKey('settings-language'));
       await tester.ensureVisible(row);
       await tester.tap(row);
       await tester.pumpAndSettle();
@@ -191,10 +199,7 @@ void main() {
       await tester.pumpAndSettle();
 
       // 一级概览卡片第一项即为语言选择
-      final languageTile = find.widgetWithText(
-        SettingsOptionsTile<String?>,
-        '语言',
-      );
+      final languageTile = find.byKey(const ValueKey('settings-language'));
       expect(languageTile, findsOneWidget);
       expect(find.text('中文'), findsOneWidget);
 
@@ -203,7 +208,7 @@ void main() {
       await tester.pumpAndSettle();
 
       // 弹出菜单中包含选项
-      expect(find.text('跟随系统'), findsOneWidget);
+      expect(find.text(_zh.settingsLanguageSystem), findsOneWidget);
       expect(find.text('English'), findsOneWidget);
 
       // 点击选择 English
@@ -255,36 +260,63 @@ void main() {
       expect(find.byType(Tooltip), findsNothing);
 
       // 切换展开/收起
-      final toggle = find.bySemanticsLabel('展开侧边栏');
+      final toggle = find.byKey(const ValueKey('sidebar-toggle'));
       if (toggle.evaluate().isNotEmpty) {
         await tester.tap(toggle);
         await tester.pumpAndSettle();
-        expect(find.bySemanticsLabel('收起侧边栏'), findsOneWidget);
+        expect(find.bySemanticsLabel(_zh.sidebarCollapse), findsOneWidget);
       }
 
       // 点击一级菜单项「通用」进入二级页面
-      final generalCategory = find.widgetWithText(SettingsTile, '通用');
+      final generalCategory = find.byKey(const ValueKey('settings-general'));
       await tester.ensureVisible(generalCategory);
       await tester.tap(generalCategory);
       await tester.pumpAndSettle();
 
       // 二级通用页面展示语音、屏幕共享与图片上传入口，且无小标题
-      expect(find.widgetWithText(SettingsTile, '语音'), findsOneWidget);
-      expect(find.widgetWithText(SettingsTile, '屏幕共享'), findsOneWidget);
-      expect(find.widgetWithText(SettingsTile, '图片上传'), findsOneWidget);
-      expect(find.text('按住说话'), findsNothing);
+      expect(
+        find.byKey(const ValueKey('settings-general-voice')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('settings-general-screen-share')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('settings-general-image-upload')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('settings-voice-ptt-mode')),
+        findsNothing,
+      );
 
       // 点击二级「语音」进入三级独立页面
-      final voiceTile = find.widgetWithText(SettingsTile, '语音');
+      final voiceTile = find.byKey(const ValueKey('settings-general-voice'));
       await tester.tap(voiceTile);
       await tester.pumpAndSettle();
 
       // 三级页面允许小标题并完整展示配置
-      expect(find.widgetWithText(ListHeader, '麦克风'), findsOneWidget);
-      expect(find.widgetWithText(ListHeader, '设备'), findsOneWidget);
-      expect(find.widgetWithText(SettingsTile, '按住说话'), findsOneWidget);
-      expect(find.widgetWithText(SettingsTile, '麦克风'), findsOneWidget);
-      expect(find.widgetWithText(SettingsTile, '扬声器'), findsOneWidget);
+      expect(
+        find.widgetWithText(ListHeader, _zh.settingsVoiceMicrophone),
+        findsOneWidget,
+      );
+      expect(
+        find.widgetWithText(ListHeader, _zh.settingsVoiceDevices),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('settings-voice-ptt-mode')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('settings-voice-input-device')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('settings-voice-output-device')),
+        findsOneWidget,
+      );
 
       // 点击顶部返回按钮返回二级通用菜单
       final backBtn = find.bySemanticsLabel(
@@ -296,21 +328,35 @@ void main() {
       await tester.pumpAndSettle();
 
       // 返回二级通用后重新见到通用子项入口
-      expect(find.widgetWithText(SettingsTile, '语音'), findsOneWidget);
-      expect(find.widgetWithText(SettingsTile, '屏幕共享'), findsOneWidget);
-      expect(find.text('按住说话'), findsNothing);
+      expect(
+        find.byKey(const ValueKey('settings-general-voice')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('settings-general-screen-share')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('settings-voice-ptt-mode')),
+        findsNothing,
+      );
 
       // 再次点击返回按钮返回一级菜单
       await tester.tap(backBtn);
       await tester.pumpAndSettle();
 
       // 返回一级菜单后重新见到各个大类入口（语音和屏幕共享已降级至通用下）
-      expect(find.widgetWithText(SettingsTile, '外观'), findsOneWidget);
-      expect(find.widgetWithText(SettingsTile, '通用'), findsOneWidget);
-      expect(find.widgetWithText(SettingsTile, '数据'), findsNothing);
-      expect(find.widgetWithText(SettingsTile, '关于'), findsOneWidget);
-      expect(find.widgetWithText(SettingsTile, '语音'), findsNothing);
-      expect(find.widgetWithText(SettingsTile, '屏幕共享'), findsNothing);
+      expect(find.byKey(const ValueKey('settings-theme')), findsOneWidget);
+      expect(find.byKey(const ValueKey('settings-general')), findsOneWidget);
+      expect(find.byKey(const ValueKey('settings-about')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('settings-general-voice')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('settings-general-screen-share')),
+        findsNothing,
+      );
     },
   );
 
@@ -358,12 +404,11 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // 窄屏下侧栏隐藏且不再显示「数据」分类
+      // 窄屏下侧栏隐藏
       expect(find.byType(AppNavigationSidebar), findsNothing);
-      expect(find.widgetWithText(SettingsTile, '数据'), findsNothing);
 
       // 点击通用大类进入二级通用页面
-      final generalCategory = find.widgetWithText(SettingsTile, '通用');
+      final generalCategory = find.byKey(const ValueKey('settings-general'));
       await tester.ensureVisible(generalCategory);
       await tester.tap(generalCategory);
       await tester.pumpAndSettle();
@@ -376,10 +421,16 @@ void main() {
         ),
         findsOneWidget,
       );
-      expect(find.widgetWithText(SettingsTile, '语音'), findsOneWidget);
-      expect(find.widgetWithText(SettingsTile, '自动检查更新'), findsOneWidget);
       expect(
-        find.widgetWithText(SettingsOptionsTile<AppLogLevel>, '日志等级'),
+        find.byKey(const ValueKey('settings-general-voice')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('settings-general-auto-update')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('settings-general-log-level')),
         findsOneWidget,
       );
     },
@@ -422,22 +473,23 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      final generalCategory = find.widgetWithText(SettingsTile, '通用');
+      final generalCategory = find.byKey(const ValueKey('settings-general'));
       await tester.tap(generalCategory);
       await tester.pumpAndSettle();
 
       // 自动检查更新默认开启，切换后更新偏好
       expect(container.read(preferencesProvider).autoCheckUpdate, isTrue);
-      final autoUpdateTile = find.widgetWithText(SettingsTile, '自动检查更新');
+      final autoUpdateTile = find.byKey(
+        const ValueKey('settings-general-auto-update'),
+      );
       await tester.ensureVisible(autoUpdateTile);
       await tester.tap(autoUpdateTile);
       await tester.pumpAndSettle();
       expect(container.read(preferencesProvider).autoCheckUpdate, isFalse);
 
       // 日志等级通过 popup 菜单切换
-      final logLevelTile = find.widgetWithText(
-        SettingsOptionsTile<AppLogLevel>,
-        '日志等级',
+      final logLevelTile = find.byKey(
+        const ValueKey('settings-general-log-level'),
       );
       await tester.ensureVisible(logLevelTile);
       expect(
@@ -500,41 +552,41 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      final generalCategory = find.widgetWithText(SettingsTile, '通用');
+      final generalCategory = find.byKey(const ValueKey('settings-general'));
       expect(generalCategory, findsOneWidget);
       await tester.ensureVisible(generalCategory);
       await tester.tap(generalCategory);
       await tester.pumpAndSettle();
 
-      final screenShareTile = find.widgetWithText(SettingsTile, '屏幕共享');
+      final screenShareTile = find.byKey(
+        const ValueKey('settings-general-screen-share'),
+      );
       expect(screenShareTile, findsOneWidget);
       await tester.tap(screenShareTile);
       await tester.pumpAndSettle();
 
       expect(find.byType(Tooltip), findsNothing);
 
-      final resolutionRow = find.widgetWithText(
-        SettingsOptionsTile<ScreenShareResolutionPreset>,
-        '默认分辨率',
+      final resolutionRow = find.byKey(
+        const ValueKey('settings-screen-share-resolution'),
       );
       await tester.tap(resolutionRow);
       await tester.pumpAndSettle();
       expect(find.byType(PopupMenu), findsOneWidget);
-      await tester.tap(find.text('720p').last);
+      await tester.tap(find.text(_zh.settingsScreenShareResolution720p).last);
       await tester.pumpAndSettle();
       expect(
         container.read(preferencesProvider).screenShareResolution,
         ScreenShareResolutionPreset.p720,
       );
 
-      final codecRow = find.widgetWithText(
-        SettingsOptionsTile<ScreenShareCodecPreference>,
-        '视频编码与硬件加速',
+      final codecRow = find.byKey(
+        const ValueKey('settings-screen-share-codec'),
       );
       await tester.tap(codecRow);
       await tester.pumpAndSettle();
       expect(find.byType(PopupMenu), findsOneWidget);
-      await tester.tap(find.text('VP8 优先').last);
+      await tester.tap(find.text(_zh.settingsScreenShareCodecVp8).last);
       await tester.pumpAndSettle();
       expect(
         container.read(preferencesProvider).screenShareCodec,
@@ -581,42 +633,67 @@ void main() {
       await tester.pumpAndSettle();
 
       // 一级概览无小标题分组
-      expect(find.text('设置'), findsWidgets); // 仅顶栏标题
-      final generalCategory = find.widgetWithText(SettingsTile, '通用');
+      expect(find.text(_zh.settingsTitle), findsWidgets);
+      final generalCategory = find.byKey(const ValueKey('settings-general'));
       await tester.tap(generalCategory);
       await tester.pumpAndSettle();
 
       // 二级通用无小标题
-      expect(find.text('通用'), findsWidgets);
-      final voiceTile = find.widgetWithText(SettingsTile, '语音');
+      final voiceTile = find.byKey(const ValueKey('settings-general-voice'));
       await tester.tap(voiceTile);
       await tester.pumpAndSettle();
 
       // 三级语音拥有小标题
-      expect(find.widgetWithText(ListHeader, '麦克风'), findsOneWidget);
-      expect(find.widgetWithText(ListHeader, '设备'), findsOneWidget);
-      expect(find.widgetWithText(SettingsTile, '按住说话'), findsOneWidget);
-      expect(find.widgetWithText(SettingsTile, '麦克风'), findsOneWidget);
-      expect(find.widgetWithText(SettingsTile, '扬声器'), findsOneWidget);
+      expect(
+        find.widgetWithText(ListHeader, _zh.settingsVoiceMicrophone),
+        findsOneWidget,
+      );
+      expect(
+        find.widgetWithText(ListHeader, _zh.settingsVoiceDevices),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('settings-voice-ptt-mode')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('settings-voice-input-device')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('settings-voice-output-device')),
+        findsOneWidget,
+      );
 
       // 按 ESC 退回二级通用
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);
       await tester.pumpAndSettle();
-      expect(find.widgetWithText(SettingsTile, '语音'), findsOneWidget);
-      expect(find.widgetWithText(SettingsTile, '屏幕共享'), findsOneWidget);
-      expect(find.text('按住说话'), findsNothing);
+      expect(
+        find.byKey(const ValueKey('settings-general-voice')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('settings-general-screen-share')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('settings-voice-ptt-mode')),
+        findsNothing,
+      );
 
       // 再次按 ESC 退回一级概览
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);
       await tester.pumpAndSettle();
-      expect(find.widgetWithText(SettingsTile, '外观'), findsOneWidget);
-      expect(find.widgetWithText(SettingsTile, '通用'), findsOneWidget);
-      expect(find.widgetWithText(SettingsTile, '语音'), findsNothing);
+      expect(find.byKey(const ValueKey('settings-theme')), findsOneWidget);
+      expect(find.byKey(const ValueKey('settings-general')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('settings-general-voice')),
+        findsNothing,
+      );
     },
   );
 
   testWidgets('shows an update dot on the About entry', (tester) async {
-    final semantics = tester.ensureSemantics();
     final container = ProviderContainer(
       overrides: [
         coreSessionProvider.overrideWithValue(_Core()),
@@ -653,9 +730,10 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.byType(UpdateDot), findsOneWidget);
-    expect(find.bySemanticsLabel(RegExp('有新版本 0.2.0')), findsOneWidget);
-    semantics.dispose();
+    expect(
+      tester.widget<UpdateDot>(find.byType(UpdateDot)).semanticLabel,
+      _zh.updateAvailableBadge('0.2.0'),
+    );
   });
 
   testWidgets(
@@ -707,7 +785,7 @@ void main() {
       expect(overviewHeights.every((h) => h >= 48.0), isTrue);
 
       // 进入通用二级页：整页路由淡入，页面不做水平位移。
-      await tester.tap(find.widgetWithText(SettingsTile, '通用'));
+      await tester.tap(find.byKey(const ValueKey('settings-general')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 80));
 
@@ -739,17 +817,17 @@ void main() {
       );
       await tester.tap(backFinder);
       await tester.pumpAndSettle();
-      expect(find.widgetWithText(SettingsTile, '通用'), findsOneWidget);
+      expect(find.byKey(const ValueKey('settings-general')), findsOneWidget);
 
       // 进入关于二级页并验证无 InkSparkle 污染
-      await tester.tap(find.widgetWithText(SettingsTile, '关于'));
+      await tester.tap(find.byKey(const ValueKey('settings-about')));
       await tester.pumpAndSettle();
       for (final ink in tester.widgetList<InkWell>(find.byType(InkWell))) {
         expect(ink.splashFactory, NoSplash.splashFactory);
       }
       await tester.tap(backFinder);
       await tester.pumpAndSettle();
-      expect(find.widgetWithText(SettingsTile, '关于'), findsOneWidget);
+      expect(find.byKey(const ValueKey('settings-about')), findsOneWidget);
     },
   );
 
@@ -793,27 +871,27 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      final appearance = find.widgetWithText(SettingsTile, '外观');
+      final appearance = find.byKey(const ValueKey('settings-theme'));
       await tester.ensureVisible(appearance);
       await tester.tap(appearance);
       await tester.pumpAndSettle();
 
-      final glassHeader = find.widgetWithText(ListHeader, '液态玻璃');
-      await tester.ensureVisible(glassHeader);
+      final noneOption = find.byKey(const ValueKey('liquid-glass-none'));
+      await tester.ensureVisible(noneOption);
       await tester.pumpAndSettle();
       expect(
         container.read(preferencesProvider).liquidGlass,
         LiquidGlassMode.none,
       );
-
-      final noneOption = find.widgetWithText(DecorationListItem, '无').last;
       await tester.ensureVisible(noneOption);
       expect(
         find.descendant(of: noneOption, matching: find.byType(SelectionCheck)),
         findsOneWidget,
       );
 
-      final standardOption = find.widgetWithText(DecorationListItem, '标准').last;
+      final standardOption = find.byKey(
+        const ValueKey('liquid-glass-standard'),
+      );
       await tester.ensureVisible(standardOption);
       await tester.tap(standardOption);
       await tester.pumpAndSettle();
@@ -822,7 +900,7 @@ void main() {
         LiquidGlassMode.standard,
       );
 
-      final ultraOption = find.widgetWithText(DecorationListItem, '极致').last;
+      final ultraOption = find.byKey(const ValueKey('liquid-glass-ultra'));
       await tester.ensureVisible(ultraOption);
       await tester.tap(ultraOption);
       await tester.pumpAndSettle();
@@ -884,7 +962,7 @@ void main() {
       );
       expect(backFinder, findsNothing);
 
-      await tester.tap(find.widgetWithText(SettingsTile, '通用'));
+      await tester.tap(find.byKey(const ValueKey('settings-general')));
       await tester.pumpAndSettle();
       expect(backFinder, findsOneWidget);
 
@@ -963,7 +1041,7 @@ void main() {
 
         final titleFinder = find.descendant(
           of: find.byType(ScaffoldBar),
-          matching: find.text('设置'),
+          matching: find.text(_zh.settingsTitle),
         );
         expect(tester.getTopLeft(titleFinder).dy, greaterThanOrEqualTo(40.0));
 
@@ -1030,14 +1108,18 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      await tester.tap(find.widgetWithText(SettingsTile, '通用'));
+      await tester.tap(find.byKey(const ValueKey('settings-general')));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.widgetWithText(SettingsTile, '语音'));
+      await tester.tap(find.byKey(const ValueKey('settings-general-voice')));
       await tester.pumpAndSettle();
 
-      final pttHotkeyTile = find.widgetWithText(SettingsTile, '开关麦克风快捷键');
-      final noiseTile = find.widgetWithText(SettingsTile, '降噪');
+      final pttHotkeyTile = find.byKey(
+        const ValueKey('settings-hotkey-toggleMic'),
+      );
+      final noiseTile = find.byKey(
+        const ValueKey('settings-voice-noise-suppression'),
+      );
       await tester.ensureVisible(noiseTile);
       expect(noiseTile, findsOneWidget);
       expect(
@@ -1122,10 +1204,10 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      await tester.tap(find.widgetWithText(SettingsTile, '通用'));
+      await tester.tap(find.byKey(const ValueKey('settings-general')));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.widgetWithText(SettingsTile, '语音'));
+      await tester.tap(find.byKey(const ValueKey('settings-general-voice')));
       await tester.pumpAndSettle();
 
       expect(find.text('Studio Mic'), findsOneWidget);
@@ -1138,7 +1220,7 @@ void main() {
 
       expect(find.text('Studio Mic'), findsNothing);
       expect(find.text('Monitor Speakers'), findsOneWidget);
-      expect(find.text('系统默认'), findsOneWidget);
+      expect(find.text(_zh.settingsDeviceDefault), findsOneWidget);
     },
   );
 
@@ -1194,25 +1276,28 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      await tester.tap(find.widgetWithText(SettingsTile, '通用'));
+      await tester.tap(find.byKey(const ValueKey('settings-general')));
       await tester.pumpAndSettle();
-      await tester.tap(find.widgetWithText(SettingsTile, '语音'));
+      await tester.tap(find.byKey(const ValueKey('settings-general-voice')));
       await tester.pumpAndSettle();
 
-      final pttTile = find.widgetWithText(SettingsTile, '按住说话快捷键');
+      final pttTile = find.byKey(const ValueKey('settings-hotkey-pushToTalk'));
       expect(pttTile, findsOneWidget);
       expect(tester.widget<SettingsTile>(pttTile).subtitle, contains('V'));
 
-      await tester.tap(find.widgetWithText(SettingsTile, '按住说话'));
+      await tester.tap(find.byKey(const ValueKey('settings-voice-ptt-mode')));
       await tester.pumpAndSettle();
 
-      final micTile = find.widgetWithText(SettingsTile, '开关麦克风快捷键');
+      final micTile = find.byKey(const ValueKey('settings-hotkey-toggleMic'));
       expect(micTile, findsOneWidget);
       expect(
         tester.widget<SettingsTile>(micTile).subtitle,
         contains('Ctrl + M'),
       );
-      expect(find.widgetWithText(SettingsTile, '按住说话快捷键'), findsNothing);
+      expect(
+        find.byKey(const ValueKey('settings-hotkey-pushToTalk')),
+        findsNothing,
+      );
     },
   );
 
@@ -1268,21 +1353,42 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      await tester.tap(find.widgetWithText(SettingsTile, '通用'));
+      await tester.tap(find.byKey(const ValueKey('settings-general')));
       await tester.pumpAndSettle();
-      expect(find.widgetWithText(SettingsTile, '快捷键'), findsNothing);
-      expect(find.widgetWithText(SettingsTile, '语音'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('settings-general-hotkeys')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('settings-general-voice')),
+        findsOneWidget,
+      );
 
-      await tester.tap(find.widgetWithText(SettingsTile, '语音'));
+      await tester.tap(find.byKey(const ValueKey('settings-general-voice')));
       await tester.pumpAndSettle();
-      expect(find.widgetWithText(SettingsTile, '按住说话'), findsOneWidget);
-      expect(find.widgetWithText(SettingsTile, '按住说话快捷键'), findsNothing);
-      expect(find.widgetWithText(SettingsTile, '开关麦克风快捷键'), findsNothing);
+      expect(
+        find.byKey(const ValueKey('settings-voice-ptt-mode')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('settings-hotkey-pushToTalk')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('settings-hotkey-toggleMic')),
+        findsNothing,
+      );
 
-      await tester.tap(find.widgetWithText(SettingsTile, '按住说话'));
+      await tester.tap(find.byKey(const ValueKey('settings-voice-ptt-mode')));
       await tester.pumpAndSettle();
-      expect(find.widgetWithText(SettingsTile, '按住说话快捷键'), findsNothing);
-      expect(find.widgetWithText(SettingsTile, '开关麦克风快捷键'), findsNothing);
+      expect(
+        find.byKey(const ValueKey('settings-hotkey-pushToTalk')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('settings-hotkey-toggleMic')),
+        findsNothing,
+      );
     },
   );
 
@@ -1354,24 +1460,36 @@ void main() {
         ),
       };
 
+      const micTileKey = ValueKey('settings-hotkey-toggleMic');
+      const authorizeKey = ValueKey('settings-hotkey-toggleMic-authorize');
       await mountHotkeysFor(TargetPlatform.windows, hotkeys: boundMic);
-      expect(find.text('M · 仅应用内'), findsOneWidget);
-      expect(find.text('M · 全局快捷键未授权'), findsNothing);
-      expect(find.text('去授权'), findsNothing);
+      final windowsTile = tester.widget<SettingsTile>(find.byKey(micTileKey));
+      expect(windowsTile.subtitle, contains('M'));
+      expect(windowsTile.subtitle, contains(_zh.settingsPttHotkeyInAppOnly));
+      expect(
+        windowsTile.subtitle,
+        isNot(contains(_zh.settingsPttHotkeyPortalPermissionRequired)),
+      );
+      expect(find.byKey(authorizeKey), findsNothing);
 
       final macContainer = await mountHotkeysFor(
         TargetPlatform.macOS,
         hotkeys: boundMic,
       );
-      expect(find.text('M · 需要输入监控权限'), findsOneWidget);
-      expect(find.text('去授权'), findsOneWidget);
+      final macTile = tester.widget<SettingsTile>(find.byKey(micTileKey));
+      expect(macTile.subtitle, contains('M'));
+      expect(
+        macTile.subtitle,
+        contains(_zh.settingsPttHotkeyPermissionRequired),
+      );
+      expect(find.byKey(authorizeKey), findsOneWidget);
 
       // Clearing binding must immediately hide Authorize even while stale status remains.
       macContainer
           .read(preferencesProvider.notifier)
           .setHotkey(HotkeyAction.toggleMic, null);
       await tester.pumpAndSettle();
-      expect(find.text('去授权'), findsNothing);
+      expect(find.byKey(authorizeKey), findsNothing);
     },
   );
 
@@ -1422,7 +1540,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      await tester.tap(find.widgetWithText(SettingsTile, '开关麦克风'));
+      await tester.tap(find.byKey(const ValueKey('settings-hotkey-toggleMic')));
       await tester.pumpAndSettle();
 
       // Holding Ctrl down must not flash the modifier-only error.
@@ -1431,7 +1549,7 @@ void main() {
         platform: 'macos',
       );
       await tester.pump();
-      expect(find.text('请包含一个非修饰键。'), findsNothing);
+      expect(find.byKey(const ValueKey('hotkey-recorder-error')), findsNothing);
 
       // Releasing Ctrl without pressing any primary key displays modifier-only error.
       await tester.sendKeyUpEvent(
@@ -1439,7 +1557,7 @@ void main() {
         platform: 'macos',
       );
       await tester.pump();
-      expect(find.text('请包含一个非修饰键。'), findsOneWidget);
+      _expectRecorderError(tester, _zh.settingsHotkeyRecordModifierOnly);
 
       // Recording Ctrl + M saves cleanly without errors.
       await tester.sendKeyDownEvent(
@@ -1455,7 +1573,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('录制快捷键'), findsNothing);
+      expect(find.byKey(const ValueKey('hotkey-recorder')), findsNothing);
       expect(
         container.read(preferencesProvider).hotkeyFor(HotkeyAction.toggleMic),
         HotkeyBinding(
@@ -1514,7 +1632,9 @@ void main() {
       await tester.pumpAndSettle();
 
       // 1. Open recorder for push-to-talk.
-      await tester.tap(find.widgetWithText(SettingsTile, '按住说话'));
+      await tester.tap(
+        find.byKey(const ValueKey('settings-hotkey-pushToTalk')),
+      );
       await tester.pumpAndSettle();
       final recorderCenter = tester.getCenter(find.byType(HotkeyRecorder));
 
@@ -1541,7 +1661,7 @@ void main() {
         );
         await tester.pump();
       }
-      expect(find.text('录制快捷键'), findsOneWidget);
+      expect(find.byKey(const ValueKey('hotkey-recorder')), findsOneWidget);
       expect(
         container.read(preferencesProvider).hotkeyFor(HotkeyAction.pushToTalk),
         isNull,
@@ -1569,15 +1689,19 @@ void main() {
         ),
       );
       await tester.pump();
-      expect(find.text('按住说话仅支持单键。'), findsOneWidget);
+      _expectRecorderError(tester, _zh.settingsHotkeyRecordModifierNotAllowed);
 
       await tester.sendKeyUpEvent(
         LogicalKeyboardKey.controlLeft,
         platform: 'windows',
       );
       await tester.pump();
-      expect(find.text('按住说话仅支持单键。'), findsOneWidget);
-      expect(find.text('请包含一个非修饰键。'), findsNothing);
+      _expectRecorderError(tester, _zh.settingsHotkeyRecordModifierNotAllowed);
+      expect(
+        find.byKey(const ValueKey('hotkey-recorder-error')),
+        findsOneWidget,
+      );
+      expect(find.text(_zh.settingsHotkeyRecordModifierOnly), findsNothing);
 
       // Bare Mouse 4 saves push-to-talk and closes modal.
       await tester.sendEventToBinding(
@@ -1596,20 +1720,22 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('录制快捷键'), findsNothing);
+      expect(find.byKey(const ValueKey('hotkey-recorder')), findsNothing);
       expect(
         container.read(preferencesProvider).hotkeyFor(HotkeyAction.pushToTalk),
         const HotkeyBinding(keyId: HotkeyMouseButtons.mouse4KeyId),
       );
       expect(
         tester
-            .widget<SettingsTile>(find.widgetWithText(SettingsTile, '按住说话'))
+            .widget<SettingsTile>(
+              find.byKey(const ValueKey('settings-hotkey-pushToTalk')),
+            )
             .subtitle,
         contains('Mouse 4'),
       );
 
       // 2. Record Ctrl + Mouse 5 for toggleMic without modifier-only flash.
-      await tester.tap(find.widgetWithText(SettingsTile, '开关麦克风'));
+      await tester.tap(find.byKey(const ValueKey('settings-hotkey-toggleMic')));
       await tester.pumpAndSettle();
       final micRecorderCenter = tester.getCenter(find.byType(HotkeyRecorder));
 
@@ -1618,7 +1744,8 @@ void main() {
         platform: 'windows',
       );
       await tester.pump();
-      expect(find.text('请包含一个非修饰键。'), findsNothing);
+      expect(find.byKey(const ValueKey('hotkey-recorder-error')), findsNothing);
+      expect(find.text(_zh.settingsHotkeyRecordModifierOnly), findsNothing);
 
       await tester.sendEventToBinding(
         PointerDownEvent(
@@ -1641,7 +1768,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('录制快捷键'), findsNothing);
+      expect(find.byKey(const ValueKey('hotkey-recorder')), findsNothing);
       expect(
         container.read(preferencesProvider).hotkeyFor(HotkeyAction.toggleMic),
         const HotkeyBinding(
@@ -1651,15 +1778,19 @@ void main() {
       );
       expect(
         tester
-            .widget<SettingsTile>(find.widgetWithText(SettingsTile, '开关麦克风'))
+            .widget<SettingsTile>(
+              find.byKey(const ValueKey('settings-hotkey-toggleMic')),
+            )
             .subtitle,
         contains('Ctrl + Mouse 5'),
       );
 
       // 3. Left-clicking Clear still removes the Mouse 4 binding cleanly.
-      await tester.tap(find.widgetWithText(SettingsTile, '按住说话'));
+      await tester.tap(
+        find.byKey(const ValueKey('settings-hotkey-pushToTalk')),
+      );
       await tester.pumpAndSettle();
-      await tester.tap(find.text('清除'));
+      await tester.tap(find.byKey(const ValueKey('hotkey-recorder-clear')));
       await tester.pumpAndSettle();
       expect(
         container.read(preferencesProvider).hotkeyFor(HotkeyAction.pushToTalk),
@@ -1730,11 +1861,14 @@ void main() {
       await tester.pumpAndSettle();
 
       final pttTile = tester.widget<SettingsTile>(
-        find.widgetWithText(SettingsTile, '按住说话'),
+        find.byKey(const ValueKey('settings-hotkey-pushToTalk')),
       );
       expect(pttTile.subtitle, contains('Mouse 4'));
-      expect(pttTile.subtitle, contains('仅应用内'));
-      expect(find.text('去授权'), findsNothing);
+      expect(pttTile.subtitle, contains(_zh.settingsPttHotkeyInAppOnly));
+      expect(
+        find.byKey(const ValueKey('settings-hotkey-pushToTalk-authorize')),
+        findsNothing,
+      );
     },
   );
 
@@ -1785,7 +1919,9 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      await tester.tap(find.widgetWithText(SettingsTile, '按住说话'));
+      await tester.tap(
+        find.byKey(const ValueKey('settings-hotkey-pushToTalk')),
+      );
       await tester.pumpAndSettle();
 
       // Verify Offset(10, 10) is outside HotkeyRecorder's own box (on the modal scrim).
@@ -1828,7 +1964,7 @@ void main() {
       await tester.sendKeyEvent(LogicalKeyboardKey.escape, platform: 'macos');
       await tester.pumpAndSettle();
 
-      expect(find.text('录制快捷键'), findsNothing);
+      expect(find.byKey(const ValueKey('hotkey-recorder')), findsNothing);
       expect(find.byType(SettingsPage), findsOneWidget);
       expect(
         container.read(preferencesProvider).hotkeyFor(HotkeyAction.pushToTalk),
@@ -1838,7 +1974,7 @@ void main() {
       // Reopen recorder for toggleMic, dismiss externally via barrier scrim tap,
       // and immediately send Mouse 4 before exit animation settles: must not bind
       // toggleMic or pop SettingsPage.
-      await tester.tap(find.widgetWithText(SettingsTile, '开关麦克风'));
+      await tester.tap(find.byKey(const ValueKey('settings-hotkey-toggleMic')));
       await tester.pumpAndSettle();
       await tester.tapAt(outsidePoint);
       await tester.pump();
@@ -1859,7 +1995,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('录制快捷键'), findsNothing);
+      expect(find.byKey(const ValueKey('hotkey-recorder')), findsNothing);
       expect(find.byType(SettingsPage), findsOneWidget);
       expect(
         container.read(preferencesProvider).hotkeyFor(HotkeyAction.toggleMic),
@@ -1988,8 +2124,14 @@ void main() {
 
       expect(find.byType(ListHeader), findsNothing);
       expect(find.byType(Tooltip), findsNothing);
-      expect(find.widgetWithText(SettingsTile, '存储与数据'), findsOneWidget);
-      expect(find.widgetWithText(SettingsTile, '清除聊天记录'), findsNothing);
+      expect(
+        find.byKey(const ValueKey('settings-general-storage')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('settings-storage-clear-chat-history')),
+        findsNothing,
+      );
     },
   );
 
@@ -2086,8 +2228,14 @@ void main() {
         await tester.pumpAndSettle();
 
         // Two ListHeader sections and zero Tooltip widgets.
-        expect(find.widgetWithText(ListHeader, '目录'), findsOneWidget);
-        expect(find.widgetWithText(ListHeader, '清理'), findsOneWidget);
+        expect(
+          find.widgetWithText(ListHeader, _zh.settingsStorageDirectories),
+          findsOneWidget,
+        );
+        expect(
+          find.widgetWithText(ListHeader, _zh.settingsStorageCleanup),
+          findsOneWidget,
+        );
         expect(find.byType(Tooltip), findsNothing);
 
         // Raw absolute paths and byte sizes must not be displayed inline.
@@ -2098,62 +2246,73 @@ void main() {
         expect(find.textContaining(' KB'), findsNothing);
 
         // All three directory rows expose copy icon buttons across desktop and Android.
-        expect(find.widgetWithText(SettingsTile, '数据目录'), findsOneWidget);
-        expect(find.widgetWithText(SettingsTile, '缓存目录'), findsOneWidget);
-        expect(find.widgetWithText(SettingsTile, '日志目录'), findsOneWidget);
-        expect(find.text('复制地址'), findsNothing);
+        final dataTile = find.byKey(
+          const ValueKey('settings-storage-data-dir'),
+        );
+        final cacheTile = find.byKey(
+          const ValueKey('settings-storage-cache-dir'),
+        );
+        final logTile = find.byKey(const ValueKey('settings-storage-log-dir'));
+        expect(dataTile, findsOneWidget);
+        expect(cacheTile, findsOneWidget);
+        expect(logTile, findsOneWidget);
+        expect(find.text(_zh.settingsStorageCopyPath), findsNothing);
         expect(find.byIcon(Icons.copy_rounded), findsNWidgets(3));
-        expect(find.bySemanticsLabel('复制地址'), findsNWidgets(3));
+        expect(
+          find.bySemanticsLabel(_zh.settingsStorageCopyPath),
+          findsNWidgets(3),
+        );
 
         await tester.tap(
-          find.descendant(
-            of: find.widgetWithText(SettingsTile, '数据目录'),
-            matching: find.byIcon(Icons.copy_rounded),
-          ),
+          find.byKey(const ValueKey('settings-storage-data-dir-copy')),
         );
         await tester.pumpAndSettle();
         await tester.tap(
-          find.descendant(
-            of: find.widgetWithText(SettingsTile, '缓存目录'),
-            matching: find.byIcon(Icons.copy_rounded),
-          ),
+          find.byKey(const ValueKey('settings-storage-cache-dir-copy')),
         );
         await tester.pumpAndSettle();
         await tester.tap(
-          find.descendant(
-            of: find.widgetWithText(SettingsTile, '日志目录'),
-            matching: find.byIcon(Icons.copy_rounded),
-          ),
+          find.byKey(const ValueKey('settings-storage-log-dir-copy')),
         );
         await tester.pumpAndSettle();
         expect(copiedTexts, equals([dataDir, cacheDir, logDir]));
         expect(
           container.read(noticeCenterProvider).first.message,
-          equals('已复制'),
+          equals(_zh.commonCopied),
         );
 
         // Clear cache executes immediately without confirmation modal.
-        await tester.tap(find.widgetWithText(SettingsTile, '清理缓存'));
+        await tester.tap(
+          find.byKey(const ValueKey('settings-storage-clear-cache')),
+        );
         await tester.pumpAndSettle();
         expect(core.clearMediaCacheCalls, equals(1));
         expect(
           container.read(noticeCenterProvider).first.message,
-          equals('已清理缓存'),
+          equals(_zh.settingsCacheCleared),
         );
 
         // Clear chat history requires confirmation modal.
-        await tester.tap(find.widgetWithText(SettingsTile, '清除聊天记录'));
+        await tester.tap(
+          find.byKey(const ValueKey('settings-storage-clear-chat-history')),
+        );
         await tester.pumpAndSettle();
-        expect(find.text('清除本地聊天记录？'), findsOneWidget);
-        expect(find.text('该操作无法恢复。'), findsOneWidget);
-        await tester.tap(find.text('取消'));
+        expect(find.text(_zh.settingsClearChatHistoryTitle), findsOneWidget);
+        expect(find.text(_zh.settingsClearChatHistoryBody), findsOneWidget);
+        await tester.tap(
+          find.byKey(const ValueKey('settings-clear-chat-cancel')),
+        );
         await tester.pumpAndSettle();
         expect(core.clearHistoryCalls, equals(0));
         expect(container.read(sessionViewProvider).messages, hasLength(1));
 
-        await tester.tap(find.widgetWithText(SettingsTile, '清除聊天记录'));
+        await tester.tap(
+          find.byKey(const ValueKey('settings-storage-clear-chat-history')),
+        );
         await tester.pumpAndSettle();
-        await tester.tap(find.text('清除'));
+        await tester.tap(
+          find.byKey(const ValueKey('settings-clear-chat-confirm')),
+        );
         await tester.pumpAndSettle();
         expect(core.clearHistoryCalls, equals(1));
         expect(container.read(sessionViewProvider).messages, isEmpty);

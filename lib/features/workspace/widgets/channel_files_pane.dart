@@ -172,10 +172,12 @@ class _ChannelFilesPaneState extends ConsumerState<ChannelFilesPane> {
       footer: (dialogContext) => ModalActionBar(
         actions: [
           ModalAction(
+            key: const ValueKey('file-overwrite-cancel'),
             label: l10n.commonCancel,
             onPressed: () => Navigator.of(dialogContext).pop(false),
           ),
           ModalAction(
+            key: const ValueKey('file-overwrite-confirm'),
             label: l10n.fileOverwriteConfirm,
             tone: ModalActionTone.primary,
             onPressed: () => Navigator.of(dialogContext).pop(true),
@@ -385,10 +387,12 @@ class _ChannelFilesPaneState extends ConsumerState<ChannelFilesPane> {
       footer: (dialogContext) => ModalActionBar(
         actions: [
           ModalAction(
+            key: const ValueKey('file-delete-cancel'),
             label: l10n.commonCancel,
             onPressed: () => Navigator.of(dialogContext).pop(false),
           ),
           ModalAction(
+            key: const ValueKey('file-delete-confirm'),
             label: l10n.fileDeleteConfirm,
             tone: ModalActionTone.destructive,
             onPressed: () => Navigator.of(dialogContext).pop(true),
@@ -475,13 +479,23 @@ class _ChannelFilesPaneState extends ConsumerState<ChannelFilesPane> {
     final fileListBody = _loading
         ? const SizedBox.shrink()
         : _passwordRequired
-        ? Center(child: Text(l10n.channelPasswordTitle))
+        ? Center(
+            child: Text(
+              l10n.channelPasswordTitle,
+              key: const ValueKey('file-password-required'),
+            ),
+          )
         : _failed
         ? Center(
             child: TextButton(onPressed: _load, child: Text(l10n.commonRetry)),
           )
         : _files.isEmpty
-        ? Center(child: Text(l10n.fileListEmpty))
+        ? Center(
+            child: Text(
+              l10n.fileListEmpty,
+              key: const ValueKey('file-list-empty'),
+            ),
+          )
         : PrismListView(
             padding: const EdgeInsets.symmetric(horizontal: 16),
             estimatedItemExtent: 56,
@@ -678,6 +692,7 @@ class _ChannelFilesPaneState extends ConsumerState<ChannelFilesPane> {
               children: [
                 Expanded(
                   child: TextField(
+                    key: const ValueKey('file-password-field'),
                     controller: _password,
                     obscureText: true,
                     autocorrect: false,
@@ -690,6 +705,7 @@ class _ChannelFilesPaneState extends ConsumerState<ChannelFilesPane> {
                 ),
                 const SizedBox(width: 12),
                 FilledButton(
+                  key: const ValueKey('file-unlock-button'),
                   onPressed: _loading ? null : _load,
                   child: Text(l10n.fileUnlock),
                 ),
@@ -710,7 +726,10 @@ class _ChannelFilesPaneState extends ConsumerState<ChannelFilesPane> {
                 ValueListenableBuilder<bool>(
                   valueListenable: _draggingOver,
                   builder: (context, isDraggingOver, _) => isDraggingOver
-                      ? _DropHighlightOverlay(label: l10n.fileDropHint)
+                      ? _DropHighlightOverlay(
+                          key: const ValueKey('file-drop-hint'),
+                          label: l10n.fileDropHint,
+                        )
                       : const SizedBox.shrink(),
                 ),
               ],
@@ -723,7 +742,7 @@ class _ChannelFilesPaneState extends ConsumerState<ChannelFilesPane> {
 }
 
 class _DropHighlightOverlay extends StatelessWidget {
-  const _DropHighlightOverlay({required this.label});
+  const _DropHighlightOverlay({super.key, required this.label});
 
   final String label;
 
@@ -944,6 +963,7 @@ class _EntryNameFormState extends State<_EntryNameForm> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         TextField(
+          key: const ValueKey('file-name-field'),
           controller: _controller,
           autofocus: true,
           autocorrect: false,
@@ -959,10 +979,12 @@ class _EntryNameFormState extends State<_EntryNameForm> {
         ModalActionBar(
           actions: [
             ModalAction(
+              key: const ValueKey('file-name-cancel'),
               label: widget.cancelLabel,
               onPressed: () => Navigator.of(context).pop(),
             ),
             ModalAction(
+              key: const ValueKey('file-name-confirm'),
               label: widget.confirmLabel,
               tone: ModalActionTone.primary,
               onPressed: _submit,

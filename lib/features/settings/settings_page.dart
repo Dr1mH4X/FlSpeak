@@ -172,6 +172,7 @@ class _SettingsPageState extends _SettingsPageStateBase
                 preferencesProvider.select((p) => p.locale),
               );
               return SettingsOptionsTile<String?>(
+                key: const ValueKey('settings-language'),
                 icon: Icons.translate_rounded,
                 title: l10n.settingsLanguage,
                 options: const [null, 'zh', 'en'],
@@ -185,11 +186,13 @@ class _SettingsPageState extends _SettingsPageStateBase
             },
           ),
           SettingsTile(
+            key: const ValueKey('settings-theme'),
             icon: Icons.palette_outlined,
             title: l10n.settingsTheme,
             onTap: () => _enterCategory(SettingsCategory.appearance),
           ),
           SettingsTile(
+            key: const ValueKey('settings-general'),
             icon: Icons.tune_rounded,
             title: l10n.settingsGeneral,
             onTap: () => _enterCategory(SettingsCategory.general),
@@ -202,6 +205,7 @@ class _SettingsPageState extends _SettingsPageStateBase
                 ),
               );
               return SettingsTile(
+                key: const ValueKey('settings-about'),
                 icon: Icons.info_outline_rounded,
                 title: l10n.settingsAbout,
                 badge: latestVersion == null
@@ -239,11 +243,13 @@ class _SettingsPageState extends _SettingsPageStateBase
           generateSection(
             items: [
               SettingsTile(
+                key: const ValueKey('settings-general-voice'),
                 icon: Icons.headphones_outlined,
                 title: l10n.settingsVoice,
                 onTap: () => _enterGeneralSubcategory(GeneralSubcategory.voice),
               ),
               SettingsTile(
+                key: const ValueKey('settings-general-sound-cues'),
                 icon: Icons.notifications_active_outlined,
                 title: l10n.settingsSoundCues,
                 onTap: () =>
@@ -251,24 +257,28 @@ class _SettingsPageState extends _SettingsPageStateBase
               ),
               if (showHotkeys)
                 SettingsTile(
+                  key: const ValueKey('settings-general-hotkeys'),
                   icon: Icons.keyboard_alt_outlined,
                   title: l10n.settingsHotkeys,
                   onTap: () =>
                       _enterGeneralSubcategory(GeneralSubcategory.hotkeys),
                 ),
               SettingsTile(
+                key: const ValueKey('settings-general-screen-share'),
                 icon: Icons.screen_share_outlined,
                 title: l10n.settingsScreenShare,
                 onTap: () =>
                     _enterGeneralSubcategory(GeneralSubcategory.screenShare),
               ),
               SettingsTile(
+                key: const ValueKey('settings-general-image-upload'),
                 icon: Icons.cloud_upload_outlined,
                 title: l10n.imageHostTitle,
                 onTap: () =>
                     _enterGeneralSubcategory(GeneralSubcategory.imageUpload),
               ),
               SettingsTile(
+                key: const ValueKey('settings-general-storage'),
                 icon: Icons.storage_outlined,
                 title: l10n.settingsStorage,
                 onTap: () =>
@@ -276,6 +286,7 @@ class _SettingsPageState extends _SettingsPageStateBase
               ),
               if (showDesktopTray)
                 SettingsTile(
+                  key: const ValueKey('settings-general-close-to-tray'),
                   icon: Icons.close_fullscreen_rounded,
                   title: l10n.settingsCloseToTray,
                   trailing: Switch(
@@ -289,6 +300,7 @@ class _SettingsPageState extends _SettingsPageStateBase
                       .setCloseToTray(!closeToTray),
                 ),
               SettingsTile(
+                key: const ValueKey('settings-general-auto-update'),
                 icon: Icons.update_rounded,
                 title: l10n.settingsAutoCheckUpdate,
                 trailing: Switch(
@@ -302,6 +314,7 @@ class _SettingsPageState extends _SettingsPageStateBase
                     .setAutoCheckUpdate(!autoCheckUpdate),
               ),
               SettingsOptionsTile<AppLogLevel>(
+                key: const ValueKey('settings-general-log-level'),
                 icon: Icons.bug_report_outlined,
                 title: l10n.settingsLogLevel,
                 options: AppLogLevel.values,

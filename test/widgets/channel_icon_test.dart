@@ -23,6 +23,7 @@ class _Session extends SessionController {
 }
 
 void main() {
+  final zh = lookupAppLocalizations(const Locale('zh'));
   testWidgets(
     'download and decoding stop the morph; failure offers explicit retry',
     (tester) async {
@@ -55,7 +56,7 @@ void main() {
         tester.widget<ExpressiveFrame>(find.byType(ExpressiveFrame)).loading,
         isFalse,
       );
-      expect(find.bySemanticsLabel('重新加载频道图标'), findsOneWidget);
+      expect(find.bySemanticsLabel(zh.channelIconRetry), findsOneWidget);
       response = Completer<Uint8List>();
       await tester.tap(find.byIcon(Icons.refresh_rounded));
       await tester.pump();

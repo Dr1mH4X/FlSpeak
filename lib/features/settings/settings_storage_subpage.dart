@@ -39,10 +39,12 @@ mixin _SettingsStorageSubpageMixin on _SettingsPageStateBase {
       footer: (modalContext) => ModalActionBar(
         actions: [
           ModalAction(
+            key: const ValueKey('settings-clear-chat-cancel'),
             label: l10n.commonCancel,
             onPressed: () => Navigator.of(modalContext).pop(false),
           ),
           ModalAction(
+            key: const ValueKey('settings-clear-chat-confirm'),
             label: l10n.settingsClearChatHistoryConfirm,
             tone: ModalActionTone.destructive,
             onPressed: () => Navigator.of(modalContext).pop(true),
@@ -65,10 +67,13 @@ mixin _SettingsStorageSubpageMixin on _SettingsPageStateBase {
       required IconData icon,
       required String title,
       required String path,
+      required String keyName,
     }) => SettingsTile(
+      key: ValueKey(keyName),
       icon: icon,
       title: title,
       trailing: IconButton(
+        key: ValueKey('$keyName-copy'),
         onPressed: () => unawaited(_copyDirectoryPath(l10n, path)),
         iconSize: IconSizes.small,
         style: ButtonStyle.from(
@@ -91,16 +96,19 @@ mixin _SettingsStorageSubpageMixin on _SettingsPageStateBase {
           title: l10n.settingsStorageDirectories,
           items: [
             directoryTile(
+              keyName: 'settings-storage-data-dir',
               icon: Icons.folder_outlined,
               title: l10n.settingsStorageDataDir,
               path: dataDir,
             ),
             directoryTile(
+              keyName: 'settings-storage-cache-dir',
               icon: Icons.cached_rounded,
               title: l10n.settingsStorageCacheDir,
               path: cacheDir,
             ),
             directoryTile(
+              keyName: 'settings-storage-log-dir',
               icon: Icons.description_outlined,
               title: l10n.settingsStorageLogDir,
               path: logDir,
@@ -111,11 +119,13 @@ mixin _SettingsStorageSubpageMixin on _SettingsPageStateBase {
           title: l10n.settingsStorageCleanup,
           items: [
             SettingsTile(
+              key: const ValueKey('settings-storage-clear-cache'),
               icon: Icons.cleaning_services_outlined,
               title: l10n.settingsClearCache,
               onTap: () => unawaited(_clearMediaCache()),
             ),
             SettingsTile(
+              key: const ValueKey('settings-storage-clear-chat-history'),
               icon: Icons.delete_sweep_outlined,
               title: l10n.settingsClearChatHistory,
               onTap: () => unawaited(_confirmClearChatHistory(context, l10n)),

@@ -26,6 +26,8 @@ import 'package:flspeak/theme/app_theme.dart';
 import 'package:flspeak/widgets/glyph_segmented_control.dart';
 import 'package:flspeak/widgets/prism.dart' hide Divider;
 
+final _zh = lookupAppLocalizations(const Locale('zh'));
+
 const _peer = ClientView(
   id: 2,
   nickname: 'Peer',
@@ -165,9 +167,15 @@ void main() {
         expect(find.byType(MemberDetailsPane), findsOneWidget);
         expect(find.text('peer-uid'), findsOneWidget);
         expect(find.text('Home'), findsWidgets);
-        expect(find.text('麦克风已静音'), findsOneWidget);
-        expect(find.text('扬声器已静音'), findsOneWidget);
-        expect(find.text('离开：Lunch'), findsOneWidget);
+        expect(find.text(_zh.memberMicMuted), findsOneWidget);
+        expect(find.text(_zh.memberSpeakerMuted), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byKey(const ValueKey('member-details-away-chip')),
+            matching: find.textContaining('Lunch'),
+          ),
+          findsOneWidget,
+        );
 
         // Clicking a channel should clear member details and switch to channel details
         if (channelTree) {
@@ -248,18 +256,20 @@ void main() {
 
       await tester.tap(find.text('Peer'));
       await tester.pumpAndSettle();
-      expect(find.bySemanticsLabel('管理头像'), findsNothing);
+      expect(find.byKey(const ValueKey('member-details-avatar')), findsNothing);
 
       await tester.tap(find.text('Self'));
       await tester.pumpAndSettle();
-      expect(find.bySemanticsLabel('管理头像'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('member-details-avatar')),
+        findsOneWidget,
+      );
       expect(find.byIcon(Icons.photo_camera_rounded), findsNothing);
 
-      await tester.tap(find.bySemanticsLabel('管理头像'));
+      await tester.tap(find.byKey(const ValueKey('member-details-avatar')));
       await tester.pumpAndSettle();
-      expect(find.text('头像'), findsOneWidget);
-      expect(find.text('选择图片'), findsOneWidget);
-      expect(find.text('删除头像'), findsOneWidget);
+      expect(find.byKey(const ValueKey('avatar-choose')), findsOneWidget);
+      expect(find.byKey(const ValueKey('avatar-delete')), findsOneWidget);
     },
   );
 
@@ -280,7 +290,7 @@ void main() {
       // Tap the messages segment.
       final messagesTab = find.descendant(
         of: find.byWidgetPredicate((widget) => widget is GlyphSegmentedControl),
-        matching: find.bySemanticsLabel('消息'),
+        matching: find.bySemanticsLabel(_zh.chatTabMessages),
       );
       await tester.tap(messagesTab);
       await tester.pumpAndSettle();
@@ -316,7 +326,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Renamed'), findsWidgets);
-    expect(find.text('麦克风已静音'), findsNothing);
+    expect(find.text(_zh.memberMicMuted), findsNothing);
 
     // Remove client from server
     controller.updateClients([]);
@@ -324,7 +334,7 @@ void main() {
 
     // Stays on member details pane with offline badge
     expect(find.byType(MemberDetailsPane), findsOneWidget);
-    expect(find.text('该用户已离线'), findsOneWidget);
+    expect(find.text(_zh.memberUnavailable), findsOneWidget);
   });
 
   for (final client in [
@@ -389,13 +399,19 @@ void main() {
 
       expect(find.byIcon(Icons.smart_toy_rounded), findsOneWidget);
       expect(find.byIcon(Icons.electric_bolt_rounded), findsOneWidget);
-      expect(find.bySemanticsLabel(RegExp('机器人')), findsOneWidget);
-      expect(find.bySemanticsLabel(RegExp('FlSpeak 客户端')), findsOneWidget);
+      expect(
+        find.bySemanticsLabel(RegExp(RegExp.escape(_zh.clientTypeBot))),
+        findsOneWidget,
+      );
+      expect(
+        find.bySemanticsLabel(RegExp(RegExp.escape(_zh.clientTypeFlSpeak))),
+        findsOneWidget,
+      );
       expect(find.byType(Tooltip), findsNothing);
 
       await tester.tap(find.text('MusicBot'));
       await tester.pumpAndSettle();
-      expect(find.text('客户端'), findsOneWidget);
+      expect(find.text(_zh.memberClientSoftware), findsOneWidget);
       expect(find.text('TsMusicBot v2.1.0'), findsOneWidget);
       expect(find.text('chat:slash_commands'), findsOneWidget);
       expect(find.text('audio:stereo'), findsOneWidget);

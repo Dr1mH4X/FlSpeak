@@ -194,12 +194,18 @@ Future<bool?> showUpdateAvailableDialog(
         title: l10n.updateDiscoverNewVersion,
         actions: [
           TextButton(
+            key: ValueKey(
+              showDoNotRemind
+                  ? 'update-dialog-no-remind'
+                  : 'update-dialog-cancel',
+            ),
             onPressed: () => Navigator.of(dialogContext).pop(false),
             child: Text(
               showDoNotRemind ? l10n.updateNoLongerRemind : l10n.commonCancel,
             ),
           ),
           TextButton(
+            key: const ValueKey('update-dialog-download'),
             onPressed: () => Navigator.of(dialogContext).pop(true),
             child: Text(l10n.updateGoDownload),
           ),
@@ -228,6 +234,7 @@ Future<void> showUpToDateDialog(BuildContext context) {
         title: l10n.updateCheck,
         actions: [
           TextButton(
+            key: const ValueKey('update-dialog-close'),
             onPressed: () => Navigator.of(dialogContext).pop(),
             child: Text(l10n.commonClose),
           ),

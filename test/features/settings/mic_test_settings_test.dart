@@ -144,10 +144,17 @@ const _voicePage = SettingsPage(
   asDetail: true,
 );
 
-Finder get _micTestTile => find.widgetWithText(SettingsTile, '测试麦克风');
+final _zh = lookupAppLocalizations(const Locale('zh'));
+final _en = lookupAppLocalizations(const Locale('en'));
 
-Finder _micTestButton(String label) =>
-    find.descendant(of: _micTestTile, matching: find.text(label));
+Finder get _micTestTile =>
+    find.byKey(const ValueKey('settings-voice-mic-test'));
+
+Finder get _micTestButton =>
+    find.byKey(const ValueKey('settings-voice-mic-test-toggle'));
+
+String _micTestButtonLabel(WidgetTester tester) =>
+    tester.widget<TonalButton>(_micTestButton).label;
 
 void main() {
   testWidgets(
@@ -163,21 +170,25 @@ void main() {
       await tester.pumpAndSettle();
 
       await tester.ensureVisible(_micTestTile);
-      final noiseTile = find.widgetWithText(SettingsTile, '降噪');
+      final noiseTile = find.byKey(
+        const ValueKey('settings-voice-noise-suppression'),
+      );
       expect(_micTestTile, findsOneWidget);
       expect(
         tester.getTopLeft(_micTestTile).dy,
         greaterThan(tester.getTopLeft(noiseTile).dy),
       );
       expect(tester.widget<SettingsTile>(_micTestTile).subtitle, isNull);
-      expect(_micTestButton('开始测试'), findsOneWidget);
+      expect(_micTestButtonLabel(tester), _zh.settingsMicTestStart);
       expect(find.byType(MicTestMeter), findsNothing);
 
-      await tester.tap(_micTestButton('开始测试'));
+      await tester.tap(_micTestButton);
       await tester.pumpAndSettle();
-      expect(core.micTestCalls, [(enabled: true, awayMessage: '测试麦克风')]);
+      expect(core.micTestCalls, [
+        (enabled: true, awayMessage: _zh.micTestAwayMessage),
+      ]);
       expect(container.read(sessionViewProvider).testingMic, isTrue);
-      expect(_micTestButton('停止'), findsOneWidget);
+      expect(_micTestButtonLabel(tester), _zh.settingsMicTestStop);
       expect(find.byType(MicTestMeter), findsOneWidget);
 
       // 未连接服务器时电平同样推到拾音电平条。
@@ -195,12 +206,15 @@ void main() {
       // 没有任何超时自动关闭。
       await tester.pump(const Duration(minutes: 5));
       expect(core.micTestCalls, hasLength(1));
-      expect(_micTestButton('停止'), findsOneWidget);
+      expect(_micTestButtonLabel(tester), _zh.settingsMicTestStop);
 
-      await tester.tap(_micTestButton('停止'));
+      await tester.tap(_micTestButton);
       await tester.pumpAndSettle();
-      expect(core.micTestCalls.last, (enabled: false, awayMessage: '测试麦克风'));
-      expect(_micTestButton('开始测试'), findsOneWidget);
+      expect(core.micTestCalls.last, (
+        enabled: false,
+        awayMessage: _zh.micTestAwayMessage,
+      ));
+      expect(_micTestButtonLabel(tester), _zh.settingsMicTestStart);
       expect(find.byType(MicTestMeter), findsNothing);
       expect(find.byType(Tooltip), findsNothing);
     },
@@ -218,10 +232,12 @@ void main() {
       await tester.pumpWidget(_app(container, _voicePage));
       await tester.pumpAndSettle();
       await tester.ensureVisible(_micTestTile);
-      await tester.tap(_micTestButton('开始测试'));
+      await tester.tap(_micTestButton);
       await tester.pumpAndSettle();
 
-      final noiseTile = find.widgetWithText(SettingsTile, '降噪');
+      final noiseTile = find.byKey(
+        const ValueKey('settings-voice-noise-suppression'),
+      );
       expect(container.read(preferencesProvider).noiseSuppression, isTrue);
       await tester.tap(noiseTile);
       await tester.pumpAndSettle();
@@ -230,9 +246,11 @@ void main() {
       await tester.pumpAndSettle();
       expect(container.read(preferencesProvider).noiseSuppression, isTrue);
 
-      expect(core.micTestCalls, [(enabled: true, awayMessage: '测试麦克风')]);
+      expect(core.micTestCalls, [
+        (enabled: true, awayMessage: _zh.micTestAwayMessage),
+      ]);
       expect(container.read(sessionViewProvider).testingMic, isTrue);
-      expect(_micTestButton('停止'), findsOneWidget);
+      expect(_micTestButtonLabel(tester), _zh.settingsMicTestStop);
     },
   );
 
@@ -251,7 +269,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.ensureVisible(_micTestTile);
 
-      await tester.tap(_micTestButton('开始测试'));
+      await tester.tap(_micTestButton);
       await tester.pumpAndSettle();
       expect(core.micTestCalls, isEmpty);
       expect(permission.openSettingsCalls, 0);
@@ -261,16 +279,18 @@ void main() {
       );
 
       permission.status = MicrophonePermissionStatus.permanentlyDenied;
-      await tester.tap(_micTestButton('开始测试'));
+      await tester.tap(_micTestButton);
       await tester.pumpAndSettle();
       expect(core.micTestCalls, isEmpty);
       expect(permission.openSettingsCalls, 1);
 
       permission.status = MicrophonePermissionStatus.granted;
-      await tester.tap(_micTestButton('开始测试'));
+      await tester.tap(_micTestButton);
       await tester.pumpAndSettle();
       expect(core.permissionCalls, [true]);
-      expect(core.micTestCalls, [(enabled: true, awayMessage: '测试麦克风')]);
+      expect(core.micTestCalls, [
+        (enabled: true, awayMessage: _zh.micTestAwayMessage),
+      ]);
     },
   );
 
@@ -300,7 +320,7 @@ void main() {
     await tester.tap(find.text('open voice'));
     await tester.pumpAndSettle();
     await tester.ensureVisible(_micTestTile);
-    await tester.tap(_micTestButton('开始测试'));
+    await tester.tap(_micTestButton);
     await tester.pumpAndSettle();
     expect(core.testing, isTrue);
 
@@ -315,7 +335,10 @@ void main() {
     navigator.pop();
     await tester.pumpAndSettle();
     expect(find.text('open voice'), findsOneWidget);
-    expect(core.micTestCalls.last, (enabled: false, awayMessage: '测试麦克风'));
+    expect(core.micTestCalls.last, (
+      enabled: false,
+      awayMessage: _zh.micTestAwayMessage,
+    ));
     expect(core.testing, isFalse);
     expect(container.read(sessionViewProvider).testingMic, isFalse);
   });
@@ -348,14 +371,14 @@ void main() {
     await tester.pumpWidget(_app(container, _voicePage));
     await tester.pumpAndSettle();
     await tester.ensureVisible(_micTestTile);
-    await tester.tap(_micTestButton('开始测试'));
+    await tester.tap(_micTestButton);
     await tester.pumpAndSettle();
 
     container.read(preferencesProvider.notifier).setLocale('en');
     await tester.pumpAndSettle();
     expect(core.micTestCalls.last, (
       enabled: true,
-      awayMessage: 'Testing microphone',
+      awayMessage: _en.micTestAwayMessage,
     ));
   });
 
@@ -377,7 +400,7 @@ void main() {
       );
       await tester.pumpAndSettle();
       await tester.ensureVisible(_micTestTile);
-      await tester.tap(_micTestButton('开始测试'));
+      await tester.tap(_micTestButton);
       await tester.pumpAndSettle();
       expect(find.byType(MicTestMeter), findsOneWidget);
 

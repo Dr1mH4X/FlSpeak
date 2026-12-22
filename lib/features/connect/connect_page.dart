@@ -547,6 +547,7 @@ class _ServerSection extends StatelessWidget {
             const SizedBox(width: 12),
             if (context.isCompact)
               Semantics(
+                key: const ValueKey('connect-add-server'),
                 label: l10n.serverAdd,
                 button: true,
                 child: TonalButtonTheme(
@@ -561,6 +562,7 @@ class _ServerSection extends StatelessWidget {
               )
             else
               TonalButton(
+                key: const ValueKey('connect-add-server'),
                 size: TonalButtonSize.section,
                 glyph: AppGlyphs.addCircle,
                 label: l10n.serverAdd,
@@ -595,6 +597,7 @@ class _ServerSection extends StatelessWidget {
                       color: dividerColorOf(context),
                     ),
                   ServerRow(
+                    key: ValueKey('server-row-${servers[index].id}'),
                     profile: servers[index],
                     lastConnected: lastConnected[servers[index].id],
                     connected: servers[index].id == connectedId,
@@ -755,6 +758,7 @@ class _ServerSearchControlState extends State<_ServerSearchControl>
                   width: collapsedWidth,
                   height: _collapsedSize,
                   child: IconButton(
+                    key: const ValueKey('connect-search-button'),
                     onPressed: _open,
                     style: ButtonStyle.from(
                       backgroundColor: Colors.transparent,
@@ -797,6 +801,7 @@ class _ServerSearchControlState extends State<_ServerSearchControl>
                         child: TapRegion(
                           onTapOutside: (_) => _focusNode.unfocus(),
                           child: SearchField(
+                            key: const ValueKey('connect-search-field'),
                             controller: _controller,
                             focusNode: _focusNode,
                             height: _collapsedSize,
@@ -852,6 +857,7 @@ class _EmptyServers extends StatelessWidget {
             ),
             const SizedBox(height: 24),
             TonalButton(
+              key: const ValueKey('connect-empty-add-server'),
               size: TonalButtonSize.bar,
               glyph: AppGlyphs.addCircle,
               label: l10n.serverEmptyAction,

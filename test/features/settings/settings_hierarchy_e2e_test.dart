@@ -12,7 +12,6 @@ import 'package:material_ui/material_ui.dart'
         Switch,
         TextButton;
 
-import 'package:flspeak/core/preferences.dart';
 import 'package:flspeak/features/settings/settings_page.dart';
 import 'package:flspeak/features/settings/widgets/settings_section.dart';
 
@@ -27,13 +26,10 @@ void main() {
         final controller = E2eSessionController();
         await mountE2eSettingsPage(tester, controller: controller);
 
-        expect(
-          find.widgetWithText(SettingsOptionsTile<String?>, '语言'),
-          findsOneWidget,
-        );
-        expect(find.widgetWithText(SettingsTile, '外观'), findsOneWidget);
-        expect(find.widgetWithText(SettingsTile, '通用'), findsOneWidget);
-        expect(find.widgetWithText(SettingsTile, '关于'), findsOneWidget);
+        expect(find.byKey(const ValueKey('settings-language')), findsOneWidget);
+        expect(find.byKey(const ValueKey('settings-theme')), findsOneWidget);
+        expect(find.byKey(const ValueKey('settings-general')), findsOneWidget);
+        expect(find.byKey(const ValueKey('settings-about')), findsOneWidget);
         expect(
           find.byType(ListHeader),
           findsNothing,
@@ -51,15 +47,36 @@ void main() {
 
         await navigateToGeneralSettings(tester);
 
-        expect(find.widgetWithText(SettingsTile, '语音'), findsOneWidget);
-        expect(find.widgetWithText(SettingsTile, '提示音'), findsOneWidget);
-        expect(find.widgetWithText(SettingsTile, '快捷键'), findsOneWidget);
-        expect(find.widgetWithText(SettingsTile, '屏幕共享'), findsOneWidget);
-        expect(find.widgetWithText(SettingsTile, '图片上传'), findsOneWidget);
-        expect(find.widgetWithText(SettingsTile, '存储与数据'), findsOneWidget);
-        expect(find.widgetWithText(SettingsTile, '自动检查更新'), findsOneWidget);
         expect(
-          find.widgetWithText(SettingsOptionsTile<AppLogLevel>, '日志等级'),
+          find.byKey(const ValueKey('settings-general-voice')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('settings-general-sound-cues')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('settings-general-hotkeys')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('settings-general-screen-share')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('settings-general-image-upload')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('settings-general-storage')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('settings-general-auto-update')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('settings-general-log-level')),
           findsOneWidget,
         );
         expect(
@@ -117,7 +134,7 @@ void main() {
         );
         await bindHotkeyViaModal(tester, micTile, key: LogicalKeyboardKey.f6);
 
-        expect(find.text('录制快捷键'), findsNothing);
+        expect(find.byKey(const ValueKey('hotkey-recorder')), findsNothing);
         expect(readTile(tester, micTile).subtitle, contains('F6'));
 
         final disk = await readPreferencesJson(path);
@@ -157,8 +174,11 @@ void main() {
 
         await clearHotkeyViaModal(tester, speakerTile);
 
-        expect(find.text('录制快捷键'), findsNothing);
-        expect(readTile(tester, speakerTile).subtitle, contains('未设置'));
+        expect(find.byKey(const ValueKey('hotkey-recorder')), findsNothing);
+        expect(
+          readTile(tester, speakerTile).subtitle,
+          contains(e2eL10nZh.settingsPttHotkeyNone),
+        );
 
         final disk = await readPreferencesJson(path);
         final hotkeys = disk['hotkeys'] as Map<String, Object?>?;
@@ -181,7 +201,10 @@ void main() {
 
         await sendPlatformKeyEvent(tester, LogicalKeyboardKey.escape);
         await tester.pumpAndSettle();
-        expect(find.widgetWithText(SettingsTile, '快捷键'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('settings-general-hotkeys')),
+          findsOneWidget,
+        );
         expect(find.byType(ListHeader), findsNothing);
 
         await navigateToHotkeysSettings(tester);
@@ -193,13 +216,19 @@ void main() {
         expect(backBtn, findsOneWidget);
         await tester.tap(backBtn);
         await tester.pumpAndSettle();
-        expect(find.widgetWithText(SettingsTile, '快捷键'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('settings-general-hotkeys')),
+          findsOneWidget,
+        );
 
         await sendPlatformKeyEvent(tester, LogicalKeyboardKey.escape);
         await tester.pumpAndSettle();
-        expect(find.widgetWithText(SettingsTile, '通用'), findsOneWidget);
-        expect(find.widgetWithText(SettingsTile, '外观'), findsOneWidget);
-        expect(find.widgetWithText(SettingsTile, '快捷键'), findsNothing);
+        expect(find.byKey(const ValueKey('settings-general')), findsOneWidget);
+        expect(find.byKey(const ValueKey('settings-theme')), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('settings-general-hotkeys')),
+          findsNothing,
+        );
       },
     );
 
@@ -224,7 +253,7 @@ void main() {
         await tester.ensureVisible(awayTile);
         await tester.tap(awayTile);
         await tester.pumpAndSettle();
-        expect(find.text('录制快捷键'), findsOneWidget);
+        expect(find.byKey(const ValueKey('hotkey-recorder')), findsOneWidget);
         expect(find.byType(Tooltip), findsNothing);
 
         await sendPlatformKeyEvent(tester, LogicalKeyboardKey.escape);
@@ -246,14 +275,20 @@ void main() {
           tester,
           HotkeyWireIds.toggleVoiceMode,
         );
-        expect(readTile(tester, voiceModeTile).subtitle, contains('未设置'));
+        expect(
+          readTile(tester, voiceModeTile).subtitle,
+          contains(e2eL10nZh.settingsPttHotkeyNone),
+        );
 
         await tester.ensureVisible(voiceModeTile);
         await tester.tap(voiceModeTile);
         await tester.pumpAndSettle();
 
-        expect(find.text('录制快捷键'), findsOneWidget);
-        expect(find.text('清除'), findsNothing);
+        expect(find.byKey(const ValueKey('hotkey-recorder')), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('hotkey-recorder-clear')),
+          findsNothing,
+        );
 
         await sendPlatformKeyEvent(tester, LogicalKeyboardKey.escape);
         await tester.pumpAndSettle();
@@ -299,7 +334,7 @@ void main() {
         await navigateToGeneralSettings(tester);
         await navigateToHotkeysSettings(tester);
 
-        final authBtn = find.text('去授权');
+        final authBtn = findHotkeyAuthorizeButtons();
         expect(authBtn, findsWidgets);
 
         mockChannel.requestPermissionResult = true;
@@ -308,7 +343,7 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(mockChannel.requestPermissionCount, greaterThanOrEqualTo(1));
-        expect(find.text('去授权'), findsNothing);
+        expect(findHotkeyAuthorizeButtons(), findsNothing);
       },
     );
 
@@ -357,8 +392,14 @@ void main() {
           tester,
           HotkeyWireIds.toggleSpeaker,
         );
-        expect(readTile(tester, micTile).subtitle, contains('仅应用内'));
-        expect(readTile(tester, speakerTile).subtitle, contains('仅应用内'));
+        expect(
+          readTile(tester, micTile).subtitle,
+          contains(e2eL10nZh.settingsPttHotkeyInAppOnly),
+        );
+        expect(
+          readTile(tester, speakerTile).subtitle,
+          contains(e2eL10nZh.settingsPttHotkeyInAppOnly),
+        );
       },
     );
   });
@@ -386,11 +427,19 @@ void main() {
         await navigateToGeneralSettings(tester);
         await navigateToVoiceSettings(tester);
 
-        expect(find.widgetWithText(SettingsTile, '按住说话'), findsOneWidget);
-        final pttTile = find.widgetWithText(SettingsTile, '按住说话快捷键');
+        expect(
+          find.byKey(const ValueKey('settings-voice-ptt-mode')),
+          findsOneWidget,
+        );
+        final pttTile = find.byKey(
+          const ValueKey('settings-hotkey-pushToTalk'),
+        );
         expect(pttTile, findsOneWidget);
         expect(readTile(tester, pttTile).subtitle, contains('V'));
-        expect(find.widgetWithText(SettingsTile, '开关麦克风快捷键'), findsNothing);
+        expect(
+          find.byKey(const ValueKey('settings-hotkey-toggleMic')),
+          findsNothing,
+        );
       },
     );
 
@@ -416,11 +465,17 @@ void main() {
         await navigateToGeneralSettings(tester);
         await navigateToVoiceSettings(tester);
 
-        expect(find.widgetWithText(SettingsTile, '按住说话'), findsOneWidget);
-        final micTile = find.widgetWithText(SettingsTile, '开关麦克风快捷键');
+        expect(
+          find.byKey(const ValueKey('settings-voice-ptt-mode')),
+          findsOneWidget,
+        );
+        final micTile = find.byKey(const ValueKey('settings-hotkey-toggleMic'));
         expect(micTile, findsOneWidget);
         expect(readTile(tester, micTile).subtitle, contains('M'));
-        expect(find.widgetWithText(SettingsTile, '按住说话快捷键'), findsNothing);
+        expect(
+          find.byKey(const ValueKey('settings-hotkey-pushToTalk')),
+          findsNothing,
+        );
       },
     );
 
@@ -446,27 +501,37 @@ void main() {
         expect(
           readTile(
             tester,
-            find.widgetWithText(SettingsTile, '按住说话快捷键'),
+            find.byKey(const ValueKey('settings-hotkey-pushToTalk')),
           ).subtitle,
           contains('V'),
         );
 
-        final pttSwitchRow = find.widgetWithText(SettingsTile, '按住说话');
+        final pttSwitchRow = find.byKey(
+          const ValueKey('settings-voice-ptt-mode'),
+        );
         await tester.tap(pttSwitchRow);
         await tester.pumpAndSettle();
 
-        expect(find.widgetWithText(SettingsTile, '按住说话快捷键'), findsNothing);
-        final linkedMicTile = find.widgetWithText(SettingsTile, '开关麦克风快捷键');
+        expect(
+          find.byKey(const ValueKey('settings-hotkey-pushToTalk')),
+          findsNothing,
+        );
+        final linkedMicTile = find.byKey(
+          const ValueKey('settings-hotkey-toggleMic'),
+        );
         expect(linkedMicTile, findsOneWidget);
         expect(readTile(tester, linkedMicTile).subtitle, contains('M'));
 
         await tester.tap(pttSwitchRow);
         await tester.pumpAndSettle();
-        expect(find.widgetWithText(SettingsTile, '按住说话快捷键'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('settings-hotkey-pushToTalk')),
+          findsOneWidget,
+        );
         expect(
           readTile(
             tester,
-            find.widgetWithText(SettingsTile, '按住说话快捷键'),
+            find.byKey(const ValueKey('settings-hotkey-pushToTalk')),
           ).subtitle,
           contains('V'),
         );
@@ -491,7 +556,9 @@ void main() {
         await tester.pumpAndSettle();
         await navigateToVoiceSettings(tester);
 
-        final voiceMicTile = find.widgetWithText(SettingsTile, '开关麦克风快捷键');
+        final voiceMicTile = find.byKey(
+          const ValueKey('settings-hotkey-toggleMic'),
+        );
         await bindHotkeyViaModal(
           tester,
           voiceMicTile,
@@ -558,17 +625,17 @@ void main() {
         expect(
           readTile(
             tester,
-            find.widgetWithText(SettingsTile, '按住说话快捷键'),
+            find.byKey(const ValueKey('settings-hotkey-pushToTalk')),
           ).subtitle,
           contains('B'),
         );
 
-        await tester.tap(find.widgetWithText(SettingsTile, '按住说话'));
+        await tester.tap(find.byKey(const ValueKey('settings-voice-ptt-mode')));
         await tester.pumpAndSettle();
         expect(
           readTile(
             tester,
-            find.widgetWithText(SettingsTile, '开关麦克风快捷键'),
+            find.byKey(const ValueKey('settings-hotkey-toggleMic')),
           ).subtitle,
           contains('N'),
         );
@@ -595,9 +662,14 @@ void main() {
         await navigateToGeneralSettings(tester);
         await navigateToVoiceSettings(tester);
 
-        final linkedTile = find.widgetWithText(SettingsTile, '开关麦克风快捷键');
+        final linkedTile = find.byKey(
+          const ValueKey('settings-hotkey-toggleMic'),
+        );
         expect(linkedTile, findsOneWidget);
-        expect(readTile(tester, linkedTile).subtitle, contains('未设置'));
+        expect(
+          readTile(tester, linkedTile).subtitle,
+          contains(e2eL10nZh.settingsPttHotkeyNone),
+        );
       },
     );
 
@@ -627,7 +699,7 @@ void main() {
 
         await clearHotkeyViaModal(
           tester,
-          find.widgetWithText(SettingsTile, '开关麦克风快捷键'),
+          find.byKey(const ValueKey('settings-hotkey-toggleMic')),
         );
 
         final disk = await readPreferencesJson(path);
@@ -666,7 +738,7 @@ void main() {
         await tester.pumpAndSettle();
         await navigateToVoiceSettings(tester);
 
-        final modeTile = find.widgetWithText(SettingsTile, '按住说话');
+        final modeTile = find.byKey(const ValueKey('settings-voice-ptt-mode'));
         for (var i = 0; i < 4; i++) {
           await tester.tap(modeTile);
           await tester.pump();
@@ -676,7 +748,7 @@ void main() {
         expect(
           readTile(
             tester,
-            find.widgetWithText(SettingsTile, '按住说话快捷键'),
+            find.byKey(const ValueKey('settings-hotkey-pushToTalk')),
           ).subtitle,
           contains('P'),
         );
@@ -733,8 +805,14 @@ void main() {
         await tester.pumpAndSettle();
         await navigateToVoiceSettings(tester);
 
-        expect(find.widgetWithText(SettingsTile, '开关麦克风快捷键'), findsOneWidget);
-        expect(find.text('去授权'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('settings-hotkey-toggleMic')),
+          findsOneWidget,
+        );
+        expect(
+          findHotkeyAuthorizeButton(HotkeyWireIds.toggleMic),
+          findsOneWidget,
+        );
       },
     );
 
@@ -748,13 +826,28 @@ void main() {
         await navigateToGeneralSettings(tester);
         await navigateToVoiceSettings(tester);
 
-        expect(find.widgetWithText(ListHeader, '麦克风'), findsOneWidget);
-        expect(find.widgetWithText(ListHeader, '设备'), findsOneWidget);
-        expect(find.widgetWithText(SettingsTile, '降噪'), findsOneWidget);
-        expect(find.widgetWithText(SettingsTile, '麦克风'), findsOneWidget);
-        expect(find.widgetWithText(SettingsTile, '扬声器'), findsOneWidget);
         expect(
-          find.widgetWithText(SettingsOptionsTile<VoiceMeterSource>, '音频显示'),
+          find.widgetWithText(ListHeader, e2eL10nZh.settingsVoiceMicrophone),
+          findsOneWidget,
+        );
+        expect(
+          find.widgetWithText(ListHeader, e2eL10nZh.settingsVoiceDevices),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('settings-voice-noise-suppression')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('settings-voice-input-device')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('settings-voice-output-device')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('settings-voice-meter')),
           findsOneWidget,
         );
       },
@@ -788,7 +881,7 @@ void main() {
           key: LogicalKeyboardKey.keyM,
         );
 
-        expect(find.text('录制快捷键'), findsNothing);
+        expect(find.byKey(const ValueKey('hotkey-recorder')), findsNothing);
         final subtitle = readTile(tester, tile).subtitle ?? '';
         expect(subtitle, contains('M'));
         expect(subtitle.toLowerCase(), contains('ctrl'));
@@ -1014,11 +1107,11 @@ void main() {
         await tester.ensureVisible(micTile);
         await tester.tap(micTile);
         await tester.pumpAndSettle();
-        expect(find.text('录制快捷键'), findsOneWidget);
+        expect(find.byKey(const ValueKey('hotkey-recorder')), findsOneWidget);
 
         await sendPlatformKeyEvent(tester, LogicalKeyboardKey.escape);
         await tester.pumpAndSettle();
-        expect(find.text('录制快捷键'), findsNothing);
+        expect(find.byKey(const ValueKey('hotkey-recorder')), findsNothing);
 
         final disk = await readPreferencesJson(path);
         expect(
@@ -1065,7 +1158,7 @@ void main() {
           await sendPlatformKeyUp(tester, modifier);
           await tester.pumpAndSettle();
           expect(
-            find.text('录制快捷键'),
+            find.byKey(const ValueKey('hotkey-recorder')),
             findsOneWidget,
             reason:
                 'Modifier-only press ${modifier.keyLabel} must not close recorder modal',
@@ -1080,7 +1173,10 @@ void main() {
 
         await sendPlatformKeyEvent(tester, LogicalKeyboardKey.escape);
         await tester.pumpAndSettle();
-        expect(readTile(tester, micTile).subtitle, contains('未设置'));
+        expect(
+          readTile(tester, micTile).subtitle,
+          contains(e2eL10nZh.settingsPttHotkeyNone),
+        );
       },
     );
 
@@ -1120,11 +1216,11 @@ void main() {
         );
 
         expect(
-          find.text('录制快捷键'),
+          find.byKey(const ValueKey('hotkey-recorder')),
           findsOneWidget,
           reason: 'Unsupported key F21 on macOS must keep recorder modal open',
         );
-        expect(find.text('不支持该按键。'), findsOneWidget);
+        expectRecorderError(tester, e2eL10nZh.settingsHotkeyRecordUnsupported);
         expectRecorderErrorFeedback(
           tester,
           baselineTexts: baselineTexts,
@@ -1137,12 +1233,12 @@ void main() {
           platform: 'windows',
         );
         expect(
-          find.text('录制快捷键'),
+          find.byKey(const ValueKey('hotkey-recorder')),
           findsOneWidget,
           reason:
               'Unsupported key Insert on macOS must keep recorder modal open',
         );
-        expect(find.text('不支持该按键。'), findsOneWidget);
+        expectRecorderError(tester, e2eL10nZh.settingsHotkeyRecordUnsupported);
 
         await sendPlatformKeyEvent(tester, LogicalKeyboardKey.escape);
         await tester.pumpAndSettle();
@@ -1198,7 +1294,7 @@ void main() {
         );
 
         expect(
-          find.text('录制快捷键'),
+          find.byKey(const ValueKey('hotkey-recorder')),
           findsOneWidget,
           reason: 'Conflicting shortcut must stay in recorder modal with error feedback',
         );
@@ -1271,7 +1367,7 @@ void main() {
           key: LogicalKeyboardKey.keyM,
         );
 
-        expect(find.text('录制快捷键'), findsNothing);
+        expect(find.byKey(const ValueKey('hotkey-recorder')), findsNothing);
         final disk = await readPreferencesJson(path);
         final hotkeys = disk['hotkeys'] as Map<String, Object?>;
         expect(
@@ -1326,7 +1422,7 @@ void main() {
         );
 
         expect(
-          find.text('录制快捷键'),
+          find.byKey(const ValueKey('hotkey-recorder')),
           findsOneWidget,
           reason: 'pushToTalk rejects modifier combos because allowsModifiers is false',
         );
@@ -1370,18 +1466,39 @@ void main() {
         await openSettingsFromApp(tester, container);
         await navigateToGeneralSettings(tester);
 
-        expect(find.widgetWithText(SettingsTile, '快捷键'), findsNothing);
-        expect(find.widgetWithText(SettingsTile, '语音'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('settings-general-hotkeys')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey('settings-general-voice')),
+          findsOneWidget,
+        );
 
         await navigateToVoiceSettings(tester);
-        expect(find.widgetWithText(SettingsTile, '按住说话'), findsOneWidget);
-        expect(find.widgetWithText(SettingsTile, '按住说话快捷键'), findsNothing);
-        expect(find.widgetWithText(SettingsTile, '开关麦克风快捷键'), findsNothing);
+        expect(
+          find.byKey(const ValueKey('settings-voice-ptt-mode')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('settings-hotkey-pushToTalk')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey('settings-hotkey-toggleMic')),
+          findsNothing,
+        );
 
-        await tester.tap(find.widgetWithText(SettingsTile, '按住说话'));
+        await tester.tap(find.byKey(const ValueKey('settings-voice-ptt-mode')));
         await tester.pumpAndSettle();
-        expect(find.widgetWithText(SettingsTile, '按住说话快捷键'), findsNothing);
-        expect(find.widgetWithText(SettingsTile, '开关麦克风快捷键'), findsNothing);
+        expect(
+          find.byKey(const ValueKey('settings-hotkey-pushToTalk')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey('settings-hotkey-toggleMic')),
+          findsNothing,
+        );
         expect(mockChannel.calls, isEmpty);
       },
     );
@@ -1417,46 +1534,53 @@ void main() {
           tester,
           HotkeyWireIds.toggleMic,
         );
-        expect(readTile(tester, micTile).subtitle, contains('仅应用内'));
-        expect(readTile(tester, micTile).subtitle, isNot(contains('全局快捷键未授权')));
-        expect(find.text('去授权'), findsNothing);
+        expect(
+          readTile(tester, micTile).subtitle,
+          contains(e2eL10nZh.settingsPttHotkeyInAppOnly),
+        );
+        expect(
+          readTile(tester, micTile).subtitle,
+          isNot(contains(e2eL10nZh.settingsPttHotkeyPortalPermissionRequired)),
+        );
+        expect(findHotkeyAuthorizeButtons(), findsNothing);
       },
     );
 
-    testWidgets('Windows recorder accepts Insert and F13 and rejects PrintScreen', (
-      tester,
-    ) async {
-      useTestPlatform(TargetPlatform.windows);
-      MockGlobalHotkeyChannel().install();
-      final controller = E2eSessionController();
-      final (container, path) = await mountE2eApp(
-        tester,
-        controller: controller,
-      );
+    testWidgets(
+      'Windows recorder accepts Insert and F13 and rejects PrintScreen',
+      (tester) async {
+        useTestPlatform(TargetPlatform.windows);
+        MockGlobalHotkeyChannel().install();
+        final controller = E2eSessionController();
+        final (container, path) = await mountE2eApp(
+          tester,
+          controller: controller,
+        );
 
-      await openSettingsFromApp(tester, container);
-      await navigateToGeneralSettings(tester);
-      await navigateToHotkeysSettings(tester);
+        await openSettingsFromApp(tester, container);
+        await navigateToGeneralSettings(tester);
+        await navigateToHotkeysSettings(tester);
 
-      final micTile = findHotkeyTileOnHotkeysPage(
-        tester,
-        HotkeyWireIds.toggleMic,
-      );
-      await tester.ensureVisible(micTile);
-      await tester.tap(micTile);
-      await tester.pumpAndSettle();
+        final micTile = findHotkeyTileOnHotkeysPage(
+          tester,
+          HotkeyWireIds.toggleMic,
+        );
+        await tester.ensureVisible(micTile);
+        await tester.tap(micTile);
+        await tester.pumpAndSettle();
 
-      await sendKeyChord(tester, key: LogicalKeyboardKey.printScreen);
-      expect(find.text('录制快捷键'), findsOneWidget);
-      expect(find.text('不支持该按键。'), findsOneWidget);
+        await sendKeyChord(tester, key: LogicalKeyboardKey.printScreen);
+        expect(find.byKey(const ValueKey('hotkey-recorder')), findsOneWidget);
+        expectRecorderError(tester, e2eL10nZh.settingsHotkeyRecordUnsupported);
 
-      await sendKeyChord(tester, key: LogicalKeyboardKey.insert);
-      expect(find.text('录制快捷键'), findsNothing);
-      final disk = await readPreferencesJson(path);
-      expect(
-        (disk['hotkeys'] as Map)[HotkeyWireIds.toggleMic],
-        equals(bindingJson(LogicalKeyboardKey.insert)),
-      );
-    });
+        await sendKeyChord(tester, key: LogicalKeyboardKey.insert);
+        expect(find.byKey(const ValueKey('hotkey-recorder')), findsNothing);
+        final disk = await readPreferencesJson(path);
+        expect(
+          (disk['hotkeys'] as Map)[HotkeyWireIds.toggleMic],
+          equals(bindingJson(LogicalKeyboardKey.insert)),
+        );
+      },
+    );
   });
 }

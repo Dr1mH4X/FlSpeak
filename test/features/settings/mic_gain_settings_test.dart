@@ -20,7 +20,6 @@ import 'package:flspeak/core/preferences.dart';
 import 'package:flspeak/core/providers.dart';
 import 'package:flspeak/core/update_check.dart';
 import 'package:flspeak/features/settings/settings_page.dart';
-import 'package:flspeak/features/settings/widgets/settings_section.dart';
 import 'package:flspeak/l10n/app_localizations.dart';
 import 'package:flspeak/localization.dart';
 import 'package:flspeak/theme/app_theme.dart';
@@ -155,13 +154,23 @@ void main() {
       await tester.pumpWidget(_app(container, _voicePage));
       await tester.pumpAndSettle();
 
-      final noiseTile = find.widgetWithText(SettingsTile, '降噪');
-      final gainTitle = find.text('麦克风增益');
-      final micTestTile = find.widgetWithText(SettingsTile, '测试麦克风');
+      final zh = lookupAppLocalizations(const Locale('zh'));
+      final noiseTile = find.byKey(
+        const ValueKey('settings-voice-noise-suppression'),
+      );
+      final gainTile = find.byKey(const ValueKey('settings-voice-mic-gain'));
+      final gainTitle = find.descendant(
+        of: gainTile,
+        matching: find.text(zh.settingsMicGain),
+      );
+      final micTestTile = find.byKey(const ValueKey('settings-voice-mic-test'));
 
       expect(gainTitle, findsOneWidget);
       expect(find.text('0 dB'), findsOneWidget);
-      expect(find.bySemanticsLabel('重置麦克风增益'), findsNothing);
+      expect(
+        find.byKey(const ValueKey('settings-voice-mic-gain-reset')),
+        findsNothing,
+      );
       expect(
         tester.getTopLeft(gainTitle).dy,
         greaterThan(tester.getTopLeft(noiseTile).dy),
@@ -188,13 +197,16 @@ void main() {
       final boostedDb = core.gainCalls.last.gainDb;
       expect(boostedDb, greaterThan(0));
       expect(find.text('+$boostedDb dB'), findsOneWidget);
-      expect(find.bySemanticsLabel('重置麦克风增益'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('settings-voice-mic-gain-reset')),
+        findsOneWidget,
+      );
 
       // 无障碍语义步进（onDecrease / 键盘同源 _adjust）同样按 1 dB 步进并立即持久化。
       final semanticsHandle = tester.ensureSemantics();
       try {
         final sliderNode = tester.getSemantics(sliderFinder);
-        expect(sliderNode.label, contains('麦克风增益'));
+        expect(sliderNode.label, contains(zh.settingsMicGain));
         tester.semantics.performAction(
           find.semantics.byAction(SemanticsAction.decrease),
           SemanticsAction.decrease,
@@ -219,11 +231,16 @@ void main() {
       expect(find.text('-8 dB'), findsOneWidget);
 
       // 点击一键归零将当前生效设备恢复为 0 dB 并隐藏重置按钮。
-      await tester.tap(find.bySemanticsLabel('重置麦克风增益'));
+      await tester.tap(
+        find.byKey(const ValueKey('settings-voice-mic-gain-reset')),
+      );
       await tester.pumpAndSettle();
       expect(core.gainCalls.last, (gainDb: 0, persist: true));
       expect(find.text('0 dB'), findsOneWidget);
-      expect(find.bySemanticsLabel('重置麦克风增益'), findsNothing);
+      expect(
+        find.byKey(const ValueKey('settings-voice-mic-gain-reset')),
+        findsNothing,
+      );
 
       // 设备拔出触发回退系统默认时，自动切回内置麦此前保存的增益。
       core.currentInputId = null;
@@ -283,7 +300,10 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('Microphone gain'), findsOneWidget);
+      expect(
+        find.text(lookupAppLocalizations(const Locale('en')).settingsMicGain),
+        findsOneWidget,
+      );
       expect(tester.takeException(), isNull);
 
       // 首笔调用在途期间连续触发多次拖动与最终松手持久化，不得丢失 persist=true。

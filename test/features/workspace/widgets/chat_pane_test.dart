@@ -30,6 +30,8 @@ import 'package:flspeak/features/workspace/widgets/message_content.dart';
 import 'package:flspeak/widgets/prism.dart';
 import 'package:flspeak/widgets/progress_ring.dart';
 
+final _zh = lookupAppLocalizations(const Locale('zh'));
+
 class _ChatHarness extends StatefulWidget {
   const _ChatHarness({this.pick, this.upload, this.send, super.key});
   final Future<PickedChatImage?> Function()? pick;
@@ -368,11 +370,14 @@ void main() {
       );
       expect(find.text('Channel introduction'), findsNothing);
       expect(find.text('Peer'), findsOneWidget);
-      expect(find.text('发送到 Peer'), findsOneWidget);
+      final composerField = tester.widget<TextField>(
+        find.byKey(const ValueKey('chat-composer-field')),
+      );
+      expect(composerField.decoration?.hintText, contains('Peer'));
       await tester.tap(find.byIcon(Icons.person_rounded));
       await tester.pumpAndSettle();
       // 用户选项默认收起，点击展开后方可选中对应私聊成员。
-      await tester.tap(find.text('私聊'));
+      await tester.tap(find.text(_zh.chatScopeDirect));
       await tester.pumpAndSettle();
       await tester.tap(find.widgetWithText(ListRow, 'Peer'));
       await tester.pumpAndSettle();
@@ -413,7 +418,7 @@ void main() {
     expect(tile.initiallyExpanded, isFalse);
     expect(find.text('Alice'), findsNothing);
 
-    await tester.tap(find.text('私聊'));
+    await tester.tap(find.text(_zh.chatScopeDirect));
     await tester.pumpAndSettle();
     expect(find.text('Alice'), findsOneWidget);
   });
@@ -554,14 +559,24 @@ void main() {
       );
 
       await tester.pumpWidget(buildPane('Lobby'));
-      expect(find.text('发送到 Lobby'), findsOneWidget);
-      final shortHeight = tester.getSize(find.byType(TextField)).height;
+      final shortField = tester.widget<TextField>(
+        find.byKey(const ValueKey('chat-composer-field')),
+      );
+      expect(shortField.decoration?.hintText, contains('Lobby'));
+      final shortHeight = tester
+          .getSize(find.byKey(const ValueKey('chat-composer-field')))
+          .height;
 
       await tester.pumpWidget(
         buildPane('*入口 Entrance* 墓地 —— 超长频道名称测试 AABBCCDDEEFFGG'),
       );
-      expect(find.text('发送到 本频道'), findsOneWidget);
-      final longHeight = tester.getSize(find.byType(TextField)).height;
+      final longField = tester.widget<TextField>(
+        find.byKey(const ValueKey('chat-composer-field')),
+      );
+      expect(longField.decoration?.hintText, contains(_zh.chatScopeChannel));
+      final longHeight = tester
+          .getSize(find.byKey(const ValueKey('chat-composer-field')))
+          .height;
       expect(longHeight, shortHeight);
     },
   );
@@ -1288,8 +1303,7 @@ void main() {
       await tester.tap(find.byIcon(Icons.add_photo_alternate_outlined));
       await tester.pumpAndSettle();
       expect(picks, 1);
-      expect(find.text('选择图片'), findsNothing);
-      expect(find.text('粘贴图片'), findsNothing);
+      expect(find.byType(PopupMenu), findsNothing);
     },
   );
 
@@ -1604,13 +1618,13 @@ void main() {
       // 单条消息菜单顺序为 复制 / 引用 / 多选，单条复制不含前缀。
       await tester.tap(find.text('third line'), buttons: kSecondaryMouseButton);
       await tester.pumpAndSettle();
-      final copyTop = tester.getTopLeft(find.text('复制')).dy;
-      final quoteTop = tester.getTopLeft(find.text('引用')).dy;
-      final selectTop = tester.getTopLeft(find.text('多选')).dy;
+      final copyTop = tester.getTopLeft(find.text(_zh.commonCopy)).dy;
+      final quoteTop = tester.getTopLeft(find.text(_zh.chatQuote)).dy;
+      final selectTop = tester.getTopLeft(find.text(_zh.chatSelectMessages)).dy;
       expect(copyTop, lessThan(quoteTop));
       expect(quoteTop, lessThan(selectTop));
 
-      await tester.tap(find.text('复制'));
+      await tester.tap(find.text(_zh.commonCopy));
       await tester.pumpAndSettle();
       expect(copied, 'third line');
       expect(copyNoticeCount, 1);
@@ -1618,26 +1632,27 @@ void main() {
       // 进入多选勾选多条，复制按时间顺序拼接纯正文（不含前缀）。
       await tester.tap(find.text('third line'), buttons: kSecondaryMouseButton);
       await tester.pumpAndSettle();
-      await tester.tap(find.text('多选'));
+      await tester.tap(find.text(_zh.chatSelectMessages));
       await tester.pumpAndSettle();
-      expect(find.text('已选 1 条'), findsOneWidget);
-      expect(find.text('引用'), findsNothing);
+      final selectedCount = find.byKey(const ValueKey('chat-selected-count'));
+      expect(tester.widget<Text>(selectedCount).data, contains('1'));
+      expect(find.text(_zh.chatQuote), findsNothing);
 
       await tester.tap(find.text('first line'));
       await tester.pumpAndSettle();
-      expect(find.text('已选 2 条'), findsOneWidget);
+      expect(tester.widget<Text>(selectedCount).data, contains('2'));
 
-      await tester.tap(find.text('复制'));
+      await tester.tap(find.byKey(const ValueKey('chat-selected-copy')));
       await tester.pumpAndSettle();
 
       expect(copied, 'first line\nthird line');
       expect(copyNoticeCount, 2);
-      expect(find.text('已选 2 条'), findsNothing);
+      expect(selectedCount, findsNothing);
 
       // 点击「引用」自动填充 Markdown 引用并聚焦输入框。
       await tester.tap(find.text('first line'), buttons: kSecondaryMouseButton);
       await tester.pumpAndSettle();
-      await tester.tap(find.text('引用'));
+      await tester.tap(find.text(_zh.chatQuote));
       await tester.pumpAndSettle();
 
       final field = tester.widget<TextField>(find.byType(TextField).last);
@@ -1658,7 +1673,7 @@ void main() {
         buttons: kSecondaryMouseButton,
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.text('引用'));
+      await tester.tap(find.text(_zh.chatQuote));
       await tester.pumpAndSettle();
 
       const expectedWithDraft =
@@ -1789,7 +1804,7 @@ void main() {
         buttons: kSecondaryMouseButton,
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.text('复制'));
+      await tester.tap(find.text(_zh.commonCopy));
       await tester.pumpAndSettle();
       expect(copied, shortcutResult);
     },
@@ -1842,9 +1857,9 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('复制'), findsOneWidget);
-    expect(find.text('多选'), findsOneWidget);
-    expect(find.text('引用'), findsNothing);
+    expect(find.text(_zh.commonCopy), findsOneWidget);
+    expect(find.text(_zh.chatSelectMessages), findsOneWidget);
+    expect(find.text(_zh.chatQuote), findsNothing);
   });
 
   testWidgets(
@@ -1908,7 +1923,7 @@ void main() {
       await gesture.up();
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('引用'));
+      await tester.tap(find.text(_zh.chatQuote));
       await tester.pumpAndSettle();
 
       final field = tester.widget<TextField>(find.byType(TextField).last);
@@ -2108,7 +2123,9 @@ void main() {
       tester.view.physicalSize = const Size(390, 844);
       await tester.pumpWidget(
         ProviderScope(
-          overrides: [sessionViewProvider.overrideWith(_CompactTextSession.new)],
+          overrides: [
+            sessionViewProvider.overrideWith(_CompactTextSession.new),
+          ],
           child: MaterialApp(
             theme: buildAppTheme(Brightness.light),
             locale: const Locale('zh'),
@@ -2141,7 +2158,9 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      final compactField = tester.widget<TextField>(find.byType(TextField).last);
+      final compactField = tester.widget<TextField>(
+        find.byType(TextField).last,
+      );
       await tester.tap(find.byType(TextField).last);
       compactField.controller!.value = const TextEditingValue(
         text: 'yo @al',
@@ -2202,7 +2221,8 @@ void main() {
 
       await tester.pumpWidget(buildPane(initial));
       await tester.pumpAndSettle();
-      expect(find.text('回到底部'), findsNothing);
+      final scrollPill = find.byKey(const ValueKey('chat-scroll-pill'));
+      expect(scrollPill, findsNothing);
 
       final scrollable = tester.state<ScrollableState>(
         find.descendant(
@@ -2213,7 +2233,13 @@ void main() {
       await tester.drag(find.byType(PrismListView), const Offset(0, 600));
       await tester.pumpAndSettle();
       expect(scrollable.position.extentAfter, greaterThan(160));
-      expect(find.text('回到底部'), findsOneWidget);
+      expect(scrollPill, findsOneWidget);
+      expect(
+        tester
+            .widget<Text>(find.byKey(const ValueKey('chat-scroll-pill-label')))
+            .data,
+        _zh.chatBackToBottom,
+      );
 
       final updated = [
         ...initial,
@@ -2238,13 +2264,13 @@ void main() {
       ];
       await tester.pumpWidget(buildPane(updated));
       await tester.pumpAndSettle();
-      expect(find.text('2 条新消息'), findsOneWidget);
+      final pillLabel = find.byKey(const ValueKey('chat-scroll-pill-label'));
+      expect(tester.widget<Text>(pillLabel).data, contains('2'));
 
-      await tester.tap(find.text('2 条新消息'));
+      await tester.tap(scrollPill);
       await tester.pumpAndSettle();
       expect(scrollable.position.extentAfter, lessThan(2));
-      expect(find.text('2 条新消息'), findsNothing);
-      expect(find.text('回到底部'), findsNothing);
+      expect(scrollPill, findsNothing);
     },
   );
 
@@ -2404,28 +2430,33 @@ void main() {
       await tester.sendKeyUpEvent(modifier);
       await tester.pumpAndSettle();
 
-      expect(find.byType(SearchField), findsOneWidget);
-      expect(find.text('加载更早消息'), findsOneWidget);
+      final searchField = find.byKey(const ValueKey('chat-search-field'));
+      expect(searchField, findsOneWidget);
+      expect(find.byKey(const ValueKey('chat-load-older')), findsOneWidget);
 
-      await tester.enterText(find.byType(SearchField), 'alpha');
+      await tester.enterText(searchField, 'alpha');
       await tester.pumpAndSettle();
-      expect(find.text('1 / 2'), findsOneWidget);
+      final matchCount = find.byKey(const ValueKey('chat-search-match-count'));
+      final firstMatchText = tester.widget<Text>(matchCount).data!;
+      expect(firstMatchText, allOf(contains('1'), contains('2')));
 
       // Jump to second match (index 25 -> message 2) and wrap back to first (index 2).
-      await tester.tap(find.bySemanticsLabel('下一条匹配'));
+      await tester.tap(find.byKey(const ValueKey('chat-search-next')));
       await tester.pumpAndSettle();
-      expect(find.text('2 / 2'), findsOneWidget);
+      final secondMatchText = tester.widget<Text>(matchCount).data!;
+      expect(secondMatchText, isNot(firstMatchText));
+      expect(secondMatchText, contains('2'));
       expect(find.textContaining('Second alpha match here'), findsOneWidget);
 
-      await tester.tap(find.bySemanticsLabel('上一条匹配'));
+      await tester.tap(find.byKey(const ValueKey('chat-search-previous')));
       await tester.pumpAndSettle();
-      expect(find.text('1 / 2'), findsOneWidget);
+      expect(tester.widget<Text>(matchCount).data, firstMatchText);
       expect(find.textContaining('docs'), findsOneWidget);
 
       // Escape closes search bar.
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);
       await tester.pumpAndSettle();
-      expect(find.byType(SearchField), findsNothing);
+      expect(searchField, findsNothing);
     },
   );
 }

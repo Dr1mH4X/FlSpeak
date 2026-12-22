@@ -81,6 +81,7 @@ Future<void> showIdentityDialog(
     footer: (context) => ModalActionBar(
       actions: [
         ModalAction(
+          key: const ValueKey('identity-dialog-done'),
           label: AppLocalizations.of(context).commonDone,
           tone: ModalActionTone.primary,
           onPressed: () async {
@@ -218,6 +219,7 @@ class _IdentityDialogContentState extends State<_IdentityDialogContent> {
     if (uid == null) {
       return Consumer(
         builder: (context, ref, _) => Semantics(
+          key: const ValueKey('identity-avatar'),
           button: true,
           label: l10n.avatarManage,
           child: AnimatedInkWell(
@@ -241,6 +243,7 @@ class _IdentityDialogContentState extends State<_IdentityDialogContent> {
             ? avatar.value
             : widget.avatarBytes;
         return Semantics(
+          key: const ValueKey('identity-avatar'),
           button: true,
           label: l10n.avatarManage,
           child: AnimatedInkWell(
@@ -327,6 +330,7 @@ class _IdentityDialogContentState extends State<_IdentityDialogContent> {
         const SelectionBadge(size: 20),
         const SizedBox(width: 4),
         IconButton(
+          key: const ValueKey('identity-edit'),
           onPressed: _startEditing,
           iconSize: IconSizes.small,
           style: ButtonStyle.from(
@@ -357,6 +361,7 @@ class _IdentityDialogContentState extends State<_IdentityDialogContent> {
         const SizedBox(width: 8),
         Expanded(
           child: TextField(
+            key: const ValueKey('identity-nickname-field'),
             controller: _draft,
             autofocus: true,
             enabled: !_busy,
@@ -390,6 +395,7 @@ class _IdentityDialogContentState extends State<_IdentityDialogContent> {
           ),
         ),
         IconButton(
+          key: const ValueKey('identity-save'),
           onPressed: _busy ? null : _commit,
           iconSize: IconSizes.small,
           style: ButtonStyle.from(
@@ -401,6 +407,7 @@ class _IdentityDialogContentState extends State<_IdentityDialogContent> {
           icon: Icon(Icons.check_rounded, semanticLabel: l10n.identitySave),
         ),
         IconButton(
+          key: const ValueKey('identity-cancel'),
           onPressed: _busy ? null : _cancelEditing,
           iconSize: IconSizes.small,
           style: ButtonStyle.from(

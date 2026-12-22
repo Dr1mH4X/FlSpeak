@@ -385,6 +385,8 @@ const _sampleOfferSdp =
     'v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=mid:0\r\na=rtpmap:96 VP8/90000\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=mid:1\r\na=sendonly\r\na=rtpmap:111 opus/48000/2\r\n';
 
 void main() {
+  final zh = lookupAppLocalizations(const Locale('zh'));
+  final en = lookupAppLocalizations(const Locale('en'));
   testWidgets(
     'viewer shows volume slider and mute button when stream hasAudio is true and restores previous volume on unmute',
     (tester) async {
@@ -423,7 +425,7 @@ void main() {
       final sliderFinder = find.byKey(const ValueKey('stream-volume-slider'));
       expect(muteFinder, findsOneWidget);
       expect(sliderFinder, findsOneWidget);
-      expect(find.bySemanticsLabel('共享音量'), findsOneWidget);
+      expect(find.bySemanticsLabel(zh.streamVolume), findsOneWidget);
       expect(find.byType(Tooltip), findsNothing);
       expect(tester.takeException(), isNull);
 
@@ -650,7 +652,10 @@ void main() {
         const ValueKey('stream-publisher-audio-mute-toggle'),
       );
       expect(pubMuteFinder, findsOneWidget);
-      expect(find.bySemanticsLabel('静音共享声音'), findsOneWidget);
+      expect(
+        find.bySemanticsLabel(zh.streamPublisherMuteAudio),
+        findsOneWidget,
+      );
       expect(bindings.lastCapturedStream?.audioTrack?.enabled, isTrue);
 
       // Mute shared audio mid-stream.
@@ -658,7 +663,10 @@ void main() {
       await tester.pump();
       expect(container.read(streamPublisherProvider).isAudioMuted, isTrue);
       expect(bindings.lastCapturedStream?.audioTrack?.enabled, isFalse);
-      expect(find.bySemanticsLabel('取消静音共享声音'), findsOneWidget);
+      expect(
+        find.bySemanticsLabel(zh.streamPublisherUnmuteAudio),
+        findsOneWidget,
+      );
 
       // Unmute shared audio mid-stream.
       await tester.tap(pubMuteFinder);
@@ -803,7 +811,7 @@ void main() {
         buttons: kSecondaryMouseButton,
       );
       await tester.pump(const Duration(milliseconds: 250));
-      await tester.tap(find.text('Stream stats'));
+      await tester.tap(find.text(en.streamQualityStats));
       await tester.pump();
       await tester.pump();
 

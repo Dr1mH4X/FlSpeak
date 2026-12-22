@@ -101,6 +101,9 @@ class ChannelDetailsPane extends ConsumerWidget {
                               ),
                               const SizedBox(height: 8),
                               TextButton.icon(
+                                key: const ValueKey(
+                                  'channel-description-retry',
+                                ),
                                 onPressed: () => ref.invalidate(
                                   channelDescriptionProvider(channel.id),
                                 ),

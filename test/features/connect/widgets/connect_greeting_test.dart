@@ -38,23 +38,28 @@ Widget _app({
 }
 
 void main() {
+  final zh = lookupAppLocalizations(const Locale('zh'));
+  final en = lookupAppLocalizations(const Locale('en'));
+
   testWidgets('greeting follows the local day period', (tester) async {
-    final cases = <(DateTime, String)>[
-      (DateTime(2026, 5, 1, 5), '上午好，Alice'),
-      (DateTime(2026, 5, 1, 11, 59), '上午好，Alice'),
-      (DateTime(2026, 5, 1, 12), '下午好，Alice'),
-      (DateTime(2026, 5, 1, 17, 59), '下午好，Alice'),
-      (DateTime(2026, 5, 1, 18), '晚上好，Alice'),
-      (DateTime(2026, 5, 1, 23, 59), '晚上好，Alice'),
-      (DateTime(2026, 5, 1, 0), '夜深了，Alice'),
-      (DateTime(2026, 5, 1, 4, 59), '夜深了，Alice'),
+    final cases = <(DateTime, String Function(String))>[
+      (DateTime(2026, 5, 1, 5), zh.connectGreetingMorning),
+      (DateTime(2026, 5, 1, 11, 59), zh.connectGreetingMorning),
+      (DateTime(2026, 5, 1, 12), zh.connectGreetingAfternoon),
+      (DateTime(2026, 5, 1, 17, 59), zh.connectGreetingAfternoon),
+      (DateTime(2026, 5, 1, 18), zh.connectGreetingEvening),
+      (DateTime(2026, 5, 1, 23, 59), zh.connectGreetingEvening),
+      (DateTime(2026, 5, 1, 0), zh.connectGreetingLateNight),
+      (DateTime(2026, 5, 1, 4, 59), zh.connectGreetingLateNight),
     ];
 
-    for (final (time, expected) in cases) {
+    for (final (time, format) in cases) {
       await tester.pumpWidget(_app(clock: () => time));
       await tester.pumpAndSettle();
 
+      final expected = format('Alice');
       expect(find.text(expected), findsOneWidget, reason: '$time');
+      expect(expected, contains('Alice'));
     }
   });
 
@@ -63,13 +68,13 @@ void main() {
     await tester.pumpWidget(_app(clock: () => now));
     await tester.pumpAndSettle();
 
-    expect(find.text('上午好，Alice'), findsOneWidget);
+    expect(find.text(zh.connectGreetingMorning('Alice')), findsOneWidget);
 
     now = DateTime(2026, 5, 1, 12, 0, 30);
     await tester.pump(const Duration(minutes: 1));
     await tester.pumpAndSettle();
 
-    expect(find.text('下午好，Alice'), findsOneWidget);
+    expect(find.text(zh.connectGreetingAfternoon('Alice')), findsOneWidget);
   });
 
   testWidgets('greeting omits placeholder nicknames', (tester) async {
@@ -83,7 +88,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('你好'), findsOneWidget);
+    expect(find.text(zh.connectGreetingHello), findsOneWidget);
     expect(
       find.textContaining(SessionPreferences.fallbackNickname),
       findsNothing,
@@ -104,14 +109,14 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('欢迎回来'), findsOneWidget);
+    expect(find.text(zh.connectGreetingWelcomeBack), findsOneWidget);
   });
 
   testWidgets('prompt keeps the provider choice', (tester) async {
     final cases = <(ConnectPrompt, String)>[
-      (ConnectPrompt.whereToChat, '今天去哪聊？'),
-      (ConnectPrompt.whatToDo, '今天做点什么？'),
-      (ConnectPrompt.hopIn, '选个频道开麦？'),
+      (ConnectPrompt.whereToChat, zh.connectPromptWhere),
+      (ConnectPrompt.whatToDo, zh.connectPromptDoing),
+      (ConnectPrompt.hopIn, zh.connectPromptHopIn),
     ];
 
     for (final (prompt, expected) in cases) {
@@ -134,8 +139,8 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('Good evening, Alice'), findsOneWidget);
-    expect(find.text('Ready to hop in?'), findsOneWidget);
+    expect(find.text(en.connectGreetingEvening('Alice')), findsOneWidget);
+    expect(find.text(en.connectPromptHopIn), findsOneWidget);
   });
 
   testWidgets('greeting name stays on one line with ellipsis', (tester) async {
@@ -150,7 +155,7 @@ void main() {
     await tester.pumpAndSettle();
 
     final greeting = tester.widget<Text>(
-      find.text('上午好，A very long identity name'),
+      find.text(zh.connectGreetingMorning('A very long identity name')),
     );
     expect(greeting.maxLines, 1);
     expect(greeting.overflow, TextOverflow.ellipsis);

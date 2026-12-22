@@ -844,7 +844,7 @@ void main() {
       );
       await tester.drag(find.byType(PrismListView), const Offset(0, 600));
       await tester.pumpAndSettle();
-      expect(find.text('回到底部'), findsOneWidget);
+      expect(find.byKey(const ValueKey('chat-scroll-pill')), findsOneWidget);
 
       final appended = [
         ...initial,
@@ -864,7 +864,12 @@ void main() {
         await tester.pump();
       });
       expect(unreadRebuilds, 0);
-      expect(find.text('1 条新消息'), findsOneWidget);
+      expect(
+        tester
+            .widget<Text>(find.byKey(const ValueKey('chat-scroll-pill-label')))
+            .data,
+        contains('1'),
+      );
 
       // Open search, query adjacent visible matches, and step Next -> <= 2 MessageContent rebuilds.
       final modifier =
@@ -872,9 +877,11 @@ void main() {
               defaultTargetPlatform == TargetPlatform.iOS
           ? LogicalKeyboardKey.metaLeft
           : LogicalKeyboardKey.controlLeft;
-      await tester.tap(find.byType(SearchField).evaluate().isEmpty
-          ? find.byType(EditableText).first
-          : find.byType(SearchField));
+      await tester.tap(
+        find.byType(SearchField).evaluate().isEmpty
+            ? find.byType(EditableText).first
+            : find.byType(SearchField),
+      );
       await tester.sendKeyDownEvent(modifier);
       await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
       await tester.sendKeyUpEvent(modifier);
@@ -882,12 +889,22 @@ void main() {
 
       await tester.enterText(find.byType(SearchField), 'Needle');
       await tester.pumpAndSettle();
-      expect(find.text('1 / 2'), findsOneWidget);
+      final matchCount = tester.widget<Text>(
+        find.byKey(const ValueKey('chat-search-match-count')),
+      );
+      expect(matchCount.data, allOf(contains('1'), contains('2')));
+      final firstMatchText = matchCount.data;
 
       final stepRebuilds = await countMessageRebuilds(() async {
-        await tester.tap(find.bySemanticsLabel('下一条匹配'));
+        await tester.tap(find.byKey(const ValueKey('chat-search-next')));
         await tester.pump();
       });
+      expect(
+        tester
+            .widget<Text>(find.byKey(const ValueKey('chat-search-match-count')))
+            .data,
+        isNot(firstMatchText),
+      );
       expect(stepRebuilds, lessThanOrEqualTo(2));
 
       // Close search, open @ mention autocomplete, ArrowDown -> 0 MessageContent rebuilds.

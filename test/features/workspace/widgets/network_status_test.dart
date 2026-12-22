@@ -21,6 +21,8 @@ import 'package:flspeak/theme/app_theme.dart';
 import 'package:flspeak/widgets/prism.dart';
 import 'package:flspeak/widgets/signal_ribbon.dart';
 
+final _zh = lookupAppLocalizations(const Locale('zh'));
+
 NetworkTelemetry _sample({
   double? latency = 30,
   double? jitter = 5,
@@ -123,23 +125,36 @@ void main() {
           .style
           ?.foregroundColor
           ?.resolve({});
-      final label = tester.widget<Text>(find.text('语音已连接'));
+      final label = tester.widget<Text>(
+        find.byKey(const ValueKey('network-status-label')),
+      );
+      expect(label.data, _zh.voiceConnected);
       expect(iconColor(), label.style!.color);
       final green = iconColor();
       final controller =
           container.read(sessionViewProvider.notifier) as _Controller;
 
       // 关闭状态只保留入口行，面板内容不构建。
-      expect(find.text('网络状态'), findsNothing);
-      expect(find.text('Ping'), findsNothing);
+      final panel = find.byKey(const ValueKey('network-telemetry-panel'));
+      expect(panel, findsNothing);
 
       controller.setNetwork(_sample(latency: 180));
       await tester.pumpAndSettle();
-      expect(find.text('网络不稳定'), findsOneWidget);
+      expect(
+        tester
+            .widget<Text>(find.byKey(const ValueKey('network-status-label')))
+            .data,
+        _zh.networkDegraded,
+      );
       expect(iconColor(), isNot(green));
       controller.setNetwork(_sample(latency: null));
       await tester.pumpAndSettle();
-      expect(find.text('网络质量差'), findsOneWidget);
+      expect(
+        tester
+            .widget<Text>(find.byKey(const ValueKey('network-status-label')))
+            .data,
+        _zh.networkPoor,
+      );
       final scheme = Theme.of(tester.element(find.byType(NetworkStatus)))
           .colorScheme;
       expect(iconColor(), scheme.error);
@@ -155,18 +170,43 @@ void main() {
       final samplesBeforeTick = controller.samples;
       await tester.pump(const Duration(seconds: 1));
       expect(controller.samples, samplesBeforeTick + 1);
-      expect(find.text('网络状态'), findsOneWidget);
-      expect(find.text('Ping'), findsOneWidget);
-      expect(find.text('抖动'), findsOneWidget);
-      expect(find.text('丢包（入）'), findsOneWidget);
-      expect(find.text('丢包（出）'), findsOneWidget);
-      expect(find.text('空闲时间'), findsNothing);
-      expect(find.text('45 毫秒'), findsOneWidget);
-      expect(find.text('8 毫秒'), findsOneWidget);
-      expect(find.text('0.5%'), findsOneWidget);
-      expect(find.text('1%'), findsOneWidget);
-
-      final panel = find.byKey(const ValueKey('network-telemetry-panel'));
+      expect(panel, findsOneWidget);
+      for (final keyName in const [
+        'network-metric-ping',
+        'network-metric-jitter',
+        'network-metric-loss-in',
+        'network-metric-loss-out',
+      ]) {
+        expect(find.byKey(ValueKey(keyName)), findsOneWidget);
+      }
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('network-metric-ping')),
+          matching: find.textContaining('45'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('network-metric-jitter')),
+          matching: find.textContaining('8'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('network-metric-loss-in')),
+          matching: find.textContaining('0.5'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('network-metric-loss-out')),
+          matching: find.textContaining('1'),
+        ),
+        findsOneWidget,
+      );
       expect(
         find.descendant(of: panel, matching: find.byType(SignalRibbon)),
         findsNWidgets(4),
@@ -188,11 +228,11 @@ void main() {
       await tester.tap(find.byIcon(Icons.wifi_rounded));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 250));
-      expect(find.text('网络状态'), findsNothing);
+      expect(panel, findsNothing);
       await tester.tap(find.byIcon(Icons.wifi_rounded));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 250));
-      expect(find.text('网络状态'), findsOneWidget);
+      expect(panel, findsOneWidget);
 
       // 固定后数据刷新不会收起；入口关闭时同时取消固定。
       await tester.tap(find.byIcon(Icons.push_pin_outlined));
@@ -201,12 +241,12 @@ void main() {
       expect(container.read(sessionViewProvider).networkPanelPinned, isTrue);
       controller.setNetwork(_sample(latency: 50));
       await tester.pump();
-      expect(find.text('网络状态'), findsOneWidget);
+      expect(panel, findsOneWidget);
 
       await tester.tap(find.byIcon(Icons.wifi_rounded));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 250));
-      expect(find.text('网络状态'), findsNothing);
+      expect(panel, findsNothing);
       expect(container.read(sessionViewProvider).networkPanelPinned, isFalse);
 
       // 关闭按钮收起面板，采样定时器随面板销毁。
@@ -216,7 +256,7 @@ void main() {
       await tester.tap(find.byIcon(Icons.close_rounded));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 250));
-      expect(find.text('网络状态'), findsNothing);
+      expect(panel, findsNothing);
       final samplesAtClose = controller.samples;
       await tester.pump(const Duration(seconds: 6));
       expect(controller.samples, samplesAtClose);
@@ -236,14 +276,17 @@ void main() {
     await tester.tap(find.byIcon(Icons.wifi_rounded));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 250));
-    expect(find.text('网络状态'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('network-telemetry-panel')),
+      findsOneWidget,
+    );
 
     final controller =
         container.read(sessionViewProvider.notifier) as _Controller;
     controller.bumpEpoch();
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 250));
-    expect(find.text('网络状态'), findsNothing);
+    expect(find.byKey(const ValueKey('network-telemetry-panel')), findsNothing);
   });
 
   testWidgets('unknown packet loss is rendered as a gap, not zero', (
@@ -317,11 +360,14 @@ void main() {
     await tester.tap(find.byIcon(Icons.wifi_rounded));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 250));
-    expect(find.text('网络状态'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('network-telemetry-panel')),
+      findsOneWidget,
+    );
 
     scaffoldKey.currentState!.closeDrawer();
     await tester.pumpAndSettle();
-    expect(find.text('网络状态'), findsNothing);
+    expect(find.byKey(const ValueKey('network-telemetry-panel')), findsNothing);
 
     final controller =
         container.read(sessionViewProvider.notifier) as _Controller;

@@ -67,6 +67,7 @@ class _CustomColorSheetState extends State<_CustomColorSheet> {
                         glass: LiquidGlassScope.of(context),
                         child: ElasticPress(
                           child: IconButton(
+                            key: const ValueKey('theme-color-sheet-close'),
                             onPressed: () => Navigator.of(context).maybePop(),
                             iconSize: IconSizes.toolbar,
                             icon: Semantics(
@@ -96,6 +97,7 @@ class _CustomColorSheetState extends State<_CustomColorSheet> {
                         glass: LiquidGlassScope.of(context),
                         child: ElasticPress(
                           child: IconButton.filled(
+                            key: const ValueKey('theme-color-sheet-done'),
                             onPressed: _confirm,
                             icon: Semantics(
                               label: l10n.commonDone,

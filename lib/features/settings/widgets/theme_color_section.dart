@@ -176,10 +176,12 @@ class _ThemeColorSection extends ConsumerWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           ListHeader(
+            key: const ValueKey('theme-color-header'),
             title: l10n.settingsThemeColor,
             trailing: isDefault
                 ? null
                 : _ResetButton(
+                    key: const ValueKey('theme-color-reset'),
                     label: l10n.settingsReset,
                     onPressed: () => unawaited(_handleReset(context, ref)),
                   ),
@@ -197,6 +199,7 @@ class _ThemeColorSection extends ConsumerWidget {
           const SizedBox(height: 8),
           generateGroup([
             ListItem<AppColorStyle>.options(
+              key: const ValueKey('theme-color-style'),
               title: Text(l10n.settingsColorStyle),
               options: AppColorStyle.values,
               value: colorStyle,
@@ -280,7 +283,11 @@ class _ColorSwatches extends StatelessWidget {
                         ),
                     ],
                   ),
-                _AddColorButton(label: l10n.settingsAddColor, onPressed: onAdd),
+                _AddColorButton(
+                  key: const ValueKey('theme-color-add'),
+                  label: l10n.settingsAddColor,
+                  onPressed: onAdd,
+                ),
               ],
             );
           },
@@ -368,7 +375,11 @@ class _ColorSwatch extends StatelessWidget {
 }
 
 class _AddColorButton extends StatelessWidget {
-  const _AddColorButton({required this.label, required this.onPressed});
+  const _AddColorButton({
+    super.key,
+    required this.label,
+    required this.onPressed,
+  });
 
   final String label;
   final VoidCallback onPressed;

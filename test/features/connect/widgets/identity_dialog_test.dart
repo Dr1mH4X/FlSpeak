@@ -35,6 +35,8 @@ class _AvatarSession extends SessionController {
   );
 }
 
+final _zh = lookupAppLocalizations(const Locale('zh'));
+
 final _previewAvatar = Uint8List.fromList([
   0x89,
   0x50,
@@ -77,7 +79,7 @@ void main() {
               onRename: onRename,
               avatarBytes: avatarBytes,
             ),
-            child: const Text('Open'),
+            child: const Text('Open', key: ValueKey('open-identity-dialog')),
           ),
         ),
       ),
@@ -97,14 +99,17 @@ void main() {
           onRename: (_) {},
         ),
       );
-      await tester.tap(find.text('Open'));
+      await tester.tap(find.byKey(const ValueKey('open-identity-dialog')));
       await tester.pumpAndSettle();
 
-      expect(find.text('身份'), findsOneWidget);
+      expect(find.text(_zh.identityTitle), findsOneWidget);
       expect(find.text('FlSpeakUser'), findsOneWidget);
-      expect(find.text('用于 3 台服务器'), findsOneWidget);
-      expect(find.byIcon(Icons.edit_rounded), findsOneWidget);
-      expect(find.text('完成'), findsOneWidget);
+      expect(find.text(_zh.serversUsedBy(3)), findsOneWidget);
+      expect(find.byKey(const ValueKey('identity-edit')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('identity-dialog-done')),
+        findsOneWidget,
+      );
     },
   );
 
@@ -119,17 +124,20 @@ void main() {
           onRename: (val) => updated = val,
         ),
       );
-      await tester.tap(find.text('Open'));
+      await tester.tap(find.byKey(const ValueKey('open-identity-dialog')));
       await tester.pumpAndSettle();
 
       expect(find.text(SessionPreferences.fallbackNickname), findsOneWidget);
-      expect(find.text('用于 0 台服务器'), findsOneWidget);
+      expect(find.text(_zh.serversUsedBy(0)), findsOneWidget);
 
-      await tester.tap(find.byIcon(Icons.edit_rounded));
+      await tester.tap(find.byKey(const ValueKey('identity-edit')));
       await tester.pumpAndSettle();
-      await tester.enterText(find.byType(TextField), '   ');
+      await tester.enterText(
+        find.byKey(const ValueKey('identity-nickname-field')),
+        '   ',
+      );
       await tester.pumpAndSettle();
-      await tester.tap(find.bySemanticsLabel('保存'));
+      await tester.tap(find.byKey(const ValueKey('identity-save')));
       await tester.pumpAndSettle();
 
       expect(updated, equals('   '));
@@ -151,15 +159,15 @@ void main() {
           container: container,
         ),
       );
-      await tester.tap(find.text('Open'));
+      await tester.tap(find.byKey(const ValueKey('open-identity-dialog')));
       await tester.pumpAndSettle();
 
       final l10n = lookupAppLocalizations(const Locale('zh'));
       final avatar = tester.widget<IdentityAvatar>(find.byType(IdentityAvatar));
       expect(avatar.image, _previewAvatar);
-      expect(find.bySemanticsLabel(l10n.avatarManage), findsOneWidget);
+      expect(find.byKey(const ValueKey('identity-avatar')), findsOneWidget);
 
-      await tester.tap(find.bySemanticsLabel(l10n.avatarManage));
+      await tester.tap(find.byKey(const ValueKey('identity-avatar')));
       await tester.pumpAndSettle();
 
       expect(find.text(l10n.avatarTitle), findsNothing);
@@ -180,13 +188,13 @@ void main() {
           onRename: (_) => renamed = true,
         ),
       );
-      await tester.tap(find.text('Open'));
+      await tester.tap(find.byKey(const ValueKey('open-identity-dialog')));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('完成'));
+      await tester.tap(find.byKey(const ValueKey('identity-dialog-done')));
       await tester.pumpAndSettle();
 
-      expect(find.text('身份'), findsNothing);
+      expect(find.text(_zh.identityTitle), findsNothing);
       expect(renamed, isFalse);
     },
   );
@@ -201,14 +209,14 @@ void main() {
           onRename: (val) => updated = val,
         ),
       );
-      await tester.tap(find.text('Open'));
+      await tester.tap(find.byKey(const ValueKey('open-identity-dialog')));
       await tester.pumpAndSettle();
 
       // 点击铅笔进入编辑模式
-      await tester.tap(find.byIcon(Icons.edit_rounded));
+      await tester.tap(find.byKey(const ValueKey('identity-edit')));
       await tester.pumpAndSettle();
 
-      final inputFinder = find.byType(TextField);
+      final inputFinder = find.byKey(const ValueKey('identity-nickname-field'));
       expect(inputFinder, findsOneWidget);
 
       // 输入新昵称
@@ -216,11 +224,11 @@ void main() {
       await tester.pumpAndSettle();
 
       // 点击底部的完成按钮
-      await tester.tap(find.text('完成'));
+      await tester.tap(find.byKey(const ValueKey('identity-dialog-done')));
       await tester.pumpAndSettle();
 
       expect(updated, equals('NewName'));
-      expect(find.text('身份'), findsNothing);
+      expect(find.text(_zh.identityTitle), findsNothing);
     },
   );
 
@@ -234,21 +242,21 @@ void main() {
           onRename: (val) => updated = val,
         ),
       );
-      await tester.tap(find.text('Open'));
+      await tester.tap(find.byKey(const ValueKey('open-identity-dialog')));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byIcon(Icons.edit_rounded));
+      await tester.tap(find.byKey(const ValueKey('identity-edit')));
       await tester.pumpAndSettle();
 
-      final inputFinder = find.byType(TextField);
+      final inputFinder = find.byKey(const ValueKey('identity-nickname-field'));
       await tester.enterText(inputFinder, '');
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('完成'));
+      await tester.tap(find.byKey(const ValueKey('identity-dialog-done')));
       await tester.pumpAndSettle();
 
       expect(updated, equals(''));
-      expect(find.text('身份'), findsNothing);
+      expect(find.text(_zh.identityTitle), findsNothing);
     },
   );
 
@@ -262,28 +270,28 @@ void main() {
           onRename: (val) => updated = val,
         ),
       );
-      await tester.tap(find.text('Open'));
+      await tester.tap(find.byKey(const ValueKey('open-identity-dialog')));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byIcon(Icons.edit_rounded));
+      await tester.tap(find.byKey(const ValueKey('identity-edit')));
       await tester.pumpAndSettle();
 
-      final inputFinder = find.byType(TextField);
+      final inputFinder = find.byKey(const ValueKey('identity-nickname-field'));
       await tester.enterText(inputFinder, 'DiscardedName');
       await tester.pumpAndSettle();
 
-      // 点击行内取消 (close_rounded / semanticLabel: 取消)
-      await tester.tap(find.bySemanticsLabel('取消'));
+      // 点击行内取消
+      await tester.tap(find.byKey(const ValueKey('identity-cancel')));
       await tester.pumpAndSettle();
 
-      expect(find.byType(TextField), findsNothing);
+      expect(inputFinder, findsNothing);
       expect(find.text('FlSpeakUser'), findsOneWidget);
 
       // 点击完成关闭弹窗
-      await tester.tap(find.text('完成'));
+      await tester.tap(find.byKey(const ValueKey('identity-dialog-done')));
       await tester.pumpAndSettle();
 
-      expect(find.text('身份'), findsNothing);
+      expect(find.text(_zh.identityTitle), findsNothing);
       expect(updated, isNull);
     },
   );
@@ -298,28 +306,28 @@ void main() {
           onRename: (val) => updated = val,
         ),
       );
-      await tester.tap(find.text('Open'));
+      await tester.tap(find.byKey(const ValueKey('open-identity-dialog')));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byIcon(Icons.edit_rounded));
+      await tester.tap(find.byKey(const ValueKey('identity-edit')));
       await tester.pumpAndSettle();
 
-      final inputFinder = find.byType(TextField);
+      final inputFinder = find.byKey(const ValueKey('identity-nickname-field'));
       await tester.enterText(inputFinder, 'SavedViaCheck');
       await tester.pumpAndSettle();
 
-      await tester.tap(find.bySemanticsLabel('保存'));
+      await tester.tap(find.byKey(const ValueKey('identity-save')));
       await tester.pumpAndSettle();
 
       expect(updated, equals('SavedViaCheck'));
-      expect(find.byType(TextField), findsNothing);
+      expect(inputFinder, findsNothing);
       expect(find.text('SavedViaCheck'), findsOneWidget);
 
       // 点击完成关闭
-      await tester.tap(find.text('完成'));
+      await tester.tap(find.byKey(const ValueKey('identity-dialog-done')));
       await tester.pumpAndSettle();
 
-      expect(find.text('身份'), findsNothing);
+      expect(find.text(_zh.identityTitle), findsNothing);
     },
   );
 
@@ -333,19 +341,19 @@ void main() {
         onRename: (val) => updated = val,
       ),
     );
-    await tester.tap(find.text('Open'));
+    await tester.tap(find.byKey(const ValueKey('open-identity-dialog')));
     await tester.pumpAndSettle();
 
-    await tester.tap(find.byIcon(Icons.edit_rounded));
+    await tester.tap(find.byKey(const ValueKey('identity-edit')));
     await tester.pumpAndSettle();
 
-    final inputFinder = find.byType(TextField);
+    final inputFinder = find.byKey(const ValueKey('identity-nickname-field'));
     await tester.enterText(inputFinder, 'SubmittedViaEnter');
     await tester.testTextInput.receiveAction(TextInputAction.done);
     await tester.pumpAndSettle();
 
     expect(updated, equals('SubmittedViaEnter'));
-    expect(find.byType(TextField), findsNothing);
+    expect(inputFinder, findsNothing);
     expect(find.text('SubmittedViaEnter'), findsOneWidget);
   });
 
@@ -371,22 +379,25 @@ void main() {
                   onRename: (_) {},
                   avatarUid: 'self-uid',
                 ),
-                child: const Text('Open'),
+                child: const Text(
+                  'Open',
+                  key: ValueKey('open-identity-dialog'),
+                ),
               ),
             ),
           ),
         ),
       ),
     );
-    await tester.tap(find.text('Open'));
+    await tester.tap(find.byKey(const ValueKey('open-identity-dialog')));
     await tester.pumpAndSettle();
 
-    expect(find.bySemanticsLabel('管理头像'), findsOneWidget);
-    await tester.tap(find.bySemanticsLabel('管理头像'));
+    expect(find.byKey(const ValueKey('identity-avatar')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('identity-avatar')));
     await tester.pumpAndSettle();
 
-    expect(find.text('头像'), findsOneWidget);
-    expect(find.text('选择图片'), findsOneWidget);
+    expect(find.text(_zh.avatarTitle), findsOneWidget);
+    expect(find.byKey(const ValueKey('avatar-choose')), findsOneWidget);
   });
 
   testWidgets(
@@ -414,7 +425,10 @@ void main() {
                       return allowCommit;
                     },
                   ),
-                  child: const Text('Open'),
+                  child: const Text(
+                    'Open',
+                    key: ValueKey('open-identity-dialog'),
+                  ),
                 ),
               ),
             ),
@@ -422,22 +436,25 @@ void main() {
         ),
       );
 
-      await tester.tap(find.text('Open'));
+      await tester.tap(find.byKey(const ValueKey('open-identity-dialog')));
       await tester.pumpAndSettle();
       expect(find.byType(TextField), findsOneWidget);
 
-      await tester.enterText(find.byType(TextField), 'UpdatedName');
-      await tester.tap(find.text('完成'));
+      await tester.enterText(
+        find.byKey(const ValueKey('identity-nickname-field')),
+        'UpdatedName',
+      );
+      await tester.tap(find.byKey(const ValueKey('identity-dialog-done')));
       await tester.pumpAndSettle();
       expect(submitted, equals(['UpdatedName']));
-      expect(find.text('身份'), findsOneWidget);
+      expect(find.text(_zh.identityTitle), findsOneWidget);
       expect(find.byType(TextField), findsOneWidget);
 
       allowCommit = true;
-      await tester.tap(find.text('完成'));
+      await tester.tap(find.byKey(const ValueKey('identity-dialog-done')));
       await tester.pumpAndSettle();
       expect(submitted, equals(['UpdatedName', 'UpdatedName']));
-      expect(find.text('身份'), findsNothing);
+      expect(find.text(_zh.identityTitle), findsNothing);
     },
   );
 }

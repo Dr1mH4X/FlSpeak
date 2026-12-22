@@ -337,6 +337,8 @@ Future<ProviderContainer> _mountPickerHost(
 }
 
 void main() {
+  final zh = lookupAppLocalizations(const Locale('zh'));
+  final en = lookupAppLocalizations(const Locale('en'));
   testWidgets('unsupported platform hides audio switch and shares video only', (
     tester,
   ) async {
@@ -402,16 +404,16 @@ void main() {
       var audioSwitch = tester.widget<Switch>(toggleFinder);
       expect(audioSwitch.value, isTrue);
       expect(audioSwitch.onChanged, isNotNull);
-      expect(find.text('系统声音'), findsOneWidget);
+      expect(find.text(zh.streamPickerAudioScopeSystem), findsOneWidget);
 
       // Switch to Window tab: stays enabled and updates scope text.
-      await tester.tap(find.text('应用窗口'));
+      await tester.tap(find.text(zh.streamPickerWindows));
       await tester.pumpAndSettle();
 
       audioSwitch = tester.widget<Switch>(toggleFinder);
       expect(audioSwitch.value, isTrue);
       expect(audioSwitch.onChanged, isNotNull);
-      expect(find.text('仅该窗口的声音'), findsOneWidget);
+      expect(find.text(zh.streamPickerAudioScopeWindow), findsOneWidget);
 
       await tester.tap(
         find.byKey(const ValueKey('screen-share-confirm-start')),
@@ -452,7 +454,7 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('open-screen-share-picker')));
       await tester.pumpAndSettle();
 
-      expect(find.text('System audio'), findsOneWidget);
+      expect(find.text(en.streamPickerAudioScopeSystem), findsOneWidget);
       final toggleFinder = find.byKey(
         const ValueKey('screen-share-audio-toggle'),
       );
@@ -496,22 +498,25 @@ void main() {
       expect(tester.widget<Switch>(toggleFinder).value, isTrue);
       expect(tester.widget<Switch>(toggleFinder).onChanged, isNotNull);
 
-      await tester.tap(find.text('应用窗口'));
+      await tester.tap(find.text(zh.streamPickerWindows));
       await tester.pumpAndSettle();
 
       final disabledSwitch = tester.widget<Switch>(toggleFinder);
       expect(disabledSwitch.value, isFalse);
       expect(disabledSwitch.onChanged, isNull);
-      expect(find.text('当前桌面会话不支持采集窗口声音'), findsOneWidget);
+      expect(
+        find.text(zh.streamPickerWindowAudioUnsupportedSession),
+        findsOneWidget,
+      );
 
       // Switching back to screen re-enables and restores default ON.
-      await tester.tap(find.text('整个屏幕'));
+      await tester.tap(find.text(zh.streamPickerScreens));
       await tester.pumpAndSettle();
       expect(tester.widget<Switch>(toggleFinder).value, isTrue);
       expect(tester.widget<Switch>(toggleFinder).onChanged, isNotNull);
 
       // Switch back to window and confirm -> submits video-only.
-      await tester.tap(find.text('应用窗口'));
+      await tester.tap(find.text(zh.streamPickerWindows));
       await tester.pumpAndSettle();
       await tester.tap(
         find.byKey(const ValueKey('screen-share-confirm-start')),
@@ -542,9 +547,12 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('open-screen-share-picker')));
       await tester.pumpAndSettle();
 
-      expect(find.text('系统声音（可能包含频道语音）'), findsOneWidget);
+      expect(
+        find.text(zh.streamPickerAudioScopeSystemWithEcho),
+        findsOneWidget,
+      );
 
-      await tester.tap(find.text('应用窗口'));
+      await tester.tap(find.text(zh.streamPickerWindows));
       await tester.pumpAndSettle();
 
       final toggleFinder = find.byKey(
@@ -552,7 +560,10 @@ void main() {
       );
       expect(tester.widget<Switch>(toggleFinder).value, isFalse);
       expect(tester.widget<Switch>(toggleFinder).onChanged, isNull);
-      expect(find.text('当前系统不支持采集窗口声音'), findsOneWidget);
+      expect(
+        find.text(zh.streamPickerWindowAudioUnsupportedSystem),
+        findsOneWidget,
+      );
     },
   );
 
@@ -581,9 +592,9 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('open-screen-share-picker')));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('应用窗口'));
+      await tester.tap(find.text(zh.streamPickerWindows));
       await tester.pumpAndSettle();
-      expect(find.text('仅该窗口的声音'), findsOneWidget);
+      expect(find.text(zh.streamPickerAudioScopeWindow), findsOneWidget);
 
       await tester.tap(
         find.byKey(const ValueKey('screen-share-confirm-start')),

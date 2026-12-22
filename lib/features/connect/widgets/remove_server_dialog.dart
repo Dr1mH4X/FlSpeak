@@ -28,10 +28,12 @@ Future<bool> showRemoveServerDialog(
     footer: (context) => ModalActionBar(
       actions: [
         ModalAction(
+          key: const ValueKey('server-remove-cancel'),
           label: l10n.commonCancel,
           onPressed: () => Navigator.of(context).pop(false),
         ),
         ModalAction(
+          key: const ValueKey('server-remove-confirm'),
           label: l10n.serverRemove,
           tone: ModalActionTone.destructive,
           onPressed: () => Navigator.of(context).pop(true),

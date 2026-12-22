@@ -555,7 +555,10 @@ void main() {
         final notices = container.read(noticeCenterProvider);
         expect(notices, isNotEmpty);
         expect(notices.first.tone, equals(NoticeTone.info));
-        expect(notices.first.message, equals('Cache cleared'));
+        expect(
+          notices.first.message,
+          lookupAppLocalizations(const Locale('en')).settingsCacheCleared,
+        );
       },
     );
 

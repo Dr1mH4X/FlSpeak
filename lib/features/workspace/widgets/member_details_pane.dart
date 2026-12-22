@@ -109,6 +109,7 @@ class MemberDetailsPane extends ConsumerWidget {
                       children: [
                         if (isSelf)
                           Semantics(
+                            key: const ValueKey('member-details-avatar'),
                             button: true,
                             label: l10n.avatarManage,
                             child: AnimatedInkWell(
@@ -180,6 +181,9 @@ class MemberDetailsPane extends ConsumerWidget {
                                       ),
                                     if (member.away == true)
                                       TonalChip(
+                                        key: const ValueKey(
+                                          'member-details-away-chip',
+                                        ),
                                         label: switch (member.awayMessage) {
                                           null || '' => l10n.memberAway,
                                           final msg => l10n.memberAwayWith(msg),

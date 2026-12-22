@@ -37,6 +37,8 @@ import 'package:flspeak/widgets/prism.dart';
 import 'package:flspeak/widgets/remote_image.dart';
 import 'package:flspeak/widgets/scaffold/scaffold.dart' as app_scaffold;
 
+final _zh = lookupAppLocalizations(const Locale('zh'));
+
 class _Core extends Fake implements CoreSession {
   final joined = <({String streamId, int sourceClid})>[];
   final left = <String>[];
@@ -678,7 +680,7 @@ void main() {
 
     final notices = container.read(noticeCenterProvider);
     expect(notices, hasLength(1));
-    expect(notices.single.message, '屏幕共享直连失败，请重试');
+    expect(notices.single.message, _zh.streamNegotiationFailed);
     expect(notices.single.tone, NoticeTone.error);
     expect(container.read(streamViewerProvider).endNotice, isNull);
     expect(core.left, ['stream-1']);
@@ -772,7 +774,13 @@ void main() {
         find.byKey(const ValueKey('stream-publisher-viewer-count')),
         findsOneWidget,
       );
-      expect(find.text('0 人观看'), findsOneWidget);
+      final viewerCount = find.byKey(
+        const ValueKey('stream-publisher-viewer-count'),
+      );
+      expect(
+        find.descendant(of: viewerCount, matching: find.textContaining('0')),
+        findsOneWidget,
+      );
 
       // Toggle local preview stage.
       await tester.tap(
@@ -881,7 +889,10 @@ void main() {
       await tester.tap(shareBtn);
       await tester.pumpAndSettle();
 
-      expect(find.text('选择共享内容'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('screen-share-confirm-start')),
+        findsOneWidget,
+      );
       expect(
         find.byKey(const ValueKey('screen-source-screen:1')),
         findsOneWidget,
@@ -931,11 +942,14 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('voice-screen-share-toggle')));
       await tester.pumpAndSettle();
 
-      expect(find.text('选择共享内容'), findsOneWidget);
-      expect(find.text('未检测到可共享的屏幕或窗口'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('screen-share-confirm-start')),
+        findsOneWidget,
+      );
+      expect(find.text(_zh.streamPickerEmpty), findsOneWidget);
       final notices = container.read(noticeCenterProvider);
       expect(notices, hasLength(1));
-      expect(notices.single.message, '无法读取屏幕和窗口列表，请检查屏幕录制权限后重试');
+      expect(notices.single.message, _zh.streamPickerLoadFailed);
       expect(notices.single.tone, NoticeTone.error);
     },
   );
@@ -1024,15 +1038,15 @@ void main() {
       Finder segment(String label) =>
           find.descendant(of: control, matching: find.bySemanticsLabel(label));
 
-      await tester.tap(segment('媒体'));
+      await tester.tap(segment(_zh.chatTabMedia));
       await tester.pump();
       expect(find.byType(ChatPane), findsNothing);
 
-      await tester.tap(segment('详情'));
+      await tester.tap(segment(_zh.chatTabDetails));
       await tester.pump();
       expect(find.byType(ChatPane), findsNothing);
 
-      await tester.tap(segment('消息'));
+      await tester.tap(segment(_zh.chatTabMessages));
       await tester.pump();
       expect(find.byType(ChatPane), findsOneWidget);
     },
@@ -1074,7 +1088,7 @@ void main() {
     // 视图图标不在 WindowDragRegion 内，按住滑动不会开始窗口拖动。
     final segment = find.descendant(
       of: find.byWidgetPredicate((widget) => widget is GlyphSegmentedControl),
-      matching: find.bySemanticsLabel('媒体'),
+      matching: find.bySemanticsLabel(_zh.chatTabMedia),
     );
     final segmentGesture = await tester.startGesture(tester.getCenter(segment));
     await segmentGesture.moveBy(const Offset(30, 0));
@@ -1089,7 +1103,7 @@ void main() {
     unawaited(
       showWorkspaceDetailSheet(
         tester.element(find.byType(WorkspacePage)),
-        title: '频道详情',
+        title: _zh.channelDetails,
         glyph: AppGlyphs.info,
         child: const SizedBox.shrink(),
       ),
@@ -1253,7 +1267,10 @@ void main() {
       await tester.tap(shareBtn);
       await tester.pumpAndSettle();
 
-      expect(find.text('选择共享内容'), findsNothing);
+      expect(
+        find.byKey(const ValueKey('screen-share-confirm-start')),
+        findsNothing,
+      );
       expect(bindings.desktopSourceRequests, 0);
       expect(bindings.capturePermissionRequests, 1);
       expect(bindings.lastDisplayMediaConstraints, {
@@ -1262,7 +1279,7 @@ void main() {
       });
       expect(core.startedShares, [
         (
-          name: '设备屏幕',
+          name: _zh.streamAndroidDefaultSourceName,
           audio: false,
           bitrate: 8000,
           viewerLimit: defaultMaxStreamViewers(),
@@ -1326,7 +1343,10 @@ void main() {
       await tester.tap(compactShareBtn);
       await tester.pumpAndSettle();
 
-      expect(find.text('选择共享内容'), findsNothing);
+      expect(
+        find.byKey(const ValueKey('screen-share-confirm-start')),
+        findsNothing,
+      );
       expect(bindings.desktopSourceRequests, 0);
       expect(bindings.capturePermissionRequests, 1);
       expect(androidService.syncedStates.last.includeMediaProjection, isTrue);
@@ -1553,7 +1573,7 @@ void main() {
         findsOneWidget,
       );
       // Only Parent has children, so exactly one collapse control exists.
-      expect(find.bySemanticsLabel('折叠频道'), findsOneWidget);
+      expect(find.bySemanticsLabel(_zh.channelCollapse), findsOneWidget);
       expect(find.byType(Tooltip), findsNothing);
 
       // Select Leaf first, then collapse Parent — selection must stay on Leaf.
@@ -1561,7 +1581,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(container.read(selectedChannelProvider)?.channelId, equals(3));
 
-      await tester.tap(find.bySemanticsLabel('折叠频道'));
+      await tester.tap(find.bySemanticsLabel(_zh.channelCollapse));
       await tester.pumpAndSettle();
 
       expect(
@@ -1581,9 +1601,9 @@ void main() {
         container.read(preferencesProvider).collapsedChannelsFor('srv-1'),
         equals({1}),
       );
-      expect(find.bySemanticsLabel('展开频道'), findsOneWidget);
+      expect(find.bySemanticsLabel(_zh.channelExpand), findsOneWidget);
 
-      await tester.tap(find.bySemanticsLabel('展开频道'));
+      await tester.tap(find.bySemanticsLabel(_zh.channelExpand));
       await tester.pumpAndSettle();
       expect(
         find.descendant(of: tree, matching: find.text('Child')),
@@ -1680,17 +1700,20 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('4'), findsOneWidget);
-      expect(find.bySemanticsLabel('4 条未读消息'), findsOneWidget);
+      expect(find.bySemanticsLabel(_zh.channelUnreadCount(4)), findsOneWidget);
       expect(find.text('99+'), findsOneWidget);
-      expect(find.bySemanticsLabel('120 条未读消息'), findsOneWidget);
+      expect(
+        find.bySemanticsLabel(_zh.channelUnreadCount(120)),
+        findsOneWidget,
+      );
       expect(find.byType(Tooltip), findsNothing);
 
       // Collapse Parent: Child unread (4) aggregates onto Parent.
-      await tester.tap(find.bySemanticsLabel('折叠频道'));
+      await tester.tap(find.bySemanticsLabel(_zh.channelCollapse));
       await tester.pumpAndSettle();
       expect(find.text('Child'), findsNothing);
       expect(find.text('4'), findsOneWidget);
-      expect(find.bySemanticsLabel('4 条未读消息'), findsOneWidget);
+      expect(find.bySemanticsLabel(_zh.channelUnreadCount(4)), findsOneWidget);
 
       // Opening HugeUnread clears its unread badge.
       await tester.tap(find.text('HugeUnread'));
@@ -1707,19 +1730,19 @@ void main() {
     'workspace header exposes chat search toggle on wide and compact layouts',
     (tester) async {
       await _mount(tester, size: const Size(1280, 800));
-      expect(find.bySemanticsLabel('搜索消息'), findsOneWidget);
-      await tester.tap(find.bySemanticsLabel('搜索消息'));
+      expect(find.bySemanticsLabel(_zh.chatSearchMessages), findsOneWidget);
+      await tester.tap(find.bySemanticsLabel(_zh.chatSearchMessages));
       await tester.pumpAndSettle();
       expect(find.byType(SearchField), findsOneWidget);
 
-      await tester.tap(find.bySemanticsLabel('搜索消息'));
+      await tester.tap(find.bySemanticsLabel(_zh.chatSearchMessages));
       await tester.pumpAndSettle();
       expect(find.byType(SearchField), findsNothing);
 
       // Compact layout also exposes search action.
       await _mount(tester, size: const Size(390, 844));
-      expect(find.bySemanticsLabel('搜索消息'), findsOneWidget);
-      await tester.tap(find.bySemanticsLabel('搜索消息'));
+      expect(find.bySemanticsLabel(_zh.chatSearchMessages), findsOneWidget);
+      await tester.tap(find.bySemanticsLabel(_zh.chatSearchMessages));
       await tester.pumpAndSettle();
       expect(find.byType(SearchField), findsOneWidget);
     },
@@ -1729,7 +1752,6 @@ void main() {
     'desktop channel header omits three-dots overflow menu next to server name',
     (tester) async {
       await _mount(tester, size: const Size(1280, 800));
-      expect(find.bySemanticsLabel('服务器操作'), findsNothing);
       expect(
         find.byWidgetPredicate((w) => w is GlyphIcon && w.glyph == Glyphs.more),
         findsNothing,
