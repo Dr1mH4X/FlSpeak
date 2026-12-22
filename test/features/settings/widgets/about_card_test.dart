@@ -95,6 +95,7 @@ void main() {
     expect(find.text(zh.aboutLicense), findsOneWidget);
     expect(find.byKey(const ValueKey('about-link-license')), findsOneWidget);
     expect(find.byKey(const ValueKey('about-link-tsclient')), findsOneWidget);
+    expect(find.byKey(const ValueKey('about-link-prism-ui')), findsOneWidget);
     expect(
       find.byKey(const ValueKey('about-link-openprotocol')),
       findsOneWidget,
@@ -165,6 +166,14 @@ void main() {
       await tester.tap(tsclientLink);
       await tester.pumpAndSettle();
       expect(opened, contains('https://github.com/Dr1mH4X/tsclient-rs'));
+
+      // 点击 prism_ui 链接
+      final prismUiLink = find.byKey(const ValueKey('about-link-prism-ui'));
+      await tester.ensureVisible(prismUiLink);
+      await tester.pumpAndSettle();
+      await tester.tap(prismUiLink);
+      await tester.pumpAndSettle();
+      expect(opened, contains('https://github.com/chen08209/prism_ui'));
 
       // 点击 OpenProtocol 链接
       final openProtocolLink = find.byKey(

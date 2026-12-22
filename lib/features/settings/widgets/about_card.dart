@@ -31,6 +31,7 @@ const String _issuesUrl = 'https://github.com/Dr1mH4X/FlSpeak/issues';
 const String _licenseUrl =
     'https://github.com/Dr1mH4X/FlSpeak/blob/main/LICENSE';
 const String _tsclientUrl = 'https://github.com/Dr1mH4X/tsclient-rs';
+const String _prismUiUrl = 'https://github.com/chen08209/prism_ui';
 const String _openProtocolUrl =
     'https://github.com/Dr1mH4X/tsclient-rs/blob/master/docs/open-protocol.md';
 
@@ -279,7 +280,7 @@ class _AboutCardState extends ConsumerState<AboutCard> {
             ),
             const SizedBox(height: 24),
 
-            // 6. 分割线与底部 Powered by tsclient-rs · Supports OpenProtocol
+            // 6. 分割线与底部 Powered by tsclient-rs · UI by prism_ui · Supports OpenProtocol
             const Divider(height: 1),
             const SizedBox(height: 16),
             Center(
@@ -300,6 +301,24 @@ class _AboutCardState extends ConsumerState<AboutCard> {
                     text: 'tsclient-rs',
                     url: _tsclientUrl,
                     onTap: () => _openUrl(_tsclientUrl),
+                    textStyle: context.texts.bodySmall?.copyWith(
+                      color: scheme.primary,
+                      fontWeight: FontWeight.w600,
+                      fontSize: 12,
+                    ),
+                  ),
+                  Text(
+                    ' · UI by ',
+                    style: context.texts.bodySmall?.copyWith(
+                      color: scheme.onSurfaceVariant.withValues(alpha: 0.7),
+                      fontSize: 12,
+                    ),
+                  ),
+                  _InteractiveLink(
+                    key: const ValueKey('about-link-prism-ui'),
+                    text: 'prism_ui',
+                    url: _prismUiUrl,
+                    onTap: () => _openUrl(_prismUiUrl),
                     textStyle: context.texts.bodySmall?.copyWith(
                       color: scheme.primary,
                       fontWeight: FontWeight.w600,

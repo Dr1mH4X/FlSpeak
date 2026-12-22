@@ -26,7 +26,7 @@ _Yet another teamspeak client, multi-platform and open-source._
   <img alt="FlSpeak App Preview" src="https://dr1mh4x.github.io/FlSpeak/readme-preview-light.gif" width="90%">
 </picture>
 
-Powered by [tsclient-rs](https://github.com/Dr1mH4X/tsclient-rs) · Supports [OpenProtocol](https://github.com/Dr1mH4X/tsclient-rs/blob/master/docs/open-protocol.md)
+Powered by [tsclient-rs](https://github.com/Dr1mH4X/tsclient-rs) · UI by [prism_ui](https://github.com/chen08209/prism_ui) · Supports [OpenProtocol](https://github.com/Dr1mH4X/tsclient-rs/blob/master/docs/open-protocol.md)
 
 </div>
 
