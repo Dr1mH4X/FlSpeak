@@ -225,27 +225,22 @@ class _ConnectPasswordFormState extends State<_ConnectPasswordForm> {
           ),
         ],
         const SizedBox(height: 16),
-        Wrap(
-          alignment: WrapAlignment.end,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          spacing: 8,
-          runSpacing: 8,
-          children: [
+        ModalActionBar(
+          actions: [
             if (!isServer)
-              OutlinedButton(
+              ModalAction(
+                label: l10n.serverSkipDefaultChannel,
                 onPressed: () =>
                     Navigator.of(context).pop(const _SkipDefaultChannel()),
-                child: Text(l10n.serverSkipDefaultChannel),
               ),
-            TextButton(
+            ModalAction(
+              label: l10n.commonCancel,
               onPressed: () => Navigator.of(context).pop(),
-              child: Text(l10n.commonCancel),
             ),
-            ElasticButton(
-              child: FilledButton(
-                onPressed: _submit,
-                child: Text(l10n.serverConnectAction),
-              ),
+            ModalAction(
+              label: l10n.serverConnectAction,
+              tone: ModalActionTone.primary,
+              onPressed: _submit,
             ),
           ],
         ),

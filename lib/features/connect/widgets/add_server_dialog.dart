@@ -47,70 +47,64 @@ Future<ServerProfileView?> showAddServerDialog(
       builder: (context, busy, _) {
         final l10n = AppLocalizations.of(context);
         final scheme = context.scheme;
-        // 底部操作栏可用宽度随窗口变化，Wrap 在极端字号下换行而不是撑破。
-        return Flexible(
-          child: Wrap(
-            alignment: WrapAlignment.end,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              ElasticButton(
-                child: TextButton(
-                  onPressed: busy ? null : () => Navigator.of(context).pop(),
-                  child: Text(l10n.commonCancel),
-                ),
-              ),
-              ElasticButton(
-                child: FilledButton(
-                  onPressed: busy ? null : () => formKey.currentState?.submit(),
-                  child: AnimatedSwitcher(
-                    duration: Motion.effectsFast,
-                    switchInCurve: Motion.effectsFastCurve,
-                    switchOutCurve: Motion.effectsFastCurve.flipped,
-                    child: busy
-                        ? Row(
-                            key: const ValueKey('busy'),
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              SizedBox.square(
-                                dimension: 16,
-                                child: ActivityIndicator(
-                                  size: 16,
-                                  color: scheme.onPrimary,
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              Text(
-                                server == null
-                                    ? l10n.serverAddAndConnecting
-                                    : l10n.serverSaving,
-                              ),
-                            ],
-                          )
-                        : Row(
-                            key: const ValueKey('idle'),
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text(
-                                server == null
-                                    ? l10n.serverAddAndConnect
-                                    : l10n.commonSave,
-                              ),
-                              const SizedBox(width: 8),
-                              GlyphIcon(
-                                server == null
-                                    ? Glyphs.chevronForward
-                                    : Glyphs.check,
-                                size: IconSizes.small,
-                              ),
-                            ],
+        // 底部操作栏统一走 48px 等宽药丸按钮。
+        return ModalActionBar(
+          actions: [
+            ModalAction(
+              label: l10n.commonCancel,
+              onPressed: busy ? null : () => Navigator.of(context).pop(),
+            ),
+            ModalAction(
+              label: server == null
+                  ? l10n.serverAddAndConnect
+                  : l10n.commonSave,
+              tone: ModalActionTone.primary,
+              onPressed: busy ? null : () => formKey.currentState?.submit(),
+              child: AnimatedSwitcher(
+                duration: Motion.effectsFast,
+                switchInCurve: Motion.effectsFastCurve,
+                switchOutCurve: Motion.effectsFastCurve.flipped,
+                child: busy
+                    ? Row(
+                        key: const ValueKey('busy'),
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          SizedBox.square(
+                            dimension: 16,
+                            child: ActivityIndicator(
+                              size: 16,
+                              color: scheme.onPrimary,
+                            ),
                           ),
-                  ),
-                ),
+                          const SizedBox(width: 8),
+                          Text(
+                            server == null
+                                ? l10n.serverAddAndConnecting
+                                : l10n.serverSaving,
+                          ),
+                        ],
+                      )
+                    : Row(
+                        key: const ValueKey('idle'),
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            server == null
+                                ? l10n.serverAddAndConnect
+                                : l10n.commonSave,
+                          ),
+                          const SizedBox(width: 8),
+                          GlyphIcon(
+                            server == null
+                                ? Glyphs.chevronForward
+                                : Glyphs.check,
+                            size: IconSizes.small,
+                          ),
+                        ],
+                      ),
               ),
-            ],
-          ),
+            ),
+          ],
         );
       },
     ),

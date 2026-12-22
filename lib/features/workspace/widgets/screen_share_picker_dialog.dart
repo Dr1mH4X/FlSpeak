@@ -540,21 +540,25 @@ class _PickerActionButtons extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
-    return Wrap(
-      alignment: WrapAlignment.end,
-      spacing: 8,
-      runSpacing: 8,
-      crossAxisAlignment: WrapCrossAlignment.center,
-      children: [
-        TextButton(
+    return ModalActionBar(
+      actions: [
+        ModalAction(
+          label: l10n.commonCancel,
           onPressed: () => Navigator.of(context).maybePop(),
-          child: Text(l10n.commonCancel),
         ),
-        FilledButton.icon(
+        ModalAction(
           key: const ValueKey('screen-share-confirm-start'),
+          label: l10n.streamPickerStart,
+          tone: ModalActionTone.primary,
           onPressed: onSubmit,
-          icon: const Icon(Icons.screen_share_rounded, size: IconSizes.state),
-          label: Text(l10n.streamPickerStart),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            spacing: 8,
+            children: [
+              const Icon(Icons.screen_share_rounded, size: IconSizes.state),
+              Text(l10n.streamPickerStart, maxLines: 1, softWrap: false),
+            ],
+          ),
         ),
       ],
     );

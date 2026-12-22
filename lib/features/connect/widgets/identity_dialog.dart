@@ -46,14 +46,17 @@ Future<void> showIdentityDialog(
       avatarUid: avatarUid,
       avatarBytes: avatarBytes,
     ),
-    footer: (context) => ElasticButton(
-      child: FilledButton(
-        onPressed: () {
-          contentKey.currentState?.commitIfEditing();
-          Navigator.of(context).pop();
-        },
-        child: Text(AppLocalizations.of(context).commonDone),
-      ),
+    footer: (context) => ModalActionBar(
+      actions: [
+        ModalAction(
+          label: AppLocalizations.of(context).commonDone,
+          tone: ModalActionTone.primary,
+          onPressed: () {
+            contentKey.currentState?.commitIfEditing();
+            Navigator.of(context).pop();
+          },
+        ),
+      ],
     ),
   );
 }

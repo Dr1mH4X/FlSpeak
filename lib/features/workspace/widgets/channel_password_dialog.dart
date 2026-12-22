@@ -114,17 +114,16 @@ class _PasswordFormState extends ConsumerState<_PasswordForm> {
           onSubmitted: (_) => _join(),
         ),
         const SizedBox(height: 16),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.end,
-          children: [
-            TextButton(
+        ModalActionBar(
+          actions: [
+            ModalAction(
+              label: l10n.commonCancel,
               onPressed: _busy ? null : () => Navigator.of(context).pop(false),
-              child: Text(l10n.commonCancel),
             ),
-            const SizedBox(width: 8),
-            FilledButton(
+            ModalAction(
+              label: l10n.channelJoinMenu,
+              tone: ModalActionTone.primary,
               onPressed: _busy ? null : _join,
-              child: Text(l10n.channelJoinMenu),
             ),
           ],
         ),

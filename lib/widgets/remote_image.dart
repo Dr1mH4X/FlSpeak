@@ -21,6 +21,7 @@ import '../core/notices.dart';
 import '../core/providers.dart';
 import '../l10n/app_localizations.dart';
 import '../theme/app_theme.dart';
+import 'common.dart';
 import 'prism.dart';
 import 'progress_ring.dart';
 
@@ -78,50 +79,6 @@ Future<bool> showExternalImageConfirmDialog(
     context: context,
     child: Consumer(
       builder: (dialogContext, ref, _) {
-        final prismScheme = PrismTheme.of(dialogContext).colorScheme;
-        final plainFill = SurfaceScope.of(dialogContext).next
-            .colorOf(prismScheme);
-        final isDark = prismScheme.brightness == Brightness.dark;
-        ButtonStyle actionStyle({required bool isDefault}) {
-          final foreground = isDefault
-              ? prismScheme.onPrimary
-              : prismScheme.onSurface;
-          final background = isDefault ? prismScheme.primary : plainFill;
-          final pressedShare = isDefault
-              ? (isDark ? 0.5 : 0.4)
-              : (isDark ? 1.0 : 0.4);
-          return ButtonStyle(
-            foregroundColor: WidgetStateProperty<Color?>.fromMap({
-              WidgetState.disabled: prismScheme.onSurface.withValues(
-                alpha: 0.38,
-              ),
-              WidgetState.any: foreground,
-            }),
-            backgroundColor: WidgetStateProperty<Color?>.fromMap({
-              WidgetState.disabled: plainFill,
-              WidgetState.pressed: background.withValues(
-                alpha: background.a * pressedShare,
-              ),
-              WidgetState.any: background,
-            }),
-            overlayColor: WidgetStateProperty<Color?>.fromMap({
-              WidgetState.focused: foreground.withValues(alpha: 0.1),
-              WidgetState.pressed: Colors.transparent,
-              WidgetState.hovered: foreground.withValues(alpha: 0.08),
-            }),
-            textStyle: isDefault
-                ? AppTextStyle.subheadline.of(dialogContext, emphasized: true)
-                : AppTextStyle.subheadline
-                      .of(dialogContext)
-                      .copyWith(fontWeight: FontWeight.w500),
-            minimumSize: const Size(0, 48),
-            padding: const EdgeInsets.symmetric(horizontal: 8),
-            tapTargetSize: TapTargetSize.shrinkWrap,
-            pressLook: PressLook.none,
-            ringStandsOff: isDefault,
-          );
-        }
-
         Widget actionLabel(String text) => FittedBox(
           fit: BoxFit.scaleDown,
           child: Text(text, maxLines: 1, softWrap: false),
@@ -129,12 +86,18 @@ Future<bool> showExternalImageConfirmDialog(
 
         final isCompact = dialogContext.isCompact;
         final cancelButton = TextButton(
-          style: actionStyle(isDefault: false),
+          style: modalActionButtonStyle(
+            dialogContext,
+            tone: ModalActionTone.secondary,
+          ),
           onPressed: () => Navigator.of(dialogContext).pop(false),
           child: actionLabel(l10n.commonCancel),
         );
         final copyButton = TextButton(
-          style: actionStyle(isDefault: false),
+          style: modalActionButtonStyle(
+            dialogContext,
+            tone: ModalActionTone.secondary,
+          ),
           onPressed: () {
             unawaited(Clipboard.setData(ClipboardData(text: url)));
             ref
@@ -144,7 +107,10 @@ Future<bool> showExternalImageConfirmDialog(
           child: actionLabel(l10n.chatExternalImageCopyLink),
         );
         final loadButton = TextButton(
-          style: actionStyle(isDefault: true),
+          style: modalActionButtonStyle(
+            dialogContext,
+            tone: ModalActionTone.primary,
+          ),
           onPressed: () => Navigator.of(dialogContext).pop(true),
           child: actionLabel(l10n.chatExternalImageConfirmLoad),
         );

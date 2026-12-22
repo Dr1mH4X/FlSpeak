@@ -169,19 +169,16 @@ class _ChannelFilesPaneState extends ConsumerState<ChannelFilesPane> {
       title: l10n.fileOverwriteTitle,
       description: l10n.fileOverwriteBody(fileName),
       builder: (_) => const SizedBox.shrink(),
-      footer: (dialogContext) => Row(
-        mainAxisAlignment: MainAxisAlignment.end,
-        children: [
-          TextButton(
+      footer: (dialogContext) => ModalActionBar(
+        actions: [
+          ModalAction(
+            label: l10n.commonCancel,
             onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: Text(l10n.commonCancel),
           ),
-          const SizedBox(width: 8),
-          ElasticButton(
-            child: FilledButton(
-              onPressed: () => Navigator.of(dialogContext).pop(true),
-              child: Text(l10n.fileOverwriteConfirm),
-            ),
+          ModalAction(
+            label: l10n.fileOverwriteConfirm,
+            tone: ModalActionTone.primary,
+            onPressed: () => Navigator.of(dialogContext).pop(true),
           ),
         ],
       ),
@@ -385,23 +382,16 @@ class _ChannelFilesPaneState extends ConsumerState<ChannelFilesPane> {
       title: l10n.fileDeleteTitle(entry.name),
       description: description,
       builder: (_) => const SizedBox.shrink(),
-      footer: (dialogContext) => Row(
-        mainAxisAlignment: MainAxisAlignment.end,
-        children: [
-          TextButton(
+      footer: (dialogContext) => ModalActionBar(
+        actions: [
+          ModalAction(
+            label: l10n.commonCancel,
             onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: Text(l10n.commonCancel),
           ),
-          const SizedBox(width: 8),
-          ElasticButton(
-            child: FilledButton(
-              style: ButtonStyle.from(
-                backgroundColor: context.scheme.error,
-                foregroundColor: context.scheme.onError,
-              ),
-              onPressed: () => Navigator.of(dialogContext).pop(true),
-              child: Text(l10n.fileDeleteConfirm),
-            ),
+          ModalAction(
+            label: l10n.fileDeleteConfirm,
+            tone: ModalActionTone.destructive,
+            onPressed: () => Navigator.of(dialogContext).pop(true),
           ),
         ],
       ),
@@ -966,19 +956,16 @@ class _EntryNameFormState extends State<_EntryNameForm> {
             child: Text(_error!, style: TextStyle(color: context.scheme.error)),
           ),
         const SizedBox(height: 16),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.end,
-          children: [
-            TextButton(
+        ModalActionBar(
+          actions: [
+            ModalAction(
+              label: widget.cancelLabel,
               onPressed: () => Navigator.of(context).pop(),
-              child: Text(widget.cancelLabel),
             ),
-            const SizedBox(width: 8),
-            ElasticButton(
-              child: FilledButton(
-                onPressed: _submit,
-                child: Text(widget.confirmLabel),
-              ),
+            ModalAction(
+              label: widget.confirmLabel,
+              tone: ModalActionTone.primary,
+              onPressed: _submit,
             ),
           ],
         ),

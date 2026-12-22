@@ -123,24 +123,22 @@ class _AvatarDialogContentState extends ConsumerState<_AvatarDialogContent> {
           ),
         ),
         const SizedBox(height: 20),
-        Wrap(
-          alignment: WrapAlignment.end,
-          spacing: 8,
-          runSpacing: 8,
-          children: [
-            TextButton(
+        ModalActionBar(
+          actions: [
+            ModalAction(
+              label: l10n.avatarDelete,
+              tone: ModalActionTone.destructive,
               onPressed: _busy ? null : _delete,
-              child: Text(l10n.avatarDelete),
             ),
-            TextButton(
+            ModalAction(
+              label: l10n.commonCancel,
               onPressed: _busy ? null : () => Navigator.of(context).pop(),
-              child: Text(l10n.commonCancel),
             ),
-            FilledButton(
+            ModalAction(
+              label: l10n.commonSave,
+              tone: ModalActionTone.primary,
               onPressed: _busy || _picked == null ? null : _save,
-              child: _busy
-                  ? const ActivityIndicator(size: 18)
-                  : Text(l10n.commonSave),
+              child: _busy ? const ActivityIndicator(size: 18) : null,
             ),
           ],
         ),

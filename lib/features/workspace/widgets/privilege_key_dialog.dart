@@ -142,19 +142,16 @@ class _PrivilegeKeyFormState extends ConsumerState<_PrivilegeKeyForm> {
           decoration: InputDecoration(errorText: _error),
         ),
         const SizedBox(height: 16),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.end,
-          children: [
-            TextButton(
+        ModalActionBar(
+          actions: [
+            ModalAction(
+              label: l10n.commonCancel,
               onPressed: _busy ? null : () => Navigator.of(context).pop(false),
-              child: Text(l10n.commonCancel),
             ),
-            const SizedBox(width: 8),
-            ElasticButton(
-              child: FilledButton(
-                onPressed: _busy ? null : _submit,
-                child: Text(l10n.privilegeKeyRedeem),
-              ),
+            ModalAction(
+              label: l10n.privilegeKeyRedeem,
+              tone: ModalActionTone.primary,
+              onPressed: _busy ? null : _submit,
             ),
           ],
         ),

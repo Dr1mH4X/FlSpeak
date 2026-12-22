@@ -132,25 +132,19 @@ class _KickFormState extends ConsumerState<_KickForm> {
             child: Text(l10n.kickConnectionChanged),
           ),
         const SizedBox(height: 16),
-        Wrap(
-          alignment: WrapAlignment.end,
-          spacing: 8,
-          runSpacing: 8,
-          children: [
-            TextButton(
+        ModalActionBar(
+          actions: [
+            ModalAction(
+              label: l10n.commonCancel,
               onPressed: _busy ? null : () => Navigator.of(context).pop(),
-              child: Text(l10n.commonCancel),
             ),
-            FilledButton(
-              style: ButtonStyle.from(
-                backgroundColor: Theme.of(context).colorScheme.error,
-                foregroundColor: Theme.of(context).colorScheme.onError,
-              ),
+            ModalAction(
+              label: l10n.kickConfirm,
+              tone: ModalActionTone.destructive,
               onPressed:
                   _busy || !sameConnection || !targetAvailable || !allowed
                   ? null
                   : _kick,
-              child: Text(l10n.kickConfirm),
             ),
           ],
         ),

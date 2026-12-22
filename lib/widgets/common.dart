@@ -1,5 +1,5 @@
 import 'package:material_ui/material_ui.dart'
-    hide ButtonStyle, IconButton, PopupMenuItem;
+    hide ButtonStyle, FilledButton, IconButton, PopupMenuItem, TextButton;
 
 import '../theme/app_theme.dart';
 import 'prism.dart';
@@ -229,15 +229,127 @@ class _ModalPanel extends StatelessWidget {
         ),
         if (footer != null)
           Container(
-            padding: const EdgeInsets.fromLTRB(20, 12, 20, 12),
+            padding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
             decoration: BoxDecoration(
               border: Border(top: BorderSide(color: dividerColorOf(context))),
             ),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.end,
-              children: [footer!(context)],
-            ),
+            child: footer!(context),
           ),
+      ],
+    );
+  }
+}
+
+/// 弹窗底部操作按钮的语义色调。
+enum ModalActionTone { secondary, primary, destructive }
+
+/// 弹窗底部操作栏的单个动作描述。
+class ModalAction {
+  const ModalAction({
+    this.key,
+    required this.label,
+    required this.onPressed,
+    this.tone = ModalActionTone.secondary,
+    this.child,
+  });
+
+  final Key? key;
+  final String label;
+  final VoidCallback? onPressed;
+  final ModalActionTone tone;
+  final Widget? child;
+}
+
+/// 与 Prism `AlertDialog` 一致的 48px 全宽药丸按钮样式；
+/// 破坏性确认采用红字 + 抬升浅灰底，避免刺眼的实心红底。
+ButtonStyle modalActionButtonStyle(
+  BuildContext context, {
+  required ModalActionTone tone,
+}) {
+  final prismScheme = PrismTheme.of(context).colorScheme;
+  final plainFill = SurfaceScope.of(context).next.colorOf(prismScheme);
+  final isDark = prismScheme.brightness == Brightness.dark;
+  final isPrimary = tone == ModalActionTone.primary;
+  final foreground = switch (tone) {
+    ModalActionTone.primary => prismScheme.onPrimary,
+    ModalActionTone.destructive => prismScheme.destructive,
+    ModalActionTone.secondary => prismScheme.onSurface,
+  };
+  final background = isPrimary ? prismScheme.primary : plainFill;
+  final pressedShare = isPrimary ? (isDark ? 0.5 : 0.4) : (isDark ? 1.0 : 0.4);
+  return ButtonStyle(
+    foregroundColor: WidgetStateProperty<Color?>.fromMap({
+      WidgetState.disabled: prismScheme.onSurface.withValues(alpha: 0.38),
+      WidgetState.any: foreground,
+    }),
+    backgroundColor: WidgetStateProperty<Color?>.fromMap({
+      WidgetState.disabled: plainFill,
+      WidgetState.pressed: background.withValues(
+        alpha: background.a * pressedShare,
+      ),
+      WidgetState.any: background,
+    }),
+    overlayColor: WidgetStateProperty<Color?>.fromMap({
+      WidgetState.focused: foreground.withValues(alpha: 0.1),
+      WidgetState.pressed: Colors.transparent,
+      WidgetState.hovered: foreground.withValues(alpha: 0.08),
+    }),
+    textStyle: isPrimary
+        ? AppTextStyle.subheadline.of(context, emphasized: true)
+        : AppTextStyle.subheadline
+              .of(context)
+              .copyWith(fontWeight: FontWeight.w500),
+    minimumSize: const Size(0, 48),
+    padding: const EdgeInsets.symmetric(horizontal: 12),
+    tapTargetSize: TapTargetSize.shrinkWrap,
+    pressLook: PressLook.none,
+    ringStandsOff: isPrimary,
+  );
+}
+
+/// 统一的弹窗底部药丸操作栏：等宽横排，窄屏 3 个及以上动作时反序纵向堆叠。
+class ModalActionBar extends StatelessWidget {
+  const ModalActionBar({super.key, required this.actions});
+
+  final List<ModalAction> actions;
+
+  @override
+  Widget build(BuildContext context) {
+    Widget buildButton(ModalAction action) {
+      final style = modalActionButtonStyle(context, tone: action.tone);
+      final content = FittedBox(
+        fit: BoxFit.scaleDown,
+        child: action.child ?? Text(action.label, maxLines: 1, softWrap: false),
+      );
+      return switch (action.tone) {
+        ModalActionTone.primary || ModalActionTone.destructive => FilledButton(
+          key: action.key,
+          style: style,
+          onPressed: action.onPressed,
+          child: content,
+        ),
+        ModalActionTone.secondary => TextButton(
+          key: action.key,
+          style: style,
+          onPressed: action.onPressed,
+          child: content,
+        ),
+      };
+    }
+
+    if (context.isCompact && actions.length >= 3) {
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: 8,
+        children: [for (final action in actions.reversed) buildButton(action)],
+      );
+    }
+
+    return Row(
+      spacing: 8,
+      children: [
+        for (final action in actions) Expanded(child: buildButton(action)),
       ],
     );
   }

@@ -36,27 +36,18 @@ mixin _SettingsStorageSubpageMixin on _SettingsPageStateBase {
           height: 1.5,
         ),
       ),
-      footer: (modalContext) => Flexible(
-        child: Wrap(
-          alignment: WrapAlignment.end,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          spacing: 8,
-          runSpacing: 8,
-          children: [
-            TextButton(
-              onPressed: () => Navigator.of(modalContext).pop(false),
-              child: Text(l10n.commonCancel),
-            ),
-            FilledButton(
-              style: ButtonStyle.from(
-                backgroundColor: scheme.error,
-                foregroundColor: scheme.onError,
-              ),
-              onPressed: () => Navigator.of(modalContext).pop(true),
-              child: Text(l10n.settingsClearChatHistoryConfirm),
-            ),
-          ],
-        ),
+      footer: (modalContext) => ModalActionBar(
+        actions: [
+          ModalAction(
+            label: l10n.commonCancel,
+            onPressed: () => Navigator.of(modalContext).pop(false),
+          ),
+          ModalAction(
+            label: l10n.settingsClearChatHistoryConfirm,
+            tone: ModalActionTone.destructive,
+            onPressed: () => Navigator.of(modalContext).pop(true),
+          ),
+        ],
       ),
     );
     if (confirmed == true && mounted) {

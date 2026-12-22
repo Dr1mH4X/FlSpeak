@@ -21,27 +21,18 @@ class _ThemeColorSection extends ConsumerWidget {
           height: 1.5,
         ),
       ),
-      footer: (modalContext) => Flexible(
-        child: Wrap(
-          alignment: WrapAlignment.end,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          spacing: 8,
-          runSpacing: 8,
-          children: [
-            TextButton(
-              onPressed: () => Navigator.of(modalContext).pop(false),
-              child: Text(l10n.commonCancel),
-            ),
-            FilledButton(
-              style: ButtonStyle.from(
-                backgroundColor: scheme.error,
-                foregroundColor: scheme.onError,
-              ),
-              onPressed: () => Navigator.of(modalContext).pop(true),
-              child: Text(confirmLabel),
-            ),
-          ],
-        ),
+      footer: (modalContext) => ModalActionBar(
+        actions: [
+          ModalAction(
+            label: l10n.commonCancel,
+            onPressed: () => Navigator.of(modalContext).pop(false),
+          ),
+          ModalAction(
+            label: confirmLabel,
+            tone: ModalActionTone.destructive,
+            onPressed: () => Navigator.of(modalContext).pop(true),
+          ),
+        ],
       ),
     );
     return confirmed == true;

@@ -12,7 +12,6 @@ import '../../../l10n/app_localizations.dart';
 import '../../../theme/app_theme.dart';
 import '../../../widgets/common.dart';
 import '../../../widgets/monogram.dart';
-import '../../../widgets/prism.dart';
 
 /// 移除档案需要确认。地址重新录入成本不低，但历史消息不受影响，
 /// 所以确认文案要说清「只从列表消失」。
@@ -26,35 +25,19 @@ Future<bool> showRemoveServerDialog(
     title: l10n.serverRemoveTitle,
     description: l10n.serverRemoveBody(server.label),
     builder: (context) => _ServerPreview(server: server),
-    footer: (context) {
-      final scheme = context.scheme;
-      return Flexible(
-        child: Wrap(
-          alignment: WrapAlignment.end,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          spacing: 8,
-          runSpacing: 8,
-          children: [
-            ElasticButton(
-              child: TextButton(
-                onPressed: () => Navigator.of(context).pop(false),
-                child: Text(l10n.commonCancel),
-              ),
-            ),
-            ElasticButton(
-              child: FilledButton(
-                style: ButtonStyle.from(
-                  backgroundColor: scheme.error,
-                  foregroundColor: scheme.onError,
-                ),
-                onPressed: () => Navigator.of(context).pop(true),
-                child: Text(l10n.serverRemove),
-              ),
-            ),
-          ],
+    footer: (context) => ModalActionBar(
+      actions: [
+        ModalAction(
+          label: l10n.commonCancel,
+          onPressed: () => Navigator.of(context).pop(false),
         ),
-      );
-    },
+        ModalAction(
+          label: l10n.serverRemove,
+          tone: ModalActionTone.destructive,
+          onPressed: () => Navigator.of(context).pop(true),
+        ),
+      ],
+    ),
   );
   return confirmed ?? false;
 }

@@ -286,22 +286,21 @@ class _PokeFormState extends ConsumerState<_PokeForm> {
           onSubmitted: (_) => _send(),
         ),
         const SizedBox(height: 16),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.end,
-          children: [
-            TextButton(
-              onPressed: _busy ? null : () => Navigator.of(context).pop(),
-              child: Text(l10n.commonCancel),
-            ),
-            const SizedBox(width: 8),
-            ValueListenableBuilder(
-              valueListenable: _message,
-              builder: (context, value, _) => FilledButton(
-                onPressed: _busy || value.text.trim().isEmpty ? null : _send,
-                child: Text(l10n.pokeAction),
+        ValueListenableBuilder(
+          valueListenable: _message,
+          builder: (context, value, _) => ModalActionBar(
+            actions: [
+              ModalAction(
+                label: l10n.commonCancel,
+                onPressed: _busy ? null : () => Navigator.of(context).pop(),
               ),
-            ),
-          ],
+              ModalAction(
+                label: l10n.pokeAction,
+                tone: ModalActionTone.primary,
+                onPressed: _busy || value.text.trim().isEmpty ? null : _send,
+              ),
+            ],
+          ),
         ),
       ],
     );
