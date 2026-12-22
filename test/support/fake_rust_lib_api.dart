@@ -107,12 +107,16 @@ class FakeRustLibApi extends Fake implements RustLibApi {
     required bool allowUntrustedNetwork,
     required bool bypassNegativeCache,
   }) async* {
-    final bytes = await crateApiSessionFetchImage(
-      url: url,
-      allowUntrustedNetwork: allowUntrustedNetwork,
-      bypassNegativeCache: bypassNegativeCache,
-    );
-    yield CoreImageTransferEvent.downloaded(bytes: bytes);
+    try {
+      final bytes = await crateApiSessionFetchImage(
+        url: url,
+        allowUntrustedNetwork: allowUntrustedNetwork,
+        bypassNegativeCache: bypassNegativeCache,
+      );
+      yield CoreImageTransferEvent.downloaded(bytes: bytes);
+    } on CoreError catch (error) {
+      yield CoreImageTransferEvent.failed(error: error);
+    }
   }
 
   @override
@@ -120,8 +124,12 @@ class FakeRustLibApi extends Fake implements RustLibApi {
     required String cdk,
     required List<int> bytes,
   }) async* {
-    final url = await crateApiSessionUploadCloudImage(cdk: cdk, bytes: bytes);
-    yield CoreImageTransferEvent.uploaded(url: url);
+    try {
+      final url = await crateApiSessionUploadCloudImage(cdk: cdk, bytes: bytes);
+      yield CoreImageTransferEvent.uploaded(url: url);
+    } on CoreError catch (error) {
+      yield CoreImageTransferEvent.failed(error: error);
+    }
   }
 
   @override
@@ -131,13 +139,17 @@ class FakeRustLibApi extends Fake implements RustLibApi {
     String? token,
     required List<int> bytes,
   }) async* {
-    final url = await crateApiSessionUploadImage(
-      uploadBase: uploadBase,
-      publicBase: publicBase,
-      token: token,
-      bytes: bytes,
-    );
-    yield CoreImageTransferEvent.uploaded(url: url);
+    try {
+      final url = await crateApiSessionUploadImage(
+        uploadBase: uploadBase,
+        publicBase: publicBase,
+        token: token,
+        bytes: bytes,
+      );
+      yield CoreImageTransferEvent.uploaded(url: url);
+    } on CoreError catch (error) {
+      yield CoreImageTransferEvent.failed(error: error);
+    }
   }
 
   @override
@@ -148,13 +160,17 @@ class FakeRustLibApi extends Fake implements RustLibApi {
     required List<int> bytes,
     String? password,
   }) async* {
-    final url = await crateApiSessionCoreSessionUploadChannelImage(
-      that: that,
-      channelId: channelId,
-      bytes: bytes,
-      password: password,
-    );
-    yield CoreImageTransferEvent.uploaded(url: url);
+    try {
+      final url = await crateApiSessionCoreSessionUploadChannelImage(
+        that: that,
+        channelId: channelId,
+        bytes: bytes,
+        password: password,
+      );
+      yield CoreImageTransferEvent.uploaded(url: url);
+    } on CoreError catch (error) {
+      yield CoreImageTransferEvent.failed(error: error);
+    }
   }
 
   @override
@@ -164,12 +180,16 @@ class FakeRustLibApi extends Fake implements RustLibApi {
     required int channelId,
     required String remotePath,
   }) async* {
-    final bytes = await crateApiSessionCoreSessionFetchChannelImage(
-      that: that,
-      channelId: channelId,
-      remotePath: remotePath,
-    );
-    yield CoreImageTransferEvent.downloaded(bytes: bytes);
+    try {
+      final bytes = await crateApiSessionCoreSessionFetchChannelImage(
+        that: that,
+        channelId: channelId,
+        remotePath: remotePath,
+      );
+      yield CoreImageTransferEvent.downloaded(bytes: bytes);
+    } on CoreError catch (error) {
+      yield CoreImageTransferEvent.failed(error: error);
+    }
   }
 }
 

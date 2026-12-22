@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flspeak_ffi/flspeak_ffi.dart';
-import 'package:material_ui/material_ui.dart' hide IconButton;
+import 'package:material_ui/material_ui.dart' hide IconButton, TextButton;
 import 'package:flutter/services.dart' show MethodCall, SystemChannels;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -17,7 +17,8 @@ import 'package:flspeak/features/workspace/widgets/media_viewer.dart';
 import 'package:flspeak/features/workspace/widgets/message_content.dart';
 import 'package:flspeak/l10n/app_localizations.dart';
 import 'package:flspeak/localization.dart';
-import 'package:flspeak/widgets/prism.dart' show IconButton, PrismRootScope;
+import 'package:flspeak/widgets/prism.dart'
+    show IconButton, PrismRootScope, TextButton;
 import 'package:flspeak/widgets/progress_ring.dart';
 import 'package:flspeak/widgets/remote_image.dart';
 
@@ -70,13 +71,17 @@ class _Api extends FakeRustLibApi {
       yield* streamHandler!(url);
       return;
     }
-    yield CoreImageTransferEvent.downloaded(
-      bytes: await crateApiSessionFetchImage(
-        url: url,
-        allowUntrustedNetwork: allowUntrustedNetwork,
-        bypassNegativeCache: bypassNegativeCache,
-      ),
-    );
+    try {
+      yield CoreImageTransferEvent.downloaded(
+        bytes: await crateApiSessionFetchImage(
+          url: url,
+          allowUntrustedNetwork: allowUntrustedNetwork,
+          bypassNegativeCache: bypassNegativeCache,
+        ),
+      );
+    } on CoreError catch (error) {
+      yield CoreImageTransferEvent.failed(error: error);
+    }
   }
 }
 
@@ -488,6 +493,35 @@ void main() {
       expect(find.text('复制链接'), findsOneWidget);
       expect(find.text('加载图片'), findsOneWidget);
 
+      final cancelButton = find.widgetWithText(TextButton, '取消');
+      final copyButton = find.widgetWithText(TextButton, '复制链接');
+      final loadButton = find.widgetWithText(TextButton, '加载图片');
+      final cancelRect = tester.getRect(cancelButton);
+      final copyRect = tester.getRect(copyButton);
+      final loadRect = tester.getRect(loadButton);
+      expect(cancelRect.left, lessThan(copyRect.left));
+      expect(copyRect.left, lessThan(loadRect.left));
+      expect(cancelRect.center.dy, closeTo(copyRect.center.dy, 0.5));
+      expect(copyRect.center.dy, closeTo(loadRect.center.dy, 0.5));
+      expect(cancelRect.height, closeTo(copyRect.height, 0.5));
+      expect(copyRect.height, closeTo(loadRect.height, 0.5));
+      expect(cancelRect.width, closeTo(copyRect.width, 0.5));
+      expect(copyRect.width, closeTo(loadRect.width, 0.5));
+      expect(
+        tester
+            .widget<TextButton>(loadButton)
+            .style
+            ?.backgroundColor
+            ?.resolve(const <WidgetState>{}),
+        isNot(
+          tester
+              .widget<TextButton>(cancelButton)
+              .style
+              ?.backgroundColor
+              ?.resolve(const <WidgetState>{}),
+        ),
+      );
+
       // Copy link copies full URL without dismissing dialog or loading image.
       await tester.tap(find.text('复制链接'));
       await tester.pump();
@@ -692,6 +726,47 @@ void main() {
       expect(find.byType(Image), findsOneWidget);
       expect(tester.widget<IconButton>(saveFinder).onPressed, isNotNull);
       expect(exported, isFalse);
+    },
+  );
+
+  testWidgets(
+    'external image confirm dialog stacks buttons vertically on compact screens',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      const url = 'https://external.example.com/compact.png';
+      api.gatedUrls.add(url);
+      await tester.pumpWidget(
+        const ProviderScope(
+          child: MaterialApp(
+            locale: Locale('zh'),
+            localizationsDelegates: appLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: PrismRootScope(
+              brightness: Brightness.light,
+              crossFadeTheme: false,
+              child: Scaffold(body: RemoteImage(url: url)),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('点击加载外部图片'));
+      await tester.pumpAndSettle();
+
+      final loadRect = tester.getRect(find.widgetWithText(TextButton, '加载图片'));
+      final copyRect = tester.getRect(find.widgetWithText(TextButton, '复制链接'));
+      final cancelRect = tester.getRect(find.widgetWithText(TextButton, '取消'));
+      expect(loadRect.top, lessThan(copyRect.top));
+      expect(copyRect.top, lessThan(cancelRect.top));
+      expect(loadRect.width, closeTo(copyRect.width, 0.5));
+      expect(copyRect.width, closeTo(cancelRect.width, 0.5));
+      expect(loadRect.height, closeTo(copyRect.height, 0.5));
+      expect(copyRect.height, closeTo(cancelRect.height, 0.5));
     },
   );
 }

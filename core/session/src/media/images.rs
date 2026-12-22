@@ -21,7 +21,9 @@ use crate::settings::{ImageUploadMode, SettingsManager};
 /// 聊天图片字节大小安全上限。
 pub const MAX_IMAGE_BYTES: usize = 20 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 3;
-const TIMEOUT: Duration = Duration::from_secs(15);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+const READ_TIMEOUT: Duration = Duration::from_secs(15);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_CONCURRENT_REMOTE_FETCHES: usize = 3;
 const REMOTE_IMAGE_MTIME_TOUCH_INTERVAL: Duration = Duration::from_secs(3600);
 const NEGATIVE_CACHE_TTL: Duration = Duration::from_secs(60);
@@ -488,7 +490,7 @@ where
             });
 
             // 超时计时放在获取并发许可之后，避免排队等待被误判为网络超时。
-            let outcome = tokio::time::timeout(TIMEOUT, fetcher(validated, Some(fanout)))
+            let outcome = tokio::time::timeout(REQUEST_TIMEOUT, fetcher(validated, Some(fanout)))
                 .await
                 .map_err(|_| ImageError::Request("image load timed out".into()))
                 .and_then(|inner| inner);
@@ -779,8 +781,13 @@ async fn build_client(url: &Url) -> Result<Client, ImageError> {
         .port_or_known_default()
         .ok_or_else(|| ImageError::InvalidUrl("port is missing".into()))?;
 
-    let (mut builder, has_proxy) =
-        crate::proxy::configure(Client::builder().timeout(TIMEOUT).redirect(Policy::none()));
+    let (mut builder, has_proxy) = crate::proxy::configure(
+        Client::builder()
+            .connect_timeout(CONNECT_TIMEOUT)
+            .read_timeout(READ_TIMEOUT)
+            .timeout(REQUEST_TIMEOUT)
+            .redirect(Policy::none()),
+    );
 
     let literal_host = server::normalize_host(host);
     if let Ok(ip) = literal_host.parse::<IpAddr>() {

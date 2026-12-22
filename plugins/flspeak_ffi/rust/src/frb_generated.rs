@@ -6830,6 +6830,10 @@ impl SseDecode for crate::api::session::CoreImageTransferEvent {
                     bytes: var_bytes,
                 };
             }
+            3 => {
+                let mut var_error = <crate::api::session::CoreError>::sse_decode(deserializer);
+                return crate::api::session::CoreImageTransferEvent::Failed { error: var_error };
+            }
             _ => {
                 unimplemented!("");
             }
@@ -9193,6 +9197,9 @@ impl flutter_rust_bridge::IntoDart for crate::api::session::CoreImageTransferEve
             crate::api::session::CoreImageTransferEvent::Downloaded { bytes } => {
                 [2.into_dart(), bytes.into_into_dart().into_dart()].into_dart()
             }
+            crate::api::session::CoreImageTransferEvent::Failed { error } => {
+                [3.into_dart(), error.into_into_dart().into_dart()].into_dart()
+            }
             _ => {
                 unimplemented!("");
             }
@@ -10614,6 +10621,10 @@ impl SseEncode for crate::api::session::CoreImageTransferEvent {
             crate::api::session::CoreImageTransferEvent::Downloaded { bytes } => {
                 <i32>::sse_encode(2, serializer);
                 <Vec<u8>>::sse_encode(bytes, serializer);
+            }
+            crate::api::session::CoreImageTransferEvent::Failed { error } => {
+                <i32>::sse_encode(3, serializer);
+                <crate::api::session::CoreError>::sse_encode(error, serializer);
             }
             _ => {
                 unimplemented!("");

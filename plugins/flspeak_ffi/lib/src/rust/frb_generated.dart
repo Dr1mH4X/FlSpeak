@@ -4976,6 +4976,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  CoreError dco_decode_box_autoadd_core_error(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_core_error(raw);
+  }
+
+  @protected
   CoreImageUploadSettings dco_decode_box_autoadd_core_image_upload_settings(
     dynamic raw,
   ) {
@@ -5531,6 +5537,10 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       case 2:
         return CoreImageTransferEvent_Downloaded(
           bytes: dco_decode_list_prim_u_8_strict(raw[1]),
+        );
+      case 3:
+        return CoreImageTransferEvent_Failed(
+          error: dco_decode_box_autoadd_core_error(raw[1]),
         );
       default:
         throw Exception("unreachable");
@@ -6416,6 +6426,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  CoreError sse_decode_box_autoadd_core_error(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_core_error(deserializer));
+  }
+
+  @protected
   CoreImageUploadSettings sse_decode_box_autoadd_core_image_upload_settings(
     SseDeserializer deserializer,
   ) {
@@ -7086,6 +7102,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       case 2:
         var var_bytes = sse_decode_list_prim_u_8_strict(deserializer);
         return CoreImageTransferEvent_Downloaded(bytes: var_bytes);
+      case 3:
+        var var_error = sse_decode_box_autoadd_core_error(deserializer);
+        return CoreImageTransferEvent_Failed(error: var_error);
       default:
         throw UnimplementedError('');
     }
@@ -8278,6 +8297,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_box_autoadd_core_error(
+    CoreError self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_core_error(self, serializer);
+  }
+
+  @protected
   void sse_encode_box_autoadd_core_image_upload_settings(
     CoreImageUploadSettings self,
     SseSerializer serializer,
@@ -8868,6 +8896,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       case CoreImageTransferEvent_Downloaded(bytes: final bytes):
         sse_encode_i_32(2, serializer);
         sse_encode_list_prim_u_8_strict(bytes, serializer);
+      case CoreImageTransferEvent_Failed(error: final error):
+        sse_encode_i_32(3, serializer);
+        sse_encode_box_autoadd_core_error(error, serializer);
     }
   }
 

@@ -5257,13 +5257,14 @@ extension CoreImageTransferEventPatterns on CoreImageTransferEvent {
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( CoreImageTransferEvent_Progress value)?  progress,TResult Function( CoreImageTransferEvent_Uploaded value)?  uploaded,TResult Function( CoreImageTransferEvent_Downloaded value)?  downloaded,required TResult orElse(),}){
+@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( CoreImageTransferEvent_Progress value)?  progress,TResult Function( CoreImageTransferEvent_Uploaded value)?  uploaded,TResult Function( CoreImageTransferEvent_Downloaded value)?  downloaded,TResult Function( CoreImageTransferEvent_Failed value)?  failed,required TResult orElse(),}){
 final _that = this;
 switch (_that) {
 case CoreImageTransferEvent_Progress() when progress != null:
 return progress(_that);case CoreImageTransferEvent_Uploaded() when uploaded != null:
 return uploaded(_that);case CoreImageTransferEvent_Downloaded() when downloaded != null:
-return downloaded(_that);case _:
+return downloaded(_that);case CoreImageTransferEvent_Failed() when failed != null:
+return failed(_that);case _:
   return orElse();
 
 }
@@ -5281,13 +5282,14 @@ return downloaded(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( CoreImageTransferEvent_Progress value)  progress,required TResult Function( CoreImageTransferEvent_Uploaded value)  uploaded,required TResult Function( CoreImageTransferEvent_Downloaded value)  downloaded,}){
+@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( CoreImageTransferEvent_Progress value)  progress,required TResult Function( CoreImageTransferEvent_Uploaded value)  uploaded,required TResult Function( CoreImageTransferEvent_Downloaded value)  downloaded,required TResult Function( CoreImageTransferEvent_Failed value)  failed,}){
 final _that = this;
 switch (_that) {
 case CoreImageTransferEvent_Progress():
 return progress(_that);case CoreImageTransferEvent_Uploaded():
 return uploaded(_that);case CoreImageTransferEvent_Downloaded():
-return downloaded(_that);}
+return downloaded(_that);case CoreImageTransferEvent_Failed():
+return failed(_that);}
 }
 /// A variant of `map` that fallback to returning `null`.
 ///
@@ -5301,13 +5303,14 @@ return downloaded(_that);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( CoreImageTransferEvent_Progress value)?  progress,TResult? Function( CoreImageTransferEvent_Uploaded value)?  uploaded,TResult? Function( CoreImageTransferEvent_Downloaded value)?  downloaded,}){
+@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( CoreImageTransferEvent_Progress value)?  progress,TResult? Function( CoreImageTransferEvent_Uploaded value)?  uploaded,TResult? Function( CoreImageTransferEvent_Downloaded value)?  downloaded,TResult? Function( CoreImageTransferEvent_Failed value)?  failed,}){
 final _that = this;
 switch (_that) {
 case CoreImageTransferEvent_Progress() when progress != null:
 return progress(_that);case CoreImageTransferEvent_Uploaded() when uploaded != null:
 return uploaded(_that);case CoreImageTransferEvent_Downloaded() when downloaded != null:
-return downloaded(_that);case _:
+return downloaded(_that);case CoreImageTransferEvent_Failed() when failed != null:
+return failed(_that);case _:
   return null;
 
 }
@@ -5324,12 +5327,13 @@ return downloaded(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( int transferred,  int? total)?  progress,TResult Function( String url)?  uploaded,TResult Function( Uint8List bytes)?  downloaded,required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( int transferred,  int? total)?  progress,TResult Function( String url)?  uploaded,TResult Function( Uint8List bytes)?  downloaded,TResult Function( CoreError error)?  failed,required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case CoreImageTransferEvent_Progress() when progress != null:
 return progress(_that.transferred,_that.total);case CoreImageTransferEvent_Uploaded() when uploaded != null:
 return uploaded(_that.url);case CoreImageTransferEvent_Downloaded() when downloaded != null:
-return downloaded(_that.bytes);case _:
+return downloaded(_that.bytes);case CoreImageTransferEvent_Failed() when failed != null:
+return failed(_that.error);case _:
   return orElse();
 
 }
@@ -5347,12 +5351,13 @@ return downloaded(_that.bytes);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( int transferred,  int? total)  progress,required TResult Function( String url)  uploaded,required TResult Function( Uint8List bytes)  downloaded,}) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( int transferred,  int? total)  progress,required TResult Function( String url)  uploaded,required TResult Function( Uint8List bytes)  downloaded,required TResult Function( CoreError error)  failed,}) {final _that = this;
 switch (_that) {
 case CoreImageTransferEvent_Progress():
 return progress(_that.transferred,_that.total);case CoreImageTransferEvent_Uploaded():
 return uploaded(_that.url);case CoreImageTransferEvent_Downloaded():
-return downloaded(_that.bytes);}
+return downloaded(_that.bytes);case CoreImageTransferEvent_Failed():
+return failed(_that.error);}
 }
 /// A variant of `when` that fallback to returning `null`
 ///
@@ -5366,12 +5371,13 @@ return downloaded(_that.bytes);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( int transferred,  int? total)?  progress,TResult? Function( String url)?  uploaded,TResult? Function( Uint8List bytes)?  downloaded,}) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( int transferred,  int? total)?  progress,TResult? Function( String url)?  uploaded,TResult? Function( Uint8List bytes)?  downloaded,TResult? Function( CoreError error)?  failed,}) {final _that = this;
 switch (_that) {
 case CoreImageTransferEvent_Progress() when progress != null:
 return progress(_that.transferred,_that.total);case CoreImageTransferEvent_Uploaded() when uploaded != null:
 return uploaded(_that.url);case CoreImageTransferEvent_Downloaded() when downloaded != null:
-return downloaded(_that.bytes);case _:
+return downloaded(_that.bytes);case CoreImageTransferEvent_Failed() when failed != null:
+return failed(_that.error);case _:
   return null;
 
 }
@@ -5583,6 +5589,83 @@ as Uint8List,
 }
 
 
+}
+
+/// @nodoc
+
+
+class CoreImageTransferEvent_Failed extends CoreImageTransferEvent {
+  const CoreImageTransferEvent_Failed({required this.error}): super._();
+  
+
+ final  CoreError error;
+
+/// Create a copy of CoreImageTransferEvent
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$CoreImageTransferEvent_FailedCopyWith<CoreImageTransferEvent_Failed> get copyWith => _$CoreImageTransferEvent_FailedCopyWithImpl<CoreImageTransferEvent_Failed>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is CoreImageTransferEvent_Failed&&(identical(other.error, error) || other.error == error));
+}
+
+
+@override
+int get hashCode {
+    return Object.hash(runtimeType,error);
+}
+
+@override
+String toString() {
+    return 'CoreImageTransferEvent.failed(error: $error)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $CoreImageTransferEvent_FailedCopyWith<$Res> implements $CoreImageTransferEventCopyWith<$Res> {
+  factory $CoreImageTransferEvent_FailedCopyWith(CoreImageTransferEvent_Failed value, $Res Function(CoreImageTransferEvent_Failed) _then) = _$CoreImageTransferEvent_FailedCopyWithImpl;
+@useResult
+$Res call({
+ CoreError error
+});
+
+
+$CoreErrorCopyWith<$Res> get error;
+
+}
+/// @nodoc
+class _$CoreImageTransferEvent_FailedCopyWithImpl<$Res>
+    implements $CoreImageTransferEvent_FailedCopyWith<$Res> {
+  _$CoreImageTransferEvent_FailedCopyWithImpl(this._self, this._then);
+
+  final CoreImageTransferEvent_Failed _self;
+  final $Res Function(CoreImageTransferEvent_Failed) _then;
+
+/// Create a copy of CoreImageTransferEvent
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? error = null,}) {
+  return _then(CoreImageTransferEvent_Failed(
+error: null == error ? _self.error : error // ignore: cast_nullable_to_non_nullable
+as CoreError,
+  ));
+}
+
+/// Create a copy of CoreImageTransferEvent
+/// with the given fields replaced by the non-null parameter values.
+@override
+@pragma('vm:prefer-inline')
+$CoreErrorCopyWith<$Res> get error {
+  
+  return $CoreErrorCopyWith<$Res>(_self.error, (value) {
+    return _then(_self.copyWith(error: value));
+  });
+}
 }
 
 /// @nodoc

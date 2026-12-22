@@ -102,6 +102,8 @@ Future<String> _consumeUploadStream(
         uploadedUrl = url;
       case CoreImageTransferEvent_Downloaded():
         break;
+      case CoreImageTransferEvent_Failed(:final error):
+        throw error;
     }
   }
   if (uploadedUrl == null) {

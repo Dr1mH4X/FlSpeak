@@ -12,7 +12,7 @@ import 'package:flutter/foundation.dart'
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart'
-    hide AlertDialog, ButtonStyle, FilledButton, SelectableText, TextButton;
+    hide AlertDialog, ButtonStyle, SelectableText, TextButton;
 import 'package:prism_ui/prism_ui.dart' as prism_ui show SelectableText;
 
 import '../core/image_host.dart';
@@ -77,37 +77,122 @@ Future<bool> showExternalImageConfirmDialog(
   final result = await showFloatingDialog<bool>(
     context: context,
     child: Consumer(
-      builder: (dialogContext, ref, _) => AlertDialog(
-        title: l10n.chatExternalImageConfirmTitle,
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: Text(l10n.commonCancel),
+      builder: (dialogContext, ref, _) {
+        final prismScheme = PrismTheme.of(dialogContext).colorScheme;
+        final plainFill = SurfaceScope.of(dialogContext).next
+            .colorOf(prismScheme);
+        final isDark = prismScheme.brightness == Brightness.dark;
+        ButtonStyle actionStyle({required bool isDefault}) {
+          final foreground = isDefault
+              ? prismScheme.onPrimary
+              : prismScheme.onSurface;
+          final background = isDefault ? prismScheme.primary : plainFill;
+          final pressedShare = isDefault
+              ? (isDark ? 0.5 : 0.4)
+              : (isDark ? 1.0 : 0.4);
+          return ButtonStyle(
+            foregroundColor: WidgetStateProperty<Color?>.fromMap({
+              WidgetState.disabled: prismScheme.onSurface.withValues(
+                alpha: 0.38,
+              ),
+              WidgetState.any: foreground,
+            }),
+            backgroundColor: WidgetStateProperty<Color?>.fromMap({
+              WidgetState.disabled: plainFill,
+              WidgetState.pressed: background.withValues(
+                alpha: background.a * pressedShare,
+              ),
+              WidgetState.any: background,
+            }),
+            overlayColor: WidgetStateProperty<Color?>.fromMap({
+              WidgetState.focused: foreground.withValues(alpha: 0.1),
+              WidgetState.pressed: Colors.transparent,
+              WidgetState.hovered: foreground.withValues(alpha: 0.08),
+            }),
+            textStyle: isDefault
+                ? AppTextStyle.subheadline.of(dialogContext, emphasized: true)
+                : AppTextStyle.subheadline
+                      .of(dialogContext)
+                      .copyWith(fontWeight: FontWeight.w500),
+            minimumSize: const Size(0, 48),
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            tapTargetSize: TapTargetSize.shrinkWrap,
+            pressLook: PressLook.none,
+            ringStandsOff: isDefault,
+          );
+        }
+
+        Widget actionLabel(String text) => FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text(text, maxLines: 1, softWrap: false),
+        );
+
+        final isCompact = dialogContext.isCompact;
+        final cancelButton = TextButton(
+          style: actionStyle(isDefault: false),
+          onPressed: () => Navigator.of(dialogContext).pop(false),
+          child: actionLabel(l10n.commonCancel),
+        );
+        final copyButton = TextButton(
+          style: actionStyle(isDefault: false),
+          onPressed: () {
+            unawaited(Clipboard.setData(ClipboardData(text: url)));
+            ref
+                .read(noticeCenterProvider.notifier)
+                .show(l10n.aboutCopySuccess, tone: NoticeTone.info);
+          },
+          child: actionLabel(l10n.chatExternalImageCopyLink),
+        );
+        final loadButton = TextButton(
+          style: actionStyle(isDefault: true),
+          onPressed: () => Navigator.of(dialogContext).pop(true),
+          child: actionLabel(l10n.chatExternalImageConfirmLoad),
+        );
+
+        return AlertDialog(
+          title: l10n.chatExternalImageConfirmTitle,
+          padding: const EdgeInsets.fromLTRB(13, 6, 13, 13),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 17),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 240),
+                  child: SingleChildScrollView(
+                    child: prism_ui.SelectableText(
+                      url,
+                      style: texts.bodyMedium?.copyWith(
+                        color: scheme.onSurface,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 17),
+              Padding(
+                padding: const EdgeInsets.all(3),
+                child: isCompact
+                    ? Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        spacing: 8,
+                        children: [loadButton, copyButton, cancelButton],
+                      )
+                    : Row(
+                        spacing: 8,
+                        children: [
+                          Expanded(child: cancelButton),
+                          Expanded(child: copyButton),
+                          Expanded(child: loadButton),
+                        ],
+                      ),
+              ),
+            ],
           ),
-          TextButton(
-            onPressed: () {
-              unawaited(Clipboard.setData(ClipboardData(text: url)));
-              ref
-                  .read(noticeCenterProvider.notifier)
-                  .show(l10n.aboutCopySuccess, tone: NoticeTone.info);
-            },
-            child: Text(l10n.chatExternalImageCopyLink),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: Text(l10n.chatExternalImageConfirmLoad),
-          ),
-        ],
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxHeight: 240, maxWidth: 420),
-          child: SingleChildScrollView(
-            child: prism_ui.SelectableText(
-              url,
-              style: texts.bodyMedium?.copyWith(color: scheme.onSurface),
-            ),
-          ),
-        ),
-      ),
+        );
+      },
     ),
   );
   return result ?? false;
@@ -118,8 +203,18 @@ class _SharedImageTransfer {
     Stream<CoreImageTransferEvent> stream, {
     required this.onDone,
   }) {
-    stream.listen(
-      (event) {
+    unawaited(_consume(stream));
+  }
+
+  final VoidCallback onDone;
+  final Completer<Uint8List> _completer = Completer<Uint8List>();
+  final List<void Function(ImageChunkEvent)> _progressListeners = [];
+  ImageChunkEvent? _lastProgress;
+  Uint8List? _downloaded;
+
+  Future<void> _consume(Stream<CoreImageTransferEvent> stream) async {
+    try {
+      await for (final event in stream) {
         switch (event) {
           case CoreImageTransferEvent_Progress(
             :final transferred,
@@ -137,38 +232,33 @@ class _SharedImageTransfer {
             _downloaded = bytes;
           case CoreImageTransferEvent_Uploaded():
             break;
+          case CoreImageTransferEvent_Failed(:final error):
+            if (!_completer.isCompleted) {
+              _completer.completeError(error, StackTrace.current);
+            }
+            return;
         }
-      },
-      onError: (Object error, StackTrace stackTrace) {
-        if (!_completer.isCompleted) {
-          _completer.completeError(error, stackTrace);
+      }
+      if (!_completer.isCompleted) {
+        final bytes = _downloaded;
+        if (bytes != null) {
+          _completer.complete(bytes);
+        } else {
+          _completer.completeError(
+            const CoreError.internal(
+              message: 'Image download stream ended without bytes',
+            ),
+          );
         }
-        onDone();
-      },
-      onDone: () {
-        if (!_completer.isCompleted) {
-          final bytes = _downloaded;
-          if (bytes != null) {
-            _completer.complete(bytes);
-          } else {
-            _completer.completeError(
-              const CoreError.internal(
-                message: 'Image download stream ended without bytes',
-              ),
-            );
-          }
-        }
-        onDone();
-      },
-      cancelOnError: true,
-    );
+      }
+    } on Object catch (error, stackTrace) {
+      if (!_completer.isCompleted) {
+        _completer.completeError(error, stackTrace);
+      }
+    } finally {
+      onDone();
+    }
   }
-
-  final VoidCallback onDone;
-  final Completer<Uint8List> _completer = Completer<Uint8List>();
-  final List<void Function(ImageChunkEvent)> _progressListeners = [];
-  ImageChunkEvent? _lastProgress;
-  Uint8List? _downloaded;
 
   Future<Uint8List> get future => _completer.future;
 

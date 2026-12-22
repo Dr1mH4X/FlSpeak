@@ -139,6 +139,7 @@ export 'package:prism_ui/prism_ui.dart'
         SurfaceLevel,
         SurfaceScope,
         Switch,
+        TapTargetSize,
         TextField,
         TextFormField,
         TextSelectionMenu,

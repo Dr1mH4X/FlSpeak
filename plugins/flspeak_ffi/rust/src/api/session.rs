@@ -1477,7 +1477,9 @@ impl CoreSession {
                         let _ = sink.add(CoreImageTransferEvent::Uploaded { url });
                     }
                     Err(err) => {
-                        let _ = sink.add_error(CoreError::from(err));
+                        let _ = sink.add(CoreImageTransferEvent::Failed {
+                            error: CoreError::from(err),
+                        });
                     }
                 }
             });
@@ -1504,7 +1506,9 @@ impl CoreSession {
                         let _ = sink.add(CoreImageTransferEvent::Downloaded { bytes });
                     }
                     Err(err) => {
-                        let _ = sink.add_error(CoreError::from(err));
+                        let _ = sink.add(CoreImageTransferEvent::Failed {
+                            error: CoreError::from(err),
+                        });
                     }
                 }
             });
@@ -1619,8 +1623,11 @@ impl CoreSession {
     }
 }
 
-/// 聊天图片上传/下载流式事件：节流字节进度与最终结果。
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// 聊天图片上传/下载流式事件：节流字节进度、最终结果与结构化错误。
+///
+/// FRB 2.x 的 `StreamSink<_, SseCodec>::add_error` 固定以 `AnyhowException`（UTF-8 字符串）
+/// 解码，因此失败必须经 `sink.add` 传回 `CoreError` 变体，避免丢失类型信息。
+#[derive(Debug, Clone)]
 pub enum CoreImageTransferEvent {
     Progress {
         transferred: u64,
@@ -1631,6 +1638,9 @@ pub enum CoreImageTransferEvent {
     },
     Downloaded {
         bytes: Vec<u8>,
+    },
+    Failed {
+        error: CoreError,
     },
 }
 
@@ -1675,7 +1685,9 @@ pub fn fetch_image_stream(
                     let _ = sink.add(CoreImageTransferEvent::Downloaded { bytes });
                 }
                 Err(err) => {
-                    let _ = sink.add_error(CoreError::from(err));
+                    let _ = sink.add(CoreImageTransferEvent::Failed {
+                        error: CoreError::from(err),
+                    });
                 }
             }
         });
@@ -1859,7 +1871,9 @@ pub fn upload_image_stream(
                     let _ = sink.add(CoreImageTransferEvent::Uploaded { url });
                 }
                 Err(err) => {
-                    let _ = sink.add_error(CoreError::from(err));
+                    let _ = sink.add(CoreImageTransferEvent::Failed {
+                        error: CoreError::from(err),
+                    });
                 }
             }
         });
@@ -1886,7 +1900,9 @@ pub fn upload_cloud_image_stream(
                     let _ = sink.add(CoreImageTransferEvent::Uploaded { url });
                 }
                 Err(err) => {
-                    let _ = sink.add_error(CoreError::from(err));
+                    let _ = sink.add(CoreImageTransferEvent::Failed {
+                        error: CoreError::from(err),
+                    });
                 }
             }
         });

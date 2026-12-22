@@ -791,6 +791,48 @@ void main() {
     expect(progress, [null, 0.25, 1.0, 1.0]);
   });
 
+  test('uploadChatImage propagates typed CoreError from CoreImageTransferEvent.failed', () async {
+    api.imageUploadSettings = const CoreImageUploadSettings(
+      mode: CoreImageUploadMode.flspeakCloud,
+      modeExplicit: true,
+      cloudCdk: 'FLS-2345-6789-ABCD-EFGH',
+    );
+    api.cloudUploadStreamHandler = () async* {
+      yield const CoreImageTransferEvent.failed(
+        error: CoreError.imageTooLarge(maxBytes: 5 * 1024 * 1024),
+      );
+    };
+    final core = _FakeCoreSession();
+    final container = ProviderContainer(
+      overrides: [
+        coreSessionProvider.overrideWithValue(core),
+        sessionViewProvider.overrideWith(
+          () => _ConnectedSessionController(
+            const SessionView(
+              state: CoreSessionState.connected(clientId: 1, channelId: 5),
+              chatScope: ChatScope.channel,
+            ),
+          ),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    final url = await container
+        .read(sessionViewProvider.notifier)
+        .uploadChatImage(Uint8List.fromList([1, 2, 3]));
+    expect(url, isNull);
+    final notice = container.read(noticeCenterProvider).first;
+    final en = lookupAppLocalizations(const Locale('en'));
+    expect(
+      notice.message,
+      describeCoreError(
+        const CoreError.imageTooLarge(maxBytes: 5 * 1024 * 1024),
+        en,
+      ),
+    );
+  });
+
   test('describeCoreError maps typed chat image and file errors in Chinese and English', () {
     final en = lookupAppLocalizations(const Locale('en'));
     final zh = lookupAppLocalizations(const Locale('zh'));

@@ -87,6 +87,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  CoreError dco_decode_box_autoadd_core_error(dynamic raw);
+
+  @protected
   CoreImageUploadSettings dco_decode_box_autoadd_core_image_upload_settings(
     dynamic raw,
   );
@@ -472,6 +475,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ConnectAuthOptionsView sse_decode_box_autoadd_connect_auth_options_view(
     SseDeserializer deserializer,
   );
+
+  @protected
+  CoreError sse_decode_box_autoadd_core_error(SseDeserializer deserializer);
 
   @protected
   CoreImageUploadSettings sse_decode_box_autoadd_core_image_upload_settings(
@@ -950,6 +956,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_connect_auth_options_view(
     ConnectAuthOptionsView self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_core_error(
+    CoreError self,
     SseSerializer serializer,
   );
 
