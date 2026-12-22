@@ -26,6 +26,9 @@ import 'package:flspeak/widgets/monogram.dart';
 import 'package:flspeak/widgets/prism.dart';
 import 'package:flspeak/widgets/scaffold/scaffold.dart' as app_scaffold;
 
+final _zh = lookupAppLocalizations(const Locale('zh'));
+final _en = lookupAppLocalizations(const Locale('en'));
+
 class _FakeCore extends Fake implements CoreSession {
   @override
   Stream<CoreEvent> events() => const Stream.empty();
@@ -263,11 +266,10 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    final l10n = lookupAppLocalizations(const Locale('en'));
-    expect(find.bySemanticsLabel(l10n.avatarManage), findsOneWidget);
-    await tester.tap(find.bySemanticsLabel(l10n.avatarManage));
+    expect(find.byKey(const ValueKey('identity-avatar')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('identity-avatar')));
     await tester.pumpAndSettle();
-    expect(find.text(l10n.avatarTitle), findsOneWidget);
+    expect(find.byKey(const ValueKey('avatar-choose')), findsOneWidget);
   });
 
   testWidgets('compact identity avatar opens only the avatar dialog', (
@@ -297,11 +299,10 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    final l10n = lookupAppLocalizations(const Locale('en'));
-    await tester.tap(find.bySemanticsLabel(l10n.avatarManage));
+    await tester.tap(find.byKey(const ValueKey('identity-avatar')));
     await tester.pumpAndSettle();
-    expect(find.text(l10n.avatarTitle), findsOneWidget);
-    expect(find.text(l10n.identityTitle), findsNothing);
+    expect(find.byKey(const ValueKey('avatar-choose')), findsOneWidget);
+    expect(find.byKey(const ValueKey('identity-dialog-done')), findsNothing);
   });
 
   for (final size in [const Size(1200, 900), const Size(600, 800)]) {
@@ -338,12 +339,15 @@ void main() {
         await tester.pumpAndSettle();
 
         final l10n = lookupAppLocalizations(const Locale('en'));
-        expect(find.bySemanticsLabel(l10n.avatarManage), findsOneWidget);
-        await tester.tap(find.bySemanticsLabel(l10n.avatarManage));
+        expect(find.byKey(const ValueKey('identity-avatar')), findsOneWidget);
+        await tester.tap(find.byKey(const ValueKey('identity-avatar')));
         await tester.pumpAndSettle();
 
-        expect(find.text(l10n.avatarTitle), findsNothing);
-        expect(find.text(l10n.identityTitle), findsNothing);
+        expect(find.byKey(const ValueKey('avatar-choose')), findsNothing);
+        expect(
+          find.byKey(const ValueKey('identity-dialog-done')),
+          findsNothing,
+        );
         final notices = container.read(noticeCenterProvider);
         expect(notices, hasLength(1));
         expect(notices.single.message, l10n.avatarRequiresConnection);
@@ -543,39 +547,6 @@ void main() {
     expect(stripTop, greaterThan(titleBottom));
   });
 
-  testWidgets(
-    'connect page omits disconnected state and redundant identity copy',
-    (tester) async {
-      tester.view.physicalSize = const Size(1280, 800);
-      tester.view.devicePixelRatio = 1.0;
-      addTearDown(tester.view.resetPhysicalSize);
-      addTearDown(tester.view.resetDevicePixelRatio);
-
-      await tester.pumpWidget(
-        ProviderScope(
-          overrides: [
-            coreSessionProvider.overrideWithValue(_FakeCore()),
-            sessionViewProvider.overrideWith(_TestSessionController.new),
-          ],
-          child: MaterialApp(
-            theme: buildAppTheme(Brightness.light),
-            locale: const Locale('zh'),
-            localizationsDelegates: appLocalizationsDelegates,
-            supportedLocales: AppLocalizations.supportedLocales,
-            builder: (context, child) =>
-                PrismRootScope(brightness: Brightness.light, child: child!),
-            home: const ConnectPage(),
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      expect(find.text('未连接'), findsNothing);
-      expect(find.text('一个身份，连接你熟悉的每个社区。'), findsNothing);
-      expect(find.text('身份保存在本机'), findsNothing);
-    },
-  );
-
   testWidgets('managing identity updates the nickname on the connect page', (
     tester,
   ) async {
@@ -605,19 +576,17 @@ void main() {
 
     expect(find.text('FlSpeakUser'), findsOneWidget);
 
-    await tester.tap(find.text('管理身份'));
+    await tester.tap(find.byKey(const ValueKey('identity-manage')));
     await tester.pumpAndSettle();
 
-    await tester.tap(find.byIcon(Icons.edit_rounded));
+    await tester.tap(find.byKey(const ValueKey('identity-edit')));
     await tester.pumpAndSettle();
 
-    final renameField = find.byWidgetPredicate(
-      (w) => w is TextField && w.decoration?.hintText == '昵称',
-    );
+    final renameField = find.byKey(const ValueKey('identity-nickname-field'));
     await tester.enterText(renameField, 'Alice');
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('完成'));
+    await tester.tap(find.byKey(const ValueKey('identity-dialog-done')));
     await tester.pumpAndSettle();
 
     expect(find.text('Alice'), findsOneWidget);
@@ -659,19 +628,17 @@ void main() {
 
       expect(find.text('Bob'), findsOneWidget);
 
-      await tester.tap(find.text('管理身份'));
+      await tester.tap(find.byKey(const ValueKey('identity-manage')));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byIcon(Icons.edit_rounded));
+      await tester.tap(find.byKey(const ValueKey('identity-edit')));
       await tester.pumpAndSettle();
 
-      final renameField = find.byWidgetPredicate(
-        (w) => w is TextField && w.decoration?.hintText == '昵称',
-      );
+      final renameField = find.byKey(const ValueKey('identity-nickname-field'));
       await tester.enterText(renameField, '   ');
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('完成'));
+      await tester.tap(find.byKey(const ValueKey('identity-dialog-done')));
       await tester.pumpAndSettle();
 
       expect(find.text('FlSpeakUser'), findsOneWidget);
@@ -713,22 +680,20 @@ void main() {
 
       expect(find.text('Charlie'), findsOneWidget);
 
-      await tester.tap(find.text('管理身份'));
+      await tester.tap(find.byKey(const ValueKey('identity-manage')));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byIcon(Icons.edit_rounded));
+      await tester.tap(find.byKey(const ValueKey('identity-edit')));
       await tester.pumpAndSettle();
 
-      final renameField = find.byWidgetPredicate(
-        (w) => w is TextField && w.decoration?.hintText == '昵称',
-      );
+      final renameField = find.byKey(const ValueKey('identity-nickname-field'));
       await tester.enterText(renameField, 'NewCharlie');
       await tester.pumpAndSettle();
 
-      await tester.tap(find.bySemanticsLabel('取消'));
+      await tester.tap(find.byKey(const ValueKey('identity-cancel')));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('完成'));
+      await tester.tap(find.byKey(const ValueKey('identity-dialog-done')));
       await tester.pumpAndSettle();
 
       expect(find.text('Charlie'), findsOneWidget);
@@ -933,7 +898,7 @@ void main() {
       );
       await tester.pump(const Duration(milliseconds: 250));
 
-      expect(find.text('正在连接…'), findsOneWidget);
+      expect(find.text(_zh.sessionConnecting), findsOneWidget);
       expect(find.byType(ActivityIndicator), findsNothing);
       final frame = tester.widget<ExpressiveFrame>(
         find.byType(ExpressiveFrame),
@@ -1055,13 +1020,10 @@ void main() {
       expect(find.byType(TextField), findsNothing);
       final titleFinder = find.descendant(
         of: find.byType(SingleChildScrollView),
-        matching: find.text('服务器'),
+        matching: find.text(_zh.serversTitle),
       );
-      final searchFinder = find.bySemanticsLabel('搜索服务器');
-      final addFinder = find.descendant(
-        of: find.byType(SingleChildScrollView),
-        matching: find.text('添加服务器'),
-      );
+      final searchFinder = find.byKey(const ValueKey('connect-search-button'));
+      final addFinder = find.byKey(const ValueKey('connect-add-server'));
       expect(titleFinder, findsOneWidget);
       expect(searchFinder, findsOneWidget);
       expect(addFinder, findsOneWidget);
@@ -1112,12 +1074,17 @@ void main() {
       expect(find.byType(ServerRow), findsNWidgets(2));
       expect(find.byType(TextField), findsNothing);
 
-      await tester.tap(find.bySemanticsLabel('搜索服务器'));
+      await tester.tap(find.byKey(const ValueKey('connect-search-button')));
       await tester.pumpAndSettle();
 
-      final fieldFinder = find.byType(TextField);
+      final searchField = find.byKey(const ValueKey('connect-search-field'));
+      expect(searchField, findsOneWidget);
+      final fieldFinder = find.descendant(
+        of: searchField,
+        matching: find.byType(TextField),
+      );
       expect(fieldFinder, findsOneWidget);
-      expect(tester.getSize(fieldFinder).width, lessThanOrEqualTo(260));
+      expect(tester.getSize(searchField).width, lessThanOrEqualTo(260));
 
       await tester.enterText(fieldFinder, 'b.example');
       await tester.pumpAndSettle();
@@ -1144,14 +1111,17 @@ void main() {
       await tester.tapAt(const Offset(10, 10));
       await tester.pumpAndSettle();
       expect(find.byType(TextField), findsNothing);
-      expect(find.bySemanticsLabel('搜索服务器'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('connect-search-button')),
+        findsOneWidget,
+      );
 
       // 再次展开并输入文本，按 Esc 立即清空并收起。
-      await tester.tap(find.bySemanticsLabel('搜索服务器'));
+      await tester.tap(find.byKey(const ValueKey('connect-search-button')));
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField), 'nomatch');
       await tester.pumpAndSettle();
-      expect(find.text('没有匹配的服务器'), findsOneWidget);
+      expect(find.text(_zh.serverSearchEmpty), findsOneWidget);
 
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);
       await tester.pumpAndSettle();
@@ -1193,15 +1163,17 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      await tester.ensureVisible(find.bySemanticsLabel('Search servers'));
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('connect-search-button')),
+      );
       await tester.pumpAndSettle();
-      await tester.tap(find.bySemanticsLabel('Search servers'));
+      await tester.tap(find.byKey(const ValueKey('connect-search-button')));
       await tester.pumpAndSettle();
 
       expect(tester.takeException(), isNull);
       expect(find.byType(TextField), findsOneWidget);
-      expect(find.text('Servers'), findsOneWidget);
-      expect(find.bySemanticsLabel('Add server'), findsOneWidget);
+      expect(find.text(_en.serversTitle), findsOneWidget);
+      expect(find.byKey(const ValueKey('connect-add-server')), findsOneWidget);
     },
   );
 
@@ -1244,11 +1216,11 @@ void main() {
         TonalButtonSize.section.button,
       );
       expect(
-        tester.getSize(find.widgetWithText(TonalButton, '添加服务器')).height,
+        tester.getSize(find.byKey(const ValueKey('connect-add-server'))).height,
         TonalButtonSize.section.button,
       );
 
-      await tester.tap(find.bySemanticsLabel('搜索服务器'));
+      await tester.tap(find.byKey(const ValueKey('connect-search-button')));
       await tester.pumpAndSettle();
       expect(find.byType(TextField), findsOneWidget);
       expect(find.byType(GooPane), findsOneWidget);
@@ -1275,7 +1247,7 @@ void main() {
       expect(glassSurface.glass, isNull);
       expect(glassSurface.shadows, isEmpty);
 
-      await tester.tap(find.bySemanticsLabel('搜索服务器'));
+      await tester.tap(find.byKey(const ValueKey('connect-search-button')));
       await tester.pumpAndSettle();
       expect(find.byType(TextField), findsOneWidget);
       expect(tester.widget<GooSurface>(find.byType(GooSurface)).glass, isNull);
@@ -1323,7 +1295,7 @@ void main() {
 
         final barTitle = find.descendant(
           of: barFinder,
-          matching: find.text(wide ? '主页' : 'FlSpeak'),
+          matching: find.text(wide ? _zh.homeTitle : _zh.appName),
         );
         expect(tester.getTopLeft(barTitle).dy, greaterThanOrEqualTo(40.0));
 

@@ -192,7 +192,10 @@
   "mediaPrevious": "Previous",
   "mediaNext": "Next",
   "settingsTitle": "Settings",
-  "settingsGeneral": "General",
+  "settingsSectionCall": "Call",
+  "settingsSectionPreferences": "Preferences",
+  "settingsSectionData": "Data",
+  "settingsSectionOther": "Other",
   "settingsVoice": "Voice",
   "settingsAbout": "About",
   "settingsLanguage": "Language",
@@ -203,6 +206,7 @@
   "settingsThemeDark": "Dark",
   "settingsVoiceMicrophone": "Microphone",
   "settingsVoiceDevices": "Devices",
+  "settingsVoiceDisplay": "Display",
   "settingsPttMode": "Push to talk",
   "settingsPttHotkey": "Push-to-talk hotkey",
   "settingsHotkeys": "Hotkeys",
@@ -347,6 +351,14 @@
         "type": "String"
       },
       "message": {
+        "type": "String"
+      }
+    }
+  },
+  "pokeReceivedEmpty": "{name} poked you",
+  "@pokeReceivedEmpty": {
+    "placeholders": {
+      "name": {
         "type": "String"
       }
     }
@@ -629,6 +641,7 @@
   "settingsScreenShareDegradationResolution": "Maintain resolution",
   "settingsScreenShareDegradationFramerate": "Maintain frame rate",
   "clientTypeBot": "Bot",
+  "clientTypeAiAssistant": "AI assistant",
   "clientTypeFlSpeak": "FlSpeak client",
   "memberClientSoftware": "Client software",
   "settingsLiquidGlass": "Liquid Glass",
@@ -729,8 +742,6 @@
   "serverDefaultChannelHint": "Channel name or path",
   "serverUseCurrentChannel": "Use current channel",
   "serverDefaultChannelPasswordLabel": "Default channel password",
-  "serverPrivilegeKeyLabel": "Privilege key",
-  "serverPrivilegeKeyHint": "Optional",
   "serverSecretSavedPlaceholder": "Saved",
   "serverSecretClear": "Clear",
   "serverPasswordTitle": "Server password",
@@ -755,7 +766,6 @@
   "secretsResetWarning": "Saved server passwords and keys will be cleared.",
   "secretsResetConfirm": "Reset",
   "secretsResetSuccess": "Local credentials reset.",
-  "serverMenu": "Server actions",
   "memberStatusPrioritySpeaker": "Priority speaker",
   "chatTyping": "{name} is typing…",
   "@chatTyping": {
@@ -977,8 +987,60 @@
   },
   "cloudImageQuotaRefresh": "Refresh quota",
   "cloudImageQuotaUnavailable": "Could not load quota",
+  "imageUploadService": "Service",
   "imageUploadModeLabel": "Upload mode",
   "imageHostSaved": "Image upload settings saved",
   "cloudImageShowCode": "Show redemption code",
-  "cloudImageHideCode": "Hide redemption code"
+  "cloudImageHideCode": "Hide redemption code",
+  "channelCollapse": "Collapse channel",
+  "channelExpand": "Expand channel",
+  "channelUnreadCount": "{count, plural, =1{1 unread message} other{{count} unread messages}}",
+  "@channelUnreadCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "chatBackToBottom": "Back to bottom",
+  "chatUnreadBelow": "{count} new",
+  "@chatUnreadBelow": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "chatSearchMessages": "Search messages",
+  "chatSearchHint": "Search this conversation",
+  "chatSearchPrevious": "Previous match",
+  "chatSearchNext": "Next match",
+  "chatSearchMatchCount": "{current} / {total}",
+  "@chatSearchMatchCount": {
+    "placeholders": {
+      "current": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "chatLoadOlder": "Load older messages",
+  "settingsClearChatHistory": "Clear chat history",
+  "settingsClearChatHistoryTitle": "Clear local chat history?",
+  "settingsClearChatHistoryBody": "This cannot be undone.",
+  "settingsClearChatHistoryConfirm": "Clear",
+  "settingsChatHistoryCleared": "Local chat history cleared",
+  "settingsHotkeyDisconnect": "Disconnect",
+  "settingsHotkeyToggleScreenShare": "Toggle screen share",
+  "settingsStorage": "Storage",
+  "settingsStorageDirectories": "Directories",
+  "settingsStorageDataDir": "Data directory",
+  "settingsStorageCacheDir": "Cache directory",
+  "settingsStorageLogDir": "Log directory",
+  "settingsStorageCopyPath": "Copy path",
+  "settingsStorageCleanup": "Cleanup",
+  "settingsClearCache": "Clear cache",
+  "settingsCacheCleared": "Cache cleared"
 }

@@ -375,6 +375,7 @@ class _MediaViewerState extends ConsumerState<MediaViewer> {
                         const SizedBox(width: 8),
                         Text(
                           '${currentIndex + 1} / ${items.length}',
+                          key: const ValueKey('media-viewer-page-counter'),
                           style: const TextStyle(
                             color: _viewerMutedForeground,
                             fontSize: 14,

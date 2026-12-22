@@ -84,6 +84,7 @@ class _CompactMemberChip extends ConsumerWidget {
                 nickname: member.nickname,
                 size: 26,
                 speaking: speaking,
+                aiAura: isTsClawClient(member),
               ),
               const SizedBox(width: 6),
               ConstrainedBox(
@@ -192,16 +193,24 @@ class _ChannelMediaBody extends ConsumerWidget {
 }
 
 class _ChannelChatBody extends ConsumerStatefulWidget {
-  const _ChannelChatBody({required this.channel});
+  const _ChannelChatBody({
+    required this.channel,
+    this.searchOpen = false,
+    this.onSearchOpenChanged,
+  });
 
   final ChannelView channel;
+  final bool searchOpen;
+  final ValueChanged<bool>? onSearchOpenChanged;
 
   @override
   ConsumerState<_ChannelChatBody> createState() => _ChannelChatBodyState();
 }
 
 class _ChannelChatBodyState extends ConsumerState<_ChannelChatBody> {
+  late final SessionController _sessionController;
   List<ChatMessage>? _lastMessages;
+  List<ChatMessage>? _lastOlderMessages;
   List<ClientView>? _lastClients;
   ChatScope? _lastScope;
   String? _lastRecipientUid;
@@ -211,11 +220,47 @@ class _ChannelChatBodyState extends ConsumerState<_ChannelChatBody> {
   List<ClientView> _cachedRecipients = const [];
 
   @override
+  void initState() {
+    super.initState();
+    _sessionController = ref.read(sessionViewProvider.notifier);
+    _scheduleActiveChatUpdate(widget.channel.id);
+  }
+
+  @override
+  void didUpdateWidget(covariant _ChannelChatBody oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.channel.id != oldWidget.channel.id) {
+      _scheduleActiveChatUpdate(widget.channel.id);
+    }
+  }
+
+  void _scheduleActiveChatUpdate(int channelId) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) {
+        return;
+      }
+      _sessionController.setActiveChannelChatView(
+        active: true,
+        channelId: channelId,
+      );
+    });
+  }
+
+  @override
+  void dispose() {
+    _sessionController.setActiveChannelChatView(active: false);
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     final channel = widget.channel;
     final (
       :activeServerId,
       :messages,
+      :hasMoreServerHistory,
+      :oldestServerHistoryCursor,
+      :pagingEntry,
       :clients,
       :chatScope,
       :selfChannelId,
@@ -231,6 +276,12 @@ class _ChannelChatBodyState extends ConsumerState<_ChannelChatBody> {
         (view) => (
           activeServerId: view.activeServerId,
           messages: view.messages,
+          hasMoreServerHistory: view.hasMoreServerHistory,
+          oldestServerHistoryCursor: view.oldestServerHistoryCursor,
+          pagingEntry:
+              view.conversationHistory[view.conversationKeyFor(
+                channelId: channel.id,
+              )],
           clients: view.clients,
           chatScope: view.chatScope,
           selfChannelId: view.selfChannelId,
@@ -246,6 +297,12 @@ class _ChannelChatBodyState extends ConsumerState<_ChannelChatBody> {
         ),
       ),
     );
+    final pagingState =
+        pagingEntry ??
+        ConversationHistoryState(
+          hasMore: hasMoreServerHistory,
+          oldestCursor: oldestServerHistoryCursor,
+        );
 
     if (!identical(_lastClients, clients) ||
         _lastSelfClientId != selfClientId) {
@@ -255,6 +312,11 @@ class _ChannelChatBodyState extends ConsumerState<_ChannelChatBody> {
           .toList(growable: false);
     }
 
+    final scopedKey = (
+      scope: chatScope,
+      channelId: chatScope == ChatScope.channel ? channel.id : 0,
+      peerUid: chatScope == ChatScope.direct ? (directRecipientUid ?? '') : '',
+    );
     final scopedView = SessionView(
       state: selfClientId != null
           ? CoreSessionState.connected(
@@ -263,6 +325,9 @@ class _ChannelChatBodyState extends ConsumerState<_ChannelChatBody> {
             )
           : const CoreSessionState.disconnected(),
       messages: messages,
+      hasMoreServerHistory: hasMoreServerHistory,
+      oldestServerHistoryCursor: oldestServerHistoryCursor,
+      conversationHistory: {scopedKey: pagingState},
       clients: clients,
       chatScope: chatScope,
       directRecipientUid: directRecipientUid,
@@ -270,16 +335,18 @@ class _ChannelChatBodyState extends ConsumerState<_ChannelChatBody> {
     );
 
     if (!identical(_lastMessages, messages) ||
+        !identical(_lastOlderMessages, pagingState.olderMessages) ||
         _lastScope != chatScope ||
         _lastRecipientUid != directRecipientUid ||
         _lastSelfClientId != selfClientId ||
         _lastChannelId != channel.id) {
       _lastMessages = messages;
+      _lastOlderMessages = pagingState.olderMessages;
       _lastScope = chatScope;
       _lastRecipientUid = directRecipientUid;
       _lastSelfClientId = selfClientId;
       _lastChannelId = channel.id;
-      _cachedVisible = scopedView.visibleMessages(channelId: channel.id);
+      _cachedVisible = scopedView.conversationMessages(channelId: channel.id);
     }
 
     final controller = ref.read(sessionViewProvider.notifier);
@@ -303,6 +370,12 @@ class _ChannelChatBodyState extends ConsumerState<_ChannelChatBody> {
       channelId: channel.id,
       channelName: channelDisplayName(channel),
       messages: _cachedVisible,
+      hasMoreHistory: pagingState.hasMore,
+      loadingOlderHistory: pagingState.loading,
+      onLoadOlderHistory: () =>
+          unawaited(controller.loadOlderHistory(channelId: channel.id)),
+      searchOpen: widget.searchOpen,
+      onSearchOpenChanged: widget.onSearchOpenChanged,
       scope: chatScope,
       canSendChannel: selfChannelId == channel.id,
       busy: busy,

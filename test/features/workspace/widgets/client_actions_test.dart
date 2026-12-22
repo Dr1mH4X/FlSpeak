@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:flspeak_ffi/flspeak_ffi.dart';
 import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart'
@@ -14,6 +16,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:flspeak/core/models.dart';
+import 'package:flspeak/core/preferences.dart';
 import 'package:flspeak/core/providers.dart';
 import 'package:flspeak/l10n/app_localizations.dart';
 import 'package:flspeak/localization.dart';
@@ -21,17 +24,32 @@ import 'package:flspeak/theme/app_theme.dart';
 import 'package:flspeak/features/workspace/widgets/client_actions.dart';
 import 'package:flspeak/widgets/prism.dart';
 
+final _zh = lookupAppLocalizations(const Locale('zh'));
+
+class _FakeCore extends Fake implements CoreSession {
+  @override
+  Future<Uint8List?> fetchAvatar({required String uid}) async => null;
+}
+
 class _Controller extends SessionController {
   final calls = <({String uid, int? clientId, String message})>[];
+  final renameCalls = <String>[];
   bool succeed = false;
   @override
   SessionView build() => const SessionView(
     state: CoreSessionState.connected(clientId: 1, channelId: 1),
+    clients: [ClientView(id: 1, nickname: 'Self', uid: 'self', channelId: 1)],
   );
   @override
   Future<bool> pokeClient(String uid, String message, {int? clientId}) async {
     calls.add((uid: uid, clientId: clientId, message: message));
     return succeed;
+  }
+
+  @override
+  Future<bool> updateNickname(String rawNickname) async {
+    renameCalls.add(rawNickname);
+    return true;
   }
 }
 
@@ -76,7 +94,14 @@ void main() {
       await tester.pumpAndSettle();
       final popupMenu = tester.widget<PopupMenu>(find.byType(PopupMenu));
       final menuItems = popupMenu.items.map((item) => item.label).toList();
-      expect(menuItems, ['私信', '戳一戳', '本地音频', '权限管理', '踢出频道', '踢出服务器']);
+      expect(menuItems, [
+        _zh.chatDirectAction,
+        _zh.pokeAction,
+        _zh.memberLocalAudio,
+        _zh.memberPermissions,
+        _zh.kickChannel,
+        _zh.kickServer,
+      ]);
       final chatIcon = tester.widget<GlyphIcon>(
         find.descendant(
           of: find.byType(PopupMenu),
@@ -86,21 +111,19 @@ void main() {
         ),
       );
       expect(chatIcon.size, IconSizes.toolbar);
-      await tester.tap(find.text('戳一戳'));
+      await tester.tap(find.text(_zh.pokeAction));
       await tester.pumpAndSettle();
-      await tester.enterText(find.byType(TextField), 'hello 🌍');
+      final pokeField = find.byKey(const ValueKey('poke-message-field'));
+      await tester.enterText(pokeField, 'hello 🌍');
       await tester.pump();
-      await tester.tap(find.widgetWithText(FilledButton, '戳一戳'));
+      await tester.tap(find.byKey(const ValueKey('poke-submit')));
       await tester.pumpAndSettle();
-      expect(find.byType(TextField), findsOneWidget);
-      expect(
-        tester.widget<TextField>(find.byType(TextField)).controller!.text,
-        'hello 🌍',
-      );
+      expect(pokeField, findsOneWidget);
+      expect(tester.widget<TextField>(pokeField).controller!.text, 'hello 🌍');
       final controller =
           container.read(sessionViewProvider.notifier) as _Controller;
       controller.succeed = true;
-      await tester.tap(find.widgetWithText(FilledButton, '戳一戳'));
+      await tester.tap(find.byKey(const ValueKey('poke-submit')));
       await tester.pumpAndSettle();
       expect(find.byType(TextField), findsNothing);
       expect(controller.calls, [
@@ -160,4 +183,180 @@ void main() {
       expect(menuLeft, greaterThan(100));
     },
   );
+
+  testWidgets(
+    'right-clicking self opens rename and avatar menu and launches edit mode directly',
+    (tester) async {
+      final controller = _Controller();
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(_FakeCore()),
+          sessionViewProvider.overrideWith(() => controller),
+          preferencesStoreProvider.overrideWithValue(
+            PreferencesStore.inMemory(
+              preferences: const SessionPreferences(
+                nickname: 'Self',
+                locale: 'zh',
+              ),
+            ),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: buildAppTheme(Brightness.light),
+            locale: const Locale('zh'),
+            localizationsDelegates: appLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            builder: (context, child) =>
+                PrismRootScope(brightness: Brightness.light, child: child!),
+            home: const Scaffold(
+              body: ClientActionsButton(
+                client: ClientView(
+                  id: 1,
+                  nickname: 'Self',
+                  uid: 'self',
+                  channelId: 1,
+                ),
+                child: SizedBox(width: 240, height: 40, child: Text('Self')),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('Self'), buttons: kSecondaryButton);
+      await tester.pumpAndSettle();
+      final popupMenu = tester.widget<PopupMenu>(find.byType(PopupMenu));
+      expect(
+        popupMenu.items.map((item) => item.label).toList(),
+        equals([_zh.identityRename, _zh.avatarManage]),
+      );
+
+      await tester.tap(find.text(_zh.identityRename));
+      await tester.pumpAndSettle();
+      final nicknameField = find.byKey(
+        const ValueKey('identity-nickname-field'),
+      );
+      expect(nicknameField, findsOneWidget);
+      await tester.enterText(nicknameField, 'NewSelf');
+      await tester.tap(find.byKey(const ValueKey('identity-dialog-done')));
+      await tester.pumpAndSettle();
+      expect(controller.renameCalls, equals(['NewSelf']));
+      expect(find.text(_zh.identityTitle), findsNothing);
+
+      await tester.tap(find.text('Self'), buttons: kSecondaryButton);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(_zh.avatarManage));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('avatar-choose')), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'compact self chip opens details, rename, and avatar actions menu on tap',
+    (tester) async {
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(_FakeCore()),
+          sessionViewProvider.overrideWith(_Controller.new),
+          preferencesStoreProvider.overrideWithValue(
+            PreferencesStore.inMemory(
+              preferences: const SessionPreferences(
+                nickname: 'Self',
+                locale: 'zh',
+              ),
+            ),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: buildAppTheme(Brightness.light),
+            locale: const Locale('zh'),
+            localizationsDelegates: appLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            builder: (context, child) =>
+                PrismRootScope(brightness: Brightness.light, child: child!),
+            home: Scaffold(
+              body: ClientActionsButton(
+                client: const ClientView(
+                  id: 1,
+                  nickname: 'Self',
+                  uid: 'self',
+                  channelId: 1,
+                ),
+                compactMenuOnTap: true,
+                onShowDetails: () {},
+                child: const Text('Self'),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('Self'));
+      await tester.pumpAndSettle();
+      final popupMenu = tester.widget<PopupMenu>(find.byType(PopupMenu));
+      expect(
+        popupMenu.items.map((item) => item.label).toList(),
+        equals([_zh.memberDetails, _zh.identityRename, _zh.avatarManage]),
+      );
+    },
+  );
+
+  testWidgets('poke dialog allows sending an empty poke message', (
+    tester,
+  ) async {
+    final controller = _Controller()..succeed = true;
+    final container = ProviderContainer(
+      overrides: [sessionViewProvider.overrideWith(() => controller)],
+    );
+    addTearDown(container.dispose);
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: buildAppTheme(Brightness.light),
+          locale: const Locale('zh'),
+          localizationsDelegates: appLocalizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          builder: (context, child) =>
+              PrismRootScope(brightness: Brightness.light, child: child!),
+          home: const Scaffold(
+            body: ClientActionsButton(
+              client: ClientView(
+                id: 2,
+                nickname: 'Peer',
+                uid: 'peer',
+                channelId: 1,
+              ),
+              child: SizedBox(width: 240, height: 40, child: Text('Peer')),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('Peer'), buttons: kSecondaryButton);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(_zh.pokeAction));
+    await tester.pumpAndSettle();
+
+    final submitButton = find.byKey(const ValueKey('poke-submit'));
+    expect(tester.widget<FilledButton>(submitButton).onPressed, isNotNull);
+    await tester.tap(submitButton);
+    await tester.pumpAndSettle();
+
+    expect(find.byType(TextField), findsNothing);
+    expect(controller.calls, [(uid: 'peer', clientId: 2, message: '')]);
+  });
 }

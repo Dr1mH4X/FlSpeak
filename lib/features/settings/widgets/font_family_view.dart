@@ -168,12 +168,14 @@ class _FontFamilyViewState extends ConsumerState<FontFamilyView> {
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
                 child: SearchField(
+                  key: const ValueKey('font-search-field'),
                   hintText: l10n.settingsFontSearch,
                   onChanged: (value) => setState(() => _query = value),
                 ),
               ),
               Expanded(
                 child: NullStatusSwitcher(
+                  key: const ValueKey('font-search-status'),
                   isLoading: _installed == null,
                   isEmpty: !hasAnyResult,
                   holdsArrival: false,
@@ -250,6 +252,10 @@ class _FontFamilyViewState extends ConsumerState<FontFamilyView> {
       overflow: TextOverflow.ellipsis,
     );
     return DecorationListItem(
+      key: switch (choice) {
+        _DefaultFont() => const ValueKey('font-option-default'),
+        _InstalledFont(:final family) => ValueKey('font-option-$family'),
+      },
       title: switch (choice) {
         _DefaultFont() => titleWidget,
         _InstalledFont(:final family) => _FontLabel(

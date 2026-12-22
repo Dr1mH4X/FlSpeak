@@ -354,6 +354,12 @@ impl ReconnectState {
             .as_ref()
             .map(|target| target.nickname.as_str())
     }
+
+    pub(super) fn update_last_nickname(&mut self, nickname: &str) {
+        if let Some(target) = &mut self.last_target {
+            target.nickname = nickname.to_owned();
+        }
+    }
 }
 
 impl Actor {
@@ -1081,6 +1087,55 @@ impl Actor {
         self.connection_epoch = self.connection_epoch.wrapping_add(1);
         self.epoch.store(self.connection_epoch, Ordering::SeqCst);
         let _ = self.disconnect_tx.send(self.connection_epoch);
+    }
+
+    pub(in crate::actor) async fn update_nickname(
+        &mut self,
+        nickname: String,
+    ) -> Result<(), SessionError> {
+        let trimmed = nickname.trim();
+        if trimmed.is_empty() {
+            return Err(SessionError::Protocol("nickname must not be empty".into()));
+        }
+        let client = self
+            .client
+            .as_ref()
+            .cloned()
+            .ok_or(SessionError::NotConnected)?;
+        let props = tsclient_rs::ClientUpdateProperties {
+            nickname: Some(trimmed.to_owned()),
+            ..Default::default()
+        };
+        let result = match tsclient_rs::update_client(&client, &props).await {
+            Ok(()) => Ok(()),
+            Err(tsclient_rs::Error::ServerError { ref id, .. }) if id == "0" => Ok(()),
+            Err(err) => Err(err),
+        };
+        if let Err(err) = result {
+            tracing::warn!(
+                target: "session",
+                error = %err,
+                "failed to update client nickname"
+            );
+            return Err(SessionError::Protocol(err.to_string()));
+        }
+        self.reconnect.update_last_nickname(trimmed);
+        if let Some(id) = self.self_client_id {
+            let mut row = self
+                .directory
+                .known_client_row(id)
+                .unwrap_or_else(|| ClientView {
+                    id,
+                    uid: self.self_uid.clone().unwrap_or_default(),
+                    channel_id: self.self_channel_id,
+                    ..ClientView::default()
+                });
+            row.nickname = trimmed.to_owned();
+            self.enrich_client(&mut row);
+            self.directory.update_existing_client(row.clone());
+            self.emit_ui_directory_event(SessionEvent::ClientUpdated(row));
+        }
+        Ok(())
     }
 }
 

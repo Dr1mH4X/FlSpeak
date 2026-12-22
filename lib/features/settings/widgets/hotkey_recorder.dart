@@ -1,7 +1,7 @@
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:material_ui/material_ui.dart' hide TextButton;
+import 'package:material_ui/material_ui.dart';
 
 import '../../../core/hotkeys.dart';
 import '../../../core/platform/global_hotkey.dart';
@@ -9,7 +9,6 @@ import '../../../core/preferences.dart';
 import '../../../l10n/app_localizations.dart';
 import '../../../theme/app_theme.dart';
 import '../../../widgets/common.dart';
-import '../../../widgets/prism.dart';
 
 /// 快捷键录制面板：按下受支持的键盘主键或鼠标侧键即保存并关闭，Esc 取消。
 ///
@@ -187,6 +186,7 @@ class _HotkeyRecorderState extends ConsumerState<HotkeyRecorder> {
     final error = _error;
 
     return Focus(
+      key: const ValueKey('hotkey-recorder'),
       focusNode: _focus,
       autofocus: true,
       onKeyEvent: _handleKey,
@@ -220,17 +220,23 @@ class _HotkeyRecorderState extends ConsumerState<HotkeyRecorder> {
               padding: const EdgeInsets.only(bottom: 8),
               child: Text(
                 _errorMessage(l10n, error),
+                key: const ValueKey('hotkey-recorder-error'),
                 style: context.texts.bodySmall?.copyWith(color: scheme.error),
               ),
             ),
-          if (current != null)
-            Align(
-              alignment: Alignment.centerRight,
-              child: TextButton(
-                onPressed: _clear,
-                child: Text(l10n.settingsPttHotkeyClear),
-              ),
+          if (current != null) ...[
+            const SizedBox(height: 8),
+            ModalActionBar(
+              actions: [
+                ModalAction(
+                  key: const ValueKey('hotkey-recorder-clear'),
+                  label: l10n.settingsPttHotkeyClear,
+                  tone: ModalActionTone.destructive,
+                  onPressed: _clear,
+                ),
+              ],
             ),
+          ],
         ],
       ),
     );

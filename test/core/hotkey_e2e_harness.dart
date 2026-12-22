@@ -39,6 +39,8 @@ abstract final class HotkeyWireIds {
   static const String pushToTalk = 'pushToTalk';
   static const String toggleAway = 'toggleAway';
   static const String toggleVoiceMode = 'toggleVoiceMode';
+  static const String disconnect = 'disconnect';
+  static const String toggleScreenShare = 'toggleScreenShare';
 
   static const List<String> all = <String>[
     toggleMic,
@@ -46,6 +48,8 @@ abstract final class HotkeyWireIds {
     pushToTalk,
     toggleAway,
     toggleVoiceMode,
+    disconnect,
+    toggleScreenShare,
   ];
 }
 
@@ -499,20 +503,12 @@ Future<void> openSettingsFromApp(
   await tester.pumpAndSettle();
 }
 
-Future<void> navigateToGeneralSettings(WidgetTester tester) async {
-  final tile = find.widgetWithText(SettingsTile, '通用');
-  expect(tile, findsOneWidget);
-  await tester.ensureVisible(tile);
-  await tester.tap(tile);
-  await tester.pumpAndSettle();
-}
-
 Future<void> navigateToHotkeysSettings(WidgetTester tester) async {
-  final tile = find.widgetWithText(SettingsTile, '快捷键');
+  final tile = find.byKey(const ValueKey('settings-hotkeys'));
   expect(
     tile,
     findsOneWidget,
-    reason: 'Level 2 General settings must contain Hotkeys entry',
+    reason: 'Level 1 Settings overview must contain Hotkeys entry on desktop',
   );
   await tester.ensureVisible(tile);
   await tester.tap(tile);
@@ -520,58 +516,35 @@ Future<void> navigateToHotkeysSettings(WidgetTester tester) async {
 }
 
 Future<void> navigateToVoiceSettings(WidgetTester tester) async {
-  final tile = find.widgetWithText(SettingsTile, '语音');
+  final tile = find.byKey(const ValueKey('settings-voice'));
   expect(tile, findsOneWidget);
   await tester.ensureVisible(tile);
   await tester.tap(tile);
   await tester.pumpAndSettle();
 }
 
-/// Finds the `SettingsTile` on the Level 3 Hotkeys page corresponding to [wireId].
-Finder findHotkeyTileOnHotkeysPage(WidgetTester tester, String wireId) {
-  final candidates = switch (wireId) {
-    HotkeyWireIds.toggleMic => const <String>['开关麦克风快捷键', '开关麦克风', '麦克风静音'],
-    HotkeyWireIds.toggleSpeaker => const <String>['开关扬声器快捷键', '开关扬声器', '扬声器静音'],
-    HotkeyWireIds.pushToTalk => const <String>['按住说话快捷键', '按住说话'],
-    HotkeyWireIds.toggleAway => const <String>[
-      '切换离开快捷键',
-      '切换「离开」状态',
-      '切换离开状态',
-      '离开状态',
-      '切换离开',
-    ],
-    HotkeyWireIds.toggleVoiceMode => const <String>[
-      '切换发言模式快捷键',
-      '切换发言模式',
-      '发言模式',
-    ],
-    _ => const <String>[],
-  };
+final e2eL10nZh = lookupAppLocalizations(const Locale('zh'));
+final e2eL10nEn = lookupAppLocalizations(const Locale('en'));
 
-  for (final exact in candidates) {
-    final finder = find.widgetWithText(SettingsTile, exact);
-    if (finder.evaluate().isNotEmpty) {
-      return finder;
-    }
-  }
+Finder findHotkeyAuthorizeButton(String wireId) =>
+    find.byKey(ValueKey('settings-hotkey-$wireId-authorize'));
 
-  // Fallback keyword match across visible SettingsTile titles.
-  return find.byWidgetPredicate((widget) {
-    if (widget is! SettingsTile) {
-      return false;
-    }
-    final title = widget.title;
-    return switch (wireId) {
-      HotkeyWireIds.toggleMic => title.contains('麦克风'),
-      HotkeyWireIds.toggleSpeaker => title.contains('扬声器'),
-      HotkeyWireIds.pushToTalk => title.contains('按住说话'),
-      HotkeyWireIds.toggleAway => title.contains('离开'),
-      HotkeyWireIds.toggleVoiceMode =>
-        title.contains('模式') || title.contains('自由发言'),
-      _ => false,
-    };
-  });
+Finder findHotkeyAuthorizeButtons() => find.byWidgetPredicate((widget) {
+  final key = widget.key;
+  return key is ValueKey<String> &&
+      key.value.startsWith('settings-hotkey-') &&
+      key.value.endsWith('-authorize');
+});
+
+void expectRecorderError(WidgetTester tester, String expected) {
+  final errorFinder = find.byKey(const ValueKey('hotkey-recorder-error'));
+  expect(errorFinder, findsOneWidget);
+  expect(tester.widget<Text>(errorFinder).data, expected);
 }
+
+/// Finds the `SettingsTile` on the Level 3 Hotkeys page corresponding to [wireId].
+Finder findHotkeyTileOnHotkeysPage(WidgetTester tester, String wireId) =>
+    find.byKey(ValueKey('settings-hotkey-$wireId'));
 
 SettingsTile readTile(WidgetTester tester, Finder finder) {
   expect(finder, findsOneWidget);
@@ -644,7 +617,7 @@ Future<void> bindHotkeyViaModal(
   await tester.tap(tileFinder);
   await tester.pumpAndSettle();
   expect(
-    find.text('录制快捷键'),
+    find.byKey(const ValueKey('hotkey-recorder')),
     findsOneWidget,
     reason: 'Tapping hotkey row must open the hotkey recorder modal',
   );
@@ -655,7 +628,7 @@ Future<void> clearHotkeyViaModal(WidgetTester tester, Finder tileFinder) async {
   await tester.ensureVisible(tileFinder);
   await tester.tap(tileFinder);
   await tester.pumpAndSettle();
-  final clearBtn = find.text('清除');
+  final clearBtn = find.byKey(const ValueKey('hotkey-recorder-clear'));
   expect(
     clearBtn,
     findsOneWidget,
@@ -667,7 +640,7 @@ Future<void> clearHotkeyViaModal(WidgetTester tester, Finder tileFinder) async {
 
 Set<String> snapshotRecorderModalTexts(WidgetTester tester) {
   final modalScope = find.ancestor(
-    of: find.text('录制快捷键'),
+    of: find.byKey(const ValueKey('hotkey-recorder')),
     matching: find.byType(SurfaceScope),
   );
   expect(modalScope, findsWidgets);
@@ -688,12 +661,19 @@ void expectRecorderErrorFeedback(
 }) {
   final currentTexts = snapshotRecorderModalTexts(tester);
   final addedTexts = currentTexts.difference(baselineTexts);
-  final feedbackPattern = RegExp(
-    r'不支持|冲突|单键|仅支持|不能|不可|无效|已绑定|已被|占用|换一个|请换|修饰|组合',
-  );
+  final errorFinder = find.byKey(const ValueKey('hotkey-recorder-error'));
+  expect(errorFinder, findsOneWidget, reason: reason);
+  final errorText = tester.widget<Text>(errorFinder).data ?? '';
+  expect(addedTexts, contains(errorText), reason: reason);
+  final l10n = lookupAppLocalizations(const Locale('zh'));
   expect(
-    addedTexts.any(feedbackPattern.hasMatch),
-    isTrue,
-    reason: '$reason (added modal texts: $addedTexts)',
+    <String>{
+      l10n.settingsHotkeyRecordModifierOnly,
+      l10n.settingsHotkeyRecordUnsupported,
+      l10n.settingsHotkeyRecordModifierNotAllowed,
+      l10n.settingsHotkeyRecordConflict,
+    },
+    contains(errorText),
+    reason: reason,
   );
 }

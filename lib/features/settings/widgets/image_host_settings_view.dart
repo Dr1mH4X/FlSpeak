@@ -88,7 +88,7 @@ String _formatEpochDate(int epochSeconds) {
   return '$year-$month-$day';
 }
 
-/// 三级「图片上传」设置页面：通过弹出选项切换上传方式，按当前方式动态展示对应配置区。
+/// 二级「图片上传」设置页面：通过弹出选项切换上传方式，按当前方式动态展示对应配置区。
 class ImageHostSettingsView extends ConsumerStatefulWidget {
   const ImageHostSettingsView({super.key});
 
@@ -559,11 +559,13 @@ class _ImageHostSettingsViewState extends ConsumerState<ImageHostSettingsView> {
         children: [
           if (canRemove)
             TextButton(
+              key: const ValueKey('image-host-remove'),
               onPressed: _busy ? null : _clearCurrentMode,
               child: Text(l10n.imageHostRemove),
             ),
           ElasticButton(
             child: FilledButton(
+              key: const ValueKey('image-host-save'),
               onPressed: _busy ? null : _saveCurrentMode,
               child: Text(l10n.imageHostSave),
             ),
@@ -629,6 +631,7 @@ class _ImageHostSettingsViewState extends ConsumerState<ImageHostSettingsView> {
                           children: [
                             if (quota != null)
                               TonalChip(
+                                key: const ValueKey('image-host-cloud-status'),
                                 label: statusLabel,
                                 color: chipColor,
                                 foregroundColor: chipForeground,
@@ -638,6 +641,7 @@ class _ImageHostSettingsViewState extends ConsumerState<ImageHostSettingsView> {
                                 l10n.cloudImageExpiresAt(
                                   _formatEpochDate(quota.expiresAt),
                                 ),
+                                key: const ValueKey('image-host-cloud-expires'),
                                 style: texts.bodySmall?.copyWith(
                                   color: scheme.onSurfaceVariant,
                                 ),
@@ -646,6 +650,7 @@ class _ImageHostSettingsViewState extends ConsumerState<ImageHostSettingsView> {
                         ),
                 ),
                 IconButton(
+                  key: const ValueKey('image-host-cloud-quota-refresh'),
                   onPressed: (_busy || _quotaLoading)
                       ? null
                       : () => unawaited(_loadQuota(_cloudCdk.text)),
@@ -678,10 +683,12 @@ class _ImageHostSettingsViewState extends ConsumerState<ImageHostSettingsView> {
                       formatByteSize(used),
                       formatByteSize(total),
                     ),
+                    key: const ValueKey('image-host-cloud-usage'),
                     style: texts.bodySmall?.copyWith(color: scheme.onSurface),
                   ),
                   Text(
                     l10n.cloudImageQuotaRemaining(formatByteSize(remaining)),
+                    key: const ValueKey('image-host-cloud-remaining'),
                     style: texts.bodySmall?.copyWith(
                       color: scheme.onSurfaceVariant,
                     ),
@@ -694,6 +701,7 @@ class _ImageHostSettingsViewState extends ConsumerState<ImageHostSettingsView> {
                   l10n.cloudImageQuotaResetsAt(
                     _formatEpochDate(quota.periodResetsAt),
                   ),
+                  key: const ValueKey('image-host-cloud-resets'),
                   style: texts.labelSmall?.copyWith(
                     color: scheme.onSurfaceVariant,
                   ),
@@ -704,6 +712,7 @@ class _ImageHostSettingsViewState extends ConsumerState<ImageHostSettingsView> {
               if (quota != null) const SizedBox(height: 8),
               Text(
                 _quotaError!,
+                key: const ValueKey('image-host-cloud-quota-error'),
                 style: texts.bodySmall?.copyWith(color: scheme.error),
               ),
             ],
@@ -726,8 +735,10 @@ class _ImageHostSettingsViewState extends ConsumerState<ImageHostSettingsView> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         ListHeader(
+          key: const ValueKey('image-host-cloud-header'),
           title: l10n.imageUploadModeCloud,
           trailing: TextButton(
+            key: const ValueKey('image-host-cloud-get-code'),
             onPressed: _busy
                 ? null
                 : () => unawaited(
@@ -746,6 +757,7 @@ class _ImageHostSettingsViewState extends ConsumerState<ImageHostSettingsView> {
                 Text(l10n.cloudImageCdkLabel, style: labelStyle),
                 const SizedBox(height: 6),
                 TextField(
+                  key: const ValueKey('image-host-cloud-cdk'),
                   controller: _cloudCdk,
                   enabled: !_busy,
                   obscureText: _obscureCdk,
@@ -762,6 +774,9 @@ class _ImageHostSettingsViewState extends ConsumerState<ImageHostSettingsView> {
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           IconButton(
+                            key: const ValueKey(
+                              'image-host-cloud-cdk-visibility',
+                            ),
                             onPressed: _busy
                                 ? null
                                 : () => setState(
@@ -782,6 +797,7 @@ class _ImageHostSettingsViewState extends ConsumerState<ImageHostSettingsView> {
                           ),
                           if (hasTextOrSaved)
                             IconButton(
+                              key: const ValueKey('image-host-cloud-cdk-clear'),
                               onPressed: _busy
                                   ? null
                                   : () => unawaited(_clearCloudCdkInline()),
@@ -801,7 +817,11 @@ class _ImageHostSettingsViewState extends ConsumerState<ImageHostSettingsView> {
                 ),
                 if (_error != null) ...[
                   const SizedBox(height: 12),
-                  Text(_error!, style: TextStyle(color: scheme.error)),
+                  Text(
+                    _error!,
+                    key: const ValueKey('image-host-cloud-error'),
+                    style: TextStyle(color: scheme.error),
+                  ),
                 ],
               ],
             ),
@@ -823,7 +843,10 @@ class _ImageHostSettingsViewState extends ConsumerState<ImageHostSettingsView> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        ListHeader(title: l10n.imageUploadModeHttpPut),
+        ListHeader(
+          key: const ValueKey('image-host-http-header'),
+          title: l10n.imageUploadModeHttpPut,
+        ),
         SurfaceCard(
           child: Padding(
             padding: const EdgeInsets.all(16),
@@ -834,6 +857,7 @@ class _ImageHostSettingsViewState extends ConsumerState<ImageHostSettingsView> {
                 Text(l10n.imageHostUploadBase, style: labelStyle),
                 const SizedBox(height: 6),
                 TextField(
+                  key: const ValueKey('image-host-http-upload'),
                   controller: _upload,
                   enabled: !_busy,
                   autocorrect: false,
@@ -845,6 +869,7 @@ class _ImageHostSettingsViewState extends ConsumerState<ImageHostSettingsView> {
                 Text(l10n.imageHostPublicBase, style: labelStyle),
                 const SizedBox(height: 6),
                 TextField(
+                  key: const ValueKey('image-host-http-public'),
                   controller: _public,
                   enabled: !_busy,
                   autocorrect: false,
@@ -856,6 +881,7 @@ class _ImageHostSettingsViewState extends ConsumerState<ImageHostSettingsView> {
                 Text(l10n.imageHostToken, style: labelStyle),
                 const SizedBox(height: 6),
                 TextField(
+                  key: const ValueKey('image-host-http-token'),
                   controller: _token,
                   enabled: !_busy,
                   obscureText: true,
@@ -865,7 +891,11 @@ class _ImageHostSettingsViewState extends ConsumerState<ImageHostSettingsView> {
                 ),
                 if (_error != null) ...[
                   const SizedBox(height: 12),
-                  Text(_error!, style: TextStyle(color: context.scheme.error)),
+                  Text(
+                    _error!,
+                    key: const ValueKey('image-host-http-error'),
+                    style: TextStyle(color: context.scheme.error),
+                  ),
                 ],
                 const SizedBox(height: 16),
                 _buildActionsRow(l10n, canRemove: _savedHttpPut != null),
@@ -923,8 +953,10 @@ class _ImageHostSettingsViewState extends ConsumerState<ImageHostSettingsView> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             generateSection(
+              title: l10n.imageUploadService,
               items: [
                 SettingsOptionsTile<ImageUploadMode>(
+                  key: const ValueKey('image-host-mode'),
                   title: l10n.imageUploadModeLabel,
                   icon: Icons.cloud_upload_outlined,
                   options: const [

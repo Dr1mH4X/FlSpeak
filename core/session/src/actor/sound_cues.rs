@@ -585,6 +585,7 @@ mod tests {
                 epoch: 0,
                 message: crate::TextMessageView {
                     seq: 0,
+                    history_cursor: 0,
                     from: "Alice".into(),
                     from_uid: "alice".into(),
                     from_id: 2,
@@ -602,6 +603,7 @@ mod tests {
                 epoch: 0,
                 message: crate::TextMessageView {
                     seq: 0,
+                    history_cursor: 0,
                     from: "Self".into(),
                     from_uid: "self-uid".into(),
                     from_id: 1,
@@ -619,6 +621,7 @@ mod tests {
                 epoch: 0,
                 message: crate::TextMessageView {
                     seq: 0,
+                    history_cursor: 0,
                     from: "Alice".into(),
                     from_uid: "alice".into(),
                     from_id: 2,

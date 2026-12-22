@@ -237,6 +237,35 @@ Future<bool> openMessageUrl(String url) async {
 /// 渲染消息与频道内容：纯标准 Markdown + TS6 官方附件占位。
 ///
 /// 前端解耦：不处理任何 BBCode 转换，只接收由 Rust 后端归一化后的标准 Markdown。
+/// 将纯文本中大小写无关匹配的关键词拆分为普通与高亮 `TextSpan`。
+List<InlineSpan> buildHighlightTextSpans(
+  String text,
+  String query, {
+  required TextStyle? baseStyle,
+  required TextStyle highlightStyle,
+}) {
+  final trimmed = query.trim();
+  if (trimmed.isEmpty || text.isEmpty) {
+    return [TextSpan(text: text, style: baseStyle)];
+  }
+  final pattern = RegExp(RegExp.escape(trimmed), caseSensitive: false);
+  final spans = <InlineSpan>[];
+  var cursor = 0;
+  for (final match in pattern.allMatches(text)) {
+    if (match.start > cursor) {
+      spans.add(
+        TextSpan(text: text.substring(cursor, match.start), style: baseStyle),
+      );
+    }
+    spans.add(TextSpan(text: match.group(0), style: highlightStyle));
+    cursor = match.end;
+  }
+  if (cursor < text.length) {
+    spans.add(TextSpan(text: text.substring(cursor), style: baseStyle));
+  }
+  return spans;
+}
+
 class MessageContent extends StatefulWidget {
   const MessageContent({
     required this.text,
@@ -245,11 +274,15 @@ class MessageContent extends StatefulWidget {
     this.selectable = true,
     this.onImageTap,
     this.onLinkTap,
+    this.highlightQuery = '',
+    this.activeHighlight = false,
     super.key,
   });
 
   final String text;
   final TextStyle style;
+  final String highlightQuery;
+  final bool activeHighlight;
 
   /// 消息所属频道 ID；仅频道聊天传入，用于钉死 `tsfile://` 不可跨频道读取。
   final int? channelId;
@@ -415,24 +448,53 @@ class _MessageContentState extends State<MessageContent> {
       ),
     );
 
+    final normalizedQuery = widget.highlightQuery.trim();
+    final hasHighlight = normalizedQuery.isNotEmpty;
+    final highlightBg = widget.activeHighlight
+        ? scheme.primary
+        : scheme.tertiaryContainer;
+    final highlightFg = widget.activeHighlight
+        ? scheme.onPrimary
+        : scheme.onTertiaryContainer;
+
     return MarkdownBody(
+      key: ValueKey(
+        hasHighlight
+            ? (normalizedQuery.toLowerCase(), widget.activeHighlight)
+            : ('', false),
+      ),
       data: _promoteStandaloneImageLines(text),
       selectable: widget.selectable,
       softLineBreak: true,
       styleSheet: sheet,
+      extensionSet: hasHighlight
+          ? md.ExtensionSet(md.ExtensionSet.gitHubFlavored.blockSyntaxes, [
+              ...md.ExtensionSet.gitHubFlavored.inlineSyntaxes,
+              _SearchHighlightInlineSyntax(normalizedQuery),
+            ])
+          : md.ExtensionSet.gitHubFlavored,
       blockSyntaxes: [_ParseStartHookSyntax(_handleMarkdownParseStart)],
       inlineSyntaxes: [ColorInlineSyntax(), UnderlineInlineSyntax()],
       builders: {
         'color': ColorElementBuilder(
           linkColor: scheme.primary,
           codeBackgroundColor: codeBackgroundColor,
+          highlightBackgroundColor: highlightBg,
+          highlightForegroundColor: highlightFg,
           createLinkRecognizer: _createLinkRecognizer,
         ),
         'u': UnderlineElementBuilder(
           linkColor: scheme.primary,
           codeBackgroundColor: codeBackgroundColor,
+          highlightBackgroundColor: highlightBg,
+          highlightForegroundColor: highlightFg,
           createLinkRecognizer: _createLinkRecognizer,
         ),
+        if (hasHighlight)
+          'mark': _SearchHighlightElementBuilder(
+            backgroundColor: highlightBg,
+            foregroundColor: highlightFg,
+          ),
       },
       onTapLink: (linkText, href, title) {
         if (href != null && href.isNotEmpty) {
@@ -510,16 +572,59 @@ class UnderlineInlineSyntax extends md.InlineSyntax {
   }
 }
 
+/// 在 GFM 与自定义内联语法解析之后高亮纯文本搜索词，避免破坏链接或代码跨度。
+class _SearchHighlightInlineSyntax extends md.InlineSyntax {
+  _SearchHighlightInlineSyntax(String query)
+    : super(RegExp.escape(query), caseSensitive: false);
+
+  @override
+  bool onMatch(md.InlineParser parser, Match match) {
+    final text = match.group(0);
+    if (text == null || text.isEmpty) {
+      return false;
+    }
+    parser.addNode(md.Element.text('mark', text));
+    return true;
+  }
+}
+
+class _SearchHighlightElementBuilder extends MarkdownElementBuilder {
+  _SearchHighlightElementBuilder({
+    required this.backgroundColor,
+    required this.foregroundColor,
+  });
+
+  final Color backgroundColor;
+  final Color foregroundColor;
+
+  @override
+  Widget visitText(md.Text text, TextStyle? preferredStyle) {
+    return Text.rich(
+      TextSpan(
+        text: text.text,
+        style: (preferredStyle ?? const TextStyle()).copyWith(
+          backgroundColor: backgroundColor,
+          color: foregroundColor,
+        ),
+      ),
+    );
+  }
+}
+
 /// 渲染带颜色的内联文本。
 class ColorElementBuilder extends MarkdownElementBuilder {
   ColorElementBuilder({
     this.linkColor,
     this.codeBackgroundColor,
+    this.highlightBackgroundColor,
+    this.highlightForegroundColor,
     this.createLinkRecognizer,
   });
 
   final Color? linkColor;
   final Color? codeBackgroundColor;
+  final Color? highlightBackgroundColor;
+  final Color? highlightForegroundColor;
   final GestureRecognizer? Function(String? href)? createLinkRecognizer;
 
   @override
@@ -541,6 +646,8 @@ class ColorElementBuilder extends MarkdownElementBuilder {
       hasExplicitColor: color != null,
       linkColor: linkColor,
       codeBackgroundColor: codeBackgroundColor,
+      highlightBackgroundColor: highlightBackgroundColor,
+      highlightForegroundColor: highlightForegroundColor,
       createLinkRecognizer: createLinkRecognizer,
     );
     return Text.rich(TextSpan(children: spans));
@@ -552,11 +659,15 @@ class UnderlineElementBuilder extends MarkdownElementBuilder {
   UnderlineElementBuilder({
     this.linkColor,
     this.codeBackgroundColor,
+    this.highlightBackgroundColor,
+    this.highlightForegroundColor,
     this.createLinkRecognizer,
   });
 
   final Color? linkColor;
   final Color? codeBackgroundColor;
+  final Color? highlightBackgroundColor;
+  final Color? highlightForegroundColor;
   final GestureRecognizer? Function(String? href)? createLinkRecognizer;
 
   @override
@@ -577,6 +688,8 @@ class UnderlineElementBuilder extends MarkdownElementBuilder {
       hasExplicitColor: false,
       linkColor: linkColor,
       codeBackgroundColor: codeBackgroundColor,
+      highlightBackgroundColor: highlightBackgroundColor,
+      highlightForegroundColor: highlightForegroundColor,
       createLinkRecognizer: createLinkRecognizer,
     );
     return Text.rich(TextSpan(children: spans));
@@ -589,6 +702,8 @@ List<InlineSpan> _buildInlineSpans(
   required bool hasExplicitColor,
   Color? linkColor,
   Color? codeBackgroundColor,
+  Color? highlightBackgroundColor,
+  Color? highlightForegroundColor,
   GestureRecognizer? linkRecognizer,
   GestureRecognizer? Function(String? href)? createLinkRecognizer,
 }) {
@@ -638,6 +753,11 @@ List<InlineSpan> _buildInlineSpans(
         return [
           TextSpan(text: '\n', style: childStyle, recognizer: childRecognizer),
         ];
+      case 'mark':
+        childStyle = childStyle.copyWith(
+          backgroundColor: highlightBackgroundColor,
+          color: highlightForegroundColor ?? childStyle.color,
+        );
       case 'a':
         final effectiveColor = childHasExplicitColor
             ? childStyle.color
@@ -661,6 +781,8 @@ List<InlineSpan> _buildInlineSpans(
               hasExplicitColor: childHasExplicitColor,
               linkColor: linkColor,
               codeBackgroundColor: codeBackgroundColor,
+              highlightBackgroundColor: highlightBackgroundColor,
+              highlightForegroundColor: highlightForegroundColor,
               linkRecognizer: childRecognizer,
               createLinkRecognizer: createLinkRecognizer,
             ),

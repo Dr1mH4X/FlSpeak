@@ -20,6 +20,14 @@ constexpr uint32_t kModifierCtrl = 1 << 0;
 constexpr uint32_t kModifierShift = 1 << 1;
 constexpr uint32_t kModifierAlt = 1 << 2;
 constexpr uint32_t kModifierMeta = 1 << 3;
+constexpr uint32_t kNumpadEnterCode = 0x10000 | VK_RETURN;
+
+uint32_t EffectiveBindingCode(const KBDLLHOOKSTRUCT* info) {
+  if (info->vkCode == VK_RETURN && (info->flags & LLKHF_EXTENDED) != 0) {
+    return kNumpadEnterCode;
+  }
+  return info->vkCode;
+}
 
 bool IsMouseSideButtonVk(uint32_t vk) {
   return vk == VK_XBUTTON1 || vk == VK_XBUTTON2;
@@ -84,10 +92,14 @@ uint32_t QueryCurrentModifiers() {
   return mask;
 }
 
-bool IsMatchingTargetKey(const KBDLLHOOKSTRUCT* info, uint32_t target_vk) {
-  if (info == nullptr || info->vkCode != target_vk) {
+bool IsMatchingTargetKey(const KBDLLHOOKSTRUCT* info, uint32_t target_code) {
+  if (info == nullptr || EffectiveBindingCode(info) != target_code) {
     return false;
   }
+  if (target_code == kNumpadEnterCode) {
+    return true;
+  }
+  const uint32_t target_vk = info->vkCode;
   const bool extended = (info->flags & LLKHF_EXTENDED) != 0;
   if (IsNavigationClusterVk(target_vk)) {
     // 主键区 Insert/Delete/Home/End/PageUp/PageDown 带有 LLKHF_EXTENDED；
@@ -137,15 +149,16 @@ LRESULT CALLBACK LowLevelKeyboardProc(int code, WPARAM wparam, LPARAM lparam) {
     const auto* info = reinterpret_cast<const KBDLLHOOKSTRUCT*>(lparam);
     if (info != nullptr) {
       const uint32_t vk = info->vkCode;
+      const uint32_t code_key = EffectiveBindingCode(info);
       switch (wparam) {
         case WM_KEYDOWN:
         case WM_SYSKEYDOWN:
           if (!IsModifierVk(vk) && !IsMouseSideButtonVk(vk)) {
             const uint32_t modifiers = QueryCurrentModifiers();
-            const auto* binding = FindBinding(vk, modifiers);
-            if (binding != nullptr && IsMatchingTargetKey(info, vk) &&
-                g_pressed_by_vk.find(vk) == g_pressed_by_vk.end()) {
-              g_pressed_by_vk[vk] = binding->id;
+            const auto* binding = FindBinding(code_key, modifiers);
+            if (binding != nullptr && IsMatchingTargetKey(info, code_key) &&
+                g_pressed_by_vk.find(code_key) == g_pressed_by_vk.end()) {
+              g_pressed_by_vk[code_key] = binding->id;
               g_callback(binding->id, true);
             }
           }
@@ -153,7 +166,7 @@ LRESULT CALLBACK LowLevelKeyboardProc(int code, WPARAM wparam, LPARAM lparam) {
         case WM_KEYUP:
         case WM_SYSKEYUP: {
           if (!IsMouseSideButtonVk(vk)) {
-            const auto pressed = g_pressed_by_vk.find(vk);
+            const auto pressed = g_pressed_by_vk.find(code_key);
             if (pressed != g_pressed_by_vk.end()) {
               const std::string id = pressed->second;
               g_pressed_by_vk.erase(pressed);

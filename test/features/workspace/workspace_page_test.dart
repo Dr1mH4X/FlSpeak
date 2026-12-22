@@ -30,12 +30,15 @@ import 'package:flspeak/features/workspace/widgets/chat_pane.dart';
 import 'package:flspeak/features/workspace/workspace_page.dart';
 import 'package:flspeak/features/workspace/workspace_shell.dart';
 import 'package:flspeak/features/workspace/workspace_state.dart';
+import 'package:flspeak/widgets/ai_aura.dart';
 import 'package:flspeak/widgets/app_navigation_sidebar.dart';
 import 'package:flspeak/widgets/glyph_segmented_control.dart';
 import 'package:flspeak/widgets/monogram.dart';
 import 'package:flspeak/widgets/prism.dart';
 import 'package:flspeak/widgets/remote_image.dart';
 import 'package:flspeak/widgets/scaffold/scaffold.dart' as app_scaffold;
+
+final _zh = lookupAppLocalizations(const Locale('zh'));
 
 class _Core extends Fake implements CoreSession {
   final joined = <({String streamId, int sourceClid})>[];
@@ -105,6 +108,13 @@ class _Core extends Fake implements CoreSession {
 
   @override
   Future<Uint8List> fetchAvatar({required String uid}) async => Uint8List(0);
+
+  @override
+  Future<List<ChannelFileView>> listFiles({
+    required int channelId,
+    required String path,
+    String? password,
+  }) async => const [];
 }
 
 class _FakeWidgetRenderer extends RTCVideoRenderer {
@@ -678,7 +688,7 @@ void main() {
 
     final notices = container.read(noticeCenterProvider);
     expect(notices, hasLength(1));
-    expect(notices.single.message, '屏幕共享直连失败，请重试');
+    expect(notices.single.message, _zh.streamNegotiationFailed);
     expect(notices.single.tone, NoticeTone.error);
     expect(container.read(streamViewerProvider).endNotice, isNull);
     expect(core.left, ['stream-1']);
@@ -772,7 +782,13 @@ void main() {
         find.byKey(const ValueKey('stream-publisher-viewer-count')),
         findsOneWidget,
       );
-      expect(find.text('0 人观看'), findsOneWidget);
+      final viewerCount = find.byKey(
+        const ValueKey('stream-publisher-viewer-count'),
+      );
+      expect(
+        find.descendant(of: viewerCount, matching: find.textContaining('0')),
+        findsOneWidget,
+      );
 
       // Toggle local preview stage.
       await tester.tap(
@@ -881,7 +897,10 @@ void main() {
       await tester.tap(shareBtn);
       await tester.pumpAndSettle();
 
-      expect(find.text('选择共享内容'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('screen-share-confirm-start')),
+        findsOneWidget,
+      );
       expect(
         find.byKey(const ValueKey('screen-source-screen:1')),
         findsOneWidget,
@@ -931,11 +950,14 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('voice-screen-share-toggle')));
       await tester.pumpAndSettle();
 
-      expect(find.text('选择共享内容'), findsOneWidget);
-      expect(find.text('未检测到可共享的屏幕或窗口'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('screen-share-confirm-start')),
+        findsOneWidget,
+      );
+      expect(find.text(_zh.streamPickerEmpty), findsOneWidget);
       final notices = container.read(noticeCenterProvider);
       expect(notices, hasLength(1));
-      expect(notices.single.message, '无法读取屏幕和窗口列表，请检查屏幕录制权限后重试');
+      expect(notices.single.message, _zh.streamPickerLoadFailed);
       expect(notices.single.tone, NoticeTone.error);
     },
   );
@@ -1024,15 +1046,15 @@ void main() {
       Finder segment(String label) =>
           find.descendant(of: control, matching: find.bySemanticsLabel(label));
 
-      await tester.tap(segment('媒体'));
+      await tester.tap(segment(_zh.chatTabMedia));
       await tester.pump();
       expect(find.byType(ChatPane), findsNothing);
 
-      await tester.tap(segment('详情'));
+      await tester.tap(segment(_zh.chatTabDetails));
       await tester.pump();
       expect(find.byType(ChatPane), findsNothing);
 
-      await tester.tap(segment('消息'));
+      await tester.tap(segment(_zh.chatTabMessages));
       await tester.pump();
       expect(find.byType(ChatPane), findsOneWidget);
     },
@@ -1061,7 +1083,7 @@ void main() {
 
     // 标题区域继续承担窗口拖动。
     final titleGesture = await tester.startGesture(
-      tester.getCenter(find.text('Lounge')),
+      tester.getCenter(find.byKey(const ValueKey('workspace-header-title'))),
     );
     await titleGesture.moveBy(const Offset(30, 0));
     await titleGesture.up();
@@ -1074,7 +1096,7 @@ void main() {
     // 视图图标不在 WindowDragRegion 内，按住滑动不会开始窗口拖动。
     final segment = find.descendant(
       of: find.byWidgetPredicate((widget) => widget is GlyphSegmentedControl),
-      matching: find.bySemanticsLabel('媒体'),
+      matching: find.bySemanticsLabel(_zh.chatTabMedia),
     );
     final segmentGesture = await tester.startGesture(tester.getCenter(segment));
     await segmentGesture.moveBy(const Offset(30, 0));
@@ -1089,7 +1111,7 @@ void main() {
     unawaited(
       showWorkspaceDetailSheet(
         tester.element(find.byType(WorkspacePage)),
-        title: '频道详情',
+        title: _zh.channelDetails,
         glyph: AppGlyphs.info,
         child: const SizedBox.shrink(),
       ),
@@ -1253,7 +1275,10 @@ void main() {
       await tester.tap(shareBtn);
       await tester.pumpAndSettle();
 
-      expect(find.text('选择共享内容'), findsNothing);
+      expect(
+        find.byKey(const ValueKey('screen-share-confirm-start')),
+        findsNothing,
+      );
       expect(bindings.desktopSourceRequests, 0);
       expect(bindings.capturePermissionRequests, 1);
       expect(bindings.lastDisplayMediaConstraints, {
@@ -1262,7 +1287,7 @@ void main() {
       });
       expect(core.startedShares, [
         (
-          name: '设备屏幕',
+          name: _zh.streamAndroidDefaultSourceName,
           audio: false,
           bitrate: 8000,
           viewerLimit: defaultMaxStreamViewers(),
@@ -1326,7 +1351,10 @@ void main() {
       await tester.tap(compactShareBtn);
       await tester.pumpAndSettle();
 
-      expect(find.text('选择共享内容'), findsNothing);
+      expect(
+        find.byKey(const ValueKey('screen-share-confirm-start')),
+        findsNothing,
+      );
       expect(bindings.desktopSourceRequests, 0);
       expect(bindings.capturePermissionRequests, 1);
       expect(androidService.syncedStates.last.includeMediaProjection, isTrue);
@@ -1457,6 +1485,429 @@ void main() {
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
       expect(container.read(externalImageApprovalsProvider), isEmpty);
+    },
+  );
+
+  testWidgets(
+    'channel tree collapses and expands parents persistently without changing selection',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final prefsStore = PreferencesStore.inMemory(
+        preferences: const SessionPreferences(nickname: 'Me', locale: 'zh'),
+      );
+      final session = _Session();
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(_Core()),
+          preferencesStoreProvider.overrideWithValue(prefsStore),
+          sessionViewProvider.overrideWith(() => session),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: buildAppTheme(Brightness.light),
+            locale: const Locale('zh'),
+            localizationsDelegates: appLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            builder: (context, child) =>
+                PrismRootScope(brightness: Brightness.light, child: child!),
+            home: const Scaffold(
+              body: SizedBox(width: 288, child: ChannelPanel()),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      session.publishView(
+        const SessionView(
+          state: CoreSessionState.connected(clientId: 1, channelId: 1),
+          activeServerId: 'srv-1',
+          connectionEpoch: 1,
+          channels: [
+            ChannelView(
+              id: 1,
+              parentId: 0,
+              name: 'Parent',
+              description: '',
+              order: 0,
+            ),
+            ChannelView(
+              id: 2,
+              parentId: 1,
+              name: 'Child',
+              description: '',
+              order: 0,
+            ),
+            ChannelView(
+              id: 3,
+              parentId: 0,
+              name: 'Leaf',
+              description: '',
+              order: 1,
+            ),
+          ],
+          clients: [
+            ClientView(id: 1, nickname: 'Me', uid: 'uid-me', channelId: 1),
+            ClientView(id: 2, nickname: 'Bob', uid: 'uid-bob', channelId: 2),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final tree = find.byType(PrismListView);
+      expect(
+        find.descendant(of: tree, matching: find.text('Parent')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: tree, matching: find.text('Child')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: tree, matching: find.text('Bob')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: tree, matching: find.text('Leaf')),
+        findsOneWidget,
+      );
+      // Only Parent has children, so exactly one collapse control exists.
+      expect(find.bySemanticsLabel(_zh.channelCollapse), findsOneWidget);
+      expect(find.byType(Tooltip), findsNothing);
+
+      // Select Leaf first, then collapse Parent — selection must stay on Leaf.
+      await tester.tap(find.descendant(of: tree, matching: find.text('Leaf')));
+      await tester.pumpAndSettle();
+      expect(container.read(selectedChannelProvider)?.channelId, equals(3));
+
+      await tester.tap(find.bySemanticsLabel(_zh.channelCollapse));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.descendant(of: tree, matching: find.text('Child')),
+        findsNothing,
+      );
+      expect(
+        find.descendant(of: tree, matching: find.text('Bob')),
+        findsNothing,
+      );
+      expect(
+        find.descendant(of: tree, matching: find.text('Me')),
+        findsNothing,
+      );
+      expect(container.read(selectedChannelProvider)?.channelId, equals(3));
+      expect(
+        container.read(preferencesProvider).collapsedChannelsFor('srv-1'),
+        equals({1}),
+      );
+      expect(find.bySemanticsLabel(_zh.channelExpand), findsOneWidget);
+
+      await tester.tap(find.bySemanticsLabel(_zh.channelExpand));
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(of: tree, matching: find.text('Child')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: tree, matching: find.text('Bob')),
+        findsOneWidget,
+      );
+      expect(
+        container.read(preferencesProvider).collapsedChannelsFor('srv-1'),
+        isEmpty,
+      );
+    },
+  );
+
+  testWidgets(
+    'channel tree displays unread badges, aggregates collapsed subtree unreads, and clears when viewed',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final prefsStore = PreferencesStore.inMemory(
+        preferences: const SessionPreferences(nickname: 'Me', locale: 'zh'),
+      );
+      final session = _Session();
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(_Core()),
+          preferencesStoreProvider.overrideWithValue(prefsStore),
+          sessionViewProvider.overrideWith(() => session),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: buildAppTheme(Brightness.light),
+            locale: const Locale('zh'),
+            localizationsDelegates: appLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            builder: (context, child) =>
+                PrismRootScope(brightness: Brightness.light, child: child!),
+            home: const Scaffold(
+              body: WorkspaceShell(
+                location: '/workspace',
+                child: WorkspacePage(),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      session.publishView(
+        const SessionView(
+          state: CoreSessionState.connected(clientId: 1, channelId: 1),
+          activeServerId: 'srv-1',
+          connectionEpoch: 1,
+          chatScope: ChatScope.channel,
+          channels: [
+            ChannelView(
+              id: 1,
+              parentId: 0,
+              name: 'Parent',
+              description: '',
+              order: 0,
+            ),
+            ChannelView(
+              id: 2,
+              parentId: 1,
+              name: 'Child',
+              description: '',
+              order: 0,
+            ),
+            ChannelView(
+              id: 3,
+              parentId: 0,
+              name: 'HugeUnread',
+              description: '',
+              order: 1,
+            ),
+          ],
+          clients: [
+            ClientView(id: 1, nickname: 'Me', uid: 'uid-me', channelId: 1),
+          ],
+          unreadChannelCounts: {2: 4, 3: 120},
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('4'), findsOneWidget);
+      expect(find.bySemanticsLabel(_zh.channelUnreadCount(4)), findsOneWidget);
+      expect(find.text('99+'), findsOneWidget);
+      expect(
+        find.bySemanticsLabel(_zh.channelUnreadCount(120)),
+        findsOneWidget,
+      );
+      expect(find.byType(Tooltip), findsNothing);
+
+      // Collapse Parent: Child unread (4) aggregates onto Parent.
+      await tester.tap(find.bySemanticsLabel(_zh.channelCollapse));
+      await tester.pumpAndSettle();
+      expect(find.text('Child'), findsNothing);
+      expect(find.text('4'), findsOneWidget);
+      expect(find.bySemanticsLabel(_zh.channelUnreadCount(4)), findsOneWidget);
+
+      // Opening HugeUnread clears its unread badge.
+      await tester.tap(find.text('HugeUnread'));
+      await tester.pumpAndSettle();
+      expect(
+        container.read(sessionViewProvider).unreadChannelCounts.containsKey(3),
+        isFalse,
+      );
+      expect(find.text('99+'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'workspace header exposes chat search toggle on wide and compact layouts',
+    (tester) async {
+      await _mount(tester, size: const Size(1280, 800));
+      expect(find.bySemanticsLabel(_zh.chatSearchMessages), findsOneWidget);
+      await tester.tap(find.bySemanticsLabel(_zh.chatSearchMessages));
+      await tester.pumpAndSettle();
+      expect(find.byType(SearchField), findsOneWidget);
+
+      await tester.tap(find.bySemanticsLabel(_zh.chatSearchMessages));
+      await tester.pumpAndSettle();
+      expect(find.byType(SearchField), findsNothing);
+
+      // Compact layout also exposes search action.
+      await _mount(tester, size: const Size(390, 844));
+      expect(find.bySemanticsLabel(_zh.chatSearchMessages), findsOneWidget);
+      await tester.tap(find.bySemanticsLabel(_zh.chatSearchMessages));
+      await tester.pumpAndSettle();
+      expect(find.byType(SearchField), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'desktop channel header omits three-dots overflow menu next to server name',
+    (tester) async {
+      await _mount(tester, size: const Size(1280, 800));
+      expect(
+        find.byWidgetPredicate((w) => w is GlyphIcon && w.glyph == Glyphs.more),
+        findsNothing,
+      );
+    },
+  );
+
+  testWidgets(
+    'workspace chat header updates title and leading icon with chat scope, offline DM retention, and tabs on wide and compact layouts',
+    (tester) async {
+      final container = await _mount(tester, size: const Size(1280, 800));
+      final session = container.read(sessionViewProvider.notifier) as _Session;
+
+      String headerTitle() => tester
+          .widget<Text>(find.byKey(const ValueKey('workspace-header-title')))
+          .data!;
+
+      // 1. Wide desktop starts in server scope -> shows server chat title.
+      expect(headerTitle(), _zh.chatServerTitle);
+
+      // 2. Switching to channel scope shows the active channel and follows channel changes.
+      session.selectChatScope(ChatScope.channel);
+      await tester.pumpAndSettle();
+      expect(headerTitle(), 'Lounge');
+
+      container
+          .read(selectedChannelProvider.notifier)
+          .select(6, serverId: 'test');
+      await tester.pumpAndSettle();
+      expect(headerTitle(), 'Studio');
+
+      // 3. Direct chat shows recipient nickname and retains it if the peer goes offline.
+      session.selectDirectRecipient('uid-alice', clientId: 2);
+      await tester.pumpAndSettle();
+      expect(headerTitle(), 'Alice');
+
+      final current = container.read(sessionViewProvider);
+      session.publishView(
+        current.copyWith(
+          clients: const [
+            ClientView(id: 1, nickname: 'Me', uid: 'uid-me', channelId: 5),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(headerTitle(), 'Alice');
+
+      // 4. Direct chat with TeamSpeakClaw shows its nickname with the sparkle badge.
+      const tsclaw = ClientView(
+        id: 20,
+        nickname: 'TSClaw',
+        uid: 'uid-claw',
+        channelId: 5,
+        clientType: ClientType.bot,
+        appName: 'TeamSpeakClaw',
+        botCommandPrefix: '!claw',
+      );
+      session.publishView(
+        container
+            .read(sessionViewProvider)
+            .copyWith(
+              clients: const [
+                ClientView(id: 1, nickname: 'Me', uid: 'uid-me', channelId: 5),
+                tsclaw,
+              ],
+            ),
+      );
+      session.selectDirectRecipient('uid-claw', clientId: 20);
+      await tester.pump(const Duration(milliseconds: 32));
+      expect(headerTitle(), 'TSClaw');
+      expect(find.byType(AiClientBadge), findsOneWidget);
+
+      // Media follows chat scope; Files belongs to active channel; Details follows member target.
+      container
+          .read(workspaceMainTabProvider.notifier)
+          .select(WorkspaceMainTab.media);
+      await tester.pump();
+      expect(headerTitle(), 'TSClaw');
+
+      container
+          .read(workspaceMainTabProvider.notifier)
+          .select(WorkspaceMainTab.files);
+      await tester.pump();
+      expect(headerTitle(), 'Studio');
+
+      container
+          .read(workspaceMainTabProvider.notifier)
+          .select(WorkspaceMainTab.details);
+      await tester.pump();
+      expect(headerTitle(), 'TSClaw');
+
+      // 5. Compact mobile layout also updates its bar title with chat scope.
+      final compactContainer = await _mount(tester, size: const Size(390, 844));
+      final compactSession =
+          compactContainer.read(sessionViewProvider.notifier) as _Session;
+      expect(headerTitle(), _zh.chatServerTitle);
+
+      compactSession.selectChatScope(ChatScope.channel);
+      await tester.pumpAndSettle();
+      expect(headerTitle(), 'Lounge');
+
+      compactSession.selectDirectRecipient('uid-alice', clientId: 2);
+      await tester.pumpAndSettle();
+      expect(headerTitle(), 'Alice');
+    },
+  );
+
+  testWidgets(
+    'compact workspace groups screen share and more menu into one TonalButtonGroup with droplet popup',
+    (tester) async {
+      await _mount(tester, size: const Size(390, 844));
+
+      final shareBtn = find.byKey(
+        const ValueKey('compact-screen-share-toggle'),
+      );
+      final moreIcon = find.byWidgetPredicate(
+        (w) => w is GlyphIcon && w.glyph == Glyphs.more,
+      );
+      final searchBtn = find.bySemanticsLabel(_zh.chatSearchMessages);
+
+      expect(shareBtn, findsOneWidget);
+      expect(moreIcon, findsOneWidget);
+      expect(searchBtn, findsOneWidget);
+
+      final shareGroup = find.ancestor(
+        of: shareBtn,
+        matching: find.byType(TonalButtonGroup),
+      );
+      final moreGroup = find.ancestor(
+        of: moreIcon,
+        matching: find.byType(TonalButtonGroup),
+      );
+      expect(shareGroup, findsOneWidget);
+      expect(moreGroup, findsOneWidget);
+      expect(
+        tester.widget<TonalButtonGroup>(shareGroup),
+        same(tester.widget<TonalButtonGroup>(moreGroup)),
+      );
+      expect(
+        find.ancestor(of: searchBtn, matching: find.byType(TonalButtonGroup)),
+        findsNothing,
+      );
+
+      await tester.tap(moreIcon);
+      await tester.pumpAndSettle();
+      expect(find.text(_zh.channelDetails), findsOneWidget);
+      expect(find.text(_zh.chatTabFiles), findsOneWidget);
+      expect(find.text(_zh.chatTabMedia), findsOneWidget);
     },
   );
 }

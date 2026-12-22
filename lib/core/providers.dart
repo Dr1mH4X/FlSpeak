@@ -3,7 +3,9 @@ import 'dart:io';
 import 'dart:ui';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/painting.dart' show PaintingBinding;
 import 'package:flutter_webrtc/flutter_webrtc.dart' show SourceType;
+import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flspeak_ffi/flspeak_ffi.dart';
@@ -12,6 +14,7 @@ import '../l10n/app_localizations.dart';
 import 'audio_selection.dart';
 import 'channel_display.dart';
 import 'headless_tray.dart';
+import 'identity/avatars.dart' show clearMemberAvatarCache;
 import 'identity/identity.dart';
 import 'image_host.dart';
 import 'models.dart';
@@ -125,6 +128,11 @@ final clockProvider = Provider<DateTime Function()>((ref) => DateTime.now);
 final storePathProvider = Provider<String>(
   (ref) =>
       throw StateError('storePathProvider must be overridden in ProviderScope'),
+);
+
+/// 可重建媒体缓存根目录；测试未显式覆盖时回退至 `storePath` 同级 `cache/` 目录。
+final cacheDirProvider = Provider<String>(
+  (ref) => p.join(p.dirname(ref.watch(storePathProvider)), 'cache'),
 );
 
 /// 日志初始化失败的原因；null 表示文件日志可用。启动后提示一次。
@@ -251,10 +259,13 @@ Set<String> _clearPeerUnread(Set<String> peers, String? uid) {
   return {...peers}..remove(uid);
 }
 
-({Set<ChatScope> scopes, Set<String> peers}) _unreadFor(
-  SessionView view,
-  ChatMessage message,
-) => SessionController.computeUnreadFor(view, message);
+({Set<ChatScope> scopes, Set<String> peers, Map<int, int> channelCounts})
+_unreadFor(SessionView view, ChatMessage message, {int? viewingChannelId}) =>
+    SessionController.computeUnreadFor(
+      view,
+      message,
+      viewingChannelId: viewingChannelId,
+    );
 
 abstract class _SessionControllerBase extends Notifier<SessionView> {
   final _transferReplies = <int, Completer<_TransferReply>>{};
@@ -302,6 +313,10 @@ abstract class _SessionControllerBase extends Notifier<SessionView> {
 
   /// 视图初始化/水合完成之后才新建的文件传输 ID；其结束不得提前扣减 `hydratedActiveTransferCount`。
   final Set<int> _postHydrationTransferIds = <int>{};
+
+  /// 当前前端是否停留在频道聊天视图（`null` 表示尚未挂载工作区聊天视图，`-1` 表示处于非聊天页签）。
+  int? _viewingChannelId;
+  bool _viewingChatActive = false;
 
   /// 仅在真实 `build()` 执行后持有会话句柄；测试子类重写 `build()` 时为空。
   CoreSession? _session;
@@ -396,39 +411,78 @@ class SessionController extends _SessionControllerBase
         _SessionVoiceStreamsMixin,
         _SessionMediaTransfersMixin,
         _SessionEventsMixin {
-  /// 新消息落在当前查看范围之外时，记录来源给输入框范围按钮显示红点。
-  static ({Set<ChatScope> scopes, Set<String> peers}) computeUnreadFor(
+  /// 新消息落在当前查看范围之外时，记录来源给输入框范围按钮与频道树未读徽标。
+  static ({
+    Set<ChatScope> scopes,
+    Set<String> peers,
+    Map<int, int> channelCounts,
+  })
+  computeUnreadFor(
     SessionView view,
-    ChatMessage message,
-  ) {
+    ChatMessage message, {
+    int? viewingChannelId,
+  }) {
     if (message.fromSelf) {
-      return (scopes: view.unreadScopes, peers: view.unreadPeers);
+      return (
+        scopes: view.unreadScopes,
+        peers: view.unreadPeers,
+        channelCounts: view.unreadChannelCounts,
+      );
     }
     switch (message.scope) {
       case ChatScope.channel:
-        if (view.chatScope == ChatScope.channel) {
-          return (scopes: view.unreadScopes, peers: view.unreadPeers);
+        final channelId = message.targetId;
+        final isViewingChannelChat =
+            view.chatScope == ChatScope.channel &&
+            (viewingChannelId == null ||
+                (viewingChannelId > 0 && viewingChannelId == channelId));
+        if (isViewingChannelChat) {
+          return (
+            scopes: view.unreadScopes,
+            peers: view.unreadPeers,
+            channelCounts: view.unreadChannelCounts,
+          );
         }
+        final nextChannelCounts = channelId > 0
+            ? Map<int, int>.unmodifiable({
+                ...view.unreadChannelCounts,
+                channelId: (view.unreadChannelCounts[channelId] ?? 0) + 1,
+              })
+            : view.unreadChannelCounts;
         return (
           scopes: {...view.unreadScopes, ChatScope.channel},
           peers: view.unreadPeers,
+          channelCounts: nextChannelCounts,
         );
       case ChatScope.server:
         if (view.chatScope == ChatScope.server) {
-          return (scopes: view.unreadScopes, peers: view.unreadPeers);
+          return (
+            scopes: view.unreadScopes,
+            peers: view.unreadPeers,
+            channelCounts: view.unreadChannelCounts,
+          );
         }
         return (
           scopes: {...view.unreadScopes, ChatScope.server},
           peers: view.unreadPeers,
+          channelCounts: view.unreadChannelCounts,
         );
       case ChatScope.direct:
         final peer = message.peerUid;
         if (peer.isEmpty ||
             (view.chatScope == ChatScope.direct &&
                 peer == view.directRecipientUid)) {
-          return (scopes: view.unreadScopes, peers: view.unreadPeers);
+          return (
+            scopes: view.unreadScopes,
+            peers: view.unreadPeers,
+            channelCounts: view.unreadChannelCounts,
+          );
         }
-        return (scopes: view.unreadScopes, peers: {...view.unreadPeers, peer});
+        return (
+          scopes: view.unreadScopes,
+          peers: {...view.unreadPeers, peer},
+          channelCounts: view.unreadChannelCounts,
+        );
     }
   }
 
@@ -464,6 +518,8 @@ class SessionController extends _SessionControllerBase
     _postHydrationTransferIds.clear();
     _activeDownloadCounts.clear();
     _inFlightDownloadKeys.clear();
+    _viewingChannelId = null;
+    _viewingChatActive = false;
 
     final session = ref.watch(coreSessionProvider);
     _session = session;

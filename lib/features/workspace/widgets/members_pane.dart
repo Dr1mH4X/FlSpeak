@@ -6,6 +6,7 @@ import '../../../core/models.dart';
 import '../../../core/providers.dart';
 import '../../../l10n/app_localizations.dart';
 import '../../../theme/app_theme.dart';
+import '../../../widgets/ai_aura.dart';
 import '../../../widgets/prism.dart'
     show AppShape, MemoBuilder, SliverPrismList, SurfaceCard;
 import '../workspace_state.dart';
@@ -154,6 +155,7 @@ class _MemberPaneRow extends ConsumerWidget {
               nickname: member.nickname,
               size: 36,
               speaking: speaking,
+              aiAura: isTsClawClient(member),
             ),
             const SizedBox(width: 10),
             Expanded(

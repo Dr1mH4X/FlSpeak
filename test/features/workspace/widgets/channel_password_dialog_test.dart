@@ -20,6 +20,8 @@ import 'package:flspeak/features/workspace/widgets/channel_pane.dart';
 import 'package:flspeak/theme/app_theme.dart';
 import 'package:flspeak/widgets/prism.dart';
 
+final _zh = lookupAppLocalizations(const Locale('zh'));
+
 class _Controller extends SessionController {
   bool bypass = false;
   final passwords = <String?>[];
@@ -89,17 +91,17 @@ void main() {
     (tester) async {
       final controller = _Controller();
       final container = await _mount(tester, controller);
-      expect(find.text('频道需要密码'), findsOneWidget);
-      await tester.enterText(find.byType(TextField), 'wrong');
-      await tester.tap(find.widgetWithText(FilledButton, '加入频道'));
-      await tester.pumpAndSettle();
-      expect(find.text('密码不正确，请重试'), findsOneWidget);
-      expect(
-        tester.widget<TextField>(find.byType(TextField)).controller!.text,
-        'wrong',
+      expect(find.text(_zh.channelPasswordTitle), findsOneWidget);
+      final passwordField = find.byKey(
+        const ValueKey('channel-password-field'),
       );
-      await tester.enterText(find.byType(TextField), 'secret');
-      await tester.tap(find.widgetWithText(FilledButton, '加入频道'));
+      await tester.enterText(passwordField, 'wrong');
+      await tester.tap(find.byKey(const ValueKey('channel-password-submit')));
+      await tester.pumpAndSettle();
+      expect(find.text(_zh.channelPasswordWrong), findsOneWidget);
+      expect(tester.widget<TextField>(passwordField).controller!.text, 'wrong');
+      await tester.enterText(passwordField, 'secret');
+      await tester.tap(find.byKey(const ValueKey('channel-password-submit')));
       await tester.pumpAndSettle();
       expect(find.byType(TextField), findsNothing);
       expect(controller.passwords, [null, 'wrong', 'secret']);
@@ -112,14 +114,14 @@ void main() {
     final controller = _Controller()..bypass = true;
     final container = await _mount(tester, controller);
     expect(controller.passwords, [null]);
-    expect(find.text('频道需要密码'), findsNothing);
+    expect(find.text(_zh.channelPasswordTitle), findsNothing);
     expect(container.read(activeChannelIdProvider), 2);
   });
   testWidgets('cancelling password entry restores previous channel selection', (
     tester,
   ) async {
     final container = await _mount(tester, _Controller());
-    await tester.tap(find.text('取消'));
+    await tester.tap(find.byKey(const ValueKey('channel-password-cancel')));
     await tester.pumpAndSettle();
     expect(container.read(activeChannelIdProvider), 1);
   });

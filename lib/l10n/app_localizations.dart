@@ -785,11 +785,29 @@ abstract class AppLocalizations {
   /// **'Settings'**
   String get settingsTitle;
 
-  /// No description provided for @settingsGeneral.
+  /// No description provided for @settingsSectionCall.
   ///
   /// In en, this message translates to:
-  /// **'General'**
-  String get settingsGeneral;
+  /// **'Call'**
+  String get settingsSectionCall;
+
+  /// No description provided for @settingsSectionPreferences.
+  ///
+  /// In en, this message translates to:
+  /// **'Preferences'**
+  String get settingsSectionPreferences;
+
+  /// No description provided for @settingsSectionData.
+  ///
+  /// In en, this message translates to:
+  /// **'Data'**
+  String get settingsSectionData;
+
+  /// No description provided for @settingsSectionOther.
+  ///
+  /// In en, this message translates to:
+  /// **'Other'**
+  String get settingsSectionOther;
 
   /// No description provided for @settingsVoice.
   ///
@@ -850,6 +868,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Devices'**
   String get settingsVoiceDevices;
+
+  /// No description provided for @settingsVoiceDisplay.
+  ///
+  /// In en, this message translates to:
+  /// **'Display'**
+  String get settingsVoiceDisplay;
 
   /// No description provided for @settingsPttMode.
   ///
@@ -1420,6 +1444,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'{name} poked you: {message}'**
   String pokeReceived(String name, String message);
+
+  /// No description provided for @pokeReceivedEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'{name} poked you'**
+  String pokeReceivedEmpty(String name);
 
   /// No description provided for @memberActions.
   ///
@@ -2459,6 +2489,12 @@ abstract class AppLocalizations {
   /// **'Bot'**
   String get clientTypeBot;
 
+  /// No description provided for @clientTypeAiAssistant.
+  ///
+  /// In en, this message translates to:
+  /// **'AI assistant'**
+  String get clientTypeAiAssistant;
+
   /// No description provided for @clientTypeFlSpeak.
   ///
   /// In en, this message translates to:
@@ -2897,18 +2933,6 @@ abstract class AppLocalizations {
   /// **'Default channel password'**
   String get serverDefaultChannelPasswordLabel;
 
-  /// No description provided for @serverPrivilegeKeyLabel.
-  ///
-  /// In en, this message translates to:
-  /// **'Privilege key'**
-  String get serverPrivilegeKeyLabel;
-
-  /// No description provided for @serverPrivilegeKeyHint.
-  ///
-  /// In en, this message translates to:
-  /// **'Optional'**
-  String get serverPrivilegeKeyHint;
-
   /// No description provided for @serverSecretSavedPlaceholder.
   ///
   /// In en, this message translates to:
@@ -3052,12 +3076,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Local credentials reset.'**
   String get secretsResetSuccess;
-
-  /// No description provided for @serverMenu.
-  ///
-  /// In en, this message translates to:
-  /// **'Server actions'**
-  String get serverMenu;
 
   /// No description provided for @memberStatusPrioritySpeaker.
   ///
@@ -3743,6 +3761,12 @@ abstract class AppLocalizations {
   /// **'Could not load quota'**
   String get cloudImageQuotaUnavailable;
 
+  /// No description provided for @imageUploadService.
+  ///
+  /// In en, this message translates to:
+  /// **'Service'**
+  String get imageUploadService;
+
   /// No description provided for @imageUploadModeLabel.
   ///
   /// In en, this message translates to:
@@ -3766,6 +3790,168 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Hide redemption code'**
   String get cloudImageHideCode;
+
+  /// No description provided for @channelCollapse.
+  ///
+  /// In en, this message translates to:
+  /// **'Collapse channel'**
+  String get channelCollapse;
+
+  /// No description provided for @channelExpand.
+  ///
+  /// In en, this message translates to:
+  /// **'Expand channel'**
+  String get channelExpand;
+
+  /// No description provided for @channelUnreadCount.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 unread message} other{{count} unread messages}}'**
+  String channelUnreadCount(int count);
+
+  /// No description provided for @chatBackToBottom.
+  ///
+  /// In en, this message translates to:
+  /// **'Back to bottom'**
+  String get chatBackToBottom;
+
+  /// No description provided for @chatUnreadBelow.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} new'**
+  String chatUnreadBelow(String count);
+
+  /// No description provided for @chatSearchMessages.
+  ///
+  /// In en, this message translates to:
+  /// **'Search messages'**
+  String get chatSearchMessages;
+
+  /// No description provided for @chatSearchHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Search this conversation'**
+  String get chatSearchHint;
+
+  /// No description provided for @chatSearchPrevious.
+  ///
+  /// In en, this message translates to:
+  /// **'Previous match'**
+  String get chatSearchPrevious;
+
+  /// No description provided for @chatSearchNext.
+  ///
+  /// In en, this message translates to:
+  /// **'Next match'**
+  String get chatSearchNext;
+
+  /// No description provided for @chatSearchMatchCount.
+  ///
+  /// In en, this message translates to:
+  /// **'{current} / {total}'**
+  String chatSearchMatchCount(int current, int total);
+
+  /// No description provided for @chatLoadOlder.
+  ///
+  /// In en, this message translates to:
+  /// **'Load older messages'**
+  String get chatLoadOlder;
+
+  /// No description provided for @settingsClearChatHistory.
+  ///
+  /// In en, this message translates to:
+  /// **'Clear chat history'**
+  String get settingsClearChatHistory;
+
+  /// No description provided for @settingsClearChatHistoryTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Clear local chat history?'**
+  String get settingsClearChatHistoryTitle;
+
+  /// No description provided for @settingsClearChatHistoryBody.
+  ///
+  /// In en, this message translates to:
+  /// **'This cannot be undone.'**
+  String get settingsClearChatHistoryBody;
+
+  /// No description provided for @settingsClearChatHistoryConfirm.
+  ///
+  /// In en, this message translates to:
+  /// **'Clear'**
+  String get settingsClearChatHistoryConfirm;
+
+  /// No description provided for @settingsChatHistoryCleared.
+  ///
+  /// In en, this message translates to:
+  /// **'Local chat history cleared'**
+  String get settingsChatHistoryCleared;
+
+  /// No description provided for @settingsHotkeyDisconnect.
+  ///
+  /// In en, this message translates to:
+  /// **'Disconnect'**
+  String get settingsHotkeyDisconnect;
+
+  /// No description provided for @settingsHotkeyToggleScreenShare.
+  ///
+  /// In en, this message translates to:
+  /// **'Toggle screen share'**
+  String get settingsHotkeyToggleScreenShare;
+
+  /// No description provided for @settingsStorage.
+  ///
+  /// In en, this message translates to:
+  /// **'Storage'**
+  String get settingsStorage;
+
+  /// No description provided for @settingsStorageDirectories.
+  ///
+  /// In en, this message translates to:
+  /// **'Directories'**
+  String get settingsStorageDirectories;
+
+  /// No description provided for @settingsStorageDataDir.
+  ///
+  /// In en, this message translates to:
+  /// **'Data directory'**
+  String get settingsStorageDataDir;
+
+  /// No description provided for @settingsStorageCacheDir.
+  ///
+  /// In en, this message translates to:
+  /// **'Cache directory'**
+  String get settingsStorageCacheDir;
+
+  /// No description provided for @settingsStorageLogDir.
+  ///
+  /// In en, this message translates to:
+  /// **'Log directory'**
+  String get settingsStorageLogDir;
+
+  /// No description provided for @settingsStorageCopyPath.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy path'**
+  String get settingsStorageCopyPath;
+
+  /// No description provided for @settingsStorageCleanup.
+  ///
+  /// In en, this message translates to:
+  /// **'Cleanup'**
+  String get settingsStorageCleanup;
+
+  /// No description provided for @settingsClearCache.
+  ///
+  /// In en, this message translates to:
+  /// **'Clear cache'**
+  String get settingsClearCache;
+
+  /// No description provided for @settingsCacheCleared.
+  ///
+  /// In en, this message translates to:
+  /// **'Cache cleared'**
+  String get settingsCacheCleared;
 }
 
 class _AppLocalizationsDelegate

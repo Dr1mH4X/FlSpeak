@@ -24,6 +24,9 @@ import 'package:flspeak/widgets/remote_image.dart';
 
 import '../support/fake_rust_lib_api.dart';
 
+final _zh = lookupAppLocalizations(const Locale('zh'));
+final _en = lookupAppLocalizations(const Locale('en'));
+
 final _png = base64Decode(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNIcznzHwAFAAJ2x7r4FgAAAABJRU5ErkJggg==',
 );
@@ -192,13 +195,13 @@ void main() {
       const RemoteImage(url: 'https://example.com/retry.png'),
     );
     await tester.pumpAndSettle();
-    expect(find.text('图片加载失败'), findsOneWidget);
+    expect(find.text(_zh.chatImageLoadFailed), findsOneWidget);
     api.fail = false;
-    await tester.tap(find.text('重试'));
+    await tester.tap(find.byKey(const ValueKey('remote-image-retry')));
     await _settleImages(tester);
     expect(api.requests, hasLength(2));
     expect(find.byType(Image), findsOneWidget);
-    expect(find.text('图片加载失败'), findsNothing);
+    expect(find.text(_zh.chatImageLoadFailed), findsNothing);
   });
 
   testWidgets('viewer opens, changes page and closes', (tester) async {
@@ -213,16 +216,21 @@ void main() {
               'https://example.com/two.png',
             ],
           ),
-          child: const Text('open'),
+          child: const Text('open', key: ValueKey('open-viewer')),
         ),
       ),
     );
-    await tester.tap(find.text('open'));
+    await tester.tap(find.byKey(const ValueKey('open-viewer')));
     await _settleImages(tester);
-    expect(find.text('1 / 2'), findsOneWidget);
+    String counterText() => tester
+        .widget<Text>(find.byKey(const ValueKey('media-viewer-page-counter')))
+        .data!;
+    expect(counterText(), allOf(contains('1'), contains('2')));
+    final firstCounter = counterText();
     await tester.tap(find.byIcon(Icons.chevron_right_rounded));
     await _settleImages(tester);
-    expect(find.text('2 / 2'), findsOneWidget);
+    expect(counterText(), isNot(firstCounter));
+    expect(counterText(), contains('2'));
     await tester.tap(find.byIcon(Icons.close_rounded));
     await tester.pumpAndSettle();
     expect(find.byType(MediaViewer), findsNothing);
@@ -400,10 +408,7 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(core.fetches, isEmpty);
-      expect(
-        find.text('Image is only available in its original channel'),
-        findsOneWidget,
-      );
+      expect(find.text(_en.chatImageChannelUnavailable), findsOneWidget);
 
       // Locked channel degrades in place with retry and no password dialog.
       core.locked = true;
@@ -424,15 +429,12 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(
-        find.text('Unlock this channel in Files to view images'),
-        findsOneWidget,
-      );
+      expect(find.text(_en.chatImageChannelLocked), findsOneWidget);
       expect(find.byType(TextField), findsNothing);
 
       // Retry succeeds after channel is unlocked.
       core.locked = false;
-      await tester.tap(find.text('Retry'));
+      await tester.tap(find.byKey(const ValueKey('remote-image-retry')));
       await tester.pumpAndSettle();
       expect(find.byType(Image), findsOneWidget);
     },
@@ -479,23 +481,26 @@ void main() {
       await tester.pumpAndSettle();
 
       // Placeholder must not expose host or full URL before tap.
-      expect(find.text('点击加载外部图片'), findsOneWidget);
+      final placeholder = find.byKey(
+        const ValueKey('remote-image-placeholder'),
+      );
+      expect(placeholder, findsOneWidget);
+      expect(find.text(_zh.chatExternalImageTapToLoad), findsOneWidget);
       expect(find.textContaining('tracker.example.com'), findsNothing);
       expect(find.textContaining('secret-123'), findsNothing);
       expect(api.calls.single.allowUntrusted, isFalse);
 
       // Tap opens dialog showing full URL with cancel / copy link / load actions.
-      await tester.tap(find.text('点击加载外部图片'));
+      await tester.tap(placeholder);
       await tester.pumpAndSettle();
-      expect(find.text('加载外部图片'), findsOneWidget);
+      expect(find.text(_zh.chatExternalImageConfirmTitle), findsOneWidget);
       expect(find.text(url), findsOneWidget);
-      expect(find.text('取消'), findsOneWidget);
-      expect(find.text('复制链接'), findsOneWidget);
-      expect(find.text('加载图片'), findsOneWidget);
-
-      final cancelButton = find.widgetWithText(TextButton, '取消');
-      final copyButton = find.widgetWithText(TextButton, '复制链接');
-      final loadButton = find.widgetWithText(TextButton, '加载图片');
+      final cancelButton = find.byKey(const ValueKey('external-image-cancel'));
+      final copyButton = find.byKey(const ValueKey('external-image-copy'));
+      final loadButton = find.byKey(const ValueKey('external-image-load'));
+      expect(cancelButton, findsOneWidget);
+      expect(copyButton, findsOneWidget);
+      expect(loadButton, findsOneWidget);
       final cancelRect = tester.getRect(cancelButton);
       final copyRect = tester.getRect(copyButton);
       final loadRect = tester.getRect(loadButton);
@@ -523,24 +528,27 @@ void main() {
       );
 
       // Copy link copies full URL without dismissing dialog or loading image.
-      await tester.tap(find.text('复制链接'));
+      await tester.tap(copyButton);
       await tester.pump();
       expect(copiedText, url);
-      expect(container.read(noticeCenterProvider).single.message, '链接已复制到剪贴板');
-      expect(find.text('加载外部图片'), findsOneWidget);
+      expect(
+        container.read(noticeCenterProvider).single.message,
+        _zh.aboutCopySuccess,
+      );
+      expect(find.text(_zh.chatExternalImageConfirmTitle), findsOneWidget);
       expect(api.calls, hasLength(1));
 
       // Cancel closes dialog without approving or fetching.
-      await tester.tap(find.text('取消'));
+      await tester.tap(cancelButton);
       await tester.pumpAndSettle();
-      expect(find.text('加载外部图片'), findsNothing);
-      expect(find.text('点击加载外部图片'), findsOneWidget);
+      expect(find.byKey(const ValueKey('external-image-load')), findsNothing);
+      expect(placeholder, findsOneWidget);
       expect(api.calls, hasLength(1));
 
       // Re-open dialog and confirm load -> approves URL and bypasses negative cache.
-      await tester.tap(find.text('点击加载外部图片'));
+      await tester.tap(placeholder);
       await tester.pumpAndSettle();
-      await tester.tap(find.text('加载图片'));
+      await tester.tap(find.byKey(const ValueKey('external-image-load')));
       await _settleImages(tester);
       expect(api.calls, hasLength(2));
       expect(api.calls.last.allowUntrusted, isTrue);
@@ -559,8 +567,11 @@ void main() {
       expect(api.calls.single.url, url);
       expect(api.calls.single.allowUntrusted, isFalse);
       expect(find.byType(Image), findsOneWidget);
-      expect(find.text('点击加载外部图片'), findsNothing);
-      expect(find.text('加载外部图片'), findsNothing);
+      expect(
+        find.byKey(const ValueKey('remote-image-placeholder')),
+        findsNothing,
+      );
+      expect(find.byKey(const ValueKey('external-image-load')), findsNothing);
     },
   );
 
@@ -593,15 +604,18 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('点击加载外部图片'), findsOneWidget);
+      final placeholder = find.byKey(
+        const ValueKey('remote-image-placeholder'),
+      );
+      expect(placeholder, findsOneWidget);
       expect(find.textContaining('external.example.com'), findsNothing);
-      await tester.tap(find.text('点击加载外部图片'));
+      await tester.tap(placeholder);
       await tester.pumpAndSettle();
       expect(tappedUrl, isNull);
-      expect(find.text('加载外部图片'), findsOneWidget);
+      expect(find.text(_zh.chatExternalImageConfirmTitle), findsOneWidget);
       expect(find.text(url), findsOneWidget);
 
-      await tester.tap(find.text('加载图片'));
+      await tester.tap(find.byKey(const ValueKey('external-image-load')));
       await _settleImages(tester);
       expect(tappedUrl, isNull);
       expect(find.byType(Image), findsOneWidget);
@@ -647,11 +661,14 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('点击加载外部图片'), findsOneWidget);
-      await tester.tap(find.text('点击加载外部图片'));
+      final placeholder = find.byKey(
+        const ValueKey('remote-image-placeholder'),
+      );
+      expect(placeholder, findsOneWidget);
+      await tester.tap(placeholder);
       await tester.pumpAndSettle();
       expect(opened, isFalse);
-      expect(find.text('加载外部图片'), findsOneWidget);
+      expect(find.text(_zh.chatExternalImageConfirmTitle), findsOneWidget);
       expect(find.text(url), findsOneWidget);
     },
   );
@@ -691,7 +708,10 @@ void main() {
 
       final saveFinder = find.byKey(const ValueKey('media-viewer-save'));
       expect(tester.widget<IconButton>(saveFinder).onPressed, isNull);
-      expect(find.text('点击加载外部图片'), findsOneWidget);
+      final placeholder = find.byKey(
+        const ValueKey('remote-image-placeholder'),
+      );
+      expect(placeholder, findsOneWidget);
 
       // Double-tapping the viewer background while unloaded must not zoom.
       final viewerFinder = find.byKey(const ValueKey('media-interactive-$url'));
@@ -704,23 +724,23 @@ void main() {
           .widget<InteractiveViewer>(viewerFinder)
           .transformationController!;
       expect(transform.value.getMaxScaleOnAxis(), closeTo(1.0, 0.001));
-      expect(find.text('加载外部图片'), findsNothing);
+      expect(find.byKey(const ValueKey('external-image-load')), findsNothing);
 
       // Single-tapping the placeholder opens confirmation immediately (no double-tap delay).
-      await tester.tap(find.text('点击加载外部图片'));
+      await tester.tap(placeholder);
       await tester.pump();
-      expect(find.text('加载外部图片'), findsOneWidget);
+      expect(find.text(_zh.chatExternalImageConfirmTitle), findsOneWidget);
       expect(find.text(url), findsOneWidget);
 
-      await tester.tap(find.text('取消'));
+      await tester.tap(find.byKey(const ValueKey('external-image-cancel')));
       await tester.pumpAndSettle();
       expect(tester.widget<IconButton>(saveFinder).onPressed, isNull);
       expect(api.calls.every((c) => !c.allowUntrusted), isTrue);
 
-      await tester.tap(find.text('点击加载外部图片'));
+      await tester.tap(placeholder);
       await tester.pump();
-      expect(find.text('加载外部图片'), findsOneWidget);
-      await tester.tap(find.text('加载图片'));
+      expect(find.text(_zh.chatExternalImageConfirmTitle), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('external-image-load')));
       await _settleImages(tester);
       expect(api.calls.any((c) => c.allowUntrusted), isTrue);
       expect(find.byType(Image), findsOneWidget);
@@ -755,12 +775,18 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('点击加载外部图片'));
+      await tester.tap(find.byKey(const ValueKey('remote-image-placeholder')));
       await tester.pumpAndSettle();
 
-      final loadRect = tester.getRect(find.widgetWithText(TextButton, '加载图片'));
-      final copyRect = tester.getRect(find.widgetWithText(TextButton, '复制链接'));
-      final cancelRect = tester.getRect(find.widgetWithText(TextButton, '取消'));
+      final loadRect = tester.getRect(
+        find.byKey(const ValueKey('external-image-load')),
+      );
+      final copyRect = tester.getRect(
+        find.byKey(const ValueKey('external-image-copy')),
+      );
+      final cancelRect = tester.getRect(
+        find.byKey(const ValueKey('external-image-cancel')),
+      );
       expect(loadRect.top, lessThan(copyRect.top));
       expect(copyRect.top, lessThan(cancelRect.top));
       expect(loadRect.width, closeTo(copyRect.width, 0.5));

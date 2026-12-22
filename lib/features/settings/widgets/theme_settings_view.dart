@@ -69,10 +69,11 @@ class ThemeSettingsView extends ConsumerWidget {
 }
 
 class _SelectionOption<T> {
-  const _SelectionOption(this.value, this.label);
+  const _SelectionOption(this.value, this.label, {this.key});
 
   final T value;
   final String label;
+  final Key? key;
 }
 
 class _ThemeChoiceSection<T> extends StatelessWidget {
@@ -95,6 +96,7 @@ class _ThemeChoiceSection<T> extends StatelessWidget {
       items: [
         for (final option in options)
           DecorationListItem(
+            key: option.key,
             title: Text(option.label),
             isSelected: option.value == value,
             trailing: option.value == value ? const SelectionCheck() : null,
@@ -116,9 +118,21 @@ class _ThemeModeSection extends ConsumerWidget {
       title: l10n.settingsThemeMode,
       value: theme,
       options: [
-        _SelectionOption(AppThemePreference.system, l10n.settingsThemeSystem),
-        _SelectionOption(AppThemePreference.light, l10n.settingsThemeLight),
-        _SelectionOption(AppThemePreference.dark, l10n.settingsThemeDark),
+        _SelectionOption(
+          AppThemePreference.system,
+          l10n.settingsThemeSystem,
+          key: const ValueKey('theme-mode-system'),
+        ),
+        _SelectionOption(
+          AppThemePreference.light,
+          l10n.settingsThemeLight,
+          key: const ValueKey('theme-mode-light'),
+        ),
+        _SelectionOption(
+          AppThemePreference.dark,
+          l10n.settingsThemeDark,
+          key: const ValueKey('theme-mode-dark'),
+        ),
       ],
       onChanged: ref.read(preferencesProvider.notifier).setTheme,
     );
@@ -138,8 +152,16 @@ class _PureBlackSection extends ConsumerWidget {
       title: l10n.settingsPureBlackMode,
       value: pureBlack,
       options: [
-        _SelectionOption(false, l10n.settingsPureBlackStandard),
-        _SelectionOption(true, l10n.settingsPureBlackOn),
+        _SelectionOption(
+          false,
+          l10n.settingsPureBlackStandard,
+          key: const ValueKey('pure-black-standard'),
+        ),
+        _SelectionOption(
+          true,
+          l10n.settingsPureBlackOn,
+          key: const ValueKey('pure-black-on'),
+        ),
       ],
       onChanged: ref.read(preferencesProvider.notifier).setPureBlack,
     );
@@ -159,8 +181,16 @@ class _BottomBarSection extends ConsumerWidget {
       title: l10n.settingsBottomBar,
       value: floating,
       options: [
-        _SelectionOption(true, l10n.settingsBottomBarFloating),
-        _SelectionOption(false, l10n.settingsBottomBarDocked),
+        _SelectionOption(
+          true,
+          l10n.settingsBottomBarFloating,
+          key: const ValueKey('bottom-bar-floating'),
+        ),
+        _SelectionOption(
+          false,
+          l10n.settingsBottomBarDocked,
+          key: const ValueKey('bottom-bar-docked'),
+        ),
       ],
       onChanged: ref
           .read(preferencesProvider.notifier)
@@ -183,7 +213,11 @@ class _LiquidGlassSection extends ConsumerWidget {
       value: liquidGlass,
       options: [
         for (final mode in LiquidGlassMode.values)
-          _SelectionOption(mode, _liquidGlassLabel(l10n, mode)),
+          _SelectionOption(
+            mode,
+            _liquidGlassLabel(l10n, mode),
+            key: ValueKey('liquid-glass-${mode.name}'),
+          ),
       ],
       onChanged: ref.read(preferencesProvider.notifier).setLiquidGlass,
     );
@@ -234,6 +268,7 @@ class _FontFamilySection extends ConsumerWidget {
     );
     final cardColor = context.raisedSurfaceColor;
     Widget card(VoidCallback onTap) => PressSurface(
+      key: const ValueKey('settings-font-family-card'),
       fill: cardColor,
       shape: AppShape.lg,
       childFills: true,
@@ -246,7 +281,10 @@ class _FontFamilySection extends ConsumerWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          ListHeader(title: l10n.settingsFontFamily),
+          ListHeader(
+            key: const ValueKey('settings-font-family-header'),
+            title: l10n.settingsFontFamily,
+          ),
           const SizedBox(height: 8),
           context.isCompact
               ? OpenContainer<void>(
@@ -313,9 +351,11 @@ class _TextScaleSectionState extends ConsumerState<_TextScaleSection> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           ListHeader(
+            key: const ValueKey('settings-text-scale-header'),
             title: l10n.settingsTextScale,
             trailing: enabled && scaleValue != 1.0
                 ? _ResetButton(
+                    key: const ValueKey('settings-text-scale-reset'),
                     label: l10n.settingsReset,
                     onPressed: () => _update(scale: 1.0),
                   )
@@ -323,6 +363,7 @@ class _TextScaleSectionState extends ConsumerState<_TextScaleSection> {
           ),
           const SizedBox(height: 8),
           SegmentedControl<bool>(
+            key: const ValueKey('settings-text-scale-mode'),
             segments: [
               (false, l10n.settingsTextScaleSystem),
               (true, l10n.settingsTextScaleCustom),
@@ -409,6 +450,7 @@ class _TextScaleSectionState extends ConsumerState<_TextScaleSection> {
                       ),
                       Expanded(
                         child: Slider(
+                          key: const ValueKey('settings-text-scale-slider'),
                           min: minTextScale,
                           max: maxTextScale,
                           divisions: divisions,
@@ -441,7 +483,7 @@ class _TextScaleSectionState extends ConsumerState<_TextScaleSection> {
 }
 
 class _ResetButton extends StatelessWidget {
-  const _ResetButton({required this.label, required this.onPressed});
+  const _ResetButton({super.key, required this.label, required this.onPressed});
 
   final String label;
   final VoidCallback onPressed;

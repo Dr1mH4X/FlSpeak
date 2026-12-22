@@ -115,12 +115,14 @@ class _PermissionsFormState extends ConsumerState<_PermissionsForm> {
                       ),
               ),
           ],
-          Align(
-            alignment: Alignment.centerRight,
-            child: TextButton(
-              onPressed: () => Navigator.of(context).pop(),
-              child: Text(l10n.commonClose),
-            ),
+          const SizedBox(height: 12),
+          ModalActionBar(
+            actions: [
+              ModalAction(
+                label: l10n.commonClose,
+                onPressed: () => Navigator.of(context).pop(),
+              ),
+            ],
           ),
         ],
       ),

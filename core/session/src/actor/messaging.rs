@@ -374,6 +374,7 @@ impl Actor {
         };
         Some(TextMessageView {
             seq: 0,
+            history_cursor: 0,
             from,
             from_uid: String::new(),
             from_id: 0,
@@ -396,16 +397,34 @@ impl Actor {
         self.recent_messages.clear();
         self.recent_messages.shrink_to_fit();
         self.recent_messages_server_id = None;
+        self.has_more_history = false;
+        self.oldest_history_cursor = None;
     }
 
     pub(super) fn push_recent_message(&mut self, message: TextMessageView) {
         if self.recent_messages_server_id.is_none() {
             self.recent_messages_server_id = self.active_server_id.clone();
         }
+        let mut evicted = false;
         while self.recent_messages.len() >= crate::HISTORY_LIMIT {
             self.recent_messages.pop_front();
+            evicted = true;
         }
         self.recent_messages.push_back(message);
+        if evicted {
+            self.has_more_history = true;
+            self.oldest_history_cursor = self
+                .recent_messages
+                .iter()
+                .map(|m| m.history_cursor)
+                .find(|&c| c > 0);
+        } else if self.oldest_history_cursor.is_none() {
+            self.oldest_history_cursor = self
+                .recent_messages
+                .iter()
+                .map(|m| m.history_cursor)
+                .find(|&c| c > 0);
+        }
     }
 
     pub(super) async fn emit_history(&mut self, reconnecting: bool) {
@@ -417,30 +436,119 @@ impl Actor {
             && !self.recent_messages.is_empty()
         {
             let messages = self.recent_messages.iter().cloned().collect();
-            self.emit(SessionEvent::History { messages });
+            self.emit(SessionEvent::History {
+                messages,
+                has_more: self.has_more_history,
+                oldest_cursor: self.oldest_history_cursor,
+            });
             return;
         }
         let path = store::history_path(&self.store_path);
-        match store::load_history(&path, &server_id, crate::HISTORY_LIMIT).await {
-            Ok(mut messages) => {
-                self.resolve_history_messages(&mut messages);
-                if messages.len() > crate::HISTORY_LIMIT {
-                    messages.drain(..messages.len() - crate::HISTORY_LIMIT);
-                }
+        match store::load_history_page(
+            &path,
+            &server_id,
+            store::HistoryScopeFilter::All,
+            None,
+            crate::HISTORY_INITIAL_LOAD_LIMIT,
+        )
+        .await
+        {
+            Ok(mut page) => {
+                self.resolve_history_messages(&mut page.messages);
                 self.recent_messages.clear();
-                self.recent_messages.extend(messages.iter().cloned());
+                self.recent_messages.extend(page.messages.iter().cloned());
                 self.recent_messages_server_id = Some(server_id);
-                self.emit(SessionEvent::History { messages });
+                self.has_more_history = page.has_more;
+                self.oldest_history_cursor = page.oldest_cursor;
+                self.emit(SessionEvent::History {
+                    messages: page.messages,
+                    has_more: page.has_more,
+                    oldest_cursor: page.oldest_cursor,
+                });
             }
             Err(message) => {
                 self.recent_messages.clear();
                 self.recent_messages_server_id = Some(server_id);
+                self.has_more_history = false;
+                self.oldest_history_cursor = None;
                 self.emit(SessionEvent::Log {
                     level: "warn".into(),
                     message: format!("failed to read message history: {message}"),
                 });
             }
         }
+    }
+
+    pub(super) async fn load_history_page(
+        &self,
+        target_mode: Option<i32>,
+        target_id: Option<u64>,
+        peer_uid: Option<String>,
+        before_cursor: Option<u64>,
+        limit: usize,
+    ) -> Result<crate::HistoryPageView, SessionError> {
+        let server_id = self.active_server_id.clone().ok_or_else(|| {
+            tracing::warn!(
+                target: "session",
+                "failed to load history page: not connected"
+            );
+            SessionError::NotConnected
+        })?;
+        let filter = match target_mode {
+            Some(2) => store::HistoryScopeFilter::Channel(target_id.unwrap_or(0)),
+            Some(3) => store::HistoryScopeFilter::Server,
+            Some(1) => {
+                let uid = peer_uid.unwrap_or_default();
+                if uid.is_empty() {
+                    return Ok(crate::HistoryPageView {
+                        messages: Vec::new(),
+                        has_more: false,
+                        oldest_cursor: None,
+                    });
+                }
+                store::HistoryScopeFilter::Direct(uid)
+            }
+            _ => store::HistoryScopeFilter::All,
+        };
+        let clamped_limit = limit.clamp(1, 200);
+        let path = store::history_path(&self.store_path);
+        let mut page =
+            store::load_history_page(&path, &server_id, filter, before_cursor, clamped_limit)
+                .await
+                .map_err(|err| {
+                    tracing::warn!(
+                        target: "session",
+                        error = %err,
+                        "failed to load history page"
+                    );
+                    SessionError::Storage(err)
+                })?;
+        self.resolve_history_messages(&mut page.messages);
+        Ok(crate::HistoryPageView {
+            messages: page.messages,
+            has_more: page.has_more,
+            oldest_cursor: page.oldest_cursor,
+        })
+    }
+
+    pub(super) async fn clear_history(&mut self) -> Result<(), SessionError> {
+        let path = store::history_path(&self.store_path);
+        if let Err(err) = store::clear_history(&path).await {
+            tracing::warn!(
+                target: "session",
+                error = %err,
+                "failed to clear local chat history"
+            );
+            return Err(SessionError::Storage(err));
+        }
+        self.clear_recent_messages();
+        self.emit(SessionEvent::History {
+            messages: Vec::new(),
+            has_more: false,
+            oldest_cursor: None,
+        });
+        tracing::info!(target: "session", "local chat history cleared");
+        Ok(())
     }
 
     pub(super) fn resolve_self_uid(&self) -> String {
@@ -636,6 +744,7 @@ mod tests {
 
         let incoming = TextMessageView {
             seq: 0,
+            history_cursor: 0,
             from: "Peer".into(),
             from_uid: "peer".into(),
             from_id: 9,
@@ -650,6 +759,7 @@ mod tests {
 
         let echo = TextMessageView {
             seq: 0,
+            history_cursor: 0,
             from: "Self".into(),
             from_uid: "self".into(),
             from_id: 7,
@@ -677,6 +787,7 @@ mod tests {
 
         let mut channel_msg = TextMessageView {
             seq: 0,
+            history_cursor: 0,
             from: "Self".into(),
             from_uid: "self".into(),
             from_id: 1,
@@ -723,6 +834,7 @@ mod tests {
                 epoch: actor.connection_epoch,
                 message: TextMessageView {
                     seq: 0,
+                    history_cursor: 0,
                     from: "Self".into(),
                     from_uid: "self".into(),
                     from_id: 1,
@@ -860,6 +972,7 @@ mod tests {
 
         let mut own_channel = TextMessageView {
             seq: 0,
+            history_cursor: 0,
             from: "Self".into(),
             from_uid: "self-uid".into(),
             from_id: 7,
@@ -877,6 +990,7 @@ mod tests {
 
         let mut incoming_dm = TextMessageView {
             seq: 0,
+            history_cursor: 0,
             from: "Peer".into(),
             from_uid: "peer-uid".into(),
             from_id: 9,
@@ -893,6 +1007,7 @@ mod tests {
 
         let mut dm_echo = TextMessageView {
             seq: 0,
+            history_cursor: 0,
             from: "Self".into(),
             from_uid: "self-uid".into(),
             from_id: 7,
@@ -910,6 +1025,7 @@ mod tests {
         let mut history = vec![
             TextMessageView {
                 seq: 0,
+                history_cursor: 0,
                 from: "Peer".into(),
                 from_uid: "peer-uid".into(),
                 from_id: 0,
@@ -922,6 +1038,7 @@ mod tests {
             },
             TextMessageView {
                 seq: 0,
+                history_cursor: 0,
                 from: "Self".into(),
                 from_uid: "self-uid".into(),
                 from_id: 0,
@@ -934,6 +1051,7 @@ mod tests {
             },
             TextMessageView {
                 seq: 0,
+                history_cursor: 0,
                 from: "Self".into(),
                 from_uid: "other-slot".into(),
                 from_id: 0,
@@ -1061,6 +1179,7 @@ mod tests {
                 epoch: 3,
                 message: TextMessageView {
                     seq: 0,
+                    history_cursor: 0,
                     from: "CloneA".into(),
                     from_uid: "shared-uid".into(),
                     from_id: 10,

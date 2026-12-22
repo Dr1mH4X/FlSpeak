@@ -16,6 +16,7 @@ import '../../../core/notices.dart';
 import '../../../core/providers.dart';
 import '../../../l10n/app_localizations.dart';
 import '../../../theme/app_theme.dart';
+import '../../../widgets/ai_aura.dart';
 import '../../../widgets/channel_icon.dart';
 import '../../../widgets/monogram.dart';
 import '../../../widgets/avatar_dialog.dart';
@@ -81,11 +82,13 @@ class MemberDetailsPane extends ConsumerWidget {
         (view) => !isOffline && view.isClientSpeakingVisible(member),
       ),
     );
+    final isAi = isTsClawClient(member);
     final avatar = SessionMemberAvatar(
       uid: member.uid,
       nickname: member.nickname,
       size: AvatarSize.large,
       speaking: isSpeaking,
+      aiAura: isAi,
     );
 
     return SizedBox.expand(
@@ -109,6 +112,7 @@ class MemberDetailsPane extends ConsumerWidget {
                       children: [
                         if (isSelf)
                           Semantics(
+                            key: const ValueKey('member-details-avatar'),
                             button: true,
                             label: l10n.avatarManage,
                             child: AnimatedInkWell(
@@ -180,6 +184,9 @@ class MemberDetailsPane extends ConsumerWidget {
                                       ),
                                     if (member.away == true)
                                       TonalChip(
+                                        key: const ValueKey(
+                                          'member-details-away-chip',
+                                        ),
                                         label: switch (member.awayMessage) {
                                           null || '' => l10n.memberAway,
                                           final msg => l10n.memberAwayWith(msg),
@@ -332,15 +339,18 @@ class MemberDetailsPane extends ConsumerWidget {
                               child: Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  Icon(
-                                    member.clientType == ClientType.bot
-                                        ? Icons.smart_toy_rounded
-                                        : Icons.electric_bolt_rounded,
-                                    size: IconSizes.small,
-                                    color: member.clientType == ClientType.bot
-                                        ? scheme.tertiary
-                                        : scheme.primary,
-                                  ),
+                                  if (isAi)
+                                    const AiClientBadge(size: IconSizes.small)
+                                  else
+                                    Icon(
+                                      member.clientType == ClientType.bot
+                                          ? Icons.smart_toy_rounded
+                                          : Icons.electric_bolt_rounded,
+                                      size: IconSizes.small,
+                                      color: member.clientType == ClientType.bot
+                                          ? scheme.tertiary
+                                          : scheme.primary,
+                                    ),
                                   const SizedBox(width: 6),
                                   Text(
                                     [
@@ -353,7 +363,8 @@ class MemberDetailsPane extends ConsumerWidget {
                                     overflow: TextOverflow.ellipsis,
                                     style: texts.bodyMedium,
                                   ),
-                                  if (member.clientType == ClientType.bot &&
+                                  if ((member.clientType == ClientType.bot ||
+                                          isAi) &&
                                       member.capabilities.isNotEmpty) ...[
                                     const SizedBox(width: 8),
                                     for (final cap in member.capabilities)

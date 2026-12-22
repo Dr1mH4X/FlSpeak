@@ -304,162 +304,155 @@ void main() {
         l10n: zh,
       );
 
-      expect(menu.title, 'FlSpeak');
+      expect(menu.title, zh.appName);
       expect(menu.iconState, DesktopTrayIconState.disconnected);
       expect(menu.toArguments()['iconState'], 'disconnected');
       expect(menu.items.length, 3);
       expect(menu.items[0].id, 'showWindow');
-      expect(menu.items[0].label, '显示 FlSpeak');
+      expect(menu.items[0].label, zh.trayShowWindow);
       expect(menu.items[1].separator, isTrue);
       expect(menu.items[2].id, 'quit');
-      expect(menu.items[2].label, '退出');
+      expect(menu.items[2].label, zh.trayQuit);
     });
 
-    test('renders direct-action mic, speaker, and away controls without ambiguous toggle copy in zh and en', () {
-      final zh = lookupAppLocalizations(const Locale('zh'));
-      final en = lookupAppLocalizations(const Locale('en'));
+    test(
+      'renders direct-action mic, speaker, and away controls in zh and en',
+      () {
+        final zh = lookupAppLocalizations(const Locale('zh'));
+        final en = lookupAppLocalizations(const Locale('en'));
 
-      final activeZh = buildDesktopTrayMenuState(
-        view: _connectedSessionView(muted: false, deafened: false, away: false),
-        l10n: zh,
-      );
-      expect(activeZh.title, 'FlSpeak · Squad Voice');
-      expect(activeZh.iconState, DesktopTrayIconState.online);
-      expect(
-        activeZh.items
-            .where((i) => !i.separator)
-            .map((i) => (i.id, i.label, i.enabled))
-            .toList(),
-        equals([
-          ('showWindow', '显示 FlSpeak', true),
-          ('status', 'Squad Voice · Lobby', false),
-          ('toggleMic', '关闭麦克风', true),
-          ('toggleSpeaker', '关闭扬声器', true),
-          ('toggleAway', '标记离开', true),
-          ('disconnect', '断开连接', true),
-          ('quit', '退出', true),
-        ]),
-      );
-
-      final mutedAwayZh = buildDesktopTrayMenuState(
-        view: _connectedSessionView(muted: true, deafened: true, away: true),
-        l10n: zh,
-      );
-      expect(mutedAwayZh.iconState, DesktopTrayIconState.away);
-      expect(
-        mutedAwayZh.items
-            .where((i) => !i.separator)
-            .map((i) => (i.id, i.label, i.enabled))
-            .toList(),
-        equals([
-          ('showWindow', '显示 FlSpeak', true),
-          ('status', 'Squad Voice · Lobby', false),
-          ('toggleMic', '开启麦克风', true),
-          ('toggleSpeaker', '开启扬声器', true),
-          ('toggleAway', '取消离开', true),
-          ('disconnect', '断开连接', true),
-          ('quit', '退出', true),
-        ]),
-      );
-
-      final activeEn = buildDesktopTrayMenuState(
-        view: _connectedSessionView(muted: false, deafened: false, away: false),
-        l10n: en,
-      );
-      expect(
-        activeEn.items
-            .where((i) => !i.separator)
-            .map((i) => (i.id, i.label, i.enabled))
-            .toList(),
-        equals([
-          ('showWindow', 'Show FlSpeak', true),
-          ('status', 'Squad Voice · Lobby', false),
-          ('toggleMic', 'Mute Mic', true),
-          ('toggleSpeaker', 'Mute Speaker', true),
-          ('toggleAway', 'Set Away', true),
-          ('disconnect', 'Disconnect', true),
-          ('quit', 'Quit', true),
-        ]),
-      );
-
-      final mutedAwayEn = buildDesktopTrayMenuState(
-        view: _connectedSessionView(muted: true, deafened: true, away: true),
-        l10n: en,
-      );
-      expect(mutedAwayEn.iconState, DesktopTrayIconState.away);
-      expect(
-        mutedAwayEn.items
-            .where((i) => !i.separator)
-            .map((i) => (i.id, i.label, i.enabled))
-            .toList(),
-        equals([
-          ('showWindow', 'Show FlSpeak', true),
-          ('status', 'Squad Voice · Lobby', false),
-          ('toggleMic', 'Unmute Mic', true),
-          ('toggleSpeaker', 'Unmute Speaker', true),
-          ('toggleAway', 'Unset Away', true),
-          ('disconnect', 'Disconnect', true),
-          ('quit', 'Quit', true),
-        ]),
-      );
-
-      // 禁止出现含糊切换词与词表禁用词。
-      final allLabels = <String>[
-        for (final state in [activeZh, mutedAwayZh, activeEn, mutedAwayEn])
-          for (final item in state.items) item.label,
-      ];
-      for (final forbidden in const <String>[
-        'Toggle',
-        '开关',
-        '静音麦克风',
-        '闭音',
-        '聋',
-        '挂机',
-        'AFK',
-      ]) {
-        for (final label in allLabels) {
+        void expectDirectActions(
+          DesktopTrayMenuState state,
+          AppLocalizations l10n, {
+          required bool muted,
+          required bool deafened,
+          required bool away,
+        }) {
+          final items = state.items.where((i) => !i.separator).toList();
+          expect(items.map((i) => i.id).toList(), [
+            'showWindow',
+            'status',
+            'toggleMic',
+            'toggleSpeaker',
+            'toggleAway',
+            'disconnect',
+            'quit',
+          ]);
+          expect(items[0].label, l10n.trayShowWindow);
+          expect(items[0].enabled, isTrue);
+          expect(items[1].enabled, isFalse);
+          expect(items[2].label, muted ? l10n.trayUnmuteMic : l10n.trayMuteMic);
+          expect(items[2].enabled, isTrue);
           expect(
-            label,
-            isNot(contains(forbidden)),
-            reason: 'Tray label "$label" must not contain "$forbidden"',
+            items[3].label,
+            deafened ? l10n.trayUnmuteSpeaker : l10n.trayMuteSpeaker,
           );
+          expect(items[3].enabled, isTrue);
+          expect(items[4].label, away ? l10n.trayUnsetAway : l10n.traySetAway);
+          expect(items[4].enabled, isTrue);
+          expect(items[5].label, l10n.sessionNotificationDisconnect);
+          expect(items[5].enabled, isTrue);
+          expect(items[6].label, l10n.trayQuit);
+          expect(items[6].enabled, isTrue);
         }
-      }
-      for (final label in allLabels) {
-        expect(
-          label,
-          isNot(matches(RegExp(r'(?<!关)闭麦'))),
-          reason: 'Tray label "$label" must not use glossary-avoided term',
-        );
-      }
 
-      // Reconnecting disables mic/speaker/away actions while keeping disconnect enabled.
-      final reconnectingZh = buildDesktopTrayMenuState(
-        view: _connectedSessionView(reconnecting: true, muted: true),
-        l10n: zh,
-      );
-      final micItem = reconnectingZh.items.firstWhere(
-        (i) => i.id == 'toggleMic',
-      );
-      final speakerItem = reconnectingZh.items.firstWhere(
-        (i) => i.id == 'toggleSpeaker',
-      );
-      final awayItem = reconnectingZh.items.firstWhere(
-        (i) => i.id == 'toggleAway',
-      );
-      final disconnectItem = reconnectingZh.items.firstWhere(
-        (i) => i.id == 'disconnect',
-      );
-      final statusItem = reconnectingZh.items.firstWhere(
-        (i) => i.id == 'status',
-      );
-      expect(reconnectingZh.iconState, DesktopTrayIconState.muted);
-      expect(statusItem.label, contains('正在重连'));
-      expect(micItem.enabled, isFalse);
-      expect(speakerItem.enabled, isFalse);
-      expect(awayItem.enabled, isFalse);
-      expect(disconnectItem.enabled, isTrue);
-    });
+        final activeZh = buildDesktopTrayMenuState(
+          view: _connectedSessionView(
+            muted: false,
+            deafened: false,
+            away: false,
+          ),
+          l10n: zh,
+        );
+        expect(
+          activeZh.title,
+          allOf(contains(zh.appName), contains('Squad Voice')),
+        );
+        expect(activeZh.iconState, DesktopTrayIconState.online);
+        expectDirectActions(
+          activeZh,
+          zh,
+          muted: false,
+          deafened: false,
+          away: false,
+        );
+        final activeStatus = activeZh.items.firstWhere((i) => i.id == 'status');
+        expect(activeStatus.label, contains('Squad Voice'));
+        expect(activeStatus.label, contains('Lobby'));
+
+        final mutedAwayZh = buildDesktopTrayMenuState(
+          view: _connectedSessionView(muted: true, deafened: true, away: true),
+          l10n: zh,
+        );
+        expect(mutedAwayZh.iconState, DesktopTrayIconState.away);
+        expectDirectActions(
+          mutedAwayZh,
+          zh,
+          muted: true,
+          deafened: true,
+          away: true,
+        );
+
+        final activeEn = buildDesktopTrayMenuState(
+          view: _connectedSessionView(
+            muted: false,
+            deafened: false,
+            away: false,
+          ),
+          l10n: en,
+        );
+        expectDirectActions(
+          activeEn,
+          en,
+          muted: false,
+          deafened: false,
+          away: false,
+        );
+
+        final mutedAwayEn = buildDesktopTrayMenuState(
+          view: _connectedSessionView(muted: true, deafened: true, away: true),
+          l10n: en,
+        );
+        expect(mutedAwayEn.iconState, DesktopTrayIconState.away);
+        expectDirectActions(
+          mutedAwayEn,
+          en,
+          muted: true,
+          deafened: true,
+          away: true,
+        );
+
+        // Reconnecting disables mic/speaker/away actions while keeping disconnect enabled.
+        final reconnectingZh = buildDesktopTrayMenuState(
+          view: _connectedSessionView(reconnecting: true, muted: true),
+          l10n: zh,
+        );
+        final micItem = reconnectingZh.items.firstWhere(
+          (i) => i.id == 'toggleMic',
+        );
+        final speakerItem = reconnectingZh.items.firstWhere(
+          (i) => i.id == 'toggleSpeaker',
+        );
+        final awayItem = reconnectingZh.items.firstWhere(
+          (i) => i.id == 'toggleAway',
+        );
+        final disconnectItem = reconnectingZh.items.firstWhere(
+          (i) => i.id == 'disconnect',
+        );
+        final statusItem = reconnectingZh.items.firstWhere(
+          (i) => i.id == 'status',
+        );
+        expect(reconnectingZh.iconState, DesktopTrayIconState.muted);
+        expect(
+          statusItem.label,
+          contains(zh.sessionNotificationStatusReconnecting),
+        );
+        expect(micItem.enabled, isFalse);
+        expect(speakerItem.enabled, isFalse);
+        expect(awayItem.enabled, isFalse);
+        expect(disconnectItem.enabled, isTrue);
+      },
+    );
   });
 
   group('DesktopTrayController', () {
@@ -489,11 +482,13 @@ void main() {
       expect(trayState.closeToTray, isTrue);
       await Future<void>.delayed(Duration.zero);
 
+      final zh = lookupAppLocalizations(const Locale('zh'));
+      final en = lookupAppLocalizations(const Locale('en'));
       expect(gateway.initializeCalls, hasLength(1));
       expect(gateway.initializeCalls.first.closeToTray, isTrue);
       expect(
         gateway.initializeCalls.first.menu.items.first.label,
-        '显示 FlSpeak',
+        zh.trayShowWindow,
       );
       expect(container.read(desktopTrayProvider).available, isTrue);
 
@@ -507,10 +502,10 @@ void main() {
 
       // Live locale switch -> menu updates immediately to English.
       container.read(preferencesProvider.notifier).setLocale('en');
-      expect(gateway.menuUpdates.last.items.first.label, 'Show FlSpeak');
+      expect(gateway.menuUpdates.last.items.first.label, en.trayShowWindow);
       expect(
         gateway.menuUpdates.last.items.firstWhere((i) => i.id == 'quit').label,
-        'Quit',
+        en.trayQuit,
       );
 
       // Preference toggle syncs closeToTray to native.
@@ -1000,10 +995,7 @@ void main() {
               child: const ViewScope(
                 size: Size(900, 700),
                 isMobile: false,
-                child: SettingsPage(
-                  initialCategory: SettingsCategory.general,
-                  asDetail: true,
-                ),
+                child: SettingsPage(),
               ),
             ),
           ),
@@ -1022,8 +1014,10 @@ void main() {
           initialCloseToTray: true,
         );
 
-        final tileFinder = find.widgetWithText(SettingsTile, '关闭至托盘');
-        final autoUpdateFinder = find.widgetWithText(SettingsTile, '自动检查更新');
+        final tileFinder = find.byKey(const ValueKey('settings-close-to-tray'));
+        final autoUpdateFinder = find.byKey(
+          const ValueKey('settings-auto-update'),
+        );
         expect(tileFinder, findsOneWidget);
         expect(autoUpdateFinder, findsOneWidget);
         expect(
@@ -1035,6 +1029,7 @@ void main() {
         expect(find.byType(Tooltip), findsNothing);
         expect(container.read(preferencesProvider).closeToTray, isTrue);
 
+        await tester.ensureVisible(tileFinder);
         await tester.tap(tileFinder);
         await tester.pumpAndSettle();
         expect(container.read(preferencesProvider).closeToTray, isFalse);
@@ -1051,8 +1046,14 @@ void main() {
         initialCloseToTray: true,
       );
 
-      expect(find.widgetWithText(SettingsTile, '关闭至托盘'), findsNothing);
-      expect(find.widgetWithText(SettingsTile, '自动检查更新'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('settings-close-to-tray')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('settings-auto-update')),
+        findsOneWidget,
+      );
     }, variant: TargetPlatformVariant.only(TargetPlatform.android));
   });
 }

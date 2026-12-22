@@ -3,13 +3,13 @@ import 'dart:async';
 import 'package:flutter/foundation.dart'
     show TargetPlatform, debugDefaultTargetPlatformOverride;
 import 'package:flutter/services.dart';
-import 'package:flutter/widgets.dart' show AppLifecycleState, SizedBox;
+import 'package:flutter/widgets.dart'
+    show AppLifecycleState, SizedBox, ValueKey;
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:flspeak/core/notices.dart';
 import 'package:flspeak/core/platform/global_hotkey.dart';
 import 'package:flspeak/core/providers.dart';
-import 'package:flspeak/features/settings/widgets/settings_section.dart';
 import 'package:flspeak/widgets/prism.dart' show BannerHost;
 
 import 'hotkey_e2e_harness.dart';
@@ -17,7 +17,7 @@ import 'hotkey_e2e_harness.dart';
 void main() {
   group('Multi-hotkey desktop global channel sync and callbacks', () {
     testWidgets(
-      'syncs all five bound actions with native keycodes and modifier masks via syncBindings',
+      'syncs all seven bound actions with native keycodes and modifier masks via syncBindings',
       (tester) async {
         debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
         addTearDown(() => debugDefaultTargetPlatformOverride = null);
@@ -45,6 +45,13 @@ void main() {
               HotkeyWireIds.toggleVoiceMode: bindingJson(
                 LogicalKeyboardKey.f8,
                 modifiers: HotkeyModifierMasks.meta,
+              ),
+              HotkeyWireIds.disconnect: bindingJson(
+                LogicalKeyboardKey.numpadSubtract,
+                modifiers: HotkeyModifierMasks.ctrl,
+              ),
+              HotkeyWireIds.toggleScreenShare: bindingJson(
+                LogicalKeyboardKey.f15,
               ),
             },
           },
@@ -75,6 +82,13 @@ void main() {
           synced[HotkeyWireIds.toggleVoiceMode]?['modifiers'],
           HotkeyModifierMasks.meta,
         );
+        expect(
+          synced[HotkeyWireIds.disconnect]?['modifiers'],
+          HotkeyModifierMasks.ctrl,
+        );
+        expect(synced[HotkeyWireIds.disconnect]?['code'], 0x4E);
+        expect(synced[HotkeyWireIds.toggleScreenShare]?['modifiers'], 0);
+        expect(synced[HotkeyWireIds.toggleScreenShare]?['code'], 0x71);
       },
     );
 
@@ -169,7 +183,6 @@ void main() {
       expect(initialSyncCount, greaterThanOrEqualTo(1));
 
       await openSettingsFromApp(tester, container);
-      await navigateToGeneralSettings(tester);
       await navigateToHotkeysSettings(tester);
 
       await bindHotkeyViaModal(
@@ -211,7 +224,6 @@ void main() {
         );
 
         await openSettingsFromApp(tester, container);
-        await navigateToGeneralSettings(tester);
         await navigateToHotkeysSettings(tester);
         await clearHotkeyViaModal(
           tester,
@@ -325,7 +337,6 @@ void main() {
 
           // Trigger a second sync via UI binding before first sync completes.
           await openSettingsFromApp(tester, container);
-          await navigateToGeneralSettings(tester);
           await navigateToHotkeysSettings(tester);
           await bindHotkeyViaModal(
             tester,
@@ -680,7 +691,6 @@ void main() {
         );
 
         await openSettingsFromApp(tester, container);
-        await navigateToGeneralSettings(tester);
         await navigateToHotkeysSettings(tester);
 
         // Hold push-to-talk before opening recorder.
@@ -714,7 +724,7 @@ void main() {
 
         await sendPlatformKeyEvent(tester, LogicalKeyboardKey.escape);
         await tester.pumpAndSettle();
-        expect(find.text('录制快捷键'), findsNothing);
+        expect(find.byKey(const ValueKey('hotkey-recorder')), findsNothing);
 
         final disk = await readPreferencesJson(path);
         final hotkeys = disk['hotkeys'] as Map<String, Object?>?;
@@ -766,12 +776,10 @@ void main() {
         );
         expect(
           initialNotices.any(
-            (n) =>
-                n.message.trim().isNotEmpty &&
-                (n.message.contains('快捷键') || n.message.contains('冲突')),
+            (n) => n.message == e2eL10nZh.noticeHotkeyInAppOnly,
           ),
           isTrue,
-          reason: 'Notice message must describe hotkey/conflict status',
+          reason: 'Notice message must describe hotkey status',
         );
 
         tester.binding.handleAppLifecycleStateChanged(
@@ -825,12 +833,11 @@ void main() {
           expect(mockChannel.syncBindingsCalls.length, initialSyncs);
 
           await openSettingsFromApp(tester, container);
-          await navigateToGeneralSettings(tester);
           await navigateToHotkeysSettings(tester);
           expect(mockChannel.syncBindingsCalls.length, initialSyncs);
 
-          // Manual tap on 去授权 triggers explicit retry.
-          final authBtn = find.text('去授权');
+          // Manual tap on the authorize action triggers explicit retry.
+          final authBtn = findHotkeyAuthorizeButton(HotkeyWireIds.toggleMic);
           expect(authBtn, findsOneWidget);
           await tester.tap(authBtn);
           await tester.pumpAndSettle();
@@ -1546,7 +1553,6 @@ void main() {
         );
 
         await openSettingsFromApp(tester, container1);
-        await navigateToGeneralSettings(tester);
         await navigateToHotkeysSettings(tester);
         await bindHotkeyViaModal(
           tester,
@@ -1575,7 +1581,6 @@ void main() {
           seedJson: savedJson,
         );
         await openSettingsFromApp(tester, container2);
-        await navigateToGeneralSettings(tester);
         await navigateToHotkeysSettings(tester);
         final tile = readTile(
           tester,
@@ -1657,9 +1662,11 @@ void main() {
         );
 
         await openSettingsFromApp(tester, container);
-        await navigateToGeneralSettings(tester);
         await navigateToVoiceSettings(tester);
-        expect(find.widgetWithText(SettingsTile, '按住说话快捷键'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('settings-hotkey-pushToTalk')),
+          findsOneWidget,
+        );
 
         await mockChannel.sendNativeKeyDown(
           tester,
@@ -1667,11 +1674,14 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        expect(find.widgetWithText(SettingsTile, '开关麦克风快捷键'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('settings-hotkey-toggleMic')),
+          findsOneWidget,
+        );
         expect(
           readTile(
             tester,
-            find.widgetWithText(SettingsTile, '开关麦克风快捷键'),
+            find.byKey(const ValueKey('settings-hotkey-toggleMic')),
           ).subtitle,
           contains('M'),
         );
@@ -1697,7 +1707,6 @@ void main() {
         );
 
         await openSettingsFromApp(tester, container);
-        await navigateToGeneralSettings(tester);
         await navigateToHotkeysSettings(tester);
 
         await mockChannel.sendNativeKeyDown(tester, HotkeyWireIds.pushToTalk);
@@ -1734,24 +1743,23 @@ void main() {
         );
 
         await openSettingsFromApp(tester, container);
-        await navigateToGeneralSettings(tester);
         await navigateToVoiceSettings(tester);
         expect(
           readTile(
             tester,
-            find.widgetWithText(SettingsTile, '按住说话快捷键'),
+            find.byKey(const ValueKey('settings-hotkey-pushToTalk')),
           ).subtitle,
           contains('V'),
         );
 
-        await tester.tap(find.widgetWithText(SettingsTile, '按住说话'));
+        await tester.tap(find.byKey(const ValueKey('settings-voice-ptt-mode')));
         await tester.pumpAndSettle();
         expect(
           readTile(
             tester,
-            find.widgetWithText(SettingsTile, '开关麦克风快捷键'),
+            find.byKey(const ValueKey('settings-hotkey-toggleMic')),
           ).subtitle,
-          contains('未设置'),
+          contains(e2eL10nZh.settingsPttHotkeyNone),
         );
       },
     );
@@ -1840,11 +1848,10 @@ void main() {
         expect(container.read(sessionViewProvider).muted, isTrue);
 
         await openSettingsFromApp(tester, container);
-        await navigateToGeneralSettings(tester);
         await navigateToHotkeysSettings(tester);
         granted = true;
         mockChannel.requestPermissionResult = true;
-        await tester.tap(find.text('去授权').first);
+        await tester.tap(findHotkeyAuthorizeButton(HotkeyWireIds.toggleMic));
         await tester.pumpAndSettle();
 
         // After authorization, in-app press is ignored because global owns it.
@@ -1882,7 +1889,6 @@ void main() {
         );
 
         await openSettingsFromApp(tester, container);
-        await navigateToGeneralSettings(tester);
         await navigateToHotkeysSettings(tester);
         await clearHotkeyViaModal(
           tester,
@@ -1915,7 +1921,6 @@ void main() {
         );
 
         await openSettingsFromApp(tester, container);
-        await navigateToGeneralSettings(tester);
         await navigateToHotkeysSettings(tester);
 
         await bindHotkeyViaModal(
@@ -1959,7 +1964,7 @@ void main() {
           modifiers: <LogicalKeyboardKey>[LogicalKeyboardKey.controlLeft],
           key: LogicalKeyboardKey.keyM,
         );
-        expect(find.text('录制快捷键'), findsOneWidget);
+        expect(find.byKey(const ValueKey('hotkey-recorder')), findsOneWidget);
         expectRecorderErrorFeedback(
           tester,
           baselineTexts: baselineTexts,
@@ -1970,7 +1975,7 @@ void main() {
           modifiers: <LogicalKeyboardKey>[LogicalKeyboardKey.metaLeft],
           key: LogicalKeyboardKey.keyV,
         );
-        expect(find.text('录制快捷键'), findsNothing);
+        expect(find.byKey(const ValueKey('hotkey-recorder')), findsNothing);
 
         // Clear toggleAway and rebind to F9.
         final awayTile = findHotkeyTileOnHotkeysPage(
@@ -1992,7 +1997,6 @@ void main() {
           seedJson: persisted,
         );
         await openSettingsFromApp(tester, restartedContainer);
-        await navigateToGeneralSettings(tester);
         await navigateToHotkeysSettings(tester);
         expect(
           readTile(
@@ -2117,16 +2121,18 @@ void main() {
         );
         await tester.pumpAndSettle();
         await openSettingsFromApp(tester, container);
-        await navigateToGeneralSettings(tester);
         await navigateToHotkeysSettings(tester);
         expect(mockChannel.syncBindingsCalls.length, initialSyncs);
 
         // User grants via manual button tap.
         granted = true;
-        await tester.tap(find.text('去授权').first);
+        await tester.tap(findHotkeyAuthorizeButton(HotkeyWireIds.toggleMic));
         await tester.pumpAndSettle();
         expect(mockChannel.syncBindingsCalls.length, greaterThan(initialSyncs));
-        expect(find.text('去授权'), findsNothing);
+        expect(
+          findHotkeyAuthorizeButton(HotkeyWireIds.toggleMic),
+          findsNothing,
+        );
       },
     );
 
@@ -2154,12 +2160,11 @@ void main() {
         );
 
         await openSettingsFromApp(tester, container);
-        await navigateToGeneralSettings(tester);
         await navigateToVoiceSettings(tester);
         expect(
           readTile(
             tester,
-            find.widgetWithText(SettingsTile, '按住说话快捷键'),
+            find.byKey(const ValueKey('settings-hotkey-pushToTalk')),
           ).subtitle,
           contains('V'),
         );
@@ -2175,16 +2180,19 @@ void main() {
         expect(
           readTile(
             tester,
-            find.widgetWithText(SettingsTile, '开关麦克风快捷键'),
+            find.byKey(const ValueKey('settings-hotkey-toggleMic')),
           ).subtitle,
           contains('M'),
         );
 
         // Switch back via Voice page switch.
-        await tester.tap(find.widgetWithText(SettingsTile, '按住说话'));
+        await tester.tap(find.byKey(const ValueKey('settings-voice-ptt-mode')));
         await tester.pumpAndSettle();
         expect(container.read(sessionViewProvider).pttMode, isTrue);
-        expect(find.widgetWithText(SettingsTile, '按住说话快捷键'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('settings-hotkey-pushToTalk')),
+          findsOneWidget,
+        );
       },
     );
 
@@ -2253,21 +2261,20 @@ void main() {
 
         // Level 3 Hotkeys shows in-app-only only on the conflicted row.
         await openSettingsFromApp(tester, container);
-        await navigateToGeneralSettings(tester);
         await navigateToHotkeysSettings(tester);
         expect(
           readTile(
             tester,
             findHotkeyTileOnHotkeysPage(tester, HotkeyWireIds.toggleAway),
           ).subtitle,
-          contains('仅应用内'),
+          contains(e2eL10nZh.settingsPttHotkeyInAppOnly),
         );
         expect(
           readTile(
             tester,
             findHotkeyTileOnHotkeysPage(tester, HotkeyWireIds.toggleMic),
           ).subtitle,
-          isNot(contains('仅应用内')),
+          isNot(contains(e2eL10nZh.settingsPttHotkeyInAppOnly)),
         );
       },
     );
@@ -2289,12 +2296,11 @@ void main() {
         );
 
         await openSettingsFromApp(tester, container);
-        await navigateToGeneralSettings(tester);
         await navigateToVoiceSettings(tester);
         expect(
           readTile(
             tester,
-            find.widgetWithText(SettingsTile, '按住说话快捷键'),
+            find.byKey(const ValueKey('settings-hotkey-pushToTalk')),
           ).subtitle,
           contains('V'),
         );
@@ -2396,8 +2402,11 @@ void main() {
 
         final notices = container.read(noticeCenterProvider);
         expect(notices, hasLength(1));
-        expect(notices.single.message, '全局快捷键不可用，当前仅应用内生效');
-        expect(notices.single.message, isNot(contains('重置')));
+        expect(notices.single.message, e2eL10nZh.noticeHotkeyInAppOnly);
+        expect(
+          notices.single.message,
+          isNot(contains(e2eL10nZh.settingsReset)),
+        );
 
         await sendKeyChord(tester, key: LogicalKeyboardKey.keyM);
         expect(container.read(sessionViewProvider).muted, isTrue);

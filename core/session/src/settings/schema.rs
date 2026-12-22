@@ -430,6 +430,12 @@ pub struct UiSettings {
     pub last_connected: HashMap<String, u64>,
     /// 服务器自定义图标映射（server_id -> icon_id）。
     pub server_icons: HashMap<String, String>,
+    /// 各服务器频道树已折叠的父频道 ID 列表（server_id -> sorted positive channel IDs）。
+    #[serde(
+        default,
+        deserialize_with = "UiSettings::deserialize_collapsed_channels"
+    )]
+    pub collapsed_channels: BTreeMap<String, Vec<u64>>,
     /// 屏幕共享默认分辨率档位：720p / 1080p。
     pub screen_share_resolution: String,
     /// 屏幕共享默认帧率档位：30 / 60。
@@ -593,6 +599,67 @@ impl UiSettings {
         }
         self.sync_ptt_hotkey();
     }
+
+    pub(crate) fn parse_collapsed_channels_value(
+        value: &serde_json::Value,
+    ) -> BTreeMap<String, Vec<u64>> {
+        let Some(map) = value.as_object() else {
+            return BTreeMap::new();
+        };
+        let mut result = BTreeMap::new();
+        for (server_id, raw_ids) in map {
+            let trimmed = server_id.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let Some(arr) = raw_ids.as_array() else {
+                continue;
+            };
+            let mut ids: Vec<u64> = arr
+                .iter()
+                .filter_map(serde_json::Value::as_u64)
+                .filter(|&id| id > 0)
+                .collect();
+            ids.sort_unstable();
+            ids.dedup();
+            if !ids.is_empty() {
+                result.insert(trimmed.to_string(), ids);
+            }
+        }
+        result
+    }
+
+    fn deserialize_collapsed_channels<'de, D>(
+        deserializer: D,
+    ) -> Result<BTreeMap<String, Vec<u64>>, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        Ok(Self::parse_collapsed_channels_value(&value))
+    }
+
+    /// 归一化折叠频道映射：过滤空白服务器键、非正数 ID、去重排序并移除空条目。
+    pub fn normalize_collapsed_channels(&mut self) {
+        let raw = std::mem::take(&mut self.collapsed_channels);
+        for (server_id, mut ids) in raw {
+            let trimmed = server_id.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            ids.retain(|&id| id > 0);
+            if ids.is_empty() {
+                continue;
+            }
+            let entry = self
+                .collapsed_channels
+                .entry(trimmed.to_string())
+                .or_default();
+            entry.extend(ids);
+            entry.sort_unstable();
+            entry.dedup();
+        }
+    }
 }
 
 impl Default for UiSettings {
@@ -617,6 +684,7 @@ impl Default for UiSettings {
             locale: None,
             last_connected: HashMap::new(),
             server_icons: HashMap::new(),
+            collapsed_channels: BTreeMap::new(),
             screen_share_resolution: "720p".to_string(),
             screen_share_frame_rate: 30,
             screen_share_codec: "h264".to_string(),
@@ -1069,5 +1137,34 @@ mod tests {
                 .map(String::as_str),
             Some("poke.ogg")
         );
+    }
+
+    #[test]
+    fn ui_settings_collapsed_channels_round_trip_and_sanitize_malformed_entries() {
+        let parsed: UiSettings = serde_json::from_str(
+            r#"{
+                "collapsedChannels": {
+                    "srv-a:9987": [10, 0, 5, 10, -2, "bad"],
+                    "   ": [1, 2],
+                    "srv-empty": [0, -1],
+                    "srv-bad": "not-an-array"
+                }
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(parsed.collapsed_channels.len(), 1);
+        assert_eq!(
+            parsed.collapsed_channels.get("srv-a:9987"),
+            Some(&vec![5, 10])
+        );
+
+        let encoded = serde_json::to_value(&parsed).unwrap();
+        assert_eq!(
+            encoded["collapsedChannels"]["srv-a:9987"],
+            serde_json::json!([5, 10])
+        );
+
+        let reloaded: UiSettings = serde_json::from_value(encoded).unwrap();
+        assert_eq!(reloaded.collapsed_channels, parsed.collapsed_channels);
     }
 }

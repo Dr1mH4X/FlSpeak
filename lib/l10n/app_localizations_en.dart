@@ -390,7 +390,16 @@ class AppLocalizationsEn extends AppLocalizations {
   String get settingsTitle => 'Settings';
 
   @override
-  String get settingsGeneral => 'General';
+  String get settingsSectionCall => 'Call';
+
+  @override
+  String get settingsSectionPreferences => 'Preferences';
+
+  @override
+  String get settingsSectionData => 'Data';
+
+  @override
+  String get settingsSectionOther => 'Other';
 
   @override
   String get settingsVoice => 'Voice';
@@ -421,6 +430,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsVoiceDevices => 'Devices';
+
+  @override
+  String get settingsVoiceDisplay => 'Display';
 
   @override
   String get settingsPttMode => 'Push to talk';
@@ -726,6 +738,11 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String pokeReceived(String name, String message) {
     return '$name poked you: $message';
+  }
+
+  @override
+  String pokeReceivedEmpty(String name) {
+    return '$name poked you';
   }
 
   @override
@@ -1313,6 +1330,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get clientTypeBot => 'Bot';
 
   @override
+  String get clientTypeAiAssistant => 'AI assistant';
+
+  @override
   String get clientTypeFlSpeak => 'FlSpeak client';
 
   @override
@@ -1538,12 +1558,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get serverDefaultChannelPasswordLabel => 'Default channel password';
 
   @override
-  String get serverPrivilegeKeyLabel => 'Privilege key';
-
-  @override
-  String get serverPrivilegeKeyHint => 'Optional';
-
-  @override
   String get serverSecretSavedPlaceholder => 'Saved';
 
   @override
@@ -1619,9 +1633,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get secretsResetSuccess => 'Local credentials reset.';
-
-  @override
-  String get serverMenu => 'Server actions';
 
   @override
   String get memberStatusPrioritySpeaker => 'Priority speaker';
@@ -2005,6 +2016,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get cloudImageQuotaUnavailable => 'Could not load quota';
 
   @override
+  String get imageUploadService => 'Service';
+
+  @override
   String get imageUploadModeLabel => 'Upload mode';
 
   @override
@@ -2015,4 +2029,97 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get cloudImageHideCode => 'Hide redemption code';
+
+  @override
+  String get channelCollapse => 'Collapse channel';
+
+  @override
+  String get channelExpand => 'Expand channel';
+
+  @override
+  String channelUnreadCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count unread messages',
+      one: '1 unread message',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get chatBackToBottom => 'Back to bottom';
+
+  @override
+  String chatUnreadBelow(String count) {
+    return '$count new';
+  }
+
+  @override
+  String get chatSearchMessages => 'Search messages';
+
+  @override
+  String get chatSearchHint => 'Search this conversation';
+
+  @override
+  String get chatSearchPrevious => 'Previous match';
+
+  @override
+  String get chatSearchNext => 'Next match';
+
+  @override
+  String chatSearchMatchCount(int current, int total) {
+    return '$current / $total';
+  }
+
+  @override
+  String get chatLoadOlder => 'Load older messages';
+
+  @override
+  String get settingsClearChatHistory => 'Clear chat history';
+
+  @override
+  String get settingsClearChatHistoryTitle => 'Clear local chat history?';
+
+  @override
+  String get settingsClearChatHistoryBody => 'This cannot be undone.';
+
+  @override
+  String get settingsClearChatHistoryConfirm => 'Clear';
+
+  @override
+  String get settingsChatHistoryCleared => 'Local chat history cleared';
+
+  @override
+  String get settingsHotkeyDisconnect => 'Disconnect';
+
+  @override
+  String get settingsHotkeyToggleScreenShare => 'Toggle screen share';
+
+  @override
+  String get settingsStorage => 'Storage';
+
+  @override
+  String get settingsStorageDirectories => 'Directories';
+
+  @override
+  String get settingsStorageDataDir => 'Data directory';
+
+  @override
+  String get settingsStorageCacheDir => 'Cache directory';
+
+  @override
+  String get settingsStorageLogDir => 'Log directory';
+
+  @override
+  String get settingsStorageCopyPath => 'Copy path';
+
+  @override
+  String get settingsStorageCleanup => 'Cleanup';
+
+  @override
+  String get settingsClearCache => 'Clear cache';
+
+  @override
+  String get settingsCacheCleared => 'Cache cleared';
 }

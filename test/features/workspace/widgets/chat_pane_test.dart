@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart'
         FilledButton,
         IconButton,
         OutlinedButton,
+        SelectionArea,
         Switch,
         TextButton,
         TextField;
@@ -27,8 +28,11 @@ import 'package:flspeak/localization.dart';
 import 'package:flspeak/theme/app_theme.dart';
 import 'package:flspeak/features/workspace/widgets/chat_pane.dart';
 import 'package:flspeak/features/workspace/widgets/message_content.dart';
+import 'package:flspeak/widgets/ai_aura.dart';
 import 'package:flspeak/widgets/prism.dart';
 import 'package:flspeak/widgets/progress_ring.dart';
+
+final _zh = lookupAppLocalizations(const Locale('zh'));
 
 class _ChatHarness extends StatefulWidget {
   const _ChatHarness({this.pick, this.upload, this.send, super.key});
@@ -368,11 +372,14 @@ void main() {
       );
       expect(find.text('Channel introduction'), findsNothing);
       expect(find.text('Peer'), findsOneWidget);
-      expect(find.text('发送到 Peer'), findsOneWidget);
+      final composerField = tester.widget<TextField>(
+        find.byKey(const ValueKey('chat-composer-field')),
+      );
+      expect(composerField.decoration?.hintText, contains('Peer'));
       await tester.tap(find.byIcon(Icons.person_rounded));
       await tester.pumpAndSettle();
       // 用户选项默认收起，点击展开后方可选中对应私聊成员。
-      await tester.tap(find.text('私聊'));
+      await tester.tap(find.text(_zh.chatScopeDirect));
       await tester.pumpAndSettle();
       await tester.tap(find.widgetWithText(ListRow, 'Peer'));
       await tester.pumpAndSettle();
@@ -413,7 +420,7 @@ void main() {
     expect(tile.initiallyExpanded, isFalse);
     expect(find.text('Alice'), findsNothing);
 
-    await tester.tap(find.text('私聊'));
+    await tester.tap(find.text(_zh.chatScopeDirect));
     await tester.pumpAndSettle();
     expect(find.text('Alice'), findsOneWidget);
   });
@@ -554,14 +561,24 @@ void main() {
       );
 
       await tester.pumpWidget(buildPane('Lobby'));
-      expect(find.text('发送到 Lobby'), findsOneWidget);
-      final shortHeight = tester.getSize(find.byType(TextField)).height;
+      final shortField = tester.widget<TextField>(
+        find.byKey(const ValueKey('chat-composer-field')),
+      );
+      expect(shortField.decoration?.hintText, contains('Lobby'));
+      final shortHeight = tester
+          .getSize(find.byKey(const ValueKey('chat-composer-field')))
+          .height;
 
       await tester.pumpWidget(
         buildPane('*入口 Entrance* 墓地 —— 超长频道名称测试 AABBCCDDEEFFGG'),
       );
-      expect(find.text('发送到 本频道'), findsOneWidget);
-      final longHeight = tester.getSize(find.byType(TextField)).height;
+      final longField = tester.widget<TextField>(
+        find.byKey(const ValueKey('chat-composer-field')),
+      );
+      expect(longField.decoration?.hintText, contains(_zh.chatScopeChannel));
+      final longHeight = tester
+          .getSize(find.byKey(const ValueKey('chat-composer-field')))
+          .height;
       expect(longHeight, shortHeight);
     },
   );
@@ -1288,8 +1305,7 @@ void main() {
       await tester.tap(find.byIcon(Icons.add_photo_alternate_outlined));
       await tester.pumpAndSettle();
       expect(picks, 1);
-      expect(find.text('选择图片'), findsNothing);
-      expect(find.text('粘贴图片'), findsNothing);
+      expect(find.byType(PopupMenu), findsNothing);
     },
   );
 
@@ -1593,8 +1609,13 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // 聊天列表由统一的 SelectionArea 托管，消息正文不各自隔离 SelectableText。
-      expect(find.byType(SelectionArea), findsOneWidget);
+      // 聊天列表由统一的 prism_ui SelectionArea 托管，消息正文不各自隔离 SelectableText。
+      final selectionAreaFinder = find.byType(SelectionArea);
+      expect(selectionAreaFinder, findsOneWidget);
+      expect(
+        tester.widget<SelectionArea>(selectionAreaFinder).contextMenuBuilder,
+        TextSelectionMenu.selectableRegion,
+      );
       for (final widget in tester.widgetList<MessageContent>(
         find.byType(MessageContent),
       )) {
@@ -1604,13 +1625,13 @@ void main() {
       // 单条消息菜单顺序为 复制 / 引用 / 多选，单条复制不含前缀。
       await tester.tap(find.text('third line'), buttons: kSecondaryMouseButton);
       await tester.pumpAndSettle();
-      final copyTop = tester.getTopLeft(find.text('复制')).dy;
-      final quoteTop = tester.getTopLeft(find.text('引用')).dy;
-      final selectTop = tester.getTopLeft(find.text('多选')).dy;
+      final copyTop = tester.getTopLeft(find.text(_zh.commonCopy)).dy;
+      final quoteTop = tester.getTopLeft(find.text(_zh.chatQuote)).dy;
+      final selectTop = tester.getTopLeft(find.text(_zh.chatSelectMessages)).dy;
       expect(copyTop, lessThan(quoteTop));
       expect(quoteTop, lessThan(selectTop));
 
-      await tester.tap(find.text('复制'));
+      await tester.tap(find.text(_zh.commonCopy));
       await tester.pumpAndSettle();
       expect(copied, 'third line');
       expect(copyNoticeCount, 1);
@@ -1618,26 +1639,27 @@ void main() {
       // 进入多选勾选多条，复制按时间顺序拼接纯正文（不含前缀）。
       await tester.tap(find.text('third line'), buttons: kSecondaryMouseButton);
       await tester.pumpAndSettle();
-      await tester.tap(find.text('多选'));
+      await tester.tap(find.text(_zh.chatSelectMessages));
       await tester.pumpAndSettle();
-      expect(find.text('已选 1 条'), findsOneWidget);
-      expect(find.text('引用'), findsNothing);
+      final selectedCount = find.byKey(const ValueKey('chat-selected-count'));
+      expect(tester.widget<Text>(selectedCount).data, contains('1'));
+      expect(find.text(_zh.chatQuote), findsNothing);
 
       await tester.tap(find.text('first line'));
       await tester.pumpAndSettle();
-      expect(find.text('已选 2 条'), findsOneWidget);
+      expect(tester.widget<Text>(selectedCount).data, contains('2'));
 
-      await tester.tap(find.text('复制'));
+      await tester.tap(find.byKey(const ValueKey('chat-selected-copy')));
       await tester.pumpAndSettle();
 
       expect(copied, 'first line\nthird line');
       expect(copyNoticeCount, 2);
-      expect(find.text('已选 2 条'), findsNothing);
+      expect(selectedCount, findsNothing);
 
       // 点击「引用」自动填充 Markdown 引用并聚焦输入框。
       await tester.tap(find.text('first line'), buttons: kSecondaryMouseButton);
       await tester.pumpAndSettle();
-      await tester.tap(find.text('引用'));
+      await tester.tap(find.text(_zh.chatQuote));
       await tester.pumpAndSettle();
 
       final field = tester.widget<TextField>(find.byType(TextField).last);
@@ -1658,7 +1680,7 @@ void main() {
         buttons: kSecondaryMouseButton,
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.text('引用'));
+      await tester.tap(find.text(_zh.chatQuote));
       await tester.pumpAndSettle();
 
       const expectedWithDraft =
@@ -1669,6 +1691,62 @@ void main() {
         const TextSelection.collapsed(offset: expectedWithDraft.length),
       );
     },
+  );
+
+  testWidgets(
+    'desktop right-click on selected chat header opens prism_ui PopupMenu',
+    (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.light),
+          locale: const Locale('zh'),
+          localizationsDelegates: appLocalizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          builder: (context, child) =>
+              PrismRootScope(brightness: Brightness.light, child: child!),
+          home: Scaffold(
+            body: ChatPane(
+              channelName: 'Lobby',
+              messages: const [],
+              scope: ChatScope.channel,
+              canSendChannel: true,
+              busy: false,
+              recipients: const [],
+              recipientUid: null,
+              onRecipientChanged: (_) {},
+              onScopeChanged: (_) {},
+              onSend: (_) async => true,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final welcomeFinder = find.text(_zh.chatWelcomeTitle('Lobby'));
+      expect(welcomeFinder, findsOneWidget);
+      final rect = tester.getRect(welcomeFinder);
+
+      final drag = await tester.startGesture(
+        Offset(rect.left + 4, rect.center.dy),
+        kind: PointerDeviceKind.mouse,
+      );
+      await drag.moveTo(Offset(rect.right - 4, rect.center.dy));
+      await drag.up();
+      await tester.pumpAndSettle();
+
+      final secondary = await tester.createGesture(
+        kind: PointerDeviceKind.mouse,
+        buttons: kSecondaryMouseButton,
+      );
+      await secondary.down(rect.center);
+      await secondary.up();
+      await tester.pumpAndSettle();
+
+      expect(find.byType(PopupMenu), findsOneWidget);
+      expect(find.byType(AdaptiveTextSelectionToolbar), findsNothing);
+      expect(find.text(_zh.commonCopy), findsOneWidget);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.macOS),
   );
 
   testWidgets(
@@ -1789,7 +1867,7 @@ void main() {
         buttons: kSecondaryMouseButton,
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.text('复制'));
+      await tester.tap(find.text(_zh.commonCopy));
       await tester.pumpAndSettle();
       expect(copied, shortcutResult);
     },
@@ -1842,9 +1920,9 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('复制'), findsOneWidget);
-    expect(find.text('多选'), findsOneWidget);
-    expect(find.text('引用'), findsNothing);
+    expect(find.text(_zh.commonCopy), findsOneWidget);
+    expect(find.text(_zh.chatSelectMessages), findsOneWidget);
+    expect(find.text(_zh.chatQuote), findsNothing);
   });
 
   testWidgets(
@@ -1908,12 +1986,713 @@ void main() {
       await gesture.up();
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('引用'));
+      await tester.tap(find.text(_zh.chatQuote));
       await tester.pumpAndSettle();
 
       final field = tester.widget<TextField>(find.byType(TextField).last);
       expect(field.controller!.text, '> **Alice**: touch quote target\n\n');
       expect(field.focusNode!.hasFocus, isTrue);
+    },
+  );
+
+  testWidgets(
+    'slash command panel supports ArrowDown, ArrowUp, Tab, Enter without sending, and Escape dismissal',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final sent = <String>[];
+      const bot = ClientView(
+        id: 10,
+        uid: 'bot-uid',
+        nickname: 'MusicBot',
+        channelId: 5,
+        clientType: ClientType.bot,
+        botCommandPrefix: '/',
+        botCommands: [
+          BotCommandView(name: 'play', args: '<url>', desc: 'Play audio'),
+          BotCommandView(name: 'pause', args: '', desc: 'Pause audio'),
+          BotCommandView(name: 'ping', args: '', desc: 'Check latency'),
+        ],
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.light),
+          locale: const Locale('zh'),
+          localizationsDelegates: appLocalizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          builder: (context, child) =>
+              PrismRootScope(brightness: Brightness.light, child: child!),
+          home: Scaffold(
+            body: ChatPane(
+              channelId: 5,
+              channelName: 'Lobby',
+              messages: const [],
+              scope: ChatScope.channel,
+              canSendChannel: true,
+              busy: false,
+              selfClientId: 1,
+              selfChannelId: 5,
+              recipients: const [bot],
+              recipientUid: null,
+              onRecipientChanged: (_) {},
+              onScopeChanged: (_) {},
+              onSend: (text) async {
+                sent.add(text);
+                return true;
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final fieldFinder = find.byType(TextField);
+      await tester.tap(fieldFinder);
+      await tester.enterText(fieldFinder, '/p');
+      await tester.pumpAndSettle();
+
+      expect(find.text('/play'), findsOneWidget);
+      expect(find.text('/pause'), findsOneWidget);
+      expect(find.text('/ping'), findsOneWidget);
+
+      // Move down to /pause, up back to /play, down twice to /ping, then Enter inserts without sending.
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+
+      final field = tester.widget<TextField>(fieldFinder);
+      expect(field.controller!.text, equals('/ping '));
+      expect(sent, isEmpty);
+
+      // Test Tab completion and Escape dismissal.
+      await tester.enterText(fieldFinder, '/pa');
+      await tester.pumpAndSettle();
+      expect(find.text('/pause'), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(find.text('/pause'), findsNothing);
+
+      // Changing token reopens panel; Tab inserts selected command without sending.
+      await tester.enterText(fieldFinder, '/p');
+      await tester.pumpAndSettle();
+      expect(find.text('/play'), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pumpAndSettle();
+      expect(field.controller!.text, equals('/play '));
+      expect(sent, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'member @ mention autocomplete works with keyboard and tap on desktop and compact, and respects IME composing',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final sent = <String>[];
+      const recipients = [
+        ClientView(id: 2, uid: 'u2', nickname: 'AlanOther', channelId: 9),
+        ClientView(id: 3, uid: 'u3', nickname: 'Alice', channelId: 5),
+      ];
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.light),
+          locale: const Locale('zh'),
+          localizationsDelegates: appLocalizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          builder: (context, child) =>
+              PrismRootScope(brightness: Brightness.light, child: child!),
+          home: Scaffold(
+            body: ChatPane(
+              channelId: 5,
+              channelName: 'Lobby',
+              messages: const [],
+              scope: ChatScope.channel,
+              canSendChannel: true,
+              busy: false,
+              selfClientId: 1,
+              selfChannelId: 5,
+              recipients: recipients,
+              recipientUid: null,
+              onRecipientChanged: (_) {},
+              onScopeChanged: (_) {},
+              onSend: (text) async {
+                sent.add(text);
+                return true;
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final fieldFinder = find.byType(TextField);
+      await tester.tap(fieldFinder);
+      final field = tester.widget<TextField>(fieldFinder);
+      field.controller!.value = const TextEditingValue(
+        text: 'hi @al',
+        selection: TextSelection.collapsed(offset: 6),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('@Alice'), findsOneWidget);
+      expect(find.text('@AlanOther'), findsOneWidget);
+      // Same-channel Alice must appear above AlanOther.
+      expect(
+        tester.getTopLeft(find.text('@Alice')).dy,
+        lessThan(tester.getTopLeft(find.text('@AlanOther')).dy),
+      );
+
+      // IME composing suppresses autocomplete and leaves Enter alone.
+      field.controller!.value = const TextEditingValue(
+        text: 'hi @al',
+        selection: TextSelection.collapsed(offset: 6),
+        composing: TextRange(start: 3, end: 6),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('@Alice'), findsNothing);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pump();
+      expect(sent, isEmpty);
+
+      // Clear composing and pick AlanOther via ArrowDown + Enter.
+      field.controller!.value = const TextEditingValue(
+        text: 'hi @al',
+        selection: TextSelection.collapsed(offset: 6),
+      );
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(field.controller!.text, equals('hi @AlanOther '));
+      expect(sent, isEmpty);
+
+      // Tap selection also works on compact layout.
+      tester.view.physicalSize = const Size(390, 844);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            sessionViewProvider.overrideWith(_CompactTextSession.new),
+          ],
+          child: MaterialApp(
+            theme: buildAppTheme(Brightness.light),
+            locale: const Locale('zh'),
+            localizationsDelegates: appLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            builder: (context, child) =>
+                PrismRootScope(brightness: Brightness.light, child: child!),
+            home: Scaffold(
+              body: ChatPane(
+                channelId: 5,
+                channelName: 'Lobby',
+                messages: const [],
+                scope: ChatScope.channel,
+                canSendChannel: true,
+                busy: false,
+                selfClientId: 1,
+                selfChannelId: 5,
+                recipients: recipients,
+                recipientUid: null,
+                onRecipientChanged: (_) {},
+                onScopeChanged: (_) {},
+                onSend: (text) async {
+                  sent.add(text);
+                  return true;
+                },
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final compactField = tester.widget<TextField>(
+        find.byType(TextField).last,
+      );
+      await tester.tap(find.byType(TextField).last);
+      compactField.controller!.value = const TextEditingValue(
+        text: 'yo @al',
+        selection: TextSelection.collapsed(offset: 6),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('@Alice'));
+      await tester.pumpAndSettle();
+      expect(compactField.controller!.text, equals('yo @Alice '));
+      expect(sent, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'scrolling up shows back-to-bottom pill, counts incoming unread messages, and scrolls back on tap',
+    (tester) async {
+      tester.view.physicalSize = const Size(1000, 600);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final initial = [
+        for (var i = 0; i < 40; i++)
+          ChatMessage(
+            from: 'Alice',
+            fromUid: 'alice',
+            fromId: 2,
+            text: 'Line $i',
+            at: DateTime(2026, 1, 1, 12, i),
+            scope: ChatScope.channel,
+            targetId: 5,
+          ),
+      ];
+
+      Widget buildPane(List<ChatMessage> msgs) => MaterialApp(
+        theme: buildAppTheme(Brightness.light),
+        locale: const Locale('zh'),
+        localizationsDelegates: appLocalizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        builder: (context, child) =>
+            PrismRootScope(brightness: Brightness.light, child: child!),
+        home: Scaffold(
+          body: ChatPane(
+            channelId: 5,
+            channelName: 'Lobby',
+            messages: msgs,
+            scope: ChatScope.channel,
+            canSendChannel: true,
+            busy: false,
+            recipients: const [],
+            recipientUid: null,
+            onRecipientChanged: (_) {},
+            onScopeChanged: (_) {},
+            onSend: (_) async => true,
+          ),
+        ),
+      );
+
+      await tester.pumpWidget(buildPane(initial));
+      await tester.pumpAndSettle();
+      final scrollPill = find.byKey(const ValueKey('chat-scroll-pill'));
+      expect(scrollPill, findsNothing);
+
+      final scrollable = tester.state<ScrollableState>(
+        find.descendant(
+          of: find.byType(PrismListView),
+          matching: find.byType(Scrollable),
+        ),
+      );
+      await tester.drag(find.byType(PrismListView), const Offset(0, 600));
+      await tester.pumpAndSettle();
+      expect(scrollable.position.extentAfter, greaterThan(160));
+      expect(scrollPill, findsOneWidget);
+      expect(
+        tester
+            .widget<Text>(find.byKey(const ValueKey('chat-scroll-pill-label')))
+            .data,
+        _zh.chatBackToBottom,
+      );
+
+      final updated = [
+        ...initial,
+        ChatMessage(
+          from: 'Bob',
+          fromUid: 'bob',
+          fromId: 3,
+          text: 'Incoming 1',
+          at: DateTime(2026, 1, 1, 13, 0),
+          scope: ChatScope.channel,
+          targetId: 5,
+        ),
+        ChatMessage(
+          from: 'Bob',
+          fromUid: 'bob',
+          fromId: 3,
+          text: 'Incoming 2',
+          at: DateTime(2026, 1, 1, 13, 1),
+          scope: ChatScope.channel,
+          targetId: 5,
+        ),
+      ];
+      await tester.pumpWidget(buildPane(updated));
+      await tester.pumpAndSettle();
+      final pillLabel = find.byKey(const ValueKey('chat-scroll-pill-label'));
+      expect(tester.widget<Text>(pillLabel).data, contains('2'));
+
+      await tester.tap(scrollPill);
+      await tester.pumpAndSettle();
+      expect(scrollable.position.extentAfter, lessThan(2));
+      expect(scrollPill, findsNothing);
+    },
+  );
+
+  testWidgets(
+    'scrolling near top triggers onLoadOlderHistory once and prepending preserves anchor',
+    (tester) async {
+      tester.view.physicalSize = const Size(1000, 600);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      var loadCalls = 0;
+      List<ChatMessage> makeMsgs(int start, int count) => [
+        for (var i = start; i < start + count; i++)
+          ChatMessage(
+            from: 'Alice',
+            fromUid: 'alice',
+            fromId: 2,
+            text: 'History item $i',
+            at: DateTime(2026, 1, 1, 10, i % 60),
+            scope: ChatScope.channel,
+            targetId: 5,
+            historyCursor: i + 1,
+          ),
+      ];
+
+      final initial = makeMsgs(50, 40);
+      Widget buildPane({
+        required List<ChatMessage> msgs,
+        required bool hasMore,
+        required bool loading,
+      }) => MaterialApp(
+        theme: buildAppTheme(Brightness.light),
+        locale: const Locale('zh'),
+        localizationsDelegates: appLocalizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        builder: (context, child) =>
+            PrismRootScope(brightness: Brightness.light, child: child!),
+        home: Scaffold(
+          body: ChatPane(
+            channelId: 5,
+            channelName: 'Lobby',
+            messages: msgs,
+            scope: ChatScope.channel,
+            canSendChannel: true,
+            busy: false,
+            hasMoreHistory: hasMore,
+            loadingOlderHistory: loading,
+            onLoadOlderHistory: () => loadCalls++,
+            recipients: const [],
+            recipientUid: null,
+            onRecipientChanged: (_) {},
+            onScopeChanged: (_) {},
+            onSend: (_) async => true,
+          ),
+        ),
+      );
+
+      await tester.pumpWidget(
+        buildPane(msgs: initial, hasMore: true, loading: false),
+      );
+      await tester.pumpAndSettle();
+
+      final scrollable = tester.state<ScrollableState>(
+        find.descendant(
+          of: find.byType(PrismListView),
+          matching: find.byType(Scrollable),
+        ),
+      );
+      scrollable.position.jumpTo(80);
+      await tester.pumpAndSettle();
+      expect(loadCalls, equals(1));
+
+      // Re-entry while loadingOlderHistory is true must be suppressed.
+      await tester.pumpWidget(
+        buildPane(msgs: initial, hasMore: true, loading: true),
+      );
+      await tester.pump();
+      scrollable.position.jumpTo(20);
+      await tester.pump();
+      expect(loadCalls, equals(1));
+
+      // Prepending 20 older messages keeps the reader away from bottom and away from index 0.
+      final prepended = [...makeMsgs(30, 20), ...initial];
+      await tester.pumpWidget(
+        buildPane(msgs: prepended, hasMore: true, loading: false),
+      );
+      await tester.pumpAndSettle();
+      expect(scrollable.position.pixels, greaterThan(400));
+      expect(scrollable.position.extentAfter, greaterThan(400));
+    },
+  );
+
+  testWidgets(
+    'in-conversation search opens via Cmd/Ctrl+F, jumps and highlights without breaking markdown links, and closes on Esc',
+    (tester) async {
+      tester.view.physicalSize = const Size(1000, 600);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final messages = [
+        for (var i = 0; i < 30; i++)
+          ChatMessage(
+            from: 'Alice',
+            fromUid: 'alice',
+            fromId: 2,
+            text: switch (i) {
+              2 => 'First alpha [docs](https://example.com) and <color hex="#ff0000">alpha</color>',
+              25 => 'Second alpha match here',
+              _ => 'Filler line $i',
+            },
+            at: DateTime(2026, 1, 1, 12, i),
+            scope: ChatScope.channel,
+            targetId: 5,
+          ),
+      ];
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.light),
+          locale: const Locale('zh'),
+          localizationsDelegates: appLocalizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          builder: (context, child) =>
+              PrismRootScope(brightness: Brightness.light, child: child!),
+          home: Scaffold(
+            body: ChatPane(
+              channelId: 5,
+              channelName: 'Lobby',
+              messages: messages,
+              scope: ChatScope.channel,
+              canSendChannel: true,
+              busy: false,
+              hasMoreHistory: true,
+              recipients: const [],
+              recipientUid: null,
+              onRecipientChanged: (_) {},
+              onScopeChanged: (_) {},
+              onSend: (_) async => true,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Focus composer and press platform Cmd/Ctrl+F.
+      final modifier =
+          defaultTargetPlatform == TargetPlatform.macOS ||
+              defaultTargetPlatform == TargetPlatform.iOS
+          ? LogicalKeyboardKey.metaLeft
+          : LogicalKeyboardKey.controlLeft;
+      await tester.tap(find.byType(TextField).first);
+      await tester.pump();
+      await tester.sendKeyDownEvent(modifier);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+      await tester.sendKeyUpEvent(modifier);
+      await tester.pumpAndSettle();
+
+      final searchField = find.byKey(const ValueKey('chat-search-field'));
+      expect(searchField, findsOneWidget);
+      expect(find.byKey(const ValueKey('chat-load-older')), findsOneWidget);
+
+      await tester.enterText(searchField, 'alpha');
+      await tester.pumpAndSettle();
+      final matchCount = find.byKey(const ValueKey('chat-search-match-count'));
+      final firstMatchText = tester.widget<Text>(matchCount).data!;
+      expect(firstMatchText, allOf(contains('1'), contains('2')));
+
+      // Jump to second match (index 25 -> message 2) and wrap back to first (index 2).
+      await tester.tap(find.byKey(const ValueKey('chat-search-next')));
+      await tester.pumpAndSettle();
+      final secondMatchText = tester.widget<Text>(matchCount).data!;
+      expect(secondMatchText, isNot(firstMatchText));
+      expect(secondMatchText, contains('2'));
+      expect(find.textContaining('Second alpha match here'), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('chat-search-previous')));
+      await tester.pumpAndSettle();
+      expect(tester.widget<Text>(matchCount).data, firstMatchText);
+      expect(find.textContaining('docs'), findsOneWidget);
+
+      // Escape closes search bar.
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(searchField, findsNothing);
+    },
+  );
+
+  testWidgets(
+    'tsclaw composer aura activates via prefix completion, @mention, and direct standby/active/thinking on wide and compact bars',
+    (tester) async {
+      const tsclaw = ClientView(
+        id: 20,
+        nickname: 'TSClaw',
+        uid: 'tsclaw-uid',
+        channelId: 5,
+        clientType: ClientType.bot,
+        appName: 'TeamSpeakClaw',
+        capabilities: ['chat:slash_commands'],
+        botCommandPrefix: '!claw',
+      );
+      const remoteClaw = ClientView(
+        id: 21,
+        nickname: 'RemoteClaw',
+        uid: 'remote-claw-uid',
+        channelId: 9,
+        clientType: ClientType.bot,
+        appName: 'TeamSpeakClaw',
+        capabilities: ['chat:slash_commands'],
+        botCommandPrefix: '!remote',
+      );
+      const musicBot = ClientView(
+        id: 22,
+        nickname: 'MusicBot',
+        uid: 'music-uid',
+        channelId: 5,
+        clientType: ClientType.bot,
+        appName: 'MusicBot',
+        botCommandPrefix: '!',
+        botCommands: [BotCommandView(name: 'play', args: '', desc: '')],
+      );
+
+      AiComposerAuraMode currentAuraMode() => tester
+          .widget<AiComposerAura>(
+            find.byKey(const ValueKey('chat-composer-ai-aura')),
+          )
+          .mode;
+
+      Widget buildPane({
+        required ChatScope scope,
+        String? recipientUid,
+        int? recipientId,
+        bool canSendChannel = true,
+        List<TypingPeerView> typingPeers = const [],
+      }) => ProviderScope(
+        overrides: [sessionViewProvider.overrideWith(_CompactTextSession.new)],
+        child: MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          locale: const Locale('zh'),
+          localizationsDelegates: appLocalizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          builder: (context, child) =>
+              PrismRootScope(brightness: Brightness.dark, child: child!),
+          home: Scaffold(
+            body: ChatPane(
+              channelId: 5,
+              channelName: 'Lobby',
+              messages: const [],
+              scope: scope,
+              canSendChannel: canSendChannel,
+              busy: false,
+              selfClientId: 1,
+              selfChannelId: 5,
+              recipients: const [tsclaw, remoteClaw, musicBot],
+              recipientUid: recipientUid,
+              recipientId: recipientId,
+              typingPeers: typingPeers,
+              onRecipientChanged: (_) {},
+              onScopeChanged: (_) {},
+              onSend: (_) async => true,
+            ),
+          ),
+        ),
+      );
+
+      // 1. Wide desktop channel chat: partial "!" shows "!claw" with sparkle, tap completes and lights aura.
+      tester.view.physicalSize = const Size(960, 720);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(buildPane(scope: ChatScope.channel));
+      await tester.pumpAndSettle();
+      expect(currentAuraMode(), AiComposerAuraMode.off);
+
+      final field = find.byKey(const ValueKey('chat-composer-field'));
+      await tester.enterText(field, '!c');
+      await tester.pump();
+      expect(find.text('!claw'), findsOneWidget);
+      expect(find.byType(AiClientBadge), findsOneWidget);
+      expect(currentAuraMode(), AiComposerAuraMode.off);
+
+      await tester.tap(find.text('!claw'));
+      await tester.pump(const Duration(milliseconds: 32));
+      expect(tester.widget<TextField>(field).controller!.text, '!claw ');
+      expect(currentAuraMode(), AiComposerAuraMode.active);
+
+      // Continues glowing while typing natural language prompt after prefix.
+      await tester.enterText(field, '!claw summarize channel');
+      await tester.pump(const Duration(milliseconds: 32));
+      expect(currentAuraMode(), AiComposerAuraMode.active);
+
+      // Remote-channel tsclaw prefix does NOT activate aura.
+      await tester.enterText(field, '!remote hi');
+      await tester.pump(const Duration(milliseconds: 32));
+      expect(currentAuraMode(), AiComposerAuraMode.off);
+
+      // @TSClaw mention in current channel activates aura.
+      await tester.enterText(field, 'hello @TSClaw please help');
+      await tester.pump(const Duration(milliseconds: 32));
+      expect(currentAuraMode(), AiComposerAuraMode.active);
+
+      // Clearing draft turns aura off and settles cleanly.
+      await tester.enterText(field, '');
+      FocusManager.instance.primaryFocus?.unfocus();
+      await tester.pumpAndSettle();
+      expect(currentAuraMode(), AiComposerAuraMode.off);
+
+      // 2. Direct chat with tsclaw: standby -> active on focus -> thinking on typing -> off for MusicBot.
+      await tester.pumpWidget(
+        buildPane(
+          scope: ChatScope.direct,
+          recipientUid: 'tsclaw-uid',
+          recipientId: 20,
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 32));
+      expect(currentAuraMode(), AiComposerAuraMode.standby);
+
+      await tester.tap(field);
+      await tester.pump(const Duration(milliseconds: 32));
+      expect(currentAuraMode(), AiComposerAuraMode.active);
+
+      await tester.pumpWidget(
+        buildPane(
+          scope: ChatScope.direct,
+          recipientUid: 'tsclaw-uid',
+          recipientId: 20,
+          typingPeers: const [TypingPeerView(clientId: 20, uid: 'tsclaw-uid')],
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 32));
+      expect(currentAuraMode(), AiComposerAuraMode.thinking);
+
+      await tester.pumpWidget(
+        buildPane(
+          scope: ChatScope.direct,
+          recipientUid: 'music-uid',
+          recipientId: 22,
+          typingPeers: const [TypingPeerView(clientId: 22, uid: 'music-uid')],
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(currentAuraMode(), AiComposerAuraMode.off);
+
+      // 3. Compact mobile composer bar also wires AiComposerAura cleanly.
+      tester.view.physicalSize = const Size(390, 844);
+      await tester.pumpWidget(buildPane(scope: ChatScope.channel));
+      await tester.pumpAndSettle();
+      expect(currentAuraMode(), AiComposerAuraMode.off);
+
+      await tester.enterText(field, '!claw mobile prompt');
+      await tester.pump(const Duration(milliseconds: 32));
+      expect(currentAuraMode(), AiComposerAuraMode.active);
+
+      await tester.enterText(field, '');
+      await tester.pumpAndSettle();
+      expect(currentAuraMode(), AiComposerAuraMode.off);
     },
   );
 }

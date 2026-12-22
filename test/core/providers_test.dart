@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:typed_data';
+import 'dart:ui' show Locale;
 
 import 'package:flspeak_ffi/flspeak_ffi.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -14,6 +15,7 @@ import 'package:flspeak/core/platform/android_session_service.dart';
 import 'package:flspeak/core/preferences.dart';
 import 'package:flspeak/core/providers.dart';
 import 'package:flspeak/core/stream_publisher.dart';
+import 'package:flspeak/l10n/app_localizations.dart';
 
 class _Core extends Fake implements CoreSession {
   _Core(this.eventsController);
@@ -384,16 +386,17 @@ void main() {
       container.dispose();
       await events.close();
     });
+    final en = lookupAppLocalizations(const Locale('en'));
     container.read(sessionViewProvider);
     events.add(const CoreEvent.identityUpgrade(from: 8, to: 13));
     expect(
       container.read(noticeCenterProvider).first.message,
-      'Upgrading identity level to 13…',
+      en.identityUpgrading(13),
     );
     events.add(const CoreEvent.identityUpgraded(level: 13));
     expect(
       container.read(noticeCenterProvider).first.message,
-      'Identity upgraded to level 13. Reconnecting…',
+      en.identityUpgraded(13),
     );
   });
 
@@ -551,7 +554,10 @@ void main() {
       expect(container.read(sessionViewProvider).failureSeq, 1);
       final notices = container.read(noticeCenterProvider);
       expect(notices, hasLength(1));
-      expect(notices.single.message, 'Could not connect to the server.');
+      expect(
+        notices.single.message,
+        lookupAppLocalizations(const Locale('en')).noticeConnectFailed,
+      );
     },
   );
 
@@ -576,7 +582,7 @@ void main() {
     expect(view.failureSeq, 0);
     expect(
       container.read(noticeCenterProvider).single.message,
-      'Could not save message history.',
+      lookupAppLocalizations(const Locale('en')).noticeHistoryWriteFailed,
     );
   });
 
@@ -784,8 +790,9 @@ void main() {
       container
           .read(noticeCenterProvider)
           .any(
-            (notice) =>
-                notice.message.contains('Could not connect to the server.'),
+            (notice) => notice.message.contains(
+              lookupAppLocalizations(const Locale('en')).noticeConnectFailed,
+            ),
           ),
       isTrue,
     );
@@ -1024,6 +1031,34 @@ void main() {
       isTrue,
     );
     expect(core.groupUpdates.single.clientId, 3);
+  });
+
+  test('empty poked event omits trailing colon while non-empty poke preserves message', () async {
+    final events = StreamController<CoreEvent>.broadcast(sync: true);
+    final core = _Core(events);
+    final container = ProviderContainer(
+      overrides: [
+        coreSessionProvider.overrideWithValue(core),
+        appLocalizationsProvider.overrideWithValue(
+          lookupAppLocalizations(const Locale('en')),
+        ),
+      ],
+    );
+    addTearDown(() async {
+      container.dispose();
+      await events.close();
+    });
+    container.read(sessionViewProvider);
+
+    events.add(const CoreEvent.poked(from: 'Alice', message: '   '));
+    final emptyPoke = container.read(noticeCenterProvider).first.message;
+    expect(emptyPoke, contains('Alice'));
+    expect(emptyPoke, isNot(endsWith(':')));
+
+    events.add(const CoreEvent.poked(from: 'Alice', message: 'hi'));
+    final pokeWithMessage = container.read(noticeCenterProvider).first.message;
+    expect(pokeWithMessage, contains('Alice'));
+    expect(pokeWithMessage, contains('hi'));
   });
 
   test('sessionAccessProvider and memberGroupsProvider update via accessRevision without circular dependency', () async {
@@ -1916,12 +1951,20 @@ void main() {
     );
     await pumpEventQueue();
 
-    expect(serviceGateway.syncedStates.last.title, 'Alpha · Lobby');
-    expect(serviceGateway.syncedStates.last.subtitle, 'In voice');
-    expect(serviceGateway.syncedStates.last.muteActionLabel, 'Mute');
+    final en = lookupAppLocalizations(const Locale('en'));
+    final zh = lookupAppLocalizations(const Locale('zh'));
+    expect(
+      serviceGateway.syncedStates.last.title,
+      en.sessionNotificationTitle('Alpha', 'Lobby'),
+    );
+    expect(
+      serviceGateway.syncedStates.last.subtitle,
+      en.sessionNotificationStatusInVoice,
+    );
+    expect(serviceGateway.syncedStates.last.muteActionLabel, en.voiceMute);
     expect(
       serviceGateway.syncedStates.last.disconnectActionLabel,
-      'Disconnect',
+      en.sessionNotificationDisconnect,
     );
     expect(serviceGateway.syncedStates.last.isSharingScreen, isFalse);
     expect(serviceGateway.syncedStates.last.sessionEpoch, 1);
@@ -1961,8 +2004,11 @@ void main() {
       ),
     );
     await pumpEventQueue();
-    expect(serviceGateway.syncedStates.last.subtitle, 'Muted');
-    expect(serviceGateway.syncedStates.last.muteActionLabel, 'Unmute');
+    expect(
+      serviceGateway.syncedStates.last.subtitle,
+      en.sessionNotificationStatusMuted,
+    );
+    expect(serviceGateway.syncedStates.last.muteActionLabel, en.voiceUnmute);
     expect(serviceGateway.syncedStates.last.isMuted, isTrue);
 
     events.add(
@@ -1979,21 +2025,30 @@ void main() {
       ),
     );
     await pumpEventQueue();
-    expect(serviceGateway.syncedStates.last.subtitle, 'Deafened');
+    expect(
+      serviceGateway.syncedStates.last.subtitle,
+      en.sessionNotificationStatusDeafened,
+    );
 
     publisher.setSharing(true);
     await pumpEventQueue();
     expect(
       serviceGateway.syncedStates.last.subtitle,
-      'Sharing screen · Deafened',
+      en.sessionNotificationStatusCombined(
+        en.sessionNotificationStatusSharingScreen,
+        en.sessionNotificationStatusDeafened,
+      ),
     );
     expect(serviceGateway.syncedStates.last.isSharingScreen, isTrue);
 
     // Locale update refreshes localized notification labels.
     container.read(preferencesProvider.notifier).setLocale('zh');
     await pumpEventQueue();
-    expect(serviceGateway.syncedStates.last.channelName, '语音会话');
-    expect(serviceGateway.syncedStates.last.muteActionLabel, '取消静音');
+    expect(
+      serviceGateway.syncedStates.last.channelName,
+      zh.sessionNotificationChannelName,
+    );
+    expect(serviceGateway.syncedStates.last.muteActionLabel, zh.voiceUnmute);
 
     // Reconnecting keeps the foreground service alive in the same epoch.
     final stopsBeforeReconnect = serviceGateway.stopCalls;
@@ -2004,7 +2059,10 @@ void main() {
     );
     await pumpEventQueue();
     expect(serviceGateway.stopCalls, stopsBeforeReconnect);
-    expect(serviceGateway.syncedStates.last.subtitle, '正在重连…');
+    expect(
+      serviceGateway.syncedStates.last.subtitle,
+      zh.sessionNotificationStatusReconnecting,
+    );
     expect(serviceGateway.syncedStates.last.sessionEpoch, 1);
 
     // Disconnecting stops the foreground service cleanly.

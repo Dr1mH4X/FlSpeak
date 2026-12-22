@@ -74,6 +74,7 @@ class _PaletteState extends State<Palette> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         SegmentedControl<_PaletteMode>(
+          key: const ValueKey('palette-mode'),
           segments: [
             (_PaletteMode.grid, l10n.settingsColorGrid),
             (_PaletteMode.spectrum, l10n.settingsColorSpectrum),
@@ -655,6 +656,7 @@ class _HexColorFieldState extends State<HexColorField> {
     return FilledInputTheme(
       contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
       child: TextField(
+        key: const ValueKey('palette-hex-field'),
         controller: _controller,
         autocorrect: false,
         textCapitalization: TextCapitalization.characters,

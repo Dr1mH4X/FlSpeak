@@ -13,8 +13,10 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/identity/avatars.dart';
+import '../../../core/identity/identity.dart';
 import '../../../core/notices.dart';
 import '../../../core/preferences.dart';
+import '../../../core/providers.dart';
 import '../../../l10n/app_localizations.dart';
 import '../../../theme/app_motion.dart';
 import '../../../theme/app_theme.dart';
@@ -23,16 +25,44 @@ import '../../../widgets/common.dart';
 import '../../../widgets/monogram.dart';
 import '../../../widgets/prism.dart';
 
+/// 使用当前会话与偏好打开身份对话框，并联动已连接服务器实时改名。
+Future<void> showCurrentIdentityDialog(
+  BuildContext context,
+  WidgetRef ref, {
+  bool startEditing = false,
+}) {
+  final view = ref.read(sessionViewProvider);
+  final self = view.selfClient;
+  return showIdentityDialog(
+    context,
+    nickname: ref.read(activeIdentityProvider).nickname,
+    serverCount: view.servers.length,
+    onCommitRename: (value) =>
+        ref.read(sessionViewProvider.notifier).updateNickname(value),
+    startEditing: startEditing,
+    avatarUid: view.connected && self != null && self.uid.isNotEmpty
+        ? self.uid
+        : null,
+    avatarBytes: ref.read(identityAvatarProvider),
+  );
+}
+
 /// 管理身份。后端只有单一身份，所以这一步的实际内容就是改昵称：
 /// 点铅笔就地编辑，回车或勾保存，避免再套一层「编辑」对话框。
 Future<void> showIdentityDialog(
   BuildContext context, {
   required String nickname,
   required int serverCount,
-  required ValueChanged<String> onRename,
+  ValueChanged<String>? onRename,
+  Future<bool> Function(String)? onCommitRename,
+  bool startEditing = false,
   String? avatarUid,
   Uint8List? avatarBytes,
 }) {
+  assert(
+    onRename != null || onCommitRename != null,
+    'Either onRename or onCommitRename must be provided',
+  );
   final contentKey = GlobalKey<_IdentityDialogContentState>();
 
   return showAppModal<void>(
@@ -43,17 +73,27 @@ Future<void> showIdentityDialog(
       nickname: nickname,
       serverCount: serverCount,
       onRename: onRename,
+      onCommitRename: onCommitRename,
+      startEditing: startEditing,
       avatarUid: avatarUid,
       avatarBytes: avatarBytes,
     ),
-    footer: (context) => ElasticButton(
-      child: FilledButton(
-        onPressed: () {
-          contentKey.currentState?.commitIfEditing();
-          Navigator.of(context).pop();
-        },
-        child: Text(AppLocalizations.of(context).commonDone),
-      ),
+    footer: (context) => ModalActionBar(
+      actions: [
+        ModalAction(
+          key: const ValueKey('identity-dialog-done'),
+          label: AppLocalizations.of(context).commonDone,
+          tone: ModalActionTone.primary,
+          onPressed: () async {
+            final ok =
+                await (contentKey.currentState?.commitIfEditing() ??
+                    Future.value(true));
+            if (ok && context.mounted) {
+              Navigator.of(context).pop();
+            }
+          },
+        ),
+      ],
     ),
   );
 }
@@ -63,14 +103,18 @@ class _IdentityDialogContent extends StatefulWidget {
     super.key,
     required this.nickname,
     required this.serverCount,
-    required this.onRename,
+    this.onRename,
+    this.onCommitRename,
+    this.startEditing = false,
     this.avatarUid,
     this.avatarBytes,
   });
 
   final String nickname;
   final int serverCount;
-  final ValueChanged<String> onRename;
+  final ValueChanged<String>? onRename;
+  final Future<bool> Function(String)? onCommitRename;
+  final bool startEditing;
   final String? avatarUid;
   final Uint8List? avatarBytes;
 
@@ -87,6 +131,20 @@ class _IdentityDialogContentState extends State<_IdentityDialogContent> {
   late final TextEditingController _draft = TextEditingController();
   late String _nickname = _displayNickname(widget.nickname);
   bool _editing = false;
+  bool _busy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.startEditing) {
+      _editing = true;
+      _draft.text = _nickname;
+      _draft.selection = TextSelection(
+        baseOffset: 0,
+        extentOffset: _draft.text.length,
+      );
+    }
+  }
 
   @override
   void didUpdateWidget(covariant _IdentityDialogContent oldWidget) {
@@ -114,24 +172,42 @@ class _IdentityDialogContentState extends State<_IdentityDialogContent> {
   }
 
   void _cancelEditing() {
+    if (_busy) return;
     setState(() {
       _editing = false;
     });
   }
 
-  void commitIfEditing() {
+  Future<bool> commitIfEditing() async {
     if (_editing) {
-      _commit();
+      return _commit();
     }
+    return true;
   }
 
-  void _commit() {
+  Future<bool> _commit() async {
+    if (_busy) return false;
     final value = _draft.text;
-    widget.onRename(value);
+    final onCommit = widget.onCommitRename;
+    if (onCommit != null) {
+      setState(() => _busy = true);
+      final ok = await onCommit(value);
+      if (!mounted) return ok;
+      setState(() {
+        _busy = false;
+        if (ok) {
+          _nickname = _displayNickname(value);
+          _editing = false;
+        }
+      });
+      return ok;
+    }
+    widget.onRename!(value);
     setState(() {
       _nickname = _displayNickname(value);
       _editing = false;
     });
+    return true;
   }
 
   Widget _avatar({
@@ -143,6 +219,7 @@ class _IdentityDialogContentState extends State<_IdentityDialogContent> {
     if (uid == null) {
       return Consumer(
         builder: (context, ref, _) => Semantics(
+          key: const ValueKey('identity-avatar'),
           button: true,
           label: l10n.avatarManage,
           child: AnimatedInkWell(
@@ -166,6 +243,7 @@ class _IdentityDialogContentState extends State<_IdentityDialogContent> {
             ? avatar.value
             : widget.avatarBytes;
         return Semantics(
+          key: const ValueKey('identity-avatar'),
           button: true,
           label: l10n.avatarManage,
           child: AnimatedInkWell(
@@ -252,6 +330,7 @@ class _IdentityDialogContentState extends State<_IdentityDialogContent> {
         const SelectionBadge(size: 20),
         const SizedBox(width: 4),
         IconButton(
+          key: const ValueKey('identity-edit'),
           onPressed: _startEditing,
           iconSize: IconSizes.small,
           style: ButtonStyle.from(
@@ -282,8 +361,10 @@ class _IdentityDialogContentState extends State<_IdentityDialogContent> {
         const SizedBox(width: 8),
         Expanded(
           child: TextField(
+            key: const ValueKey('identity-nickname-field'),
             controller: _draft,
             autofocus: true,
+            enabled: !_busy,
             autocorrect: false,
             textInputAction: TextInputAction.done,
             onTapOutside: (_) => FocusManager.instance.primaryFocus?.unfocus(),
@@ -314,7 +395,8 @@ class _IdentityDialogContentState extends State<_IdentityDialogContent> {
           ),
         ),
         IconButton(
-          onPressed: _commit,
+          key: const ValueKey('identity-save'),
+          onPressed: _busy ? null : _commit,
           iconSize: IconSizes.small,
           style: ButtonStyle.from(
             foregroundColor: scheme.primary,
@@ -325,7 +407,8 @@ class _IdentityDialogContentState extends State<_IdentityDialogContent> {
           icon: Icon(Icons.check_rounded, semanticLabel: l10n.identitySave),
         ),
         IconButton(
-          onPressed: _cancelEditing,
+          key: const ValueKey('identity-cancel'),
+          onPressed: _busy ? null : _cancelEditing,
           iconSize: IconSizes.small,
           style: ButtonStyle.from(
             foregroundColor: scheme.onSurfaceVariant,

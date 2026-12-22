@@ -602,3 +602,117 @@ async fn use_privilege_key_sends_command_maps_errors_and_emits_access_changed() 
     }
     assert!(saw_access);
 }
+
+#[tokio::test]
+async fn update_nickname_validates_sends_clientupdate_and_syncs_state() {
+    let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let error_id = Arc::new(std::sync::Mutex::new("0"));
+    struct NickMiddleware {
+        seen: Arc<std::sync::Mutex<Vec<String>>>,
+        error_id: Arc<std::sync::Mutex<&'static str>>,
+    }
+    impl tsclient_rs::CommandMiddleware for NickMiddleware {
+        fn wrap(
+            &self,
+            _: crate::actor::test_support::TestCommandHandler,
+        ) -> crate::actor::test_support::TestCommandHandler {
+            let seen = Arc::clone(&self.seen);
+            let error_id = Arc::clone(&self.error_id);
+            Arc::new(move |command| {
+                seen.lock().unwrap().push(command);
+                let id = *error_id.lock().unwrap();
+                Box::pin(async move {
+                    Err(tsclient_rs::Error::ServerError {
+                        id: id.into(),
+                        server_message: if id == "0" {
+                            "ok".into()
+                        } else {
+                            "denied".into()
+                        },
+                        extra_message: None,
+                    })
+                })
+            })
+        }
+    }
+
+    // Disconnected actor rejects with NotConnected.
+    let mut disconnected = audio_actor();
+    assert!(matches!(
+        disconnected.update_nickname("Alice".into()).await,
+        Err(SessionError::NotConnected)
+    ));
+
+    let client = tsclient_rs::Client::new(
+        tsclient_rs::generateIdentity(0),
+        "127.0.0.1:9987".into(),
+        "OldName".into(),
+        tsclient_rs::ClientOptions {
+            command_middleware: vec![Box::new(NickMiddleware {
+                seen: Arc::clone(&seen),
+                error_id: Arc::clone(&error_id),
+            })],
+            ..Default::default()
+        },
+    );
+    let mut actor = audio_actor();
+    actor.client = Some(Arc::new(client));
+    actor.self_client_id = Some(1);
+    actor.self_uid = Some("self-uid".into());
+    actor.self_channel_id = 5;
+    actor.reconnect.on_connected("srv1:9987", "OldName");
+    actor.directory.update_existing_client(ClientView {
+        id: 1,
+        nickname: "OldName".into(),
+        uid: "self-uid".into(),
+        channel_id: 5,
+        ..ClientView::default()
+    });
+    let mut events = actor.events.subscribe();
+
+    // Empty / whitespace nickname fails locally without sending clientupdate.
+    assert!(matches!(
+        actor.update_nickname("   ".into()).await,
+        Err(SessionError::Protocol(_))
+    ));
+    assert!(seen.lock().unwrap().is_empty());
+
+    // Connected success sends clientupdate, updates reconnect target, directory, and emits ClientUpdated.
+    actor
+        .update_nickname("  NewName  ".into())
+        .await
+        .expect("update_nickname should succeed");
+    assert_eq!(actor.reconnect.last_nickname(), Some("NewName"));
+    assert_eq!(
+        actor.directory.known_client_row(1).unwrap().nickname,
+        "NewName"
+    );
+    assert!(
+        seen.lock()
+            .unwrap()
+            .iter()
+            .any(|c| c.starts_with("clientupdate client_nickname=NewName"))
+    );
+    let mut saw_updated = false;
+    while let Ok(evt) = events.try_recv() {
+        if let SessionEvent::ClientUpdated(row) = evt
+            && row.id == 1
+            && row.nickname == "NewName"
+        {
+            saw_updated = true;
+        }
+    }
+    assert!(saw_updated);
+
+    // Server rejection returns Protocol error and preserves previous nickname everywhere.
+    *error_id.lock().unwrap() = "2568";
+    assert!(matches!(
+        actor.update_nickname("BlockedName".into()).await,
+        Err(SessionError::Protocol(_))
+    ));
+    assert_eq!(actor.reconnect.last_nickname(), Some("NewName"));
+    assert_eq!(
+        actor.directory.known_client_row(1).unwrap().nickname,
+        "NewName"
+    );
+}

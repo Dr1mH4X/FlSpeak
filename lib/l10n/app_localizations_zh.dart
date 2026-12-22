@@ -384,7 +384,16 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsTitle => '设置';
 
   @override
-  String get settingsGeneral => '通用';
+  String get settingsSectionCall => '通话';
+
+  @override
+  String get settingsSectionPreferences => '偏好';
+
+  @override
+  String get settingsSectionData => '数据';
+
+  @override
+  String get settingsSectionOther => '其他';
 
   @override
   String get settingsVoice => '语音';
@@ -415,6 +424,9 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get settingsVoiceDevices => '设备';
+
+  @override
+  String get settingsVoiceDisplay => '显示';
 
   @override
   String get settingsPttMode => '按住说话';
@@ -715,6 +727,11 @@ class AppLocalizationsZh extends AppLocalizations {
   @override
   String pokeReceived(String name, String message) {
     return '$name 戳了你一下：$message';
+  }
+
+  @override
+  String pokeReceivedEmpty(String name) {
+    return '$name 戳了你一下';
   }
 
   @override
@@ -1267,6 +1284,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get clientTypeBot => '机器人';
 
   @override
+  String get clientTypeAiAssistant => 'AI 助手';
+
+  @override
   String get clientTypeFlSpeak => 'FlSpeak 客户端';
 
   @override
@@ -1492,12 +1512,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get serverDefaultChannelPasswordLabel => '默认频道密码';
 
   @override
-  String get serverPrivilegeKeyLabel => '权限密钥';
-
-  @override
-  String get serverPrivilegeKeyHint => '选填';
-
-  @override
   String get serverSecretSavedPlaceholder => '已保存';
 
   @override
@@ -1568,9 +1582,6 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get secretsResetSuccess => '已重置本地凭据库';
-
-  @override
-  String get serverMenu => '服务器操作';
 
   @override
   String get memberStatusPrioritySpeaker => '优先发言人';
@@ -1943,6 +1954,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get cloudImageQuotaUnavailable => '暂时无法查询额度';
 
   @override
+  String get imageUploadService => '服务';
+
+  @override
   String get imageUploadModeLabel => '上传方式';
 
   @override
@@ -1953,4 +1967,91 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get cloudImageHideCode => '隐藏兑换码';
+
+  @override
+  String get channelCollapse => '折叠频道';
+
+  @override
+  String get channelExpand => '展开频道';
+
+  @override
+  String channelUnreadCount(int count) {
+    return '$count 条未读消息';
+  }
+
+  @override
+  String get chatBackToBottom => '回到底部';
+
+  @override
+  String chatUnreadBelow(String count) {
+    return '$count 条新消息';
+  }
+
+  @override
+  String get chatSearchMessages => '搜索消息';
+
+  @override
+  String get chatSearchHint => '搜索当前会话';
+
+  @override
+  String get chatSearchPrevious => '上一条匹配';
+
+  @override
+  String get chatSearchNext => '下一条匹配';
+
+  @override
+  String chatSearchMatchCount(int current, int total) {
+    return '$current / $total';
+  }
+
+  @override
+  String get chatLoadOlder => '加载更早消息';
+
+  @override
+  String get settingsClearChatHistory => '清除聊天记录';
+
+  @override
+  String get settingsClearChatHistoryTitle => '清除本地聊天记录？';
+
+  @override
+  String get settingsClearChatHistoryBody => '该操作无法恢复。';
+
+  @override
+  String get settingsClearChatHistoryConfirm => '清除';
+
+  @override
+  String get settingsChatHistoryCleared => '已清除本地聊天记录';
+
+  @override
+  String get settingsHotkeyDisconnect => '断开连接';
+
+  @override
+  String get settingsHotkeyToggleScreenShare => '开关屏幕共享';
+
+  @override
+  String get settingsStorage => '存储';
+
+  @override
+  String get settingsStorageDirectories => '目录';
+
+  @override
+  String get settingsStorageDataDir => '数据目录';
+
+  @override
+  String get settingsStorageCacheDir => '缓存目录';
+
+  @override
+  String get settingsStorageLogDir => '日志目录';
+
+  @override
+  String get settingsStorageCopyPath => '复制地址';
+
+  @override
+  String get settingsStorageCleanup => '清理';
+
+  @override
+  String get settingsClearCache => '清理缓存';
+
+  @override
+  String get settingsCacheCleared => '已清理缓存';
 }

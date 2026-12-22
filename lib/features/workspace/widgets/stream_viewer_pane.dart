@@ -371,6 +371,38 @@ class _StreamPublisherBanner extends ConsumerWidget {
         stageHeight ??
         math.min(216.0, math.max(100.0, (viewportHeight - 290.0) * 0.45));
 
+    final publisherActions = <Widget>[
+      if (publisher.isSharing && publisher.hasAudio && !publisher.isAudioEnded)
+        IconButton(
+          key: const ValueKey('stream-publisher-audio-mute-toggle'),
+          onPressed: publisherController.toggleAudioMute,
+          icon: Icon(
+            publisher.isAudioMuted
+                ? Icons.volume_off_rounded
+                : Icons.volume_up_rounded,
+            size: IconSizes.medium,
+            color: publisher.isAudioMuted ? scheme.error : null,
+            semanticLabel: publisher.isAudioMuted
+                ? l10n.streamPublisherUnmuteAudio
+                : l10n.streamPublisherMuteAudio,
+          ),
+        ),
+      if (renderer != null)
+        IconButton(
+          key: const ValueKey('stream-publisher-preview-toggle'),
+          onPressed: publisherController.togglePreviewExpanded,
+          icon: Icon(
+            publisher.isPreviewExpanded
+                ? Icons.visibility_off_rounded
+                : Icons.visibility_rounded,
+            size: IconSizes.medium,
+            semanticLabel: publisher.isPreviewExpanded
+                ? l10n.streamPreviewHide
+                : l10n.streamPreviewShow,
+          ),
+        ),
+    ];
+
     return _StreamBanner(
       containerKey: const ValueKey('stream-publisher-banner'),
       title: '${l10n.streamPublishing} · $sourceLabel',
@@ -379,41 +411,10 @@ class _StreamPublisherBanner extends ConsumerWidget {
         explicitView: explicitView,
       ),
       actions: [
-        if (publisher.isSharing &&
-            publisher.hasAudio &&
-            !publisher.isAudioEnded)
-          ElasticButton(
-            child: IconButton(
-              key: const ValueKey('stream-publisher-audio-mute-toggle'),
-              onPressed: publisherController.toggleAudioMute,
-              icon: Icon(
-                publisher.isAudioMuted
-                    ? Icons.volume_off_rounded
-                    : Icons.volume_up_rounded,
-                size: IconSizes.medium,
-                color: publisher.isAudioMuted
-                    ? scheme.error
-                    : scheme.onSurfaceVariant,
-                semanticLabel: publisher.isAudioMuted
-                    ? l10n.streamPublisherUnmuteAudio
-                    : l10n.streamPublisherMuteAudio,
-              ),
-            ),
-          ),
-        if (renderer != null)
-          IconButton(
-            key: const ValueKey('stream-publisher-preview-toggle'),
-            onPressed: publisherController.togglePreviewExpanded,
-            icon: Icon(
-              publisher.isPreviewExpanded
-                  ? Icons.visibility_off_rounded
-                  : Icons.visibility_rounded,
-              size: IconSizes.medium,
-              color: scheme.onSurfaceVariant,
-              semanticLabel: publisher.isPreviewExpanded
-                  ? l10n.streamPreviewHide
-                  : l10n.streamPreviewShow,
-            ),
+        if (publisherActions.isNotEmpty)
+          TonalButtonGroup(
+            size: TonalButtonSize.compact,
+            children: publisherActions,
           ),
       ],
       contentHeight: previewHeight,
@@ -497,7 +498,6 @@ class _RemoteStreamBannerState extends ConsumerState<_RemoteStreamBanner> {
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
-    final scheme = context.scheme;
     final sessionController = ref.read(sessionViewProvider.notifier);
     final viewerController = ref.read(streamViewerProvider.notifier);
     final stream = widget.stream;
@@ -547,46 +547,48 @@ class _RemoteStreamBannerState extends ConsumerState<_RemoteStreamBanner> {
                 onVolumeChanged: (value) =>
                     unawaited(viewerController.setVolume(value)),
               ),
-            ElasticButton(
-              child: IconButton(
-                key: const ValueKey('stream-fullscreen-toggle'),
-                onPressed: viewerController.toggleFullScreen,
-                icon: Icon(
-                  viewer.isFullScreen
-                      ? Icons.fullscreen_exit_rounded
-                      : Icons.fullscreen_rounded,
-                  size: IconSizes.medium,
-                  color: scheme.onSurfaceVariant,
-                  semanticLabel: viewer.isFullScreen
-                      ? l10n.streamExitFullscreen
-                      : l10n.streamFullscreen,
+            TonalButtonGroup(
+              size: TonalButtonSize.compact,
+              children: [
+                IconButton(
+                  key: const ValueKey('stream-fullscreen-toggle'),
+                  onPressed: viewerController.toggleFullScreen,
+                  icon: Icon(
+                    viewer.isFullScreen
+                        ? Icons.fullscreen_exit_rounded
+                        : Icons.fullscreen_rounded,
+                    size: IconSizes.medium,
+                    semanticLabel: viewer.isFullScreen
+                        ? l10n.streamExitFullscreen
+                        : l10n.streamFullscreen,
+                  ),
                 ),
-              ),
-            ),
-            ElasticButton(
-              child: IconButton(
-                key: const ValueKey('stream-close-button'),
-                onPressed: () =>
-                    sessionController.leaveStream(viewer.streamId ?? stream.id),
-                icon: Icon(
-                  Icons.close_rounded,
-                  size: IconSizes.medium,
-                  color: scheme.onSurfaceVariant,
-                  semanticLabel: l10n.streamStopWatching,
+                IconButton(
+                  key: const ValueKey('stream-close-button'),
+                  onPressed: () => sessionController.leaveStream(
+                    viewer.streamId ?? stream.id,
+                  ),
+                  icon: Icon(
+                    Icons.close_rounded,
+                    size: IconSizes.medium,
+                    semanticLabel: l10n.streamStopWatching,
+                  ),
                 ),
-              ),
+              ],
             ),
           ]
         : <Widget>[
-            ElasticButton(
-              child: IconButton(
-                key: ValueKey('stream-watch-${stream.id}'),
-                onPressed: () => sessionController.watchStream(stream),
-                icon: Icon(
-                  Icons.visibility_rounded,
-                  size: IconSizes.medium,
-                  color: scheme.onSurfaceVariant,
-                  semanticLabel: l10n.streamWatch,
+            TonalButtonTheme(
+              size: TonalButtonSize.compact,
+              child: ElasticPress(
+                child: IconButton(
+                  key: ValueKey('stream-watch-${stream.id}'),
+                  onPressed: () => sessionController.watchStream(stream),
+                  icon: Icon(
+                    Icons.visibility_rounded,
+                    size: IconSizes.medium,
+                    semanticLabel: l10n.streamWatch,
+                  ),
                 ),
               ),
             ),

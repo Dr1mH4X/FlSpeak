@@ -11,6 +11,7 @@ class SessionMemberAvatar extends ConsumerWidget {
     required this.nickname,
     this.size = AvatarSize.medium,
     this.speaking = false,
+    this.aiAura = false,
     this.onSurface = false,
     super.key,
   });
@@ -19,6 +20,7 @@ class SessionMemberAvatar extends ConsumerWidget {
   final String nickname;
   final double size;
   final bool speaking;
+  final bool aiAura;
   final bool onSurface;
 
   @override
@@ -29,6 +31,7 @@ class SessionMemberAvatar extends ConsumerWidget {
         : ref.watch(memberAvatarProvider(uid)).asData?.value,
     size: size,
     speaking: speaking,
+    aiAura: aiAura,
     onSurface: onSurface,
   );
 }

@@ -18,6 +18,8 @@ import 'package:flspeak/router.dart';
 import 'package:flspeak/theme/app_theme.dart';
 import 'package:flspeak/widgets/prism.dart';
 
+final _zh = lookupAppLocalizations(const Locale('zh'));
+
 class _Core extends Fake implements CoreSession {}
 
 class _Session extends SessionController {
@@ -123,7 +125,7 @@ void main() {
 
       expect(find.byType(ConnectPage), findsOneWidget);
       expect(find.byType(SettingsPage), findsNothing);
-      expect(find.text('连接丢失'), findsNothing);
+      expect(find.text(_zh.workspaceDropped), findsNothing);
     },
   );
 
@@ -142,7 +144,7 @@ void main() {
 
       expect(find.byType(ConnectPage), findsOneWidget);
       expect(find.byType(SettingsPage), findsNothing);
-      expect(find.text('连接丢失'), findsNothing);
+      expect(find.text(_zh.workspaceDropped), findsNothing);
     },
   );
 }

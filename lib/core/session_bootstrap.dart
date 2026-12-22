@@ -81,6 +81,7 @@ HydratedBootstrapData buildHydratedBootstrapData(
 
   var unreadScopes = const <ChatScope>{};
   var unreadPeers = const <String>{};
+  var unreadChannelCounts = const <int, int>{};
   if (hasSession && uiContext != null) {
     final initialScopes = <ChatScope>{
       for (final mode in uiContext.unreadScopes)
@@ -111,11 +112,15 @@ HydratedBootstrapData buildHydratedBootstrapData(
         unreadView = unreadView.copyWith(
           unreadScopes: nextUnread.scopes,
           unreadPeers: nextUnread.peers,
+          unreadChannelCounts: nextUnread.channelCounts,
         );
       }
     }
     unreadScopes = Set<ChatScope>.unmodifiable(unreadView.unreadScopes);
     unreadPeers = Set<String>.unmodifiable(unreadView.unreadPeers);
+    unreadChannelCounts = Map<int, int>.unmodifiable(
+      unreadView.unreadChannelCounts,
+    );
   }
 
   final lastSeenMessageSeq = math.max(
@@ -201,12 +206,17 @@ HydratedBootstrapData buildHydratedBootstrapData(
         ? List<ClientView>.unmodifiable(sortClients(hydration.clients))
         : const <ClientView>[],
     messages: mappedMessages,
+    hasMoreServerHistory: hasSession && hydration.hasMoreHistory,
+    oldestServerHistoryCursor: hasSession
+        ? hydration.oldestHistoryCursor
+        : null,
     activeServerId: hydration.activeServerId,
     chatScope: chatScope,
     directRecipientUid: directRecipientUid,
     directRecipientId: directRecipientId,
     unreadScopes: unreadScopes,
     unreadPeers: unreadPeers,
+    unreadChannelCounts: unreadChannelCounts,
     connectionEpoch: hydration.connectionEpoch,
     muted: hydration.voice.muted,
     deafened: hydration.voice.deafened,

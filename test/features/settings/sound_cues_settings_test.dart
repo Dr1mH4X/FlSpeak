@@ -18,7 +18,6 @@ import 'package:flspeak/core/models.dart';
 import 'package:flspeak/core/preferences.dart';
 import 'package:flspeak/core/providers.dart';
 import 'package:flspeak/features/settings/settings_page.dart';
-import 'package:flspeak/features/settings/widgets/settings_section.dart';
 import 'package:flspeak/l10n/app_localizations.dart';
 import 'package:flspeak/localization.dart';
 import 'package:flspeak/theme/app_theme.dart';
@@ -105,7 +104,7 @@ class _Controller extends SessionController {
 
 void main() {
   testWidgets(
-    'Level 3 Sound Cues exposes master switch, volume slider, 7 group toggles, and group modal preview/replace/reset',
+    'Level 2 Sound Cues exposes master switch, volume slider, 7 group toggles, and group modal preview/replace/reset',
     (tester) async {
       debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
       addTearDown(() => debugDefaultTargetPlatformOverride = null);
@@ -151,30 +150,38 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Overview -> General (zero ListHeader) -> Sound Cues (has ListHeader).
-      await tester.tap(find.widgetWithText(SettingsTile, '通用'));
-      await tester.pumpAndSettle();
-      expect(find.byType(ListHeader), findsNothing);
-      expect(find.widgetWithText(SettingsTile, '提示音'), findsOneWidget);
+      final zh = lookupAppLocalizations(const Locale('zh'));
+      // Overview (grouped with ListHeader) -> Sound Cues (has ListHeader).
+      expect(find.byType(ListHeader), findsNWidgets(4));
+      final soundCuesTile = find.byKey(const ValueKey('settings-sound-cues'));
+      expect(soundCuesTile, findsOneWidget);
 
-      await tester.tap(find.widgetWithText(SettingsTile, '提示音'));
+      await tester.ensureVisible(soundCuesTile);
+      await tester.tap(soundCuesTile);
       await tester.pumpAndSettle();
       expect(find.byType(ListHeader), findsNWidgets(2));
       expect(find.byType(Tooltip), findsNothing);
 
       // Verify all 7 event groups.
-      for (final label in ['连接状态', '频道动态', '戳一戳', '私信', '麦克风', '扬声器', '屏幕共享']) {
-        expect(find.widgetWithText(SettingsTile, label), findsOneWidget);
+      for (final group in SoundCueGroup.values) {
+        expect(
+          find.byKey(ValueKey('settings-sound-cue-group-${group.name}')),
+          findsOneWidget,
+        );
       }
 
       // Master switch toggles and persists.
-      await tester.tap(find.widgetWithText(SettingsTile, '启用提示音'));
+      await tester.tap(
+        find.byKey(const ValueKey('settings-sound-cues-enabled')),
+      );
       await tester.pumpAndSettle();
       expect(controller.configCalls.last.config.enabled, isFalse);
       expect(controller.configCalls.last.persist, isTrue);
 
       // Volume slider drags without persisting and commits on end.
-      final slider = tester.widget<Slider>(find.byType(Slider));
+      final slider = tester.widget<Slider>(
+        find.byKey(const ValueKey('settings-sound-cues-volume-slider')),
+      );
       slider.onChanged!(42);
       await tester.pump();
       expect(find.text('42%'), findsOneWidget);
@@ -187,42 +194,62 @@ void main() {
       expect(controller.configCalls.last.config.volumePercent, 42);
 
       // Group modal supports preview, replace, and reset.
-      await tester.tap(find.widgetWithText(SettingsTile, '戳一戳'));
+      await tester.tap(
+        find.byKey(const ValueKey('settings-sound-cue-group-poke')),
+      );
       await tester.pumpAndSettle();
-      expect(find.text('收到戳一戳'), findsOneWidget);
-      expect(find.text('默认'), findsOneWidget);
-      expect(find.bySemanticsLabel('恢复默认'), findsNothing);
+      expect(find.text(zh.settingsSoundCuePoke), findsOneWidget);
+      expect(find.text(zh.settingsSoundCueDefault), findsOneWidget);
+      expect(find.byKey(const ValueKey('sound-cue-poke-reset')), findsNothing);
       expect(find.byType(Tooltip), findsNothing);
 
-      await tester.tap(find.bySemanticsLabel('试听'));
+      await tester.tap(find.byKey(const ValueKey('sound-cue-poke-preview')));
       await tester.pump();
       expect(controller.previews, ['poke']);
 
-      await tester.tap(find.widgetWithText(TonalButton, '替换'));
+      await tester.tap(find.byKey(const ValueKey('sound-cue-poke-replace')));
       await tester.pumpAndSettle();
       expect(controller.imports, [
         (cueId: 'poke', sourcePath: '/tmp/custom-poke.wav'),
       ]);
       expect(find.text('poke.wav'), findsOneWidget);
-      expect(find.bySemanticsLabel('恢复默认'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('sound-cue-poke-reset')),
+        findsOneWidget,
+      );
 
-      await tester.tap(find.bySemanticsLabel('恢复默认'));
+      await tester.tap(find.byKey(const ValueKey('sound-cue-poke-reset')));
       await tester.pumpAndSettle();
       expect(controller.clears, ['poke']);
-      expect(find.text('默认'), findsOneWidget);
+      expect(find.text(zh.settingsSoundCueDefault), findsOneWidget);
 
       // Dismiss modal and inspect the Screen Share group (3 cues: start, join, stop).
       await tester.tapAt(const Offset(10, 10));
       await tester.pumpAndSettle();
-      final screenShareTile = find.widgetWithText(SettingsTile, '屏幕共享');
+      final screenShareTile = find.byKey(
+        const ValueKey('settings-sound-cue-group-screenShare'),
+      );
       await tester.ensureVisible(screenShareTile);
       await tester.tap(screenShareTile);
       await tester.pumpAndSettle();
-      expect(find.text('开始屏幕共享'), findsOneWidget);
-      expect(find.text('加入屏幕共享'), findsOneWidget);
-      expect(find.text('结束屏幕共享'), findsOneWidget);
-      expect(find.bySemanticsLabel('试听'), findsNWidgets(3));
-      await tester.tap(find.bySemanticsLabel('试听').first);
+      expect(find.text(zh.settingsSoundCueStreamStart), findsOneWidget);
+      expect(find.text(zh.settingsSoundCueStreamJoin), findsOneWidget);
+      expect(find.text(zh.settingsSoundCueStreamStop), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('sound-cue-stream_start-preview')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('sound-cue-stream_join-preview')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('sound-cue-stream_stop-preview')),
+        findsOneWidget,
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('sound-cue-stream_start-preview')),
+      );
       await tester.pump();
       expect(controller.previews, ['poke', 'stream_start']);
     },

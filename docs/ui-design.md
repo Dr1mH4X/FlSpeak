@@ -17,7 +17,7 @@
 
 ## 按压反馈分工
 
-- 常规按钮、卡片、列表行与侧栏导航使用无水波纹 `PressSurface`（`PressLook.tint`）；顶栏工具按钮与弹窗主 CTA 包裹 `ElasticButton`；桌面原生窗口控制按钮保留纯悬停/按下明暗着色，不参与弹性形变。
+- 常规按钮、卡片、列表行与侧栏导航使用无水波纹 `PressSurface`（`PressLook.tint`）；顶栏工具按钮包裹 `ElasticButton`；所有 `showAppModal` 弹窗底部操作栏统一使用 `ModalActionBar`（48px 全宽药丸按钮，破坏性确认采用红字浅底并与 Prism `AlertDialog` 一致）；桌面原生窗口控制按钮保留纯悬停/按下明暗着色，不参与弹性形变。
 
 ## 安全区、响应式导航与液态玻璃边界
 

@@ -18,6 +18,9 @@ import 'package:flspeak/l10n/app_localizations.dart';
 import 'package:flspeak/localization.dart';
 import 'package:flspeak/widgets/prism.dart';
 
+final _zh = lookupAppLocalizations(const Locale('zh'));
+final _en = lookupAppLocalizations(const Locale('en'));
+
 const _fullAccess = ChannelFileAccessView(
   supportsCreateDirectory: true,
   canBrowse: true,
@@ -368,9 +371,12 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('频道需要密码'), findsOneWidget);
-      await tester.enterText(find.byType(TextField), 'secret');
-      await tester.tap(find.text('打开'));
+      expect(find.text(_zh.channelPasswordTitle), findsOneWidget);
+      await tester.enterText(
+        find.byKey(const ValueKey('file-password-field')),
+        'secret',
+      );
+      await tester.tap(find.byKey(const ValueKey('file-unlock-button')));
       await tester.pumpAndSettle();
       expect(find.text('fixture.txt'), findsOneWidget);
       expect(find.text('5 B'), findsOneWidget);
@@ -379,7 +385,7 @@ void main() {
       expect(find.text('1.5 GiB'), findsOneWidget);
       await tester.tap(find.text('folder'));
       await tester.pumpAndSettle();
-      expect(find.text('此频道暂无文件'), findsOneWidget);
+      expect(find.byKey(const ValueKey('file-list-empty')), findsOneWidget);
       await tester.tap(find.byIcon(Icons.arrow_upward_rounded));
       await tester.pumpAndSettle();
       expect(find.text('fixture.txt'), findsOneWidget);
@@ -471,9 +477,9 @@ void main() {
       // Tapping upload for existing filename prompts overwrite confirmation.
       await tester.tap(find.byIcon(Icons.upload_file_rounded));
       await tester.pumpAndSettle();
-      expect(find.text('Replace existing file?'), findsOneWidget);
+      expect(find.text(_en.fileOverwriteTitle), findsOneWidget);
 
-      await tester.tap(find.text('Replace'));
+      await tester.tap(find.byKey(const ValueKey('file-overwrite-confirm')));
       await tester.pump();
       await tester.pump();
       expect(core.uploads, hasLength(1));
@@ -555,7 +561,7 @@ void main() {
       );
       await tester.pump();
       await tester.pump();
-      expect(find.text('Drop files to upload'), findsOneWidget);
+      expect(find.byKey(const ValueKey('file-drop-hint')), findsOneWidget);
 
       dropChannel.controller.add(
         DesktopFileDropEvent(
@@ -578,7 +584,7 @@ void main() {
       expect(
         container
             .read(noticeCenterProvider)
-            .any((n) => n.message.contains('Folders cannot be uploaded')),
+            .any((n) => n.message == _en.fileDropDirectoriesUnsupported(1)),
         isTrue,
       );
     },
@@ -614,8 +620,11 @@ void main() {
       // Create directory in TS3 mode.
       await tester.tap(find.byIcon(Icons.create_new_folder_outlined));
       await tester.pumpAndSettle();
-      await tester.enterText(find.byType(TextField), 'docs');
-      await tester.tap(find.text('Create'));
+      await tester.enterText(
+        find.byKey(const ValueKey('file-name-field')),
+        'docs',
+      );
+      await tester.tap(find.byKey(const ValueKey('file-name-confirm')));
       await tester.pumpAndSettle();
       expect(core.createdDirs, ['/docs']);
 
@@ -631,13 +640,10 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Delete'));
+      await tester.tap(find.text(_en.fileDelete));
       await tester.pumpAndSettle();
-      expect(
-        find.text('Contains 3 files (4.0 KiB). This cannot be undone.'),
-        findsOneWidget,
-      );
-      await tester.tap(find.text('Delete'));
+      expect(find.text(_en.fileDeleteDirBody(3, '4.0 KiB')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('file-delete-confirm')));
       await tester.pumpAndSettle();
       expect(core.deletes, [(path: '/folder', isDirectory: true)]);
 
@@ -653,10 +659,13 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Rename'));
+      await tester.tap(find.text(_en.fileRename));
       await tester.pumpAndSettle();
-      await tester.enterText(find.byType(TextField), 'renamed.txt');
-      await tester.tap(find.widgetWithText(FilledButton, 'Rename'));
+      await tester.enterText(
+        find.byKey(const ValueKey('file-name-field')),
+        'renamed.txt',
+      );
+      await tester.tap(find.byKey(const ValueKey('file-name-confirm')));
       await tester.pumpAndSettle();
       expect(core.renames, [
         (oldPath: '/fixture.txt', newPath: '/renamed.txt', isDirectory: false),
@@ -679,11 +688,7 @@ void main() {
       expect(
         container
             .read(noticeCenterProvider)
-            .any(
-              (n) => n.message.contains(
-                'This server does not support creating folders.',
-              ),
-            ),
+            .any((n) => n.message == _en.fileNewFolderUnsupported),
         isTrue,
       );
     },

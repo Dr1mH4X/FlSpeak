@@ -20,6 +20,8 @@ import 'package:flspeak/localization.dart';
 import 'package:flspeak/theme/app_theme.dart';
 import 'package:flspeak/widgets/prism.dart';
 
+final _zh = lookupAppLocalizations(const Locale('zh'));
+
 class _PrivilegeKeyController extends SessionController {
   final tokens = <String>[];
   CoreError? nextError;
@@ -68,7 +70,10 @@ void main() {
                   onPressed: () {
                     dialogFuture = showPrivilegeKeyDialog(context, ref);
                   },
-                  child: const Text('Open'),
+                  child: const Text(
+                    'Open',
+                    key: ValueKey('open-privilege-dialog'),
+                  ),
                 ),
               ),
             ),
@@ -76,42 +81,48 @@ void main() {
         ),
       );
 
-      await tester.tap(find.text('Open'));
+      await tester.tap(find.byKey(const ValueKey('open-privilege-dialog')));
       await tester.pumpAndSettle();
 
       // Empty input validation.
-      await tester.tap(find.widgetWithText(FilledButton, '兑换'));
+      await tester.tap(find.byKey(const ValueKey('privilege-key-submit')));
       await tester.pumpAndSettle();
-      expect(find.text('请输入权限密钥'), findsOneWidget);
+      expect(find.text(_zh.privilegeKeyRequired), findsOneWidget);
       expect(controller.tokens, isEmpty);
 
       // 3840 invalid token shows inline error and keeps modal open.
       controller.nextError = const CoreError.privilegeKeyInvalid(
         message: 'invalid',
       );
-      await tester.enterText(find.byType(TextField), '  BAD-KEY  ');
-      await tester.tap(find.widgetWithText(FilledButton, '兑换'));
+      await tester.enterText(
+        find.byKey(const ValueKey('privilege-key-field')),
+        '  BAD-KEY  ',
+      );
+      await tester.tap(find.byKey(const ValueKey('privilege-key-submit')));
       await tester.pumpAndSettle();
-      expect(find.text('权限密钥无效或已被使用'), findsOneWidget);
+      expect(find.text(_zh.privilegeKeyInvalid), findsOneWidget);
       expect(controller.tokens, ['BAD-KEY']);
 
       // 2568 permission denied shows inline error.
       controller.nextError = const CoreError.privilegeKeyPermissionDenied(
         message: 'denied',
       );
-      await tester.tap(find.widgetWithText(FilledButton, '兑换'));
+      await tester.tap(find.byKey(const ValueKey('privilege-key-submit')));
       await tester.pumpAndSettle();
-      expect(find.text('无权使用权限密钥'), findsOneWidget);
+      expect(find.text(_zh.privilegeKeyPermissionDenied), findsOneWidget);
 
       // Success closes dialog and emits info notice.
       controller.nextError = null;
-      await tester.enterText(find.byType(TextField), 'GOOD-KEY');
-      await tester.tap(find.widgetWithText(FilledButton, '兑换'));
+      await tester.enterText(
+        find.byKey(const ValueKey('privilege-key-field')),
+        'GOOD-KEY',
+      );
+      await tester.tap(find.byKey(const ValueKey('privilege-key-submit')));
       await tester.pumpAndSettle();
       expect(await dialogFuture, isTrue);
-      expect(find.byType(TextField), findsNothing);
+      expect(find.byKey(const ValueKey('privilege-key-field')), findsNothing);
       final notices = container.read(noticeCenterProvider);
-      expect(notices.first.message, '已兑换权限密钥');
+      expect(notices.first.message, _zh.privilegeKeySuccess);
       expect(notices.first.tone, NoticeTone.info);
     },
   );

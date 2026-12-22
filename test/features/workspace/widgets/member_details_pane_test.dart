@@ -23,8 +23,11 @@ import 'package:flspeak/features/workspace/workspace_page.dart';
 import 'package:flspeak/l10n/app_localizations.dart';
 import 'package:flspeak/localization.dart';
 import 'package:flspeak/theme/app_theme.dart';
+import 'package:flspeak/widgets/ai_aura.dart';
 import 'package:flspeak/widgets/glyph_segmented_control.dart';
 import 'package:flspeak/widgets/prism.dart' hide Divider;
+
+final _zh = lookupAppLocalizations(const Locale('zh'));
 
 const _peer = ClientView(
   id: 2,
@@ -51,6 +54,10 @@ class _Controller extends SessionController {
 
   void updateClients(List<ClientView> clients) {
     state = state.copyWith(clients: clients);
+  }
+
+  void updateSpeaking(Set<int> speaking) {
+    state = state.copyWith(speaking: speaking);
   }
 
   void reconnect() {
@@ -165,9 +172,15 @@ void main() {
         expect(find.byType(MemberDetailsPane), findsOneWidget);
         expect(find.text('peer-uid'), findsOneWidget);
         expect(find.text('Home'), findsWidgets);
-        expect(find.text('麦克风已静音'), findsOneWidget);
-        expect(find.text('扬声器已静音'), findsOneWidget);
-        expect(find.text('离开：Lunch'), findsOneWidget);
+        expect(find.text(_zh.memberMicMuted), findsOneWidget);
+        expect(find.text(_zh.memberSpeakerMuted), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byKey(const ValueKey('member-details-away-chip')),
+            matching: find.textContaining('Lunch'),
+          ),
+          findsOneWidget,
+        );
 
         // Clicking a channel should clear member details and switch to channel details
         if (channelTree) {
@@ -248,18 +261,20 @@ void main() {
 
       await tester.tap(find.text('Peer'));
       await tester.pumpAndSettle();
-      expect(find.bySemanticsLabel('管理头像'), findsNothing);
+      expect(find.byKey(const ValueKey('member-details-avatar')), findsNothing);
 
       await tester.tap(find.text('Self'));
       await tester.pumpAndSettle();
-      expect(find.bySemanticsLabel('管理头像'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('member-details-avatar')),
+        findsOneWidget,
+      );
       expect(find.byIcon(Icons.photo_camera_rounded), findsNothing);
 
-      await tester.tap(find.bySemanticsLabel('管理头像'));
+      await tester.tap(find.byKey(const ValueKey('member-details-avatar')));
       await tester.pumpAndSettle();
-      expect(find.text('头像'), findsOneWidget);
-      expect(find.text('选择图片'), findsOneWidget);
-      expect(find.text('删除头像'), findsOneWidget);
+      expect(find.byKey(const ValueKey('avatar-choose')), findsOneWidget);
+      expect(find.byKey(const ValueKey('avatar-delete')), findsOneWidget);
     },
   );
 
@@ -280,7 +295,7 @@ void main() {
       // Tap the messages segment.
       final messagesTab = find.descendant(
         of: find.byWidgetPredicate((widget) => widget is GlyphSegmentedControl),
-        matching: find.bySemanticsLabel('消息'),
+        matching: find.bySemanticsLabel(_zh.chatTabMessages),
       );
       await tester.tap(messagesTab);
       await tester.pumpAndSettle();
@@ -316,7 +331,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Renamed'), findsWidgets);
-    expect(find.text('麦克风已静音'), findsNothing);
+    expect(find.text(_zh.memberMicMuted), findsNothing);
 
     // Remove client from server
     controller.updateClients([]);
@@ -324,7 +339,7 @@ void main() {
 
     // Stays on member details pane with offline badge
     expect(find.byType(MemberDetailsPane), findsOneWidget);
-    expect(find.text('该用户已离线'), findsOneWidget);
+    expect(find.text(_zh.memberUnavailable), findsOneWidget);
   });
 
   for (final client in [
@@ -389,13 +404,19 @@ void main() {
 
       expect(find.byIcon(Icons.smart_toy_rounded), findsOneWidget);
       expect(find.byIcon(Icons.electric_bolt_rounded), findsOneWidget);
-      expect(find.bySemanticsLabel(RegExp('机器人')), findsOneWidget);
-      expect(find.bySemanticsLabel(RegExp('FlSpeak 客户端')), findsOneWidget);
+      expect(
+        find.bySemanticsLabel(RegExp(RegExp.escape(_zh.clientTypeBot))),
+        findsOneWidget,
+      );
+      expect(
+        find.bySemanticsLabel(RegExp(RegExp.escape(_zh.clientTypeFlSpeak))),
+        findsOneWidget,
+      );
       expect(find.byType(Tooltip), findsNothing);
 
       await tester.tap(find.text('MusicBot'));
       await tester.pumpAndSettle();
-      expect(find.text('客户端'), findsOneWidget);
+      expect(find.text(_zh.memberClientSoftware), findsOneWidget);
       expect(find.text('TsMusicBot v2.1.0'), findsOneWidget);
       expect(find.text('chat:slash_commands'), findsOneWidget);
       expect(find.text('audio:stereo'), findsOneWidget);
@@ -506,6 +527,73 @@ void main() {
       expect(find.text(l10n.memberNoMicHardware), findsNothing);
       expect(find.text(l10n.memberNoSpeakerHardware), findsNothing);
       expect(find.text(l10n.memberOutputOnlyMuted), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'tsclaw client displays sparkle badge in channel tree and details and uses AiSpeakingHalo while speaking',
+    (tester) async {
+      const tsclaw = ClientView(
+        id: 20,
+        nickname: 'TSClaw',
+        uid: 'tsclaw-uid',
+        channelId: 1,
+        clientType: ClientType.bot,
+        appName: 'TeamSpeakClaw',
+        appVersion: '0.3.0',
+        capabilities: ['chat:slash_commands'],
+        botCommandPrefix: '!claw',
+      );
+      const regularBot = ClientView(
+        id: 21,
+        nickname: 'MusicBot',
+        uid: 'music-uid',
+        channelId: 1,
+        clientType: ClientType.bot,
+        appName: 'TsMusicBot',
+        appVersion: '1.0.0',
+      );
+
+      final container = await _mountWorkspace(
+        tester,
+        sidePanel: const SizedBox(width: 320, child: ChannelPanel()),
+      );
+      final controller =
+          container.read(sessionViewProvider.notifier) as _Controller;
+      controller.updateClients([tsclaw, regularBot]);
+      await tester.pumpAndSettle();
+
+      // Channel tree renders AiClientBadge for tsclaw and smart_toy for regular bot.
+      expect(find.byType(AiClientBadge), findsOneWidget);
+      expect(find.byIcon(Icons.smart_toy_rounded), findsOneWidget);
+      expect(
+        find.bySemanticsLabel(RegExp(RegExp.escape(_zh.clientTypeAiAssistant))),
+        findsOneWidget,
+      );
+      expect(find.byType(AiSpeakingHalo), findsNothing);
+
+      // Opening tsclaw details displays sparkle badge in client software row.
+      await tester.tap(find.text('TSClaw'));
+      await tester.pumpAndSettle();
+      expect(find.byType(MemberDetailsPane), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(MemberDetailsPane),
+          matching: find.byType(AiClientBadge),
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('TeamSpeakClaw v0.3.0'), findsOneWidget);
+
+      // Speaking activates AiSpeakingHalo for tsclaw (in both channel tree and details),
+      // while speaking MusicBot keeps standard green halo.
+      controller.updateSpeaking({20, 21});
+      await tester.pump(const Duration(milliseconds: 32));
+      expect(find.byType(AiSpeakingHalo), findsNWidgets(2));
+
+      controller.updateSpeaking(const {});
+      await tester.pumpAndSettle();
+      expect(find.byType(AiSpeakingHalo), findsNothing);
     },
   );
 }

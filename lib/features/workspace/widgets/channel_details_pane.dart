@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart'
         FilledButton,
         IconButton,
         OutlinedButton,
+        SelectionArea,
         Switch,
         TextButton;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -101,6 +102,9 @@ class ChannelDetailsPane extends ConsumerWidget {
                               ),
                               const SizedBox(height: 8),
                               TextButton.icon(
+                                key: const ValueKey(
+                                  'channel-description-retry',
+                                ),
                                 onPressed: () => ref.invalidate(
                                   channelDescriptionProvider(channel.id),
                                 ),
@@ -129,9 +133,12 @@ class ChannelDetailsPane extends ConsumerWidget {
                             ),
                           );
                         }
-                        return MessageContent(
-                          text: trimmed,
-                          style: texts.bodyMedium ?? const TextStyle(),
+                        return SelectionArea(
+                          child: MessageContent(
+                            text: trimmed,
+                            selectable: false,
+                            style: texts.bodyMedium ?? const TextStyle(),
+                          ),
                         );
                       },
                     ),

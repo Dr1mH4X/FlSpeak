@@ -26,7 +26,7 @@ _又一个多平台，开放的 teamspeak 客户端._
   <img alt="FlSpeak 应用预览" src="https://dr1mh4x.github.io/FlSpeak/readme-preview-light.gif" width="90%">
 </picture>
 
-由 [tsclient-rs](https://github.com/Dr1mH4X/tsclient-rs) 驱动 · 已接入 [OpenProtocol](https://github.com/Dr1mH4X/tsclient-rs/blob/master/docs/open-protocol.md)
+由 [tsclient-rs](https://github.com/Dr1mH4X/tsclient-rs) 驱动 · 界面基于 [prism_ui](https://github.com/chen08209/prism_ui) · 已接入 [OpenProtocol](https://github.com/Dr1mH4X/tsclient-rs/blob/master/docs/open-protocol.md)
 
 </div>
 
@@ -36,9 +36,9 @@ _又一个多平台，开放的 teamspeak 客户端._
 
 | 平台 | 下载 |
 | :--- | :--- |
-| **Windows (x86_64 安装版)** | [下载链接](https://github.com/Dr1mH4X/FlSpeak/releases/download/v0.1.24/flspeak-0.1.24-windows-amd64-setup.exe) |
-| **macOS (Apple Silicon)** | [下载链接](https://github.com/Dr1mH4X/FlSpeak/releases/download/v0.1.24/flspeak-0.1.24-macos-arm64.dmg) |
-| **Android (ARM64-v8a)** | [下载链接](https://github.com/Dr1mH4X/FlSpeak/releases/download/v0.1.24/flspeak-0.1.24-android-arm64-v8a.apk) |
+| **Windows (x86_64 安装版)** | [下载链接](https://github.com/Dr1mH4X/FlSpeak/releases/download/v0.1.25/flspeak-0.1.25-windows-amd64-setup.exe) |
+| **macOS (Apple Silicon)** | [下载链接](https://github.com/Dr1mH4X/FlSpeak/releases/download/v0.1.25/flspeak-0.1.25-macos-arm64.dmg) |
+| **Android (ARM64-v8a)** | [下载链接](https://github.com/Dr1mH4X/FlSpeak/releases/download/v0.1.25/flspeak-0.1.25-android-arm64-v8a.apk) |
 
 其他平台请前往 [GitHub Releases](https://github.com/Dr1mH4X/FlSpeak/releases/latest)。
 

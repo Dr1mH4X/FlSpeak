@@ -23,6 +23,8 @@ import 'package:flspeak/localization.dart';
 import 'package:flspeak/theme/app_theme.dart';
 import 'package:flspeak/widgets/prism.dart';
 
+final _zh = lookupAppLocalizations(const Locale('zh'));
+
 class _EventsCore extends Fake implements CoreSession {
   // ignore: close_sinks
   final eventsController = StreamController<CoreEvent>.broadcast(sync: true);
@@ -195,14 +197,14 @@ void main() {
       expect(
         find.descendant(
           of: find.byType(MemberStatusFlags),
-          matching: find.bySemanticsLabel('优先发言人'),
+          matching: find.bySemanticsLabel(_zh.memberStatusPrioritySpeaker),
         ),
         findsOneWidget,
       );
       expect(
         find.descendant(
           of: find.byType(MemberDetailsPane),
-          matching: find.text('优先发言人'),
+          matching: find.text(_zh.memberStatusPrioritySpeaker),
         ),
         findsOneWidget,
       );
@@ -238,7 +240,7 @@ void main() {
         ];
       });
       await tester.pumpAndSettle();
-      expect(find.text('Alice-Desktop 正在输入…'), findsNothing);
+      expect(find.byKey(const ValueKey('typing-Alice-Desktop')), findsNothing);
 
       key.currentState!.updateState(() {
         key.currentState!.typingPeers = const [
@@ -246,7 +248,10 @@ void main() {
         ];
       });
       await tester.pumpAndSettle();
-      expect(find.text('Alice-Desktop 正在输入…'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('typing-Alice-Desktop')),
+        findsOneWidget,
+      );
 
       // Real user typing emits composing with 4s throttle.
       final field = find.byType(TextField).last;

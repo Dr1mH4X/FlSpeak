@@ -47,70 +47,66 @@ Future<ServerProfileView?> showAddServerDialog(
       builder: (context, busy, _) {
         final l10n = AppLocalizations.of(context);
         final scheme = context.scheme;
-        // 底部操作栏可用宽度随窗口变化，Wrap 在极端字号下换行而不是撑破。
-        return Flexible(
-          child: Wrap(
-            alignment: WrapAlignment.end,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              ElasticButton(
-                child: TextButton(
-                  onPressed: busy ? null : () => Navigator.of(context).pop(),
-                  child: Text(l10n.commonCancel),
-                ),
-              ),
-              ElasticButton(
-                child: FilledButton(
-                  onPressed: busy ? null : () => formKey.currentState?.submit(),
-                  child: AnimatedSwitcher(
-                    duration: Motion.effectsFast,
-                    switchInCurve: Motion.effectsFastCurve,
-                    switchOutCurve: Motion.effectsFastCurve.flipped,
-                    child: busy
-                        ? Row(
-                            key: const ValueKey('busy'),
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              SizedBox.square(
-                                dimension: 16,
-                                child: ActivityIndicator(
-                                  size: 16,
-                                  color: scheme.onPrimary,
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              Text(
-                                server == null
-                                    ? l10n.serverAddAndConnecting
-                                    : l10n.serverSaving,
-                              ),
-                            ],
-                          )
-                        : Row(
-                            key: const ValueKey('idle'),
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text(
-                                server == null
-                                    ? l10n.serverAddAndConnect
-                                    : l10n.commonSave,
-                              ),
-                              const SizedBox(width: 8),
-                              GlyphIcon(
-                                server == null
-                                    ? Glyphs.chevronForward
-                                    : Glyphs.check,
-                                size: IconSizes.small,
-                              ),
-                            ],
+        // 底部操作栏统一走 48px 等宽药丸按钮。
+        return ModalActionBar(
+          actions: [
+            ModalAction(
+              key: const ValueKey('server-dialog-cancel'),
+              label: l10n.commonCancel,
+              onPressed: busy ? null : () => Navigator.of(context).pop(),
+            ),
+            ModalAction(
+              key: const ValueKey('server-dialog-submit'),
+              label: server == null
+                  ? l10n.serverAddAndConnect
+                  : l10n.commonSave,
+              tone: ModalActionTone.primary,
+              onPressed: busy ? null : () => formKey.currentState?.submit(),
+              child: AnimatedSwitcher(
+                duration: Motion.effectsFast,
+                switchInCurve: Motion.effectsFastCurve,
+                switchOutCurve: Motion.effectsFastCurve.flipped,
+                child: busy
+                    ? Row(
+                        key: const ValueKey('busy'),
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          SizedBox.square(
+                            dimension: 16,
+                            child: ActivityIndicator(
+                              size: 16,
+                              color: scheme.onPrimary,
+                            ),
                           ),
-                  ),
-                ),
+                          const SizedBox(width: 8),
+                          Text(
+                            server == null
+                                ? l10n.serverAddAndConnecting
+                                : l10n.serverSaving,
+                          ),
+                        ],
+                      )
+                    : Row(
+                        key: const ValueKey('idle'),
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            server == null
+                                ? l10n.serverAddAndConnect
+                                : l10n.commonSave,
+                          ),
+                          const SizedBox(width: 8),
+                          GlyphIcon(
+                            server == null
+                                ? Glyphs.chevronForward
+                                : Glyphs.check,
+                            size: IconSizes.small,
+                          ),
+                        ],
+                      ),
               ),
-            ],
-          ),
+            ),
+          ],
         );
       },
     ),
@@ -134,19 +130,15 @@ class _AddServerFormState extends ConsumerState<_AddServerForm> {
   final _defaultChannel = TextEditingController();
   final _serverPassword = TextEditingController();
   final _defaultChannelPassword = TextEditingController();
-  final _privilegeKey = TextEditingController();
   final _addressFocus = FocusNode();
 
   bool _optionsExpanded = false;
   bool _hadServerPassword = false;
   bool _hadDefaultChannelPassword = false;
-  bool _hadPrivilegeKey = false;
   bool _clearServerPassword = false;
   bool _clearDefaultChannelPassword = false;
-  bool _clearPrivilegeKey = false;
   bool _serverPasswordEdited = false;
   bool _defaultChannelPasswordEdited = false;
-  bool _privilegeKeyEdited = false;
 
   String? _error;
   bool _submitting = false;
@@ -166,12 +158,10 @@ class _AddServerFormState extends ConsumerState<_AddServerForm> {
       _defaultChannel.text = server.defaultChannel ?? '';
       _hadServerPassword = server.hasServerPassword;
       _hadDefaultChannelPassword = server.hasDefaultChannelPassword;
-      _hadPrivilegeKey = server.hasPrivilegeKey;
       _optionsExpanded =
           (server.defaultChannel?.isNotEmpty ?? false) ||
           _hadServerPassword ||
-          _hadDefaultChannelPassword ||
-          _hadPrivilegeKey;
+          _hadDefaultChannelPassword;
       _icon =
           ref.read(preferencesProvider).serverIcons[server.id] ??
           ServerIconChoice.auto;
@@ -185,7 +175,6 @@ class _AddServerFormState extends ConsumerState<_AddServerForm> {
     _defaultChannel.dispose();
     _serverPassword.dispose();
     _defaultChannelPassword.dispose();
-    _privilegeKey.dispose();
     _addressFocus.dispose();
     super.dispose();
   }
@@ -251,13 +240,7 @@ class _AddServerFormState extends ConsumerState<_AddServerForm> {
         value: _defaultChannelPassword.text,
         trim: false,
       ),
-      privilegeKey: _buildSecretUpdate(
-        edited: _privilegeKeyEdited,
-        cleared: _clearPrivilegeKey,
-        hadExisting: _hadPrivilegeKey,
-        value: _privilegeKey.text,
-        trim: true,
-      ),
+      privilegeKey: const SecretUpdateView.unchanged(),
     );
     final ServerProfileView profile;
     try {
@@ -322,6 +305,7 @@ class _AddServerFormState extends ConsumerState<_AddServerForm> {
         ),
         const SizedBox(height: 6),
         TextField(
+          key: const ValueKey('server-address-field'),
           controller: _address,
           enabled: !_submitting && !addressLocked,
           focusNode: _addressFocus,
@@ -348,6 +332,7 @@ class _AddServerFormState extends ConsumerState<_AddServerForm> {
         Text(l10n.serverLabelField, style: labelStyle),
         const SizedBox(height: 6),
         TextField(
+          key: const ValueKey('server-label-field'),
           controller: _label,
           enabled: !_submitting,
           autocorrect: false,
@@ -360,6 +345,7 @@ class _AddServerFormState extends ConsumerState<_AddServerForm> {
         ),
         const SizedBox(height: 16),
         _ConnectionOptionsToggle(
+          key: const ValueKey('server-connection-options-toggle'),
           label: l10n.serverConnectionOptions,
           expanded: _optionsExpanded,
           onTap: () => setState(() => _optionsExpanded = !_optionsExpanded),
@@ -371,6 +357,9 @@ class _AddServerFormState extends ConsumerState<_AddServerForm> {
             const SizedBox(height: 12),
           ],
           _SecretInputSection(
+            key: const ValueKey('server-password-section'),
+            fieldKey: const ValueKey('server-password-field'),
+            clearKey: const ValueKey('server-password-clear'),
             label: l10n.serverPasswordLabel,
             labelStyle: labelStyle,
             controller: _serverPassword,
@@ -405,6 +394,7 @@ class _AddServerFormState extends ConsumerState<_AddServerForm> {
                   view.activeServerId == widget.server!.id &&
                   view.selfChannelId != null)
                 TextButton(
+                  key: const ValueKey('server-use-current-channel'),
                   onPressed: _submitting
                       ? null
                       : () {
@@ -419,6 +409,7 @@ class _AddServerFormState extends ConsumerState<_AddServerForm> {
           ),
           const SizedBox(height: 6),
           TextField(
+            key: const ValueKey('server-default-channel-field'),
             controller: _defaultChannel,
             enabled: !_submitting,
             autocorrect: false,
@@ -430,6 +421,9 @@ class _AddServerFormState extends ConsumerState<_AddServerForm> {
           ),
           const SizedBox(height: 12),
           _SecretInputSection(
+            key: const ValueKey('server-default-channel-password-section'),
+            fieldKey: const ValueKey('server-default-channel-password-field'),
+            clearKey: const ValueKey('server-default-channel-password-clear'),
             label: l10n.serverDefaultChannelPasswordLabel,
             labelStyle: labelStyle,
             controller: _defaultChannelPassword,
@@ -453,29 +447,6 @@ class _AddServerFormState extends ConsumerState<_AddServerForm> {
               _clearDefaultChannelPassword = true;
             }),
           ),
-          const SizedBox(height: 12),
-          _SecretInputSection(
-            label: l10n.serverPrivilegeKeyLabel,
-            labelStyle: labelStyle,
-            controller: _privilegeKey,
-            enabled: !_submitting,
-            obscureText: false,
-            showSavedPlaceholder:
-                _hadPrivilegeKey && !_clearPrivilegeKey && !_privilegeKeyEdited,
-            savedPlaceholder: l10n.serverSecretSavedPlaceholder,
-            emptyHint: l10n.serverPrivilegeKeyHint,
-            clearLabel: l10n.serverSecretClear,
-            onChanged: (_) => setState(() {
-              _privilegeKeyEdited = true;
-              _clearPrivilegeKey = false;
-              if (_error != null) _error = null;
-            }),
-            onClear: () => setState(() {
-              _privilegeKey.clear();
-              _privilegeKeyEdited = false;
-              _clearPrivilegeKey = true;
-            }),
-          ),
         ],
         const SizedBox(height: 20),
         Row(
@@ -497,6 +468,7 @@ class _AddServerFormState extends ConsumerState<_AddServerForm> {
               child: Text(_icon.label(l10n), style: context.texts.bodyMedium),
             ),
             TextButton(
+              key: const ValueKey('server-icon-change'),
               onPressed: _submitting
                   ? null
                   : () async {
@@ -521,6 +493,7 @@ class _AddServerFormState extends ConsumerState<_AddServerForm> {
 
 class _ConnectionOptionsToggle extends StatelessWidget {
   const _ConnectionOptionsToggle({
+    super.key,
     required this.label,
     required this.expanded,
     required this.onTap,
@@ -572,6 +545,9 @@ class _ConnectionOptionsToggle extends StatelessWidget {
 
 class _SecretInputSection extends StatelessWidget {
   const _SecretInputSection({
+    super.key,
+    required this.fieldKey,
+    required this.clearKey,
     required this.label,
     required this.labelStyle,
     required this.controller,
@@ -585,6 +561,8 @@ class _SecretInputSection extends StatelessWidget {
     required this.onClear,
   });
 
+  final Key fieldKey;
+  final Key clearKey;
   final String label;
   final TextStyle? labelStyle;
   final TextEditingController controller;
@@ -608,6 +586,7 @@ class _SecretInputSection extends StatelessWidget {
             Expanded(child: Text(label, style: labelStyle)),
             if (showSavedPlaceholder)
               TextButton(
+                key: clearKey,
                 onPressed: enabled ? onClear : null,
                 child: Text(clearLabel),
               ),
@@ -615,6 +594,7 @@ class _SecretInputSection extends StatelessWidget {
         ),
         const SizedBox(height: 6),
         TextField(
+          key: fieldKey,
           controller: controller,
           enabled: enabled,
           obscureText: obscureText,

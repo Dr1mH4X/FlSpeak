@@ -17,6 +17,8 @@ import 'package:flspeak/features/workspace/widgets/media_grid.dart';
 import 'package:flspeak/widgets/glyph_segmented_control.dart';
 import 'package:flspeak/widgets/prism.dart';
 
+final _zh = lookupAppLocalizations(const Locale('zh'));
+
 class _FakeCore extends Fake implements CoreSession {
   _FakeCore({this.descriptionResult, this.throwError = false});
 
@@ -35,10 +37,15 @@ class _FakeCore extends Fake implements CoreSession {
 }
 
 class _Controller extends SessionController {
+  _Controller({this.chatScope = ChatScope.server});
+
+  final ChatScope chatScope;
+
   @override
-  SessionView build() => const SessionView(
-    state: CoreSessionState.connected(clientId: 1, channelId: 7),
-    channels: [
+  SessionView build() => SessionView(
+    state: const CoreSessionState.connected(clientId: 1, channelId: 7),
+    chatScope: chatScope,
+    channels: const [
       ChannelView(
         id: 7,
         parentId: 0,
@@ -117,7 +124,7 @@ void main() {
 
     await tester.pumpAndSettle();
 
-    expect(find.text('此频道暂无简介'), findsOneWidget);
+    expect(find.text(_zh.channelDescriptionEmpty), findsOneWidget);
   });
 
   testWidgets('displays error and allows retry when fetch fails', (
@@ -146,11 +153,14 @@ void main() {
 
     await tester.pumpAndSettle();
 
-    expect(find.text('获取频道简介失败'), findsOneWidget);
-    expect(find.text('重试'), findsOneWidget);
+    expect(find.text(_zh.channelDescriptionFailed), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('channel-description-retry')),
+      findsOneWidget,
+    );
 
     // Tap retry
-    await tester.tap(find.text('重试'));
+    await tester.tap(find.byKey(const ValueKey('channel-description-retry')));
     await tester.pump();
     expect(core.callCount, 2);
   });
@@ -162,7 +172,9 @@ void main() {
       final container = ProviderContainer(
         overrides: [
           coreSessionProvider.overrideWithValue(core),
-          sessionViewProvider.overrideWith(_Controller.new),
+          sessionViewProvider.overrideWith(
+            () => _Controller(chatScope: ChatScope.channel),
+          ),
         ],
       );
       addTearDown(container.dispose);
@@ -184,7 +196,7 @@ void main() {
       // Find details segment in the header
       final detailsTab = find.descendant(
         of: find.byWidgetPredicate((widget) => widget is GlyphSegmentedControl),
-        matching: find.bySemanticsLabel('详情'),
+        matching: find.bySemanticsLabel(_zh.chatTabDetails),
       );
       expect(detailsTab, findsOneWidget);
 
@@ -221,7 +233,9 @@ void main() {
       final container = ProviderContainer(
         overrides: [
           coreSessionProvider.overrideWithValue(core),
-          sessionViewProvider.overrideWith(_Controller.new),
+          sessionViewProvider.overrideWith(
+            () => _Controller(chatScope: ChatScope.channel),
+          ),
         ],
       );
       addTearDown(container.dispose);
@@ -243,7 +257,7 @@ void main() {
       // Switch to media segment
       final mediaTab = find.descendant(
         of: find.byWidgetPredicate((widget) => widget is GlyphSegmentedControl),
-        matching: find.bySemanticsLabel('媒体'),
+        matching: find.bySemanticsLabel(_zh.chatTabMedia),
       );
       expect(mediaTab, findsOneWidget);
       await tester.tap(mediaTab);

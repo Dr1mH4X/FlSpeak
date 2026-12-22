@@ -25,9 +25,11 @@ import 'core/power_mode.dart';
 import 'core/preferences.dart';
 import 'core/providers.dart';
 import 'core/session_bootstrap.dart';
+import 'core/stream_publisher.dart';
 import 'core/update_check.dart';
 import 'features/connect/widgets/connect_auth_dialog.dart';
 import 'features/settings/settings_page.dart';
+import 'features/workspace/widgets/screen_share_picker_dialog.dart';
 import 'l10n/app_localizations.dart';
 import 'localization.dart';
 import 'router.dart';
@@ -76,6 +78,7 @@ class _TsClientAppState extends ConsumerState<TsClientApp>
   String? _lastNotifiedHotkeyFailure;
   String? _notifiedUpdateVersion;
   bool _handlingConnectPassword = false;
+  bool _togglingScreenShareHotkey = false;
 
   @override
   void initState() {
@@ -465,10 +468,16 @@ class _TsClientAppState extends ConsumerState<TsClientApp>
       return;
     }
     final view = ref.read(sessionViewProvider);
+    final controller = ref.read(sessionViewProvider.notifier);
+    if (action == HotkeyAction.disconnect) {
+      if (view.connected || view.connecting || view.reconnecting) {
+        unawaited(_handleDisconnectHotkey());
+      }
+      return;
+    }
     if (!view.connected) {
       return;
     }
-    final controller = ref.read(sessionViewProvider.notifier);
     switch (action) {
       case HotkeyAction.toggleMic:
         unawaited(controller.setMuted(!view.muted));
@@ -478,8 +487,56 @@ class _TsClientAppState extends ConsumerState<TsClientApp>
         unawaited(controller.setAway(!view.away));
       case HotkeyAction.toggleVoiceMode:
         unawaited(controller.setPttMode(!view.pttMode));
+      case HotkeyAction.toggleScreenShare:
+        if (view.selfChannelId != null) {
+          unawaited(_handleToggleScreenShareHotkey());
+        }
+      case HotkeyAction.disconnect:
       case HotkeyAction.pushToTalk:
         break;
+    }
+  }
+
+  Future<void> _handleDisconnectHotkey() async {
+    await ref.read(sessionViewProvider.notifier).disconnect();
+    if (!mounted) {
+      return;
+    }
+    final navContext = ref.read(rootNavigatorKeyProvider).currentContext;
+    if (navContext == null || !navContext.mounted) {
+      return;
+    }
+    final router = ref.read(routerProvider);
+    final location = router.routeInformationProvider.value.uri.path;
+    final isWide = MediaQuery.sizeOf(navContext).width >= Breakpoints.compact;
+    if (isWide && location == AppRoutes.workspace) {
+      router.go(AppRoutes.connect);
+    }
+  }
+
+  Future<void> _handleToggleScreenShareHotkey() async {
+    if (_togglingScreenShareHotkey) {
+      return;
+    }
+    _togglingScreenShareHotkey = true;
+    try {
+      if (ref.read(streamPublisherProvider).isActive) {
+        await ref.read(sessionViewProvider.notifier).stopScreenShare();
+        return;
+      }
+      if (!WindowChrome.isVisible.value || WindowChrome.isMinimized.value) {
+        await WindowChrome.focus();
+      }
+      if (!mounted) {
+        return;
+      }
+      final navContext = ref.read(rootNavigatorKeyProvider).currentContext;
+      if (navContext == null || !navContext.mounted) {
+        return;
+      }
+      await toggleScreenShare(navContext, ref);
+    } finally {
+      _togglingScreenShareHotkey = false;
     }
   }
 
@@ -989,8 +1046,7 @@ class _NoticeBannerBridgeState extends ConsumerState<_NoticeBannerBridge> {
         navContext,
         props: const ExtendProps(forceFull: true),
         builder: (_) => const SettingsPage(
-          initialCategory: SettingsCategory.general,
-          initialGeneralSubcategory: GeneralSubcategory.imageUpload,
+          initialCategory: SettingsCategory.imageUpload,
           asDetail: true,
         ),
       ).whenComplete(() {

@@ -116,6 +116,7 @@ class _KickFormState extends ConsumerState<_KickForm> {
         ),
         const SizedBox(height: 6),
         TextField(
+          key: const ValueKey('kick-reason-field'),
           controller: _reason,
           enabled: !_busy && sameConnection,
           maxLines: 2,
@@ -132,25 +133,21 @@ class _KickFormState extends ConsumerState<_KickForm> {
             child: Text(l10n.kickConnectionChanged),
           ),
         const SizedBox(height: 16),
-        Wrap(
-          alignment: WrapAlignment.end,
-          spacing: 8,
-          runSpacing: 8,
-          children: [
-            TextButton(
+        ModalActionBar(
+          actions: [
+            ModalAction(
+              key: const ValueKey('kick-cancel'),
+              label: l10n.commonCancel,
               onPressed: _busy ? null : () => Navigator.of(context).pop(),
-              child: Text(l10n.commonCancel),
             ),
-            FilledButton(
-              style: ButtonStyle.from(
-                backgroundColor: Theme.of(context).colorScheme.error,
-                foregroundColor: Theme.of(context).colorScheme.onError,
-              ),
+            ModalAction(
+              key: const ValueKey('kick-confirm'),
+              label: l10n.kickConfirm,
+              tone: ModalActionTone.destructive,
               onPressed:
                   _busy || !sameConnection || !targetAvailable || !allowed
                   ? null
                   : _kick,
-              child: Text(l10n.kickConfirm),
             ),
           ],
         ),

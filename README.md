@@ -26,7 +26,7 @@ _Yet another teamspeak client, multi-platform and open-source._
   <img alt="FlSpeak App Preview" src="https://dr1mh4x.github.io/FlSpeak/readme-preview-light.gif" width="90%">
 </picture>
 
-Powered by [tsclient-rs](https://github.com/Dr1mH4X/tsclient-rs) · Supports [OpenProtocol](https://github.com/Dr1mH4X/tsclient-rs/blob/master/docs/open-protocol.md)
+Powered by [tsclient-rs](https://github.com/Dr1mH4X/tsclient-rs) · UI by [prism_ui](https://github.com/chen08209/prism_ui) · Supports [OpenProtocol](https://github.com/Dr1mH4X/tsclient-rs/blob/master/docs/open-protocol.md)
 
 </div>
 
@@ -36,9 +36,9 @@ Powered by [tsclient-rs](https://github.com/Dr1mH4X/tsclient-rs) · Supports [Op
 
 | Platform | Download |
 | :--- | :--- |
-| **Windows (x86_64 Setup)** | [Download](https://github.com/Dr1mH4X/FlSpeak/releases/download/v0.1.24/flspeak-0.1.24-windows-amd64-setup.exe) |
-| **macOS (Apple Silicon)** | [Download](https://github.com/Dr1mH4X/FlSpeak/releases/download/v0.1.24/flspeak-0.1.24-macos-arm64.dmg) |
-| **Android (ARM64-v8a)** | [Download](https://github.com/Dr1mH4X/FlSpeak/releases/download/v0.1.24/flspeak-0.1.24-android-arm64-v8a.apk) |
+| **Windows (x86_64 Setup)** | [Download](https://github.com/Dr1mH4X/FlSpeak/releases/download/v0.1.25/flspeak-0.1.25-windows-amd64-setup.exe) |
+| **macOS (Apple Silicon)** | [Download](https://github.com/Dr1mH4X/FlSpeak/releases/download/v0.1.25/flspeak-0.1.25-macos-arm64.dmg) |
+| **Android (ARM64-v8a)** | [Download](https://github.com/Dr1mH4X/FlSpeak/releases/download/v0.1.25/flspeak-0.1.25-android-arm64-v8a.apk) |
 
 For other platforms, see [GitHub Releases](https://github.com/Dr1mH4X/FlSpeak/releases/latest).
 

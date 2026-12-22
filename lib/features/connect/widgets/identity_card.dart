@@ -53,6 +53,7 @@ class IdentityCard extends StatelessWidget {
                       image: avatarBytes,
                     )
                   : Semantics(
+                      key: const ValueKey('identity-avatar'),
                       button: true,
                       label: l10n.avatarManage,
                       child: AnimatedInkWell(
@@ -82,6 +83,7 @@ class IdentityCard extends StatelessWidget {
             ),
             const SizedBox(height: 20),
             OutlinedButton.icon(
+              key: const ValueKey('identity-manage'),
               onPressed: onManage,
               style: ButtonStyle.from(
                 minimumSize: const Size.fromHeight(Sizes.touch),
@@ -125,6 +127,7 @@ class IdentityStrip extends StatelessWidget {
     final avatarSlot = onAvatarTap == null
         ? avatar
         : Semantics(
+            key: const ValueKey('identity-avatar'),
             button: true,
             label: l10n.avatarManage,
             child: MouseRegion(
@@ -147,6 +150,7 @@ class IdentityStrip extends StatelessWidget {
             const SizedBox(width: 12),
             Expanded(
               child: AnimatedInkWell(
+                key: const ValueKey('identity-manage'),
                 onTap: onManage,
                 customBorder: AppShape.xl,
                 child: Row(

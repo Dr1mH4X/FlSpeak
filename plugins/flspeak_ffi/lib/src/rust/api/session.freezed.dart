@@ -1964,7 +1964,7 @@ return failed(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( NetworkTelemetry telemetry)?  network,TResult Function()?  accessChanged,TResult Function( CoreSessionState state)?  state,TResult Function( List<ServerProfileView> profiles)?  servers,TResult Function( bool locked)?  secretsStoreState,TResult Function( String serverId,  ConnectPasswordKindView kind)?  connectPasswordRequired,TResult Function( String serverId,  Uint8List? bytes)?  serverIconUpdated,TResult Function( String uid)?  avatarUpdated,TResult Function( List<ChannelView> channels,  List<ClientView> clients)?  snapshot,TResult Function( List<ChannelView> channels)?  channels,TResult Function( List<int> channelIds)?  channelDescriptionsInvalidated,TResult Function( List<TypingPeerView> peers)?  typing,TResult Function( List<CoreMessage> messages)?  history,TResult Function( int seq,  String from,  String fromUid,  int fromId,  String message,  int targetMode,  int targetId,  String peerUid,  bool fromSelf,  int at)?  textMessage,TResult Function( String from,  String message)?  poked,TResult Function( ClientView client)?  clientJoined,TResult Function( int id)?  clientLeft,TResult Function( ClientView client)?  clientMoved,TResult Function( ClientView client)?  clientUpdated,TResult Function( CoreKickKind kind,  String invokerName,  String reason,  int? banDurationMs)?  kicked,TResult Function( CoreVoiceState state)?  voice,TResult Function( List<CoreMemberAudioOverride> overrides)?  memberAudioChanged,TResult Function( CoreSoundCuesSettings settings)?  soundCuesChanged,TResult Function( bool input,  bool output)?  audioDevicesReset,TResult Function( Int32List clientIds)?  speaking,TResult Function( bool speaking)?  selfSpeaking,TResult Function( double mic,  double received)?  levels,TResult Function( int from,  int to)?  identityUpgrade,TResult Function( int level)?  identityUpgraded,TResult Function( int id,  CoreTransferDirection direction,  String remotePath,  int total)?  transferStarted,TResult Function( int id,  int transferred,  int total)?  transferProgress,TResult Function( int id,  String? error,  bool cancelled)?  transferFinished,TResult Function( List<StreamView> streams,  String? watching)?  streams,TResult Function( String streamId,  int sourceClientId,  String sdp)?  streamOffer,TResult Function( String streamId,  int sourceClientId,  String sdp,  String? mid,  int? mLine)?  streamIceCandidate,TResult Function( String streamId,  StreamEndReason reason)?  streamEnded,TResult Function( String streamId)?  screenSharePublished,TResult Function()?  screenShareStopped,TResult Function( String streamId,  int viewerClid)?  streamViewerJoinRequested,TResult Function( String streamId,  int viewerClid,  PublisherSignal signal)?  publisherSignalReceived,TResult Function( String streamId,  int viewerClid)?  streamViewerLeft,TResult Function( String level,  String message)?  log,TResult Function( String message)?  denied,TResult Function( String message)?  failed,required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( NetworkTelemetry telemetry)?  network,TResult Function()?  accessChanged,TResult Function( CoreSessionState state)?  state,TResult Function( List<ServerProfileView> profiles)?  servers,TResult Function( bool locked)?  secretsStoreState,TResult Function( String serverId,  ConnectPasswordKindView kind)?  connectPasswordRequired,TResult Function( String serverId,  Uint8List? bytes)?  serverIconUpdated,TResult Function( String uid)?  avatarUpdated,TResult Function( List<ChannelView> channels,  List<ClientView> clients)?  snapshot,TResult Function( List<ChannelView> channels)?  channels,TResult Function( List<int> channelIds)?  channelDescriptionsInvalidated,TResult Function( List<TypingPeerView> peers)?  typing,TResult Function( List<CoreMessage> messages,  bool hasMore,  int? oldestCursor)?  history,TResult Function( int seq,  int historyCursor,  String from,  String fromUid,  int fromId,  String message,  int targetMode,  int targetId,  String peerUid,  bool fromSelf,  int at)?  textMessage,TResult Function( String from,  String message)?  poked,TResult Function( ClientView client)?  clientJoined,TResult Function( int id)?  clientLeft,TResult Function( ClientView client)?  clientMoved,TResult Function( ClientView client)?  clientUpdated,TResult Function( CoreKickKind kind,  String invokerName,  String reason,  int? banDurationMs)?  kicked,TResult Function( CoreVoiceState state)?  voice,TResult Function( List<CoreMemberAudioOverride> overrides)?  memberAudioChanged,TResult Function( CoreSoundCuesSettings settings)?  soundCuesChanged,TResult Function( bool input,  bool output)?  audioDevicesReset,TResult Function( Int32List clientIds)?  speaking,TResult Function( bool speaking)?  selfSpeaking,TResult Function( double mic,  double received)?  levels,TResult Function( int from,  int to)?  identityUpgrade,TResult Function( int level)?  identityUpgraded,TResult Function( int id,  CoreTransferDirection direction,  String remotePath,  int total)?  transferStarted,TResult Function( int id,  int transferred,  int total)?  transferProgress,TResult Function( int id,  String? error,  bool cancelled)?  transferFinished,TResult Function( List<StreamView> streams,  String? watching)?  streams,TResult Function( String streamId,  int sourceClientId,  String sdp)?  streamOffer,TResult Function( String streamId,  int sourceClientId,  String sdp,  String? mid,  int? mLine)?  streamIceCandidate,TResult Function( String streamId,  StreamEndReason reason)?  streamEnded,TResult Function( String streamId)?  screenSharePublished,TResult Function()?  screenShareStopped,TResult Function( String streamId,  int viewerClid)?  streamViewerJoinRequested,TResult Function( String streamId,  int viewerClid,  PublisherSignal signal)?  publisherSignalReceived,TResult Function( String streamId,  int viewerClid)?  streamViewerLeft,TResult Function( String level,  String message)?  log,TResult Function( String message)?  denied,TResult Function( String message)?  failed,required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case CoreEvent_Network() when network != null:
 return network(_that.telemetry);case CoreEvent_AccessChanged() when accessChanged != null:
@@ -1979,8 +1979,8 @@ return snapshot(_that.channels,_that.clients);case CoreEvent_Channels() when cha
 return channels(_that.channels);case CoreEvent_ChannelDescriptionsInvalidated() when channelDescriptionsInvalidated != null:
 return channelDescriptionsInvalidated(_that.channelIds);case CoreEvent_Typing() when typing != null:
 return typing(_that.peers);case CoreEvent_History() when history != null:
-return history(_that.messages);case CoreEvent_TextMessage() when textMessage != null:
-return textMessage(_that.seq,_that.from,_that.fromUid,_that.fromId,_that.message,_that.targetMode,_that.targetId,_that.peerUid,_that.fromSelf,_that.at);case CoreEvent_Poked() when poked != null:
+return history(_that.messages,_that.hasMore,_that.oldestCursor);case CoreEvent_TextMessage() when textMessage != null:
+return textMessage(_that.seq,_that.historyCursor,_that.from,_that.fromUid,_that.fromId,_that.message,_that.targetMode,_that.targetId,_that.peerUid,_that.fromSelf,_that.at);case CoreEvent_Poked() when poked != null:
 return poked(_that.from,_that.message);case CoreEvent_ClientJoined() when clientJoined != null:
 return clientJoined(_that.client);case CoreEvent_ClientLeft() when clientLeft != null:
 return clientLeft(_that.id);case CoreEvent_ClientMoved() when clientMoved != null:
@@ -2028,7 +2028,7 @@ return failed(_that.message);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( NetworkTelemetry telemetry)  network,required TResult Function()  accessChanged,required TResult Function( CoreSessionState state)  state,required TResult Function( List<ServerProfileView> profiles)  servers,required TResult Function( bool locked)  secretsStoreState,required TResult Function( String serverId,  ConnectPasswordKindView kind)  connectPasswordRequired,required TResult Function( String serverId,  Uint8List? bytes)  serverIconUpdated,required TResult Function( String uid)  avatarUpdated,required TResult Function( List<ChannelView> channels,  List<ClientView> clients)  snapshot,required TResult Function( List<ChannelView> channels)  channels,required TResult Function( List<int> channelIds)  channelDescriptionsInvalidated,required TResult Function( List<TypingPeerView> peers)  typing,required TResult Function( List<CoreMessage> messages)  history,required TResult Function( int seq,  String from,  String fromUid,  int fromId,  String message,  int targetMode,  int targetId,  String peerUid,  bool fromSelf,  int at)  textMessage,required TResult Function( String from,  String message)  poked,required TResult Function( ClientView client)  clientJoined,required TResult Function( int id)  clientLeft,required TResult Function( ClientView client)  clientMoved,required TResult Function( ClientView client)  clientUpdated,required TResult Function( CoreKickKind kind,  String invokerName,  String reason,  int? banDurationMs)  kicked,required TResult Function( CoreVoiceState state)  voice,required TResult Function( List<CoreMemberAudioOverride> overrides)  memberAudioChanged,required TResult Function( CoreSoundCuesSettings settings)  soundCuesChanged,required TResult Function( bool input,  bool output)  audioDevicesReset,required TResult Function( Int32List clientIds)  speaking,required TResult Function( bool speaking)  selfSpeaking,required TResult Function( double mic,  double received)  levels,required TResult Function( int from,  int to)  identityUpgrade,required TResult Function( int level)  identityUpgraded,required TResult Function( int id,  CoreTransferDirection direction,  String remotePath,  int total)  transferStarted,required TResult Function( int id,  int transferred,  int total)  transferProgress,required TResult Function( int id,  String? error,  bool cancelled)  transferFinished,required TResult Function( List<StreamView> streams,  String? watching)  streams,required TResult Function( String streamId,  int sourceClientId,  String sdp)  streamOffer,required TResult Function( String streamId,  int sourceClientId,  String sdp,  String? mid,  int? mLine)  streamIceCandidate,required TResult Function( String streamId,  StreamEndReason reason)  streamEnded,required TResult Function( String streamId)  screenSharePublished,required TResult Function()  screenShareStopped,required TResult Function( String streamId,  int viewerClid)  streamViewerJoinRequested,required TResult Function( String streamId,  int viewerClid,  PublisherSignal signal)  publisherSignalReceived,required TResult Function( String streamId,  int viewerClid)  streamViewerLeft,required TResult Function( String level,  String message)  log,required TResult Function( String message)  denied,required TResult Function( String message)  failed,}) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( NetworkTelemetry telemetry)  network,required TResult Function()  accessChanged,required TResult Function( CoreSessionState state)  state,required TResult Function( List<ServerProfileView> profiles)  servers,required TResult Function( bool locked)  secretsStoreState,required TResult Function( String serverId,  ConnectPasswordKindView kind)  connectPasswordRequired,required TResult Function( String serverId,  Uint8List? bytes)  serverIconUpdated,required TResult Function( String uid)  avatarUpdated,required TResult Function( List<ChannelView> channels,  List<ClientView> clients)  snapshot,required TResult Function( List<ChannelView> channels)  channels,required TResult Function( List<int> channelIds)  channelDescriptionsInvalidated,required TResult Function( List<TypingPeerView> peers)  typing,required TResult Function( List<CoreMessage> messages,  bool hasMore,  int? oldestCursor)  history,required TResult Function( int seq,  int historyCursor,  String from,  String fromUid,  int fromId,  String message,  int targetMode,  int targetId,  String peerUid,  bool fromSelf,  int at)  textMessage,required TResult Function( String from,  String message)  poked,required TResult Function( ClientView client)  clientJoined,required TResult Function( int id)  clientLeft,required TResult Function( ClientView client)  clientMoved,required TResult Function( ClientView client)  clientUpdated,required TResult Function( CoreKickKind kind,  String invokerName,  String reason,  int? banDurationMs)  kicked,required TResult Function( CoreVoiceState state)  voice,required TResult Function( List<CoreMemberAudioOverride> overrides)  memberAudioChanged,required TResult Function( CoreSoundCuesSettings settings)  soundCuesChanged,required TResult Function( bool input,  bool output)  audioDevicesReset,required TResult Function( Int32List clientIds)  speaking,required TResult Function( bool speaking)  selfSpeaking,required TResult Function( double mic,  double received)  levels,required TResult Function( int from,  int to)  identityUpgrade,required TResult Function( int level)  identityUpgraded,required TResult Function( int id,  CoreTransferDirection direction,  String remotePath,  int total)  transferStarted,required TResult Function( int id,  int transferred,  int total)  transferProgress,required TResult Function( int id,  String? error,  bool cancelled)  transferFinished,required TResult Function( List<StreamView> streams,  String? watching)  streams,required TResult Function( String streamId,  int sourceClientId,  String sdp)  streamOffer,required TResult Function( String streamId,  int sourceClientId,  String sdp,  String? mid,  int? mLine)  streamIceCandidate,required TResult Function( String streamId,  StreamEndReason reason)  streamEnded,required TResult Function( String streamId)  screenSharePublished,required TResult Function()  screenShareStopped,required TResult Function( String streamId,  int viewerClid)  streamViewerJoinRequested,required TResult Function( String streamId,  int viewerClid,  PublisherSignal signal)  publisherSignalReceived,required TResult Function( String streamId,  int viewerClid)  streamViewerLeft,required TResult Function( String level,  String message)  log,required TResult Function( String message)  denied,required TResult Function( String message)  failed,}) {final _that = this;
 switch (_that) {
 case CoreEvent_Network():
 return network(_that.telemetry);case CoreEvent_AccessChanged():
@@ -2043,8 +2043,8 @@ return snapshot(_that.channels,_that.clients);case CoreEvent_Channels():
 return channels(_that.channels);case CoreEvent_ChannelDescriptionsInvalidated():
 return channelDescriptionsInvalidated(_that.channelIds);case CoreEvent_Typing():
 return typing(_that.peers);case CoreEvent_History():
-return history(_that.messages);case CoreEvent_TextMessage():
-return textMessage(_that.seq,_that.from,_that.fromUid,_that.fromId,_that.message,_that.targetMode,_that.targetId,_that.peerUid,_that.fromSelf,_that.at);case CoreEvent_Poked():
+return history(_that.messages,_that.hasMore,_that.oldestCursor);case CoreEvent_TextMessage():
+return textMessage(_that.seq,_that.historyCursor,_that.from,_that.fromUid,_that.fromId,_that.message,_that.targetMode,_that.targetId,_that.peerUid,_that.fromSelf,_that.at);case CoreEvent_Poked():
 return poked(_that.from,_that.message);case CoreEvent_ClientJoined():
 return clientJoined(_that.client);case CoreEvent_ClientLeft():
 return clientLeft(_that.id);case CoreEvent_ClientMoved():
@@ -2088,7 +2088,7 @@ return failed(_that.message);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( NetworkTelemetry telemetry)?  network,TResult? Function()?  accessChanged,TResult? Function( CoreSessionState state)?  state,TResult? Function( List<ServerProfileView> profiles)?  servers,TResult? Function( bool locked)?  secretsStoreState,TResult? Function( String serverId,  ConnectPasswordKindView kind)?  connectPasswordRequired,TResult? Function( String serverId,  Uint8List? bytes)?  serverIconUpdated,TResult? Function( String uid)?  avatarUpdated,TResult? Function( List<ChannelView> channels,  List<ClientView> clients)?  snapshot,TResult? Function( List<ChannelView> channels)?  channels,TResult? Function( List<int> channelIds)?  channelDescriptionsInvalidated,TResult? Function( List<TypingPeerView> peers)?  typing,TResult? Function( List<CoreMessage> messages)?  history,TResult? Function( int seq,  String from,  String fromUid,  int fromId,  String message,  int targetMode,  int targetId,  String peerUid,  bool fromSelf,  int at)?  textMessage,TResult? Function( String from,  String message)?  poked,TResult? Function( ClientView client)?  clientJoined,TResult? Function( int id)?  clientLeft,TResult? Function( ClientView client)?  clientMoved,TResult? Function( ClientView client)?  clientUpdated,TResult? Function( CoreKickKind kind,  String invokerName,  String reason,  int? banDurationMs)?  kicked,TResult? Function( CoreVoiceState state)?  voice,TResult? Function( List<CoreMemberAudioOverride> overrides)?  memberAudioChanged,TResult? Function( CoreSoundCuesSettings settings)?  soundCuesChanged,TResult? Function( bool input,  bool output)?  audioDevicesReset,TResult? Function( Int32List clientIds)?  speaking,TResult? Function( bool speaking)?  selfSpeaking,TResult? Function( double mic,  double received)?  levels,TResult? Function( int from,  int to)?  identityUpgrade,TResult? Function( int level)?  identityUpgraded,TResult? Function( int id,  CoreTransferDirection direction,  String remotePath,  int total)?  transferStarted,TResult? Function( int id,  int transferred,  int total)?  transferProgress,TResult? Function( int id,  String? error,  bool cancelled)?  transferFinished,TResult? Function( List<StreamView> streams,  String? watching)?  streams,TResult? Function( String streamId,  int sourceClientId,  String sdp)?  streamOffer,TResult? Function( String streamId,  int sourceClientId,  String sdp,  String? mid,  int? mLine)?  streamIceCandidate,TResult? Function( String streamId,  StreamEndReason reason)?  streamEnded,TResult? Function( String streamId)?  screenSharePublished,TResult? Function()?  screenShareStopped,TResult? Function( String streamId,  int viewerClid)?  streamViewerJoinRequested,TResult? Function( String streamId,  int viewerClid,  PublisherSignal signal)?  publisherSignalReceived,TResult? Function( String streamId,  int viewerClid)?  streamViewerLeft,TResult? Function( String level,  String message)?  log,TResult? Function( String message)?  denied,TResult? Function( String message)?  failed,}) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( NetworkTelemetry telemetry)?  network,TResult? Function()?  accessChanged,TResult? Function( CoreSessionState state)?  state,TResult? Function( List<ServerProfileView> profiles)?  servers,TResult? Function( bool locked)?  secretsStoreState,TResult? Function( String serverId,  ConnectPasswordKindView kind)?  connectPasswordRequired,TResult? Function( String serverId,  Uint8List? bytes)?  serverIconUpdated,TResult? Function( String uid)?  avatarUpdated,TResult? Function( List<ChannelView> channels,  List<ClientView> clients)?  snapshot,TResult? Function( List<ChannelView> channels)?  channels,TResult? Function( List<int> channelIds)?  channelDescriptionsInvalidated,TResult? Function( List<TypingPeerView> peers)?  typing,TResult? Function( List<CoreMessage> messages,  bool hasMore,  int? oldestCursor)?  history,TResult? Function( int seq,  int historyCursor,  String from,  String fromUid,  int fromId,  String message,  int targetMode,  int targetId,  String peerUid,  bool fromSelf,  int at)?  textMessage,TResult? Function( String from,  String message)?  poked,TResult? Function( ClientView client)?  clientJoined,TResult? Function( int id)?  clientLeft,TResult? Function( ClientView client)?  clientMoved,TResult? Function( ClientView client)?  clientUpdated,TResult? Function( CoreKickKind kind,  String invokerName,  String reason,  int? banDurationMs)?  kicked,TResult? Function( CoreVoiceState state)?  voice,TResult? Function( List<CoreMemberAudioOverride> overrides)?  memberAudioChanged,TResult? Function( CoreSoundCuesSettings settings)?  soundCuesChanged,TResult? Function( bool input,  bool output)?  audioDevicesReset,TResult? Function( Int32List clientIds)?  speaking,TResult? Function( bool speaking)?  selfSpeaking,TResult? Function( double mic,  double received)?  levels,TResult? Function( int from,  int to)?  identityUpgrade,TResult? Function( int level)?  identityUpgraded,TResult? Function( int id,  CoreTransferDirection direction,  String remotePath,  int total)?  transferStarted,TResult? Function( int id,  int transferred,  int total)?  transferProgress,TResult? Function( int id,  String? error,  bool cancelled)?  transferFinished,TResult? Function( List<StreamView> streams,  String? watching)?  streams,TResult? Function( String streamId,  int sourceClientId,  String sdp)?  streamOffer,TResult? Function( String streamId,  int sourceClientId,  String sdp,  String? mid,  int? mLine)?  streamIceCandidate,TResult? Function( String streamId,  StreamEndReason reason)?  streamEnded,TResult? Function( String streamId)?  screenSharePublished,TResult? Function()?  screenShareStopped,TResult? Function( String streamId,  int viewerClid)?  streamViewerJoinRequested,TResult? Function( String streamId,  int viewerClid,  PublisherSignal signal)?  publisherSignalReceived,TResult? Function( String streamId,  int viewerClid)?  streamViewerLeft,TResult? Function( String level,  String message)?  log,TResult? Function( String message)?  denied,TResult? Function( String message)?  failed,}) {final _that = this;
 switch (_that) {
 case CoreEvent_Network() when network != null:
 return network(_that.telemetry);case CoreEvent_AccessChanged() when accessChanged != null:
@@ -2103,8 +2103,8 @@ return snapshot(_that.channels,_that.clients);case CoreEvent_Channels() when cha
 return channels(_that.channels);case CoreEvent_ChannelDescriptionsInvalidated() when channelDescriptionsInvalidated != null:
 return channelDescriptionsInvalidated(_that.channelIds);case CoreEvent_Typing() when typing != null:
 return typing(_that.peers);case CoreEvent_History() when history != null:
-return history(_that.messages);case CoreEvent_TextMessage() when textMessage != null:
-return textMessage(_that.seq,_that.from,_that.fromUid,_that.fromId,_that.message,_that.targetMode,_that.targetId,_that.peerUid,_that.fromSelf,_that.at);case CoreEvent_Poked() when poked != null:
+return history(_that.messages,_that.hasMore,_that.oldestCursor);case CoreEvent_TextMessage() when textMessage != null:
+return textMessage(_that.seq,_that.historyCursor,_that.from,_that.fromUid,_that.fromId,_that.message,_that.targetMode,_that.targetId,_that.peerUid,_that.fromSelf,_that.at);case CoreEvent_Poked() when poked != null:
 return poked(_that.from,_that.message);case CoreEvent_ClientJoined() when clientJoined != null:
 return clientJoined(_that.client);case CoreEvent_ClientLeft() when clientLeft != null:
 return clientLeft(_that.id);case CoreEvent_ClientMoved() when clientMoved != null:
@@ -2977,7 +2977,7 @@ as List<TypingPeerView>,
 
 
 class CoreEvent_History extends CoreEvent {
-  const CoreEvent_History({required  List<CoreMessage> messages}): _messages = messages,super._();
+  const CoreEvent_History({required  List<CoreMessage> messages, this.hasMore = false, this.oldestCursor}): _messages = messages,super._();
   
 
  final  List<CoreMessage> _messages;
@@ -2987,6 +2987,8 @@ class CoreEvent_History extends CoreEvent {
   return EqualUnmodifiableListView(_messages);
 }
 
+@JsonKey() final  bool hasMore;
+ final  int? oldestCursor;
 
 /// Create a copy of CoreEvent
 /// with the given fields replaced by the non-null parameter values.
@@ -2998,18 +3000,18 @@ $CoreEvent_HistoryCopyWith<CoreEvent_History> get copyWith => _$CoreEvent_Histor
 
 @override
 bool operator ==(Object other) {
-    return identical(this, other) || (other.runtimeType == runtimeType&&other is CoreEvent_History&&const DeepCollectionEquality().equals(other.messages, _messages));
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is CoreEvent_History&&const DeepCollectionEquality().equals(other.messages, _messages)&&(identical(other.hasMore, hasMore) || other.hasMore == hasMore)&&(identical(other.oldestCursor, oldestCursor) || other.oldestCursor == oldestCursor));
 }
 
 
 @override
 int get hashCode {
-    return Object.hash(runtimeType,const DeepCollectionEquality().hash(_messages));
+    return Object.hash(runtimeType,const DeepCollectionEquality().hash(_messages),hasMore,oldestCursor);
 }
 
 @override
 String toString() {
-    return 'CoreEvent.history(messages: $messages)';
+    return 'CoreEvent.history(messages: $messages, hasMore: $hasMore, oldestCursor: $oldestCursor)';
 }
 
 
@@ -3020,7 +3022,7 @@ abstract mixin class $CoreEvent_HistoryCopyWith<$Res> implements $CoreEventCopyW
   factory $CoreEvent_HistoryCopyWith(CoreEvent_History value, $Res Function(CoreEvent_History) _then) = _$CoreEvent_HistoryCopyWithImpl;
 @useResult
 $Res call({
- List<CoreMessage> messages
+ List<CoreMessage> messages, bool hasMore, int? oldestCursor
 });
 
 
@@ -3037,10 +3039,12 @@ class _$CoreEvent_HistoryCopyWithImpl<$Res>
 
 /// Create a copy of CoreEvent
 /// with the given fields replaced by the non-null parameter values.
-@pragma('vm:prefer-inline') $Res call({Object? messages = null,}) {
+@pragma('vm:prefer-inline') $Res call({Object? messages = null,Object? hasMore = null,Object? oldestCursor = freezed,}) {
   return _then(CoreEvent_History(
 messages: null == messages ? _self._messages : messages // ignore: cast_nullable_to_non_nullable
-as List<CoreMessage>,
+as List<CoreMessage>,hasMore: null == hasMore ? _self.hasMore : hasMore // ignore: cast_nullable_to_non_nullable
+as bool,oldestCursor: freezed == oldestCursor ? _self.oldestCursor : oldestCursor // ignore: cast_nullable_to_non_nullable
+as int?,
   ));
 }
 
@@ -3051,10 +3055,11 @@ as List<CoreMessage>,
 
 
 class CoreEvent_TextMessage extends CoreEvent {
-  const CoreEvent_TextMessage({this.seq = 0, required this.from, required this.fromUid, required this.fromId, required this.message, required this.targetMode, required this.targetId, required this.peerUid, this.fromSelf = false, required this.at}): super._();
+  const CoreEvent_TextMessage({this.seq = 0, this.historyCursor = 0, required this.from, required this.fromUid, required this.fromId, required this.message, required this.targetMode, required this.targetId, required this.peerUid, this.fromSelf = false, required this.at}): super._();
   
 
 @JsonKey() final  int seq;
+@JsonKey() final  int historyCursor;
  final  String from;
  final  String fromUid;
  final  int fromId;
@@ -3076,18 +3081,18 @@ $CoreEvent_TextMessageCopyWith<CoreEvent_TextMessage> get copyWith => _$CoreEven
 
 @override
 bool operator ==(Object other) {
-    return identical(this, other) || (other.runtimeType == runtimeType&&other is CoreEvent_TextMessage&&(identical(other.seq, seq) || other.seq == seq)&&(identical(other.from, from) || other.from == from)&&(identical(other.fromUid, fromUid) || other.fromUid == fromUid)&&(identical(other.fromId, fromId) || other.fromId == fromId)&&(identical(other.message, message) || other.message == message)&&(identical(other.targetMode, targetMode) || other.targetMode == targetMode)&&(identical(other.targetId, targetId) || other.targetId == targetId)&&(identical(other.peerUid, peerUid) || other.peerUid == peerUid)&&(identical(other.fromSelf, fromSelf) || other.fromSelf == fromSelf)&&(identical(other.at, at) || other.at == at));
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is CoreEvent_TextMessage&&(identical(other.seq, seq) || other.seq == seq)&&(identical(other.historyCursor, historyCursor) || other.historyCursor == historyCursor)&&(identical(other.from, from) || other.from == from)&&(identical(other.fromUid, fromUid) || other.fromUid == fromUid)&&(identical(other.fromId, fromId) || other.fromId == fromId)&&(identical(other.message, message) || other.message == message)&&(identical(other.targetMode, targetMode) || other.targetMode == targetMode)&&(identical(other.targetId, targetId) || other.targetId == targetId)&&(identical(other.peerUid, peerUid) || other.peerUid == peerUid)&&(identical(other.fromSelf, fromSelf) || other.fromSelf == fromSelf)&&(identical(other.at, at) || other.at == at));
 }
 
 
 @override
 int get hashCode {
-    return Object.hash(runtimeType,seq,from,fromUid,fromId,message,targetMode,targetId,peerUid,fromSelf,at);
+    return Object.hash(runtimeType,seq,historyCursor,from,fromUid,fromId,message,targetMode,targetId,peerUid,fromSelf,at);
 }
 
 @override
 String toString() {
-    return 'CoreEvent.textMessage(seq: $seq, from: $from, fromUid: $fromUid, fromId: $fromId, message: $message, targetMode: $targetMode, targetId: $targetId, peerUid: $peerUid, fromSelf: $fromSelf, at: $at)';
+    return 'CoreEvent.textMessage(seq: $seq, historyCursor: $historyCursor, from: $from, fromUid: $fromUid, fromId: $fromId, message: $message, targetMode: $targetMode, targetId: $targetId, peerUid: $peerUid, fromSelf: $fromSelf, at: $at)';
 }
 
 
@@ -3098,7 +3103,7 @@ abstract mixin class $CoreEvent_TextMessageCopyWith<$Res> implements $CoreEventC
   factory $CoreEvent_TextMessageCopyWith(CoreEvent_TextMessage value, $Res Function(CoreEvent_TextMessage) _then) = _$CoreEvent_TextMessageCopyWithImpl;
 @useResult
 $Res call({
- int seq, String from, String fromUid, int fromId, String message, int targetMode, int targetId, String peerUid, bool fromSelf, int at
+ int seq, int historyCursor, String from, String fromUid, int fromId, String message, int targetMode, int targetId, String peerUid, bool fromSelf, int at
 });
 
 
@@ -3115,9 +3120,10 @@ class _$CoreEvent_TextMessageCopyWithImpl<$Res>
 
 /// Create a copy of CoreEvent
 /// with the given fields replaced by the non-null parameter values.
-@pragma('vm:prefer-inline') $Res call({Object? seq = null,Object? from = null,Object? fromUid = null,Object? fromId = null,Object? message = null,Object? targetMode = null,Object? targetId = null,Object? peerUid = null,Object? fromSelf = null,Object? at = null,}) {
+@pragma('vm:prefer-inline') $Res call({Object? seq = null,Object? historyCursor = null,Object? from = null,Object? fromUid = null,Object? fromId = null,Object? message = null,Object? targetMode = null,Object? targetId = null,Object? peerUid = null,Object? fromSelf = null,Object? at = null,}) {
   return _then(CoreEvent_TextMessage(
 seq: null == seq ? _self.seq : seq // ignore: cast_nullable_to_non_nullable
+as int,historyCursor: null == historyCursor ? _self.historyCursor : historyCursor // ignore: cast_nullable_to_non_nullable
 as int,from: null == from ? _self.from : from // ignore: cast_nullable_to_non_nullable
 as String,fromUid: null == fromUid ? _self.fromUid : fromUid // ignore: cast_nullable_to_non_nullable
 as String,fromId: null == fromId ? _self.fromId : fromId // ignore: cast_nullable_to_non_nullable

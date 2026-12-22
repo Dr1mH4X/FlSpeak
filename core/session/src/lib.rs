@@ -71,8 +71,17 @@ pub const SNAPSHOT_INTERVAL: Duration = Duration::from_secs(30);
 /// 实时视图（`ViewStatus::Live`）正常推送时的低频一致性兜底对齐间隔（5 分钟）。
 pub const LIVE_VIEW_SNAPSHOT_INTERVAL: Duration = Duration::from_secs(300);
 
-/// 每台服务器保留的历史消息条数。
+/// 每台服务器内存热窗口保留的历史消息条数。
 pub const HISTORY_LIMIT: usize = 500;
+
+/// 单个磁盘历史分片容纳的消息条数。
+pub const HISTORY_SHARD_SIZE: usize = 200;
+
+/// 每台服务器在磁盘上保留的最大分片数（200 × 50 = 10,000 条）。
+pub const HISTORY_MAX_SHARDS_PER_SERVER: usize = 50;
+
+/// 首次进服从磁盘加载进内存热窗口的最新消息条数。
+pub const HISTORY_INITIAL_LOAD_LIMIT: usize = 100;
 
 /// 非主动断开后的最大重连次数。
 pub const RECONNECT_MAX_ATTEMPTS: u32 = 5;
@@ -100,6 +109,9 @@ pub struct TextMessageView {
     /// 实时消息单调递增序号（历史回放与旧记录为 0）。
     #[serde(default, skip_serializing)]
     pub seq: u64,
+    /// 磁盘分片游标（`(shard_id << 20) | line_index`，未落盘记录为 0）。
+    #[serde(default, skip_serializing)]
+    pub history_cursor: u64,
     pub from: String,
     pub from_uid: String,
     /// 发送者的客户端 id。私聊回复需要它；历史回放/旧记录缺失时为 0。
@@ -294,6 +306,13 @@ pub struct TypingPeerView {
     pub uid: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryPageView {
+    pub messages: Vec<TextMessageView>,
+    pub has_more: bool,
+    pub oldest_cursor: Option<u64>,
+}
+
 /// 前端引擎重建时单次往返恢复完整状态所需的零 IO 会话快照。
 #[derive(Debug, Clone)]
 pub struct SessionHydrationSnapshot {
@@ -306,6 +325,8 @@ pub struct SessionHydrationSnapshot {
     pub channels: Vec<ChannelView>,
     pub clients: Vec<ClientView>,
     pub messages: Vec<TextMessageView>,
+    pub has_more_history: bool,
+    pub oldest_history_cursor: Option<u64>,
     pub latest_message_seq: u64,
     pub voice: VoiceStateView,
     pub speaking: Vec<i32>,
@@ -329,6 +350,7 @@ pub enum HeadlessHotkeyAction {
     ToggleSpeaker,
     ToggleAway,
     ToggleVoiceMode,
+    Disconnect,
 }
 
 /// 无头后台模式下系统托盘菜单触发的会话动作。
@@ -382,6 +404,8 @@ pub enum SessionEvent {
     },
     History {
         messages: Vec<TextMessageView>,
+        has_more: bool,
+        oldest_cursor: Option<u64>,
     },
     TextMessage(TextMessageView),
     AccessChanged,
@@ -865,6 +889,24 @@ pub enum SessionCommand {
     HandleHeadlessTrayAction {
         action: HeadlessTrayAction,
     },
+    LoadHistoryPage {
+        target_mode: Option<i32>,
+        target_id: Option<u64>,
+        peer_uid: Option<String>,
+        before_cursor: Option<u64>,
+        limit: usize,
+        reply: oneshot::Sender<Result<HistoryPageView, SessionError>>,
+    },
+    ClearHistory {
+        reply: oneshot::Sender<Result<(), SessionError>>,
+    },
+    ClearMediaCache {
+        reply: oneshot::Sender<Result<(), SessionError>>,
+    },
+    UpdateNickname {
+        nickname: String,
+        reply: oneshot::Sender<Result<(), SessionError>>,
+    },
     Shutdown,
 }
 
@@ -1066,7 +1108,10 @@ impl SessionHandle {
                 };
                 LocalSet::new().block_on(&runtime, async move {
                     let history_path = store::history_path(&store_path);
-                    if let Err(message) = store::compact_history(&history_path, HISTORY_LIMIT).await
+                    let max_disk_messages =
+                        HISTORY_SHARD_SIZE.saturating_mul(HISTORY_MAX_SHARDS_PER_SERVER);
+                    if let Err(message) =
+                        store::compact_history(&history_path, max_disk_messages).await
                     {
                         eprintln!("failed to compact message history: {message}");
                         let _ = events.send(SessionEvent::Failed {
@@ -1974,6 +2019,44 @@ impl SessionHandle {
         self.commands
             .send(SessionCommand::HandleHeadlessTrayAction { action })
             .is_ok()
+    }
+
+    pub async fn load_history_page(
+        &self,
+        target_mode: Option<i32>,
+        target_id: Option<u64>,
+        peer_uid: Option<String>,
+        before_cursor: Option<u64>,
+        limit: usize,
+    ) -> Result<HistoryPageView, SessionError> {
+        let (reply, rx) = oneshot::channel();
+        self.send(SessionCommand::LoadHistoryPage {
+            target_mode,
+            target_id,
+            peer_uid,
+            before_cursor,
+            limit,
+            reply,
+        })?;
+        rx.await.map_err(|_| SessionError::Closed)?
+    }
+
+    pub async fn clear_history(&self) -> Result<(), SessionError> {
+        let (reply, rx) = oneshot::channel();
+        self.send(SessionCommand::ClearHistory { reply })?;
+        rx.await.map_err(|_| SessionError::Closed)?
+    }
+
+    pub async fn clear_media_cache(&self) -> Result<(), SessionError> {
+        let (reply, rx) = oneshot::channel();
+        self.send(SessionCommand::ClearMediaCache { reply })?;
+        rx.await.map_err(|_| SessionError::Closed)?
+    }
+
+    pub async fn update_nickname(&self, nickname: String) -> Result<(), SessionError> {
+        let (reply, rx) = oneshot::channel();
+        self.send(SessionCommand::UpdateNickname { nickname, reply })?;
+        rx.await.map_err(|_| SessionError::Closed)?
     }
 
     /// 请求关闭 actor；订阅在连接与音频线程收尾后结束。

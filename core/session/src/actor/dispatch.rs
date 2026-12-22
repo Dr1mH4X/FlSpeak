@@ -680,6 +680,47 @@ impl Actor {
             SessionCommand::HandleHeadlessTrayAction { action } => {
                 self.handle_headless_tray_action(action).await;
             }
+            SessionCommand::LoadHistoryPage {
+                target_mode,
+                target_id,
+                peer_uid,
+                before_cursor,
+                limit,
+                reply,
+            } => {
+                let _ = reply.send(
+                    self.load_history_page(target_mode, target_id, peer_uid, before_cursor, limit)
+                        .await,
+                );
+            }
+            SessionCommand::ClearHistory { reply } => {
+                let _ = reply.send(self.clear_history().await);
+            }
+            SessionCommand::ClearMediaCache { reply } => {
+                let result = self
+                    .media
+                    .clear_media_cache(&self.store_path)
+                    .await
+                    .map_err(|err| {
+                        tracing::warn!(
+                            target: "session",
+                            error = %err,
+                            "failed to clear media cache"
+                        );
+                        SessionError::Storage(err)
+                    });
+                if result.is_ok() {
+                    tracing::info!(target: "session", "media cache cleared");
+                }
+                let _ = reply.send(result);
+            }
+            SessionCommand::UpdateNickname { nickname, reply } => {
+                reply_logged(
+                    "update_nickname",
+                    reply,
+                    self.update_nickname(nickname).await,
+                );
+            }
         }
         true
     }

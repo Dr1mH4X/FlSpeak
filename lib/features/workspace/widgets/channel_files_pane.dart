@@ -169,19 +169,18 @@ class _ChannelFilesPaneState extends ConsumerState<ChannelFilesPane> {
       title: l10n.fileOverwriteTitle,
       description: l10n.fileOverwriteBody(fileName),
       builder: (_) => const SizedBox.shrink(),
-      footer: (dialogContext) => Row(
-        mainAxisAlignment: MainAxisAlignment.end,
-        children: [
-          TextButton(
+      footer: (dialogContext) => ModalActionBar(
+        actions: [
+          ModalAction(
+            key: const ValueKey('file-overwrite-cancel'),
+            label: l10n.commonCancel,
             onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: Text(l10n.commonCancel),
           ),
-          const SizedBox(width: 8),
-          ElasticButton(
-            child: FilledButton(
-              onPressed: () => Navigator.of(dialogContext).pop(true),
-              child: Text(l10n.fileOverwriteConfirm),
-            ),
+          ModalAction(
+            key: const ValueKey('file-overwrite-confirm'),
+            label: l10n.fileOverwriteConfirm,
+            tone: ModalActionTone.primary,
+            onPressed: () => Navigator.of(dialogContext).pop(true),
           ),
         ],
       ),
@@ -385,23 +384,18 @@ class _ChannelFilesPaneState extends ConsumerState<ChannelFilesPane> {
       title: l10n.fileDeleteTitle(entry.name),
       description: description,
       builder: (_) => const SizedBox.shrink(),
-      footer: (dialogContext) => Row(
-        mainAxisAlignment: MainAxisAlignment.end,
-        children: [
-          TextButton(
+      footer: (dialogContext) => ModalActionBar(
+        actions: [
+          ModalAction(
+            key: const ValueKey('file-delete-cancel'),
+            label: l10n.commonCancel,
             onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: Text(l10n.commonCancel),
           ),
-          const SizedBox(width: 8),
-          ElasticButton(
-            child: FilledButton(
-              style: ButtonStyle.from(
-                backgroundColor: context.scheme.error,
-                foregroundColor: context.scheme.onError,
-              ),
-              onPressed: () => Navigator.of(dialogContext).pop(true),
-              child: Text(l10n.fileDeleteConfirm),
-            ),
+          ModalAction(
+            key: const ValueKey('file-delete-confirm'),
+            label: l10n.fileDeleteConfirm,
+            tone: ModalActionTone.destructive,
+            onPressed: () => Navigator.of(dialogContext).pop(true),
           ),
         ],
       ),
@@ -485,13 +479,23 @@ class _ChannelFilesPaneState extends ConsumerState<ChannelFilesPane> {
     final fileListBody = _loading
         ? const SizedBox.shrink()
         : _passwordRequired
-        ? Center(child: Text(l10n.channelPasswordTitle))
+        ? Center(
+            child: Text(
+              l10n.channelPasswordTitle,
+              key: const ValueKey('file-password-required'),
+            ),
+          )
         : _failed
         ? Center(
             child: TextButton(onPressed: _load, child: Text(l10n.commonRetry)),
           )
         : _files.isEmpty
-        ? Center(child: Text(l10n.fileListEmpty))
+        ? Center(
+            child: Text(
+              l10n.fileListEmpty,
+              key: const ValueKey('file-list-empty'),
+            ),
+          )
         : PrismListView(
             padding: const EdgeInsets.symmetric(horizontal: 16),
             estimatedItemExtent: 56,
@@ -600,6 +604,35 @@ class _ChannelFilesPaneState extends ConsumerState<ChannelFilesPane> {
             },
           );
 
+    final toolbarActions = <Widget>[
+      if (access.canUpload)
+        IconButton(
+          onPressed: canUpload ? _pickAndUpload : null,
+          icon: Icon(Icons.upload_file_rounded, semanticLabel: l10n.fileUpload),
+        ),
+      if (showCreateFolder)
+        IconButton(
+          onPressed: !canInteract || _mutating
+              ? null
+              : showS3FolderHint
+              ? () => ref
+                    .read(noticeCenterProvider.notifier)
+                    .show(l10n.fileNewFolderUnsupported, tone: NoticeTone.info)
+              : _promptCreateDirectory,
+          icon: Icon(
+            Icons.create_new_folder_outlined,
+            color: showS3FolderHint ? context.scheme.onSurfaceVariant : null,
+            semanticLabel: showS3FolderHint
+                ? '${l10n.fileNewFolder}: ${l10n.fileNewFolderUnsupported}'
+                : l10n.fileNewFolder,
+          ),
+        ),
+      IconButton(
+        onPressed: _loading ? null : _load,
+        icon: Icon(Icons.refresh_rounded, semanticLabel: l10n.commonRetry),
+      ),
+    ];
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -607,27 +640,31 @@ class _ChannelFilesPaneState extends ConsumerState<ChannelFilesPane> {
           padding: const EdgeInsets.all(16),
           child: Row(
             children: [
-              ElasticButton(
-                child: IconButton(
-                  onPressed: _path == '/' || _loading
-                      ? null
-                      : () {
-                          setState(
-                            () => _path =
-                                _path
-                                    .substring(0, _path.lastIndexOf('/'))
-                                    .isEmpty
-                                ? '/'
-                                : _path.substring(0, _path.lastIndexOf('/')),
-                          );
-                          _load();
-                        },
-                  icon: Icon(
-                    Icons.arrow_upward_rounded,
-                    semanticLabel: l10n.fileParent,
+              TonalButtonTheme(
+                size: TonalButtonSize.section,
+                child: ElasticPress(
+                  child: IconButton(
+                    onPressed: _path == '/' || _loading
+                        ? null
+                        : () {
+                            setState(
+                              () => _path =
+                                  _path
+                                      .substring(0, _path.lastIndexOf('/'))
+                                      .isEmpty
+                                  ? '/'
+                                  : _path.substring(0, _path.lastIndexOf('/')),
+                            );
+                            _load();
+                          },
+                    icon: Icon(
+                      Icons.arrow_upward_rounded,
+                      semanticLabel: l10n.fileParent,
+                    ),
                   ),
                 ),
               ),
+              const SizedBox(width: 10),
               Expanded(
                 child: Text(
                   _path,
@@ -635,48 +672,10 @@ class _ChannelFilesPaneState extends ConsumerState<ChannelFilesPane> {
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
-              if (access.canUpload)
-                ElasticButton(
-                  child: IconButton(
-                    onPressed: canUpload ? _pickAndUpload : null,
-                    icon: Icon(
-                      Icons.upload_file_rounded,
-                      semanticLabel: l10n.fileUpload,
-                    ),
-                  ),
-                ),
-              if (showCreateFolder)
-                ElasticButton(
-                  child: IconButton(
-                    onPressed: !canInteract || _mutating
-                        ? null
-                        : showS3FolderHint
-                        ? () => ref
-                              .read(noticeCenterProvider.notifier)
-                              .show(
-                                l10n.fileNewFolderUnsupported,
-                                tone: NoticeTone.info,
-                              )
-                        : _promptCreateDirectory,
-                    icon: Icon(
-                      Icons.create_new_folder_outlined,
-                      color: showS3FolderHint
-                          ? context.scheme.onSurfaceVariant
-                          : null,
-                      semanticLabel: showS3FolderHint
-                          ? '${l10n.fileNewFolder}: ${l10n.fileNewFolderUnsupported}'
-                          : l10n.fileNewFolder,
-                    ),
-                  ),
-                ),
-              ElasticButton(
-                child: IconButton(
-                  onPressed: _loading ? null : _load,
-                  icon: Icon(
-                    Icons.refresh_rounded,
-                    semanticLabel: l10n.commonRetry,
-                  ),
-                ),
+              const SizedBox(width: 10),
+              TonalButtonGroup(
+                size: TonalButtonSize.section,
+                children: toolbarActions,
               ),
             ],
           ),
@@ -688,6 +687,7 @@ class _ChannelFilesPaneState extends ConsumerState<ChannelFilesPane> {
               children: [
                 Expanded(
                   child: TextField(
+                    key: const ValueKey('file-password-field'),
                     controller: _password,
                     obscureText: true,
                     autocorrect: false,
@@ -700,6 +700,7 @@ class _ChannelFilesPaneState extends ConsumerState<ChannelFilesPane> {
                 ),
                 const SizedBox(width: 12),
                 FilledButton(
+                  key: const ValueKey('file-unlock-button'),
                   onPressed: _loading ? null : _load,
                   child: Text(l10n.fileUnlock),
                 ),
@@ -720,7 +721,10 @@ class _ChannelFilesPaneState extends ConsumerState<ChannelFilesPane> {
                 ValueListenableBuilder<bool>(
                   valueListenable: _draggingOver,
                   builder: (context, isDraggingOver, _) => isDraggingOver
-                      ? _DropHighlightOverlay(label: l10n.fileDropHint)
+                      ? _DropHighlightOverlay(
+                          key: const ValueKey('file-drop-hint'),
+                          label: l10n.fileDropHint,
+                        )
                       : const SizedBox.shrink(),
                 ),
               ],
@@ -733,7 +737,7 @@ class _ChannelFilesPaneState extends ConsumerState<ChannelFilesPane> {
 }
 
 class _DropHighlightOverlay extends StatelessWidget {
-  const _DropHighlightOverlay({required this.label});
+  const _DropHighlightOverlay({super.key, required this.label});
 
   final String label;
 
@@ -954,6 +958,7 @@ class _EntryNameFormState extends State<_EntryNameForm> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         TextField(
+          key: const ValueKey('file-name-field'),
           controller: _controller,
           autofocus: true,
           autocorrect: false,
@@ -966,19 +971,18 @@ class _EntryNameFormState extends State<_EntryNameForm> {
             child: Text(_error!, style: TextStyle(color: context.scheme.error)),
           ),
         const SizedBox(height: 16),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.end,
-          children: [
-            TextButton(
+        ModalActionBar(
+          actions: [
+            ModalAction(
+              key: const ValueKey('file-name-cancel'),
+              label: widget.cancelLabel,
               onPressed: () => Navigator.of(context).pop(),
-              child: Text(widget.cancelLabel),
             ),
-            const SizedBox(width: 8),
-            ElasticButton(
-              child: FilledButton(
-                onPressed: _submit,
-                child: Text(widget.confirmLabel),
-              ),
+            ModalAction(
+              key: const ValueKey('file-name-confirm'),
+              label: widget.confirmLabel,
+              tone: ModalActionTone.primary,
+              onPressed: _submit,
             ),
           ],
         ),

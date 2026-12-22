@@ -11,7 +11,7 @@ TS6 官方图片消息是含 `msg_type: "ts.file.myts"` 与 `file_id` 的 JSON �
 - 自动加载遇到 `30x` 重定向时逐跳复检白名单，跳出白名单立即中止并转为确认门禁；对 `ConfirmationRequired` 以外的抓取失败维护 `60 秒` 内存负缓存（上限 `512` 条）避免反复请求，仅在用户显式点击「加载图片」或「重试」时绕过负缓存。
 - 抓取器强制拒绝非 http/https、含凭据 URL、官方主机黑名单、环回与私网地址，DNS 解析后固定 IP 发请求并逐跳复检重定向，同时按文件头与 `Content-Type` 校验图片格式。
 - **透明代理例外**：显式放行 RFC 2544 网段 `198.18.0.0/15`（TUN/fake-IP 透明代理网关），并支持系统/环境变量代理交由远端解析，避免误杀代理环境同时持续拦截真实私网与环回。
-- 第三方抓取接入 OS 标准缓存目录下的 `remote-images/` 平铺 LRU 缓存（`512` 文件 / `256 MiB`，key 为规范 URL 的 SHA-256，`mtime` 刷新节流 `1 小时`）、`Semaphore(3)` 并发上限、防取消单飞合并、`Cache-Control: no-store` 跳过落盘，以及 PNG/JPEG/GIF/WebP 仅文件头尺寸守卫（`1..=16384` 且总像素 `<= 64_000_000`）；URL 安全校验始终先于查缓存与单飞，命中损坏文件自动删档并回落网络。可重建媒体缓存（`avatars/`、`channel-icons/`、`channel-images/`、`remote-images/`）统一经启动期 `init_settings` 路由至 OS 缓存目录（持久数据留在 `data_dir`），且各传输链路（TS3 TCP、TS6 S3、云图床、自定义 HTTP PUT 与第三方抓取）均通过流式 FFI 接口推送节流字节进度。
+- 第三方抓取接入 OS 标准缓存目录下的 `remote-images/` 平铺 LRU 缓存（`512` 文件 / `256 MiB`，key 为规范 URL 的 SHA-256，`mtime` 刷新节流 `1 小时`）、`Semaphore(3)` 并发上限、防取消单飞合并、`Cache-Control: no-store` 跳过落盘，以及 PNG/JPEG/GIF/WebP 仅文件头尺寸守卫（`1..=16384` 且总像素 `<= 64_000_000`）；URL 安全校验始终先于查缓存与单飞，命中损坏文件自动删档并回落网络。可重建媒体缓存（`avatars/`、`channel-icons/`、`channel-images/`、`remote-images/`）统一经启动期 `init_settings` 路由至 OS 缓存目录（持久数据留在 `data_dir`），且各传输链路（TS3 TCP、TS6 S3、云图床、自定义 HTTP PUT 与第三方抓取）均通过流式 FFI 接口推送节流字节进度。设置页「通用 → 存储与数据」提供可重建媒体缓存一键清理入口，不影响日志与持久数据。
 - 尚未接线：AVIF 文件头尺寸校验（`image` crate 不解码 AVIF）。
 
 ## 聊天图片上传（三模式与预处理管线）

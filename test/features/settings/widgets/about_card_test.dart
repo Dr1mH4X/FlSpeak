@@ -67,6 +67,8 @@ void main() {
   testWidgets('renders about card elements correctly in Chinese and English', (
     tester,
   ) async {
+    final zh = lookupAppLocalizations(const Locale('zh'));
+    final en = lookupAppLocalizations(const Locale('en'));
     // 验证中文
     await tester.pumpWidget(buildTestWidget(locale: const Locale('zh')));
     await tester.pumpAndSettle();
@@ -77,27 +79,27 @@ void main() {
       (iconImage.image as AssetImage).assetName,
       'macos/Runner/Assets.xcassets/AppIcon.appiconset/app_icon_256.png',
     );
-    expect(find.text('FlSpeak'), findsOneWidget);
+    expect(find.text(zh.appName), findsOneWidget);
     expect(find.text('v0.1.0'), findsOneWidget);
-    expect(find.text('又一个跨平台、开源的 TeamSpeak 客户端'), findsOneWidget);
-    expect(find.text('项目与源码'), findsOneWidget);
-    expect(find.text('项目官网: '), findsOneWidget);
-    expect(find.text('访问'), findsOneWidget);
-    expect(find.text('GitHub'), findsOneWidget);
-    expect(find.text('GitHub Issue'), findsOneWidget);
+    expect(find.text(zh.aboutSubtitle), findsOneWidget);
+    expect(find.text(zh.aboutSourceAndFeedback), findsOneWidget);
+    expect(find.byKey(const ValueKey('about-link-website')), findsOneWidget);
+    expect(find.byKey(const ValueKey('about-link-source')), findsOneWidget);
+    expect(find.byKey(const ValueKey('about-link-issues')), findsOneWidget);
     expect(
-      tester.getTopLeft(find.text('访问')).dy,
-      lessThan(tester.getTopLeft(find.text('GitHub')).dy),
+      tester.getTopLeft(find.byKey(const ValueKey('about-link-website'))).dy,
+      lessThan(
+        tester.getTopLeft(find.byKey(const ValueKey('about-link-source'))).dy,
+      ),
     );
-    expect(find.text('许可证'), findsOneWidget);
+    expect(find.text(zh.aboutLicense), findsOneWidget);
+    expect(find.byKey(const ValueKey('about-link-license')), findsOneWidget);
+    expect(find.byKey(const ValueKey('about-link-tsclient')), findsOneWidget);
+    expect(find.byKey(const ValueKey('about-link-prism-ui')), findsOneWidget);
     expect(
-      find.text('GNU Affero General Public License v3.0 (AGPL-3.0)'),
+      find.byKey(const ValueKey('about-link-openprotocol')),
       findsOneWidget,
     );
-    expect(find.text('Powered by '), findsOneWidget);
-    expect(find.text('tsclient-rs'), findsOneWidget);
-    expect(find.text(' · Supports '), findsOneWidget);
-    expect(find.text('OpenProtocol'), findsOneWidget);
 
     // 验证所有链接 MouseRegion 鼠标悬停均为可点击手型
     final mouseRegions = tester.widgetList<MouseRegion>(
@@ -114,15 +116,10 @@ void main() {
     // 验证英文
     await tester.pumpWidget(buildTestWidget(locale: const Locale('en')));
     await tester.pumpAndSettle();
-    expect(
-      find.text(
-        'Yet another teamspeak client, multi-platform and open-source.',
-      ),
-      findsOneWidget,
-    );
-    expect(find.text('Project & Source'), findsOneWidget);
-    expect(find.text('Project Website: '), findsOneWidget);
-    expect(find.text('Visit'), findsOneWidget);
+    expect(find.text(en.aboutSubtitle), findsOneWidget);
+    expect(find.text(en.aboutSourceAndFeedback), findsOneWidget);
+    expect(find.byKey(const ValueKey('about-link-website')), findsOneWidget);
+    expect(find.byKey(const ValueKey('about-link-source')), findsOneWidget);
   });
 
   testWidgets(
@@ -140,24 +137,22 @@ void main() {
       await tester.pumpAndSettle();
 
       // 点击项目官网链接
-      await tester.tap(find.text('访问'));
+      await tester.tap(find.byKey(const ValueKey('about-link-website')));
       await tester.pumpAndSettle();
       expect(opened, contains('https://flspeak.dreamhax.cc'));
 
       // 点击 GitHub 源码链接
-      await tester.tap(find.text('GitHub'));
+      await tester.tap(find.byKey(const ValueKey('about-link-source')));
       await tester.pumpAndSettle();
       expect(opened, contains('https://github.com/Dr1mH4X/FlSpeak'));
 
       // 点击 Issue 链接
-      await tester.tap(find.text('GitHub Issue'));
+      await tester.tap(find.byKey(const ValueKey('about-link-issues')));
       await tester.pumpAndSettle();
       expect(opened, contains('https://github.com/Dr1mH4X/FlSpeak/issues'));
 
       // 点击许可证链接
-      await tester.tap(
-        find.text('GNU Affero General Public License v3.0 (AGPL-3.0)'),
-      );
+      await tester.tap(find.byKey(const ValueKey('about-link-license')));
       await tester.pumpAndSettle();
       expect(
         opened,
@@ -165,16 +160,28 @@ void main() {
       );
 
       // 点击 tsclient-rs 链接
-      await tester.ensureVisible(find.text('tsclient-rs'));
+      final tsclientLink = find.byKey(const ValueKey('about-link-tsclient'));
+      await tester.ensureVisible(tsclientLink);
       await tester.pumpAndSettle();
-      await tester.tap(find.text('tsclient-rs'));
+      await tester.tap(tsclientLink);
       await tester.pumpAndSettle();
       expect(opened, contains('https://github.com/Dr1mH4X/tsclient-rs'));
 
-      // 点击 OpenProtocol 链接
-      await tester.ensureVisible(find.text('OpenProtocol'));
+      // 点击 prism_ui 链接
+      final prismUiLink = find.byKey(const ValueKey('about-link-prism-ui'));
+      await tester.ensureVisible(prismUiLink);
       await tester.pumpAndSettle();
-      await tester.tap(find.text('OpenProtocol'));
+      await tester.tap(prismUiLink);
+      await tester.pumpAndSettle();
+      expect(opened, contains('https://github.com/chen08209/prism_ui'));
+
+      // 点击 OpenProtocol 链接
+      final openProtocolLink = find.byKey(
+        const ValueKey('about-link-openprotocol'),
+      );
+      await tester.ensureVisible(openProtocolLink);
+      await tester.pumpAndSettle();
+      await tester.tap(openProtocolLink);
       await tester.pumpAndSettle();
       expect(
         opened,
@@ -198,16 +205,17 @@ void main() {
   testWidgets(
     'appends debug suffixes in debug mode without duplicating prerelease',
     (tester) async {
+      final zh = lookupAppLocalizations(const Locale('zh'));
       await tester.pumpWidget(buildTestWidget(isDebug: true));
       await tester.pumpAndSettle();
-      expect(find.text('FlSpeak Debug'), findsOneWidget);
+      expect(find.text('${zh.appName} Debug'), findsOneWidget);
       expect(find.text('v0.1.0-debug'), findsOneWidget);
 
       await tester.pumpWidget(
         buildTestWidget(version: '0.1.15-main.123.abc1234', isDebug: true),
       );
       await tester.pumpAndSettle();
-      expect(find.text('FlSpeak Debug'), findsOneWidget);
+      expect(find.text('${zh.appName} Debug'), findsOneWidget);
       expect(find.text('v0.1.15-main.123.abc1234'), findsOneWidget);
     },
   );
@@ -228,7 +236,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byType(UpdateDot), findsNothing);
-    await tester.tap(find.text('v0.1.0'));
+    await tester.tap(find.byKey(const ValueKey('about-version-pill')));
     await tester.pumpAndSettle();
     expect(opened, isEmpty);
   });
@@ -262,8 +270,9 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(refreshCalls, 0);
+      final zh = lookupAppLocalizations(const Locale('zh'));
       expect(find.byType(UpdateDot), findsOneWidget);
-      final badge = find.bySemanticsLabel('有新版本 0.2.0');
+      final badge = find.bySemanticsLabel(zh.updateAvailableBadge('0.2.0'));
       expect(badge, findsOneWidget);
       expect(
         tester
@@ -273,9 +282,9 @@ void main() {
         isFalse,
       );
 
-      await tester.tap(find.text('v0.1.0'));
+      await tester.tap(find.byKey(const ValueKey('about-version-pill')));
       await tester.pumpAndSettle();
-      expect(find.text('发现新版本'), findsNothing);
+      expect(find.text(zh.updateDiscoverNewVersion), findsNothing);
       expect(opened, isEmpty);
       semantics.dispose();
     },
@@ -337,14 +346,21 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      final zh = lookupAppLocalizations(const Locale('zh'));
       // 1. 有更新：弹出更新弹窗（无「不再提醒」），点击「前往下载」打开链接
-      await tester.tap(find.text('检查更新'));
+      await tester.tap(find.byKey(const ValueKey('about-check-update')));
       await tester.pumpAndSettle();
       expect(forceFlags, [true]);
-      expect(find.text('发现新版本'), findsOneWidget);
-      expect(find.text('不再提醒'), findsNothing);
-      expect(find.text('取消'), findsOneWidget);
-      await tester.tap(find.text('前往下载'));
+      expect(find.text(zh.updateDiscoverNewVersion), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('update-dialog-no-remind')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('update-dialog-cancel')),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(const ValueKey('update-dialog-download')));
       await tester.pumpAndSettle();
       expect(opened, [
         'https://github.com/Dr1mH4X/FlSpeak/releases/tag/v0.2.0',
@@ -352,22 +368,22 @@ void main() {
 
       // 2. 已是最新：弹出单按钮提示框
       mode = 'upToDate';
-      await tester.tap(find.text('检查更新'));
+      await tester.tap(find.byKey(const ValueKey('about-check-update')));
       await tester.pumpAndSettle();
       expect(forceFlags, [true, true]);
-      expect(find.text('已是最新版本'), findsOneWidget);
-      await tester.tap(find.text('关闭'));
+      expect(find.text(zh.updateUpToDate), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('update-dialog-close')));
       await tester.pumpAndSettle();
-      expect(find.text('已是最新版本'), findsNothing);
+      expect(find.text(zh.updateUpToDate), findsNothing);
 
       // 3. 网络失败：通过 NoticeCenter 报错误横幅，不弹出「已是最新版」
       mode = 'error';
-      await tester.tap(find.text('检查更新'));
+      await tester.tap(find.byKey(const ValueKey('about-check-update')));
       await tester.pumpAndSettle();
-      expect(find.text('已是最新版本'), findsNothing);
+      expect(find.text(zh.updateUpToDate), findsNothing);
       final notices = container.read(noticeCenterProvider);
       expect(notices, isNotEmpty);
-      expect(notices.first.message, '检查更新失败，请稍后重试');
+      expect(notices.first.message, zh.updateCheckFailed);
       expect(notices.first.tone, NoticeTone.error);
     },
   );

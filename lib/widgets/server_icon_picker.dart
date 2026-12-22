@@ -61,6 +61,7 @@ class ServerIconGrid extends StatelessWidget {
       children: [
         for (final icon in choices)
           SizedBox(
+            key: ValueKey('server-icon-${icon.id}'),
             width: 80,
             child: Semantics(
               button: true,

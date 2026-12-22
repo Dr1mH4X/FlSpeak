@@ -697,7 +697,7 @@ void main() {
     expect(freshPick.action, NoticeAction.openImageUploadSettings);
     expect(
       freshPick.message,
-      'Cloud host needs a redemption code — tap to open settings',
+      lookupAppLocalizations(const Locale('en')).cloudImageCdkRequired,
     );
     expect(api.cloudQuotaChecks, 0);
 

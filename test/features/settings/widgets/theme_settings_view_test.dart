@@ -114,7 +114,7 @@ Future<ProviderContainer> _mountSettings(
 }
 
 Future<void> _openAppearance(WidgetTester tester) async {
-  final appearance = find.widgetWithText(SettingsTile, '外观');
+  final appearance = find.byKey(const ValueKey('settings-theme'));
   await tester.ensureVisible(appearance);
   await tester.tap(appearance);
   await tester.pumpAndSettle();
@@ -132,7 +132,6 @@ void main() {
       expect(find.byType(MiniScreen), findsOneWidget);
       expect(find.byType(Tooltip), findsNothing);
       expect(find.byType(SettingsOptionsTile<VoiceMeterSource>), findsNothing);
-      expect(find.text('标签切换动画'), findsNothing);
 
       // 点击预览底栏第二个标签触发实时淡入淡出。
       final previewRect = tester.getRect(find.byType(ThemeLivePreview));
@@ -141,7 +140,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // 返回后验证 VoiceMeterSource 已迁入「通用 -> 语音」。
+      // 返回后验证 VoiceMeterSource 位于「语音」终末页。
       await tester.tap(
         find.bySemanticsLabel(
           MaterialLocalizations.of(tester.element(find.byType(SettingsPage)))
@@ -149,12 +148,12 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.widgetWithText(SettingsTile, '通用'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.widgetWithText(SettingsTile, '语音'));
+      final voiceEntry = find.byKey(const ValueKey('settings-voice'));
+      await tester.ensureVisible(voiceEntry);
+      await tester.tap(voiceEntry);
       await tester.pumpAndSettle();
       expect(
-        find.widgetWithText(SettingsOptionsTile<VoiceMeterSource>, '音频显示'),
+        find.byKey(const ValueKey('settings-voice-meter')),
         findsOneWidget,
       );
     },
@@ -171,18 +170,18 @@ void main() {
         AppThemePreference.system,
       );
 
-      await tester.tap(find.widgetWithText(DecorationListItem, '浅色'));
+      await tester.tap(find.byKey(const ValueKey('theme-mode-light')));
       await tester.pumpAndSettle();
       expect(
         container.read(preferencesProvider).theme,
         AppThemePreference.light,
       );
 
-      await tester.tap(find.widgetWithText(DecorationListItem, '纯黑'));
+      await tester.tap(find.byKey(const ValueKey('pure-black-on')));
       await tester.pumpAndSettle();
       expect(container.read(preferencesProvider).pureBlack, isTrue);
 
-      final docked = find.widgetWithText(DecorationListItem, '停靠');
+      final docked = find.byKey(const ValueKey('bottom-bar-docked'));
       await tester.ensureVisible(docked);
       await tester.tap(docked);
       await tester.pumpAndSettle();
@@ -191,7 +190,7 @@ void main() {
         isFalse,
       );
 
-      final ultra = find.widgetWithText(DecorationListItem, '极致');
+      final ultra = find.byKey(const ValueKey('liquid-glass-ultra'));
       await tester.ensureVisible(ultra);
       await tester.tap(ultra);
       await tester.pumpAndSettle();
@@ -205,6 +204,7 @@ void main() {
   testWidgets(
     'theme color defaults to #C44D78, supports custom Hex/Palette add, context menu delete, ColorStyle, and reset',
     (tester) async {
+      final zh = lookupAppLocalizations(const Locale('zh'));
       final container = await _mountSettings(tester);
       await _openAppearance(tester);
 
@@ -213,14 +213,14 @@ void main() {
         defaultPrimaryColor,
       );
       expect(find.bySemanticsLabel('#C44D78'), findsOneWidget);
-      expect(find.bySemanticsLabel('重置'), findsNothing);
+      expect(find.byKey(const ValueKey('theme-color-reset')), findsNothing);
 
       // 更改配色风格。
-      final styleTile = find.widgetWithText(ListItem<AppColorStyle>, '配色风格');
+      final styleTile = find.byKey(const ValueKey('theme-color-style'));
       await tester.ensureVisible(styleTile);
       await tester.tap(styleTile);
       await tester.pumpAndSettle();
-      await tester.tap(find.text('单色').last);
+      await tester.tap(find.text(zh.settingsColorStyleMonochrome).last);
       await tester.pumpAndSettle();
       expect(
         container.read(preferencesProvider).colorStyle,
@@ -228,8 +228,8 @@ void main() {
       );
 
       // 出现重置按钮，点击添色打开 Palette 与 HexColorField。
-      expect(find.bySemanticsLabel('重置'), findsWidgets);
-      final addButton = find.bySemanticsLabel('添加颜色');
+      expect(find.byKey(const ValueKey('theme-color-reset')), findsWidgets);
+      final addButton = find.byKey(const ValueKey('theme-color-add'));
       await tester.ensureVisible(addButton);
       await tester.tap(addButton);
       await tester.pumpAndSettle();
@@ -237,7 +237,7 @@ void main() {
       expect(find.byType(Palette), findsOneWidget);
       expect(find.byType(HexColorField), findsOneWidget);
       // 确认滑块模式渲染三组滑块。
-      await tester.tap(find.text('滑块'));
+      await tester.tap(find.text(zh.settingsColorSliders));
       await tester.pumpAndSettle();
       expect(
         find.descendant(
@@ -247,9 +247,12 @@ void main() {
         findsNWidgets(3),
       );
 
-      await tester.enterText(find.byType(HexColorField), '2F6F5E');
+      await tester.enterText(
+        find.byKey(const ValueKey('palette-hex-field')),
+        '2F6F5E',
+      );
       await tester.pumpAndSettle();
-      await tester.tap(find.bySemanticsLabel('完成'));
+      await tester.tap(find.byKey(const ValueKey('theme-color-sheet-done')));
       await tester.pumpAndSettle();
 
       expect(container.read(preferencesProvider).primaryColor, 0xFF2F6F5E);
@@ -263,9 +266,9 @@ void main() {
         buttons: kSecondaryMouseButton,
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.text('删除').last);
+      await tester.tap(find.text(zh.settingsColorDelete).last);
       await tester.pumpAndSettle();
-      await tester.tap(find.text('删除').last);
+      await tester.tap(find.text(zh.settingsColorDelete).last);
       await tester.pumpAndSettle();
       expect(
         container.read(preferencesProvider).primaryColors.contains(0xFF2F6F5E),
@@ -273,11 +276,11 @@ void main() {
       );
 
       // 重置主题色回到 #C44D78 与 vivid。
-      final resetBtn = find.bySemanticsLabel('重置').first;
+      final resetBtn = find.byKey(const ValueKey('theme-color-reset'));
       await tester.ensureVisible(resetBtn);
       await tester.tap(resetBtn);
       await tester.pumpAndSettle();
-      await tester.tap(find.widgetWithText(FilledButton, '重置'));
+      await tester.tap(find.widgetWithText(FilledButton, zh.settingsReset));
       await tester.pumpAndSettle();
       expect(
         container.read(preferencesProvider).primaryColor,
@@ -300,22 +303,29 @@ void main() {
       final container = await _mountSettings(tester);
       await _openAppearance(tester);
 
-      final fontCard = find.text('默认').last;
+      final zh = lookupAppLocalizations(const Locale('zh'));
+      final fontCard = find.byKey(const ValueKey('settings-font-family-card'));
       await tester.ensureVisible(fontCard);
       await tester.tap(fontCard);
       await tester.pumpAndSettle();
 
       expect(find.byType(FontFamilyView), findsOneWidget);
-      expect(find.byType(SearchField), findsOneWidget);
+      expect(find.byKey(const ValueKey('font-search-field')), findsOneWidget);
       expect(find.text('Inter'), findsOneWidget);
 
-      await tester.enterText(find.byType(SearchField), 'NoSuchFont');
+      await tester.enterText(
+        find.byKey(const ValueKey('font-search-field')),
+        'NoSuchFont',
+      );
       await tester.pumpAndSettle();
-      expect(find.text('未找到匹配的字体'), findsOneWidget);
+      expect(find.text(zh.settingsFontNoResults), findsOneWidget);
 
-      await tester.enterText(find.byType(SearchField), 'Inter');
+      await tester.enterText(
+        find.byKey(const ValueKey('font-search-field')),
+        'Inter',
+      );
       await tester.pumpAndSettle();
-      await tester.tap(find.widgetWithText(DecorationListItem, 'Inter'));
+      await tester.tap(find.byKey(const ValueKey('font-option-Inter')));
       await tester.pumpAndSettle();
       expect(container.read(preferencesProvider).fontFamily, 'Inter');
     },
@@ -334,13 +344,13 @@ void main() {
       );
       await _openAppearance(tester);
 
-      final fontCard = find.text('默认').last;
+      final fontCard = find.byKey(const ValueKey('settings-font-family-card'));
       await tester.ensureVisible(fontCard);
       await tester.tap(fontCard);
       await tester.pumpAndSettle();
 
       expect(find.byType(FontFamilyView), findsOneWidget);
-      await tester.tap(find.widgetWithText(DecorationListItem, 'Roboto Mono'));
+      await tester.tap(find.byKey(const ValueKey('font-option-Roboto Mono')));
       await tester.pumpAndSettle();
       expect(container.read(preferencesProvider).fontFamily, 'Roboto Mono');
     },
@@ -352,19 +362,20 @@ void main() {
       final container = await _mountSettings(tester);
       await _openAppearance(tester);
 
-      final customSegment = find.text('自定义');
+      final zh = lookupAppLocalizations(const Locale('zh'));
+      final customSegment = find.text(zh.settingsTextScaleCustom);
       await tester.ensureVisible(customSegment);
       await tester.tap(customSegment);
       await tester.pumpAndSettle();
       expect(container.read(preferencesProvider).textScaleEnabled, isTrue);
 
-      final slider = find.byType(Slider);
+      final slider = find.byKey(const ValueKey('settings-text-scale-slider'));
       await tester.ensureVisible(slider);
       await tester.drag(slider, const Offset(180, 0));
       await tester.pumpAndSettle();
       expect(container.read(preferencesProvider).textScale, greaterThan(1.0));
 
-      final resetBtn = find.bySemanticsLabel('重置').last;
+      final resetBtn = find.byKey(const ValueKey('settings-text-scale-reset'));
       await tester.ensureVisible(resetBtn);
       await tester.tap(resetBtn);
       await tester.pumpAndSettle();

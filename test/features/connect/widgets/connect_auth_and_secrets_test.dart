@@ -23,11 +23,14 @@ import 'package:flspeak/localization.dart';
 import 'package:flspeak/theme/app_theme.dart';
 import 'package:flspeak/widgets/prism.dart';
 
+final _zh = lookupAppLocalizations(const Locale('zh'));
+
 class _AuthController extends SessionController {
   _AuthController(this._initial);
 
   final SessionView _initial;
   final connectCalls = <ConnectAuthOptionsView?>[];
+  final addCalls = <ServerProfileOptionsView?>[];
   final updateCalls = <ServerProfileOptionsView?>[];
   int resetCalls = 0;
   final List<CoreError?> scriptedConnectErrors = [];
@@ -50,6 +53,23 @@ class _AuthController extends SessionController {
       throw nextError;
     }
     return true;
+  }
+
+  @override
+  Future<ServerProfileView> addServer({
+    required String label,
+    required String address,
+    ServerProfileOptionsView? options,
+  }) async {
+    addCalls.add(options);
+    return ServerProfileView(
+      id: 'added-1',
+      label: label,
+      host: address,
+      port: 9987,
+      explicitPort: false,
+      defaultChannel: options?.defaultChannel,
+    );
   }
 
   @override
@@ -137,19 +157,30 @@ void main() {
       await tester.pumpAndSettle();
 
       // Step 1: 1028 server password prompt appears with save checkbox unchecked.
-      expect(find.text('服务器密码'), findsWidgets);
-      expect(find.byType(Checkbox), findsOneWidget);
-      await tester.enterText(find.byType(TextField), ' srv-pass ');
-      await tester.tap(find.byType(Checkbox));
+      expect(find.text(_zh.serverPasswordTitle), findsWidgets);
+      expect(
+        find.byKey(const ValueKey('connect-auth-save-checkbox')),
+        findsOneWidget,
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('connect-auth-password-field')),
+        ' srv-pass ',
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('connect-auth-save-checkbox')),
+      );
       await tester.pumpAndSettle();
-      await tester.tap(find.widgetWithText(FilledButton, '连接'));
+      await tester.tap(find.byKey(const ValueKey('connect-auth-submit')));
       await tester.pumpAndSettle();
 
       // Step 2: 781 default channel password prompt appears with skip button.
-      expect(find.text('默认频道密码'), findsWidgets);
-      expect(find.text('跳过默认频道'), findsOneWidget);
-      await tester.enterText(find.byType(TextField), 'chan-pass');
-      await tester.tap(find.widgetWithText(FilledButton, '连接'));
+      expect(find.text(_zh.serverDefaultChannelPasswordTitle), findsWidgets);
+      expect(find.byKey(const ValueKey('connect-auth-skip')), findsOneWidget);
+      await tester.enterText(
+        find.byKey(const ValueKey('connect-auth-password-field')),
+        'chan-pass',
+      );
+      await tester.tap(find.byKey(const ValueKey('connect-auth-submit')));
       await tester.pumpAndSettle();
 
       expect(await resultFuture, isTrue);
@@ -209,13 +240,22 @@ void main() {
       await tester.tap(find.text('Go'));
       await tester.pumpAndSettle();
 
-      expect(find.byType(Checkbox), findsNothing);
-      await tester.enterText(find.byType(TextField), 'temp-pw');
-      await tester.tap(find.widgetWithText(FilledButton, '连接'));
+      expect(
+        find.byKey(const ValueKey('connect-auth-save-checkbox')),
+        findsNothing,
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('connect-auth-password-field')),
+        'temp-pw',
+      );
+      await tester.tap(find.byKey(const ValueKey('connect-auth-submit')));
       await tester.pumpAndSettle();
 
-      expect(find.byType(Checkbox), findsNothing);
-      await tester.tap(find.text('跳过默认频道'));
+      expect(
+        find.byKey(const ValueKey('connect-auth-save-checkbox')),
+        findsNothing,
+      );
+      await tester.tap(find.byKey(const ValueKey('connect-auth-skip')));
       await tester.pumpAndSettle();
 
       expect(await resultFuture, isTrue);
@@ -239,12 +279,12 @@ void main() {
       await tester.pumpWidget(_wrapApp(container, const SecretsLockedBanner()));
       await tester.pumpAndSettle();
 
-      expect(find.text('无法解锁已保存的服务器凭据'), findsOneWidget);
-      await tester.tap(find.text('重置凭据库'));
+      expect(find.text(_zh.secretsLockedNotice), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('secrets-locked-reset')));
       await tester.pumpAndSettle();
 
-      expect(find.text('重置本地凭据库'), findsOneWidget);
-      await tester.tap(find.widgetWithText(FilledButton, '重置'));
+      expect(find.text(_zh.secretsResetTitle), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('secrets-reset-confirm')));
       await tester.pumpAndSettle();
 
       expect(controller.resetCalls, 1);
@@ -301,32 +341,44 @@ void main() {
       await tester.pumpAndSettle();
 
       // Implicit default port prefills bare host without :9987.
-      final textFields = find.byType(TextField);
       expect(
-        tester.widget<TextField>(textFields.at(0)).controller!.text,
+        tester
+            .widget<TextField>(
+              find.byKey(const ValueKey('server-address-field')),
+            )
+            .controller!
+            .text,
         'ts.example.com',
       );
 
       // Connection options auto-expanded because secrets exist.
       // Click "Use current channel" to populate escaped path.
-      final useCurrent = find.text('使用当前频道');
+      final useCurrent = find.byKey(
+        const ValueKey('server-use-current-channel'),
+      );
       await tester.ensureVisible(useCurrent);
       await tester.pumpAndSettle();
       await tester.tap(useCurrent);
       await tester.pumpAndSettle();
 
-      // Clear server password, leave default channel password unchanged, set trimmed privilege key.
-      final clearFirst = find.text('清除').first;
-      await tester.ensureVisible(clearFirst);
+      // Clear server password, leave default channel password unchanged, and omit one-time privilege key in edit mode.
+      final clearServerPassword = find.byKey(
+        const ValueKey('server-password-clear'),
+      );
+      await tester.ensureVisible(clearServerPassword);
       await tester.pumpAndSettle();
-      await tester.tap(clearFirst);
+      await tester.tap(clearServerPassword);
       await tester.pumpAndSettle();
-      await tester.ensureVisible(textFields.last);
-      await tester.pumpAndSettle();
-      await tester.enterText(textFields.last, '  KEY-123  ');
-      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('server-privilege-key-section')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('server-privilege-key-field')),
+        findsNothing,
+      );
 
-      await tester.tap(find.widgetWithText(FilledButton, '保存'));
+      await tester.tap(find.byKey(const ValueKey('server-dialog-submit')));
       await tester.pumpAndSettle();
 
       expect(controller.updateCalls, hasLength(1));
@@ -334,7 +386,64 @@ void main() {
       expect(opts.defaultChannel, r'Voice/Squad\/1');
       expect(opts.serverPassword, const SecretUpdateView.clear());
       expect(opts.defaultChannelPassword, const SecretUpdateView.unchanged());
-      expect(opts.privilegeKey, const SecretUpdateView.set_(value: 'KEY-123'));
+      expect(opts.privilegeKey, const SecretUpdateView.unchanged());
+    },
+  );
+
+  testWidgets(
+    'add server dialog also omits privilege key and submits unchanged',
+    (tester) async {
+      final controller = _AuthController(const SessionView());
+      final container = ProviderContainer(
+        overrides: [
+          sessionViewProvider.overrideWith(() => controller),
+          preferencesStoreProvider.overrideWithValue(
+            PreferencesStore.inMemory(),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        _wrapApp(
+          container,
+          Builder(
+            builder: (context) => FilledButton(
+              onPressed: () => showAddServerDialog(context),
+              child: const Text('Add'),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Add'));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.byKey(const ValueKey('server-address-field')),
+        'ts.example.com',
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('server-connection-options-toggle')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey('server-privilege-key-section')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('server-privilege-key-field')),
+        findsNothing,
+      );
+
+      await tester.tap(find.byKey(const ValueKey('server-dialog-submit')));
+      await tester.pumpAndSettle();
+
+      expect(controller.addCalls, hasLength(1));
+      expect(
+        controller.addCalls.single!.privilegeKey,
+        const SecretUpdateView.unchanged(),
+      );
     },
   );
 }

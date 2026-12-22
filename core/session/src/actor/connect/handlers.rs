@@ -23,6 +23,7 @@ pub(super) fn register_handlers(
                 epoch,
                 message: TextMessageView {
                     seq: 0,
+                    history_cursor: 0,
                     from: message.invoker_name,
                     from_uid: message.invoker_uid,
                     from_id: message.invoker_id,

@@ -23,6 +23,8 @@ import 'package:flspeak/localization.dart';
 import 'package:flspeak/theme/app_theme.dart';
 import 'package:flspeak/widgets/prism.dart';
 
+final _zh = lookupAppLocalizations(const Locale('zh'));
+
 final _png = base64Decode(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8'
   '/x8AAwMCAO+jS1sAAAAASUVORK5CYII=',
@@ -108,7 +110,7 @@ Future<ProviderContainer> _mount(
     ),
   );
   await tester.pumpAndSettle();
-  await tester.tap(find.bySemanticsLabel('管理头像'));
+  await tester.tap(find.byKey(const ValueKey('member-details-avatar')));
   await tester.pumpAndSettle();
   return container;
 }
@@ -120,14 +122,14 @@ void main() {
     final core = _FakeCore();
     await _mount(tester, core: core, input: _FakeAvatarInput(() async => _png));
 
-    await tester.tap(find.text('选择图片'));
+    await tester.tap(find.byKey(const ValueKey('avatar-choose')));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('保存'));
+    await tester.tap(find.byKey(const ValueKey('avatar-save')));
     await tester.pumpAndSettle();
 
     expect(core.uploads, 1);
     expect(core.uploadedBytes, _png);
-    expect(find.text('头像'), findsNothing);
+    expect(find.text(_zh.avatarTitle), findsNothing);
   });
 
   testWidgets(
@@ -140,11 +142,11 @@ void main() {
         input: _FakeAvatarInput(() async => null),
       );
 
-      await tester.tap(find.text('删除头像'));
+      await tester.tap(find.byKey(const ValueKey('avatar-delete')));
       await tester.pumpAndSettle();
 
       expect(core.deletes, 1);
-      expect(find.text('头像'), findsNothing);
+      expect(find.text(_zh.avatarTitle), findsNothing);
     },
   );
 
@@ -158,13 +160,13 @@ void main() {
       input: const _FakeAvatarInput(_tooLarge),
     );
 
-    await tester.tap(find.text('选择图片'));
+    await tester.tap(find.byKey(const ValueKey('avatar-choose')));
     await tester.pumpAndSettle();
 
     expect(core.uploads, 0);
     expect(
       container.read(noticeCenterProvider).single.message,
-      '所选图片过大，上限为 1.0 MiB。',
+      contains('1.0 MiB'),
     );
   });
 
@@ -179,16 +181,16 @@ void main() {
       input: _FakeAvatarInput(() async => _png),
     );
 
-    await tester.tap(find.text('选择图片'));
+    await tester.tap(find.byKey(const ValueKey('avatar-choose')));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('保存'));
+    await tester.tap(find.byKey(const ValueKey('avatar-save')));
     await tester.pumpAndSettle();
 
     expect(core.uploads, 0);
-    expect(find.text('头像'), findsOneWidget);
+    expect(find.text(_zh.avatarTitle), findsOneWidget);
     expect(
       container.read(noticeCenterProvider).single.message,
-      '你在该服务器不能更换头像。',
+      _zh.avatarPermissionDenied,
     );
   });
 }

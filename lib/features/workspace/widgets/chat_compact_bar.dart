@@ -5,6 +5,7 @@ class _CompactWorkspaceBottomBar extends ConsumerStatefulWidget {
     super.key,
     required this.input,
     required this.focusNode,
+    required this.composerAuraMode,
     required this.canSend,
     required this.sending,
     this.uploadingImage = false,
@@ -27,6 +28,7 @@ class _CompactWorkspaceBottomBar extends ConsumerStatefulWidget {
 
   final TextEditingController input;
   final FocusNode focusNode;
+  final ValueListenable<AiComposerAuraMode> composerAuraMode;
   final bool canSend;
   final bool sending;
   final bool uploadingImage;
@@ -163,6 +165,7 @@ class _CompactWorkspaceBottomBarState
       context,
       floating: floating,
       child: IconButton(
+        key: const ValueKey('compact-voice-attach'),
         onPressed: enabled ? widget.onPickImage : null,
         style: ButtonStyle.from(
           foregroundColor: scheme.onSurface,
@@ -185,7 +188,7 @@ class _CompactWorkspaceBottomBarState
   }) {
     final scheme = context.scheme;
     final texts = context.texts;
-    return _buildSlotSurface(
+    final surface = _buildSlotSurface(
       context,
       floating: floating,
       shape: AppShape.xl,
@@ -203,6 +206,7 @@ class _CompactWorkspaceBottomBarState
                   skipTraversal: true,
                   onKeyEvent: widget.onKeyEvent,
                   child: TextField(
+                    key: const ValueKey('chat-composer-field'),
                     controller: widget.input,
                     focusNode: widget.focusNode,
                     enabled: widget.canSend,
@@ -246,6 +250,17 @@ class _CompactWorkspaceBottomBarState
             ],
           ),
         ),
+      ),
+    );
+    return ValueListenableBuilder<AiComposerAuraMode>(
+      valueListenable: widget.composerAuraMode,
+      child: surface,
+      builder: (context, auraMode, child) => AiComposerAura(
+        key: const ValueKey('chat-composer-ai-aura'),
+        mode: auraMode,
+        borderRadius: AppRadius.xl,
+        compact: true,
+        child: child!,
       ),
     );
   }
@@ -315,6 +330,7 @@ class _CompactWorkspaceBottomBarState
             floating: floating,
             color: bgColor,
             child: Semantics(
+              key: const ValueKey('compact-voice-mute-toggle'),
               button: true,
               label: muted ? l10n.voiceUnmute : l10n.voiceMute,
               child: AnimatedInkWell(
@@ -344,6 +360,7 @@ class _CompactWorkspaceBottomBarState
           floating: floating,
           color: pttActive ? scheme.primary : null,
           child: Semantics(
+            key: const ValueKey('compact-voice-ptt-toggle'),
             button: true,
             label: l10n.voiceHoldToTalk,
             child: GestureDetector(
@@ -379,6 +396,7 @@ class _CompactWorkspaceBottomBarState
       context,
       floating: floating,
       child: IconButton(
+        key: const ValueKey('compact-voice-keyboard'),
         onPressed: _switchToTextInput,
         style: ButtonStyle.from(
           foregroundColor: scheme.onSurface,
@@ -422,6 +440,7 @@ class _CompactWorkspaceBottomBarState
           child: ClipRSuperellipse(
             borderRadius: AppRadius.full,
             child: Semantics(
+              key: const ValueKey('compact-voice-ptt'),
               button: true,
               label: active ? l10n.voiceTalking : l10n.voiceHoldToTalk,
               child: Listener(
@@ -472,6 +491,7 @@ class _CompactWorkspaceBottomBarState
             children: [
               Expanded(
                 child: _VoiceControlSegment(
+                  key: const ValueKey('compact-voice-mute'),
                   icon: muted ? Icons.mic_off_rounded : Icons.mic_rounded,
                   label: muted ? l10n.voiceUnmute : l10n.voiceMute,
                   backgroundColor: muted
@@ -496,6 +516,7 @@ class _CompactWorkspaceBottomBarState
               ),
               Expanded(
                 child: _VoiceControlSegment(
+                  key: const ValueKey('compact-voice-deafen'),
                   icon: deafened
                       ? Icons.headset_off_rounded
                       : Icons.headphones_rounded,
@@ -532,6 +553,7 @@ class _CompactWorkspaceBottomBarState
       floating: floating,
       color: scheme.error,
       child: IconButton(
+        key: const ValueKey('compact-voice-disconnect'),
         onPressed: sessionBusy
             ? null
             : () => unawaited(
@@ -680,6 +702,7 @@ class _CompactWorkspaceBottomBarState
 
 class _VoiceControlSegment extends StatelessWidget {
   const _VoiceControlSegment({
+    super.key,
     required this.icon,
     required this.label,
     required this.backgroundColor,

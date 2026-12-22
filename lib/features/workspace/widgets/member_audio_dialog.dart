@@ -103,6 +103,7 @@ class _MemberLocalAudioFormState extends ConsumerState<_MemberLocalAudioForm> {
               ),
             ),
             Switch(
+              key: const ValueKey('member-audio-mute'),
               value: effectiveMuted,
               onChanged: (value) {
                 final currentOffset = effectiveOffset;
@@ -140,6 +141,7 @@ class _MemberLocalAudioFormState extends ConsumerState<_MemberLocalAudioForm> {
                 size: TonalButtonSize.section,
                 child: ElasticPress(
                   child: IconButton(
+                    key: const ValueKey('member-audio-reset'),
                     onPressed: () {
                       setState(() {
                         _draggingOffset = null;
@@ -167,6 +169,7 @@ class _MemberLocalAudioFormState extends ConsumerState<_MemberLocalAudioForm> {
             ],
             Text(
               formatted,
+              key: const ValueKey('member-audio-value'),
               style: AppTextStyle.subheadline
                   .of(context, emphasized: effectiveOffset != 0)
                   .copyWith(
@@ -180,6 +183,7 @@ class _MemberLocalAudioFormState extends ConsumerState<_MemberLocalAudioForm> {
           child: Semantics(
             label: l10n.memberLocalVolume,
             child: Slider(
+              key: const ValueKey('member-audio-slider'),
               min: _minOffset.toDouble(),
               max: _maxOffset.toDouble(),
               divisions: _divisions,

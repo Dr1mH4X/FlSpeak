@@ -125,6 +125,7 @@ Widget _wrapApp(ProviderContainer container, Widget child) {
 }
 
 void main() {
+  final zh = lookupAppLocalizations(const Locale('zh'));
   testWidgets(
     'ServerBadge prefers server icon in auto mode and honors preset override',
     (tester) async {
@@ -229,10 +230,11 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('跟随服务器'), findsOneWidget);
+      expect(find.byKey(const ValueKey('server-icon-auto')), findsOneWidget);
+      expect(find.text(zh.serverIconAuto), findsOneWidget);
       expect(find.byType(Image), findsOneWidget);
 
-      await tester.tap(find.text('跟随服务器'));
+      await tester.tap(find.byKey(const ValueKey('server-icon-auto')));
       expect(picked, ServerIconChoice.auto);
     },
   );

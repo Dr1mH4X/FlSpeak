@@ -23,6 +23,9 @@ import 'package:flspeak/features/workspace/widgets/client_actions.dart';
 import 'package:flspeak/theme/app_theme.dart';
 import 'package:flspeak/widgets/prism.dart';
 
+final _zh = lookupAppLocalizations(const Locale('zh'));
+final _en = lookupAppLocalizations(const Locale('en'));
+
 const _peer = ClientView(id: 2, nickname: 'Peer', uid: 'peer', channelId: 5);
 
 class _Controller extends SessionController {
@@ -177,9 +180,9 @@ void main() {
       locale: const Locale('en'),
       textScaler: const TextScaler.linear(2),
     );
-    await tester.tap(find.text('Kick from server'));
+    await tester.tap(find.text(_en.kickServer));
     await tester.pumpAndSettle();
-    expect(find.widgetWithText(FilledButton, 'Confirm kick'), findsOneWidget);
+    expect(find.byKey(const ValueKey('kick-confirm')), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -197,8 +200,8 @@ void main() {
           .widget<PopupMenu>(find.byType(PopupMenu))
           .items
           .firstWhere((item) => item.label == label);
-      expect(menu('踢出频道').onPressed, isNull);
-      expect(menu('踢出服务器').onPressed, isNull);
+      expect(menu(_zh.kickChannel).onPressed, isNull);
+      expect(menu(_zh.kickServer).onPressed, isNull);
       context.access.channel = true;
       context.container.invalidate(sessionAccessProvider);
       await tester.pumpAndSettle();
@@ -206,9 +209,9 @@ void main() {
       await tester.tapAt(Offset.zero);
       await tester.pumpAndSettle();
       await _openActionsMenu(tester);
-      await tester.tap(find.text('踢出频道'));
+      await tester.tap(find.text(_zh.kickChannel));
       await tester.pumpAndSettle();
-      expect(find.widgetWithText(FilledButton, '确认踢出'), findsOneWidget);
+      expect(find.byKey(const ValueKey('kick-confirm')), findsOneWidget);
     },
   );
 
@@ -216,15 +219,18 @@ void main() {
     'server kick requires confirmation, prevents duplicates and retains reason after refusal',
     (tester) async {
       final context = await _mount(tester);
-      await tester.tap(find.text('踢出服务器'));
+      await tester.tap(find.text(_zh.kickServer));
       await tester.pumpAndSettle();
       expect(context.controller.calls, isEmpty);
-      await tester.enterText(find.byType(TextField), 'reason | test');
-      await tester.tap(find.widgetWithText(FilledButton, '确认踢出'));
+      await tester.enterText(
+        find.byKey(const ValueKey('kick-reason-field')),
+        'reason | test',
+      );
+      await tester.tap(find.byKey(const ValueKey('kick-confirm')));
       await tester.pump();
       expect(
         tester
-            .widget<FilledButton>(find.widgetWithText(FilledButton, '确认踢出'))
+            .widget<FilledButton>(find.byKey(const ValueKey('kick-confirm')))
             .onPressed,
         isNull,
       );
@@ -242,7 +248,7 @@ void main() {
         tester.widget<TextField>(find.byType(TextField)).controller!.text,
         'reason | test',
       );
-      await tester.tap(find.widgetWithText(FilledButton, '确认踢出'));
+      await tester.tap(find.byKey(const ValueKey('kick-confirm')));
       await tester.pump();
       context.controller.pending!.complete(true);
       await tester.pumpAndSettle();
@@ -255,15 +261,15 @@ void main() {
     tester,
   ) async {
     final context = await _mount(tester);
-    await tester.tap(find.text('踢出频道'));
+    await tester.tap(find.text(_zh.kickChannel));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('取消'));
+    await tester.tap(find.byKey(const ValueKey('kick-cancel')));
     await tester.pumpAndSettle();
     expect(context.controller.calls, isEmpty);
     await _openActionsMenu(tester);
-    await tester.tap(find.text('踢出频道'));
+    await tester.tap(find.text(_zh.kickChannel));
     await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(FilledButton, '确认踢出'));
+    await tester.tap(find.byKey(const ValueKey('kick-confirm')));
     await tester.pump();
     expect(context.controller.calls.single.target, KickTarget.channel);
     expect(context.controller.calls.single.reason, '');
@@ -273,14 +279,14 @@ void main() {
 
   testWidgets('reconnect invalidates an open confirmation', (tester) async {
     final context = await _mount(tester);
-    await tester.tap(find.text('踢出服务器'));
+    await tester.tap(find.text(_zh.kickServer));
     await tester.pumpAndSettle();
     context.controller.reconnect();
     await tester.pumpAndSettle();
-    expect(find.text('连接已变化，请重试。'), findsOneWidget);
+    expect(find.text(_zh.kickConnectionChanged), findsOneWidget);
     expect(
       tester
-          .widget<FilledButton>(find.widgetWithText(FilledButton, '确认踢出'))
+          .widget<FilledButton>(find.byKey(const ValueKey('kick-confirm')))
           .onPressed,
       isNull,
     );
@@ -291,14 +297,14 @@ void main() {
     'channel move and permission revocation disable a pending confirmation',
     (tester) async {
       final context = await _mount(tester);
-      await tester.tap(find.text('踢出频道'));
+      await tester.tap(find.text(_zh.kickChannel));
       await tester.pumpAndSettle();
       context.access.channel = false;
       context.container.invalidate(sessionAccessProvider);
       await tester.pumpAndSettle();
       expect(
         tester
-            .widget<FilledButton>(find.widgetWithText(FilledButton, '确认踢出'))
+            .widget<FilledButton>(find.byKey(const ValueKey('kick-confirm')))
             .onPressed,
         isNull,
       );
@@ -307,16 +313,16 @@ void main() {
       await tester.pumpAndSettle();
       expect(
         tester
-            .widget<FilledButton>(find.widgetWithText(FilledButton, '确认踢出'))
+            .widget<FilledButton>(find.byKey(const ValueKey('kick-confirm')))
             .onPressed,
         isNotNull,
       );
       context.controller.movePeer();
       await tester.pumpAndSettle();
-      expect(find.text('成员已离线或更换频道，请重新选择'), findsOneWidget);
+      expect(find.text(_zh.kickTargetUnavailable), findsOneWidget);
       expect(
         tester
-            .widget<FilledButton>(find.widgetWithText(FilledButton, '确认踢出'))
+            .widget<FilledButton>(find.byKey(const ValueKey('kick-confirm')))
             .onPressed,
         isNull,
       );

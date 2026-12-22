@@ -14,16 +14,24 @@ impl Actor {
                     self.clear_dm_typing_peer(message.from_id);
                 }
                 message.seq = self.alloc_message_seq();
-                self.push_recent_message(message.clone());
                 if let Some(server_id) = self.active_server_id.clone() {
                     let path = store::history_path(&self.store_path);
-                    if let Err(message) = store::append_history(&path, &server_id, &message).await {
-                        crate::log_warn!(error = message; "failed to write message history");
-                        self.emit(SessionEvent::Failed {
-                            message: crate::notices::SESSION_HISTORY_WRITE_FAILED.into(),
-                        });
+                    match store::append_history(&path, &server_id, &message).await {
+                        Ok(cursor) => {
+                            message.history_cursor = cursor;
+                            if self.oldest_history_cursor.is_none() && cursor > 0 {
+                                self.oldest_history_cursor = Some(cursor);
+                            }
+                        }
+                        Err(err) => {
+                            crate::log_warn!(error = err; "failed to write message history");
+                            self.emit(SessionEvent::Failed {
+                                message: crate::notices::SESSION_HISTORY_WRITE_FAILED.into(),
+                            });
+                        }
                     }
                 }
+                self.push_recent_message(message.clone());
                 let is_incoming_dm = message.target_mode == 1 && !message.from_self;
                 self.emit(SessionEvent::TextMessage(message));
                 if is_incoming_dm {

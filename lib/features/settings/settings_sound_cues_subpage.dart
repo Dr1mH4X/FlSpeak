@@ -29,6 +29,7 @@ mixin _SettingsSoundCuesSubpageMixin on _SettingsPageStateBase {
             title: l10n.settingsSoundCues,
             items: [
               SettingsTile(
+                key: const ValueKey('settings-sound-cues-enabled'),
                 icon: Icons.notifications_active_outlined,
                 title: l10n.settingsSoundCuesEnabled,
                 trailing: Switch(
@@ -93,6 +94,7 @@ mixin _SettingsSoundCuesSubpageMixin on _SettingsPageStateBase {
   }) {
     final enabled = _isGroupEnabled(soundCues.events, group);
     return SettingsTile(
+      key: ValueKey('settings-sound-cue-group-${group.name}'),
       icon: _soundCueGroupIcon(group),
       title: _soundCueGroupLabel(l10n, group),
       subtitle: hasCustom ? l10n.settingsSoundCueCustom : null,
@@ -258,6 +260,7 @@ class _SoundCueVolumeTileState extends ConsumerState<_SoundCueVolumeTile> {
     final formatted = '$effectiveVolume%';
 
     return DecorationListItem(
+      key: const ValueKey('settings-sound-cues-volume'),
       leading: Icon(
         Icons.volume_up_rounded,
         size: IconSizes.standard,
@@ -282,6 +285,7 @@ class _SoundCueVolumeTileState extends ConsumerState<_SoundCueVolumeTile> {
               ),
               Text(
                 formatted,
+                key: const ValueKey('settings-sound-cues-volume-value'),
                 style: AppTextStyle.subheadline
                     .of(context, emphasized: effectiveVolume != 100)
                     .copyWith(
@@ -295,6 +299,7 @@ class _SoundCueVolumeTileState extends ConsumerState<_SoundCueVolumeTile> {
             child: Semantics(
               label: l10n.settingsSoundCuesVolume,
               child: Slider(
+                key: const ValueKey('settings-sound-cues-volume-slider'),
                 min: _minVolume.toDouble(),
                 max: _maxVolume.toDouble(),
                 divisions: _maxVolume,
@@ -368,6 +373,7 @@ class _SoundCueGroupModal extends ConsumerWidget {
       children: [
         for (final cue in cues) ...[
           Padding(
+            key: ValueKey('sound-cue-${cue.id}'),
             padding: const EdgeInsets.symmetric(vertical: 8),
             child: Row(
               children: [
@@ -398,6 +404,7 @@ class _SoundCueGroupModal extends ConsumerWidget {
                 ),
                 const SizedBox(width: 8),
                 IconButton(
+                  key: ValueKey('sound-cue-${cue.id}-preview'),
                   onPressed: () => unawaited(
                     ref
                         .read(sessionViewProvider.notifier)
@@ -410,6 +417,7 @@ class _SoundCueGroupModal extends ConsumerWidget {
                 ),
                 const SizedBox(width: 4),
                 TonalButton(
+                  key: ValueKey('sound-cue-${cue.id}-replace'),
                   size: TonalButtonSize.compact,
                   label: l10n.settingsSoundCueReplace,
                   onPressed: () => unawaited(() async {
@@ -426,6 +434,7 @@ class _SoundCueGroupModal extends ConsumerWidget {
                 if (customByCueId.containsKey(cue.id)) ...[
                   const SizedBox(width: 4),
                   IconButton(
+                    key: ValueKey('sound-cue-${cue.id}-reset'),
                     onPressed: () => unawaited(
                       ref
                           .read(sessionViewProvider.notifier)

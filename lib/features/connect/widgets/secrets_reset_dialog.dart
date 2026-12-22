@@ -25,6 +25,21 @@ Future<bool> showResetSecretStoreDialog(
         context,
         title: l10n.secretsResetTitle,
         builder: (context) => _ResetSecretStoreBody(l10n: l10n),
+        footer: (context) => ModalActionBar(
+          actions: [
+            ModalAction(
+              key: const ValueKey('secrets-reset-cancel'),
+              label: l10n.commonCancel,
+              onPressed: () => Navigator.of(context).pop(false),
+            ),
+            ModalAction(
+              key: const ValueKey('secrets-reset-confirm'),
+              label: l10n.secretsResetConfirm,
+              tone: ModalActionTone.destructive,
+              onPressed: () => Navigator.of(context).pop(true),
+            ),
+          ],
+        ),
       ) ??
       false;
   if (!confirmed || !context.mounted) {
@@ -41,38 +56,9 @@ class _ResetSecretStoreBody extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = context.scheme;
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Text(
-          l10n.secretsResetWarning,
-          style: context.texts.bodyMedium?.copyWith(
-            color: scheme.onSurfaceVariant,
-          ),
-        ),
-        const SizedBox(height: 16),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.end,
-          children: [
-            TextButton(
-              onPressed: () => Navigator.of(context).pop(false),
-              child: Text(l10n.commonCancel),
-            ),
-            const SizedBox(width: 8),
-            ElasticButton(
-              child: FilledButton(
-                style: ButtonStyle.from(
-                  backgroundColor: scheme.error,
-                  foregroundColor: scheme.onError,
-                ),
-                onPressed: () => Navigator.of(context).pop(true),
-                child: Text(l10n.secretsResetConfirm),
-              ),
-            ),
-          ],
-        ),
-      ],
+    return Text(
+      l10n.secretsResetWarning,
+      style: context.texts.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
     );
   }
 }
@@ -124,6 +110,7 @@ class SecretsLockedBanner extends ConsumerWidget {
             ),
             const SizedBox(width: 8),
             TextButton(
+              key: const ValueKey('secrets-locked-reset'),
               onPressed: busy
                   ? null
                   : () => showResetSecretStoreDialog(context, ref),

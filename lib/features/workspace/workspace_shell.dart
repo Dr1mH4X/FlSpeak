@@ -214,8 +214,9 @@ class _WorkspaceShellState extends ConsumerState<WorkspaceShell> {
             serverLabel: activeServerLabel ?? l10n.navWorkspace,
           ),
           actions: [
-            const _CompactMicButton(),
-            const _CompactSpeakerButton(),
+            const TonalButtonGroup(
+              children: [_CompactMicButton(), _CompactSpeakerButton()],
+            ),
             _CompactDisconnectButton(
               onDisconnect: () => unawaited(disconnect()),
             ),
@@ -452,24 +453,16 @@ class _CompactMicButton extends ConsumerWidget {
         (view) => (muted: view.muted, selfSpeaking: view.selfSpeaking),
       ),
     );
-    final foreground = muted
-        ? scheme.onErrorContainer
-        : selfSpeaking
-        ? scheme.onPrimaryContainer
-        : scheme.onSurfaceVariant;
-    final background = muted
-        ? scheme.errorContainer
-        : selfSpeaking
-        ? scheme.primaryContainer
-        : null;
+    final active = muted || selfSpeaking;
     return IconButton(
       onPressed: () =>
           unawaited(ref.read(sessionViewProvider.notifier).setMuted(!muted)),
-      isSelected: muted || selfSpeaking,
-      style: ButtonStyle.from(
-        backgroundColor: background,
-        foregroundColor: foreground,
-      ),
+      isSelected: active,
+      style: active
+          ? ButtonStyle.from(
+              foregroundColor: muted ? scheme.error : scheme.primary,
+            )
+          : null,
       icon: Icon(
         muted ? Icons.mic_off_rounded : Icons.mic_rounded,
         size: IconSizes.toolbar,
@@ -494,12 +487,7 @@ class _CompactSpeakerButton extends ConsumerWidget {
         ref.read(sessionViewProvider.notifier).setDeafened(!deafened),
       ),
       isSelected: deafened,
-      style: deafened
-          ? ButtonStyle.from(
-              backgroundColor: scheme.errorContainer,
-              foregroundColor: scheme.onErrorContainer,
-            )
-          : null,
+      style: deafened ? ButtonStyle.from(foregroundColor: scheme.error) : null,
       icon: Icon(
         deafened ? Icons.headset_off_rounded : Icons.headphones_rounded,
         size: IconSizes.toolbar,

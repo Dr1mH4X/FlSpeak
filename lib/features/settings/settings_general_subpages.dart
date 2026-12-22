@@ -32,6 +32,8 @@ mixin _SettingsGeneralSubpagesMixin on _SettingsPageStateBase {
         HotkeyAction.pushToTalk => l10n.settingsHotkeyPushToTalk,
         HotkeyAction.toggleAway => l10n.settingsHotkeyToggleAway,
         HotkeyAction.toggleVoiceMode => l10n.settingsHotkeyToggleVoiceMode,
+        HotkeyAction.disconnect => l10n.settingsHotkeyDisconnect,
+        HotkeyAction.toggleScreenShare => l10n.settingsHotkeyToggleScreenShare,
       };
 
   IconData _hotkeyActionIcon(HotkeyAction action) => switch (action) {
@@ -40,6 +42,8 @@ mixin _SettingsGeneralSubpagesMixin on _SettingsPageStateBase {
     HotkeyAction.pushToTalk => Icons.record_voice_over_rounded,
     HotkeyAction.toggleAway => Icons.nights_stay_outlined,
     HotkeyAction.toggleVoiceMode => Icons.campaign_outlined,
+    HotkeyAction.disconnect => Icons.link_off_rounded,
+    HotkeyAction.toggleScreenShare => Icons.screen_share_outlined,
   };
 
   String _hotkeySubtitle(
@@ -80,12 +84,15 @@ mixin _SettingsGeneralSubpagesMixin on _SettingsPageStateBase {
     required HotkeyActionStatus? status,
     String? title,
   }) {
+    final tileKey = ValueKey('settings-hotkey-${action.name}');
     return SettingsTile(
+      key: tileKey,
       icon: _hotkeyActionIcon(action),
       title: title ?? _hotkeyActionTitle(l10n, action),
       subtitle: _hotkeySubtitle(l10n, binding, status),
       trailing: binding != null && status?.needsPermission == true
           ? TonalButton(
+              key: ValueKey('settings-hotkey-${action.name}-authorize'),
               size: TonalButtonSize.compact,
               label: l10n.settingsPttHotkeyGrantPermission,
               onPressed: () => unawaited(_authorizeHotkey()),
@@ -138,6 +145,7 @@ mixin _SettingsGeneralSubpagesMixin on _SettingsPageStateBase {
             title: l10n.settingsScreenShareCapture,
             items: [
               SettingsOptionsTile<ScreenShareResolutionPreset>(
+                key: const ValueKey('settings-screen-share-resolution'),
                 icon: Icons.hd_rounded,
                 title: l10n.settingsScreenShareResolution,
                 options: ScreenShareResolutionPreset.values,
@@ -152,6 +160,7 @@ mixin _SettingsGeneralSubpagesMixin on _SettingsPageStateBase {
                 },
               ),
               SettingsOptionsTile<ScreenShareFrameRatePreset>(
+                key: const ValueKey('settings-screen-share-frame-rate'),
                 icon: Icons.speed_rounded,
                 title: l10n.settingsScreenShareFrameRate,
                 options: ScreenShareFrameRatePreset.values,
@@ -171,6 +180,7 @@ mixin _SettingsGeneralSubpagesMixin on _SettingsPageStateBase {
             title: l10n.settingsScreenShareEncoding,
             items: [
               SettingsOptionsTile<ScreenShareCodecPreference>(
+                key: const ValueKey('settings-screen-share-codec'),
                 icon: Icons.memory_rounded,
                 title: l10n.settingsScreenShareCodec,
                 options: ScreenShareCodecPreference.values,
@@ -184,6 +194,7 @@ mixin _SettingsGeneralSubpagesMixin on _SettingsPageStateBase {
                 },
               ),
               SettingsOptionsTile<ScreenShareDegradationPreference>(
+                key: const ValueKey('settings-screen-share-degradation'),
                 icon: Icons.network_check_rounded,
                 title: l10n.settingsScreenShareDegradation,
                 options: ScreenShareDegradationPreference.values,

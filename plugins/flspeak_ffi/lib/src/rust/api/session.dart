@@ -9,7 +9,7 @@ import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 part 'session.freezed.dart';
 
 // These functions are ignored because they are not marked as `pub`: `cancel_events`, `from_snapshot`, `image_progress_callback`, `map_avatar_error`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
 
 /// 抓取第三方图片 URL。myTS 的 `ts.file.myts` 附件不经过这里。
 Future<Uint8List> fetchImage({
@@ -199,6 +199,10 @@ abstract class CoreSession implements RustOpaqueInterface {
 
   Future<void> clearCustomSoundCue({required String cueId});
 
+  Future<void> clearHistory();
+
+  Future<void> clearMediaCache();
+
   /// 向私聊对端发送关闭私聊状态（`clientchatclosed`），忽略未连接或协议拒绝。
   Future<void> closePrivateChat({required int clientId});
 
@@ -299,6 +303,14 @@ abstract class CoreSession implements RustOpaqueInterface {
   Future<List<ServerIconView>> listServerIcons();
 
   Future<List<ServerProfileView>> listServers();
+
+  Future<CoreHistoryPage> loadHistoryPage({
+    int? targetMode,
+    int? targetId,
+    String? peerUid,
+    int? beforeCursor,
+    required int limit,
+  });
 
   Future<Uint8List?> loadSelfAvatarSnapshot();
 
@@ -458,6 +470,8 @@ abstract class CoreSession implements RustOpaqueInterface {
 
   /// 在按需订阅模式下订阅聚焦的频道（全服订阅已开启时为空操作）。
   Future<void> subscribeChannel({required int channelId});
+
+  Future<void> updateNickname({required String nickname});
 
   Future<ServerProfileView> updateServer({
     required String id,
@@ -1227,10 +1241,14 @@ sealed class CoreEvent with _$CoreEvent {
   /// 私聊正在输入中的活跃对端列表（按 `client_id` 排序）。
   const factory CoreEvent.typing({required List<TypingPeerView> peers}) =
       CoreEvent_Typing;
-  const factory CoreEvent.history({required List<CoreMessage> messages}) =
-      CoreEvent_History;
+  const factory CoreEvent.history({
+    required List<CoreMessage> messages,
+    @Default(false) bool hasMore,
+    int? oldestCursor,
+  }) = CoreEvent_History;
   const factory CoreEvent.textMessage({
     @Default(0) int seq,
+    @Default(0) int historyCursor,
     required String from,
     required String fromUid,
     required int fromId,
@@ -1358,6 +1376,31 @@ sealed class CoreEvent with _$CoreEvent {
   const factory CoreEvent.failed({required String message}) = CoreEvent_Failed;
 }
 
+class CoreHistoryPage {
+  final List<CoreMessage> messages;
+  final bool hasMore;
+  final int? oldestCursor;
+
+  const CoreHistoryPage({
+    required this.messages,
+    required this.hasMore,
+    this.oldestCursor,
+  });
+
+  @override
+  int get hashCode =>
+      messages.hashCode ^ hasMore.hashCode ^ oldestCursor.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CoreHistoryPage &&
+          runtimeType == other.runtimeType &&
+          messages == other.messages &&
+          hasMore == other.hasMore &&
+          oldestCursor == other.oldestCursor;
+}
+
 @freezed
 sealed class CoreImageTransferEvent with _$CoreImageTransferEvent {
   const CoreImageTransferEvent._();
@@ -1446,6 +1489,7 @@ class CoreMemberAudioOverride {
 
 class CoreMessage {
   final int seq;
+  final int historyCursor;
   final String from;
   final String fromUid;
   final int fromId;
@@ -1460,6 +1504,7 @@ class CoreMessage {
 
   const CoreMessage({
     this.seq = 0,
+    this.historyCursor = 0,
     required this.from,
     required this.fromUid,
     required this.fromId,
@@ -1474,6 +1519,7 @@ class CoreMessage {
   @override
   int get hashCode =>
       seq.hashCode ^
+      historyCursor.hashCode ^
       from.hashCode ^
       fromUid.hashCode ^
       fromId.hashCode ^
@@ -1490,6 +1536,7 @@ class CoreMessage {
       other is CoreMessage &&
           runtimeType == other.runtimeType &&
           seq == other.seq &&
+          historyCursor == other.historyCursor &&
           from == other.from &&
           fromUid == other.fromUid &&
           fromId == other.fromId &&
@@ -1962,6 +2009,8 @@ class SessionHydrationView {
   final List<ChannelView> channels;
   final List<ClientView> clients;
   final List<CoreMessage> messages;
+  final bool hasMoreHistory;
+  final int? oldestHistoryCursor;
   final int latestMessageSeq;
   final CoreVoiceState voice;
   final Int32List speaking;
@@ -1987,6 +2036,8 @@ class SessionHydrationView {
     required this.channels,
     required this.clients,
     required this.messages,
+    this.hasMoreHistory = false,
+    this.oldestHistoryCursor,
     required this.latestMessageSeq,
     required this.voice,
     required this.speaking,
@@ -2014,6 +2065,8 @@ class SessionHydrationView {
       channels.hashCode ^
       clients.hashCode ^
       messages.hashCode ^
+      hasMoreHistory.hashCode ^
+      oldestHistoryCursor.hashCode ^
       latestMessageSeq.hashCode ^
       voice.hashCode ^
       speaking.hashCode ^
@@ -2043,6 +2096,8 @@ class SessionHydrationView {
           channels == other.channels &&
           clients == other.clients &&
           messages == other.messages &&
+          hasMoreHistory == other.hasMoreHistory &&
+          oldestHistoryCursor == other.oldestHistoryCursor &&
           latestMessageSeq == other.latestMessageSeq &&
           voice == other.voice &&
           speaking == other.speaking &&
