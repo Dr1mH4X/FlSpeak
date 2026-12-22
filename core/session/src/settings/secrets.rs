@@ -382,7 +382,14 @@ impl SecretStore {
         {
             let dp_provider: Arc<dyn KeychainProvider> = Arc::new(AppleKeychainProvider);
             let legacy_provider: Arc<dyn KeychainProvider> = Arc::new(AppleLegacyKeychainProvider);
-            let dp_probe = AppleKeychainProvider::load_master_key_with_status();
+            let dp_probe = if has_data_protection_keychain_entitlement() {
+                AppleKeychainProvider::load_master_key_with_status()
+            } else {
+                Err((
+                    Some(ERR_SEC_MISSING_ENTITLEMENT_VALUE),
+                    "process lacks macOS Data Protection Keychain entitlement".to_string(),
+                ))
+            };
             Self::open_macos_with_probe(dir, dp_provider, dp_probe, legacy_provider)
         }
         #[cfg(any(not(target_os = "macos"), test))]
@@ -1214,6 +1221,143 @@ pub(crate) fn write_atomic_0600(path: &Path, bytes: &[u8]) -> Result<(), SecretS
 #[cfg(any(target_os = "macos", test))]
 const ERR_SEC_MISSING_ENTITLEMENT_VALUE: i32 = -34018;
 
+/// 检测当前 macOS 进程是否具备 Data Protection Keychain 所需的非 ad-hoc 签名、Team ID 与 entitlement。
+/// `SecItemCopyMatching` 在缺少 entitlement 时常返回 `-25300` 而非 `-34018`，写入才会报错，因此必须先校验签名元数据。
+#[cfg(target_os = "macos")]
+fn has_data_protection_keychain_entitlement() -> bool {
+    use std::ffi::c_void;
+    use std::ptr;
+
+    const K_SEC_CS_SIGNING_INFORMATION: u32 = 2;
+    const K_SEC_CS_DYNAMIC_INFORMATION: u32 = 8;
+    const K_SEC_CODE_SIGNATURE_ADHOC: i64 = 2;
+    const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
+    const K_CF_NUMBER_SINT64_TYPE: isize = 4;
+
+    #[link(name = "Security", kind = "framework")]
+    unsafe extern "C" {
+        static kSecCodeInfoFlags: *const c_void;
+        static kSecCodeInfoTeamIdentifier: *const c_void;
+        static kSecCodeInfoEntitlementsDict: *const c_void;
+
+        fn SecCodeCopySelf(flags: u32, self_code: *mut *mut c_void) -> i32;
+        fn SecCodeCopyStaticCode(
+            code: *const c_void,
+            flags: u32,
+            static_code: *mut *mut c_void,
+        ) -> i32;
+        fn SecCodeCopySigningInformation(
+            code: *const c_void,
+            flags: u32,
+            information: *mut *const c_void,
+        ) -> i32;
+    }
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFRelease(cf: *const c_void);
+        fn CFGetTypeID(cf: *const c_void) -> usize;
+        fn CFNumberGetTypeID() -> usize;
+        fn CFNumberGetValue(number: *const c_void, the_type: isize, value_ptr: *mut c_void) -> u8;
+        fn CFStringGetTypeID() -> usize;
+        fn CFStringGetLength(the_string: *const c_void) -> isize;
+        fn CFStringCreateWithBytes(
+            alloc: *const c_void,
+            bytes: *const u8,
+            num_bytes: isize,
+            encoding: u32,
+            is_external_representation: u8,
+        ) -> *const c_void;
+        fn CFDictionaryGetTypeID() -> usize;
+        fn CFDictionaryGetValue(the_dict: *const c_void, key: *const c_void) -> *const c_void;
+        fn CFDictionaryContainsKey(the_dict: *const c_void, key: *const c_void) -> u8;
+    }
+
+    struct CfGuard(*const c_void);
+    impl Drop for CfGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: `CfGuard` owns one retain count from a CoreFoundation/Security Copy/Create call.
+                unsafe { CFRelease(self.0) };
+            }
+        }
+    }
+
+    // SAFETY: All calls follow CoreFoundation Create/Copy ownership rules with `CfGuard` releasing non-null refs.
+    unsafe {
+        let mut self_code: *mut c_void = ptr::null_mut();
+        if SecCodeCopySelf(0, &mut self_code) != 0 || self_code.is_null() {
+            return false;
+        }
+        let _self_guard = CfGuard(self_code.cast());
+
+        let mut static_code: *mut c_void = ptr::null_mut();
+        if SecCodeCopyStaticCode(self_code, 0, &mut static_code) != 0 || static_code.is_null() {
+            return false;
+        }
+        let _static_guard = CfGuard(static_code.cast());
+
+        let mut info: *const c_void = ptr::null();
+        let flags = K_SEC_CS_SIGNING_INFORMATION | K_SEC_CS_DYNAMIC_INFORMATION;
+        if SecCodeCopySigningInformation(static_code, flags, &mut info) != 0 || info.is_null() {
+            return false;
+        }
+        let _info_guard = CfGuard(info);
+        if CFGetTypeID(info) != CFDictionaryGetTypeID() {
+            return false;
+        }
+
+        // 1. 必须是正式签名（非 ad-hoc）。
+        let cs_flags_ref = CFDictionaryGetValue(info, kSecCodeInfoFlags);
+        if cs_flags_ref.is_null() || CFGetTypeID(cs_flags_ref) != CFNumberGetTypeID() {
+            return false;
+        }
+        let mut cs_flags: i64 = 0;
+        if CFNumberGetValue(
+            cs_flags_ref,
+            K_CF_NUMBER_SINT64_TYPE,
+            (&mut cs_flags as *mut i64).cast(),
+        ) == 0
+            || (cs_flags & K_SEC_CODE_SIGNATURE_ADHOC) != 0
+        {
+            return false;
+        }
+
+        // 2. 必须具备非空 Team ID。
+        let team_ref = CFDictionaryGetValue(info, kSecCodeInfoTeamIdentifier);
+        if team_ref.is_null()
+            || CFGetTypeID(team_ref) != CFStringGetTypeID()
+            || CFStringGetLength(team_ref) <= 0
+        {
+            return false;
+        }
+
+        // 3. 必须携带 Data Protection Keychain 所需 entitlement 之一。
+        let ents_ref = CFDictionaryGetValue(info, kSecCodeInfoEntitlementsDict);
+        if ents_ref.is_null() || CFGetTypeID(ents_ref) != CFDictionaryGetTypeID() {
+            return false;
+        }
+        const REQUIRED_KEYS: [&str; 3] = [
+            "keychain-access-groups",
+            "com.apple.application-identifier",
+            "com.apple.security.application-groups",
+        ];
+        for key in REQUIRED_KEYS {
+            let cf_key = CfGuard(CFStringCreateWithBytes(
+                ptr::null(),
+                key.as_ptr(),
+                key.len() as isize,
+                K_CF_STRING_ENCODING_UTF8,
+                0,
+            ));
+            if !cf_key.0.is_null() && CFDictionaryContainsKey(ents_ref, cf_key.0) != 0 {
+                return true;
+            }
+        }
+        false
+    }
+}
+
 #[cfg(all(any(target_os = "macos", target_os = "ios"), not(test)))]
 struct AppleKeychainProvider;
 
@@ -2027,5 +2171,11 @@ mod tests {
         assert_eq!(legacy.calls.load(std::sync::atomic::Ordering::SeqCst), 0);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_adhoc_test_binary_lacks_data_protection_keychain_entitlement() {
+        assert!(!has_data_protection_keychain_entitlement());
     }
 }
