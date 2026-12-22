@@ -37,10 +37,15 @@ class _FakeCore extends Fake implements CoreSession {
 }
 
 class _Controller extends SessionController {
+  _Controller({this.chatScope = ChatScope.server});
+
+  final ChatScope chatScope;
+
   @override
-  SessionView build() => const SessionView(
-    state: CoreSessionState.connected(clientId: 1, channelId: 7),
-    channels: [
+  SessionView build() => SessionView(
+    state: const CoreSessionState.connected(clientId: 1, channelId: 7),
+    chatScope: chatScope,
+    channels: const [
       ChannelView(
         id: 7,
         parentId: 0,
@@ -167,7 +172,9 @@ void main() {
       final container = ProviderContainer(
         overrides: [
           coreSessionProvider.overrideWithValue(core),
-          sessionViewProvider.overrideWith(_Controller.new),
+          sessionViewProvider.overrideWith(
+            () => _Controller(chatScope: ChatScope.channel),
+          ),
         ],
       );
       addTearDown(container.dispose);
@@ -226,7 +233,9 @@ void main() {
       final container = ProviderContainer(
         overrides: [
           coreSessionProvider.overrideWithValue(core),
-          sessionViewProvider.overrideWith(_Controller.new),
+          sessionViewProvider.overrideWith(
+            () => _Controller(chatScope: ChatScope.channel),
+          ),
         ],
       );
       addTearDown(container.dispose);
