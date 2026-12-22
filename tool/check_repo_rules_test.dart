@@ -148,6 +148,48 @@ const BAD: &str = r#"voice.teamspeak.com"#;
     });
   });
 
+  group('scanTestFile', () {
+    test('flags direct string-literal assertions on l10n messages and allows binding or dynamic-parameter checks', () {
+      const bad = '''
+import 'package:flspeak/l10n/app_localizations.dart';
+
+void main() {
+  final zh = lookupAppLocalizations(const Locale('zh'));
+  final custom = AppLocalizations.of(context)!;
+  expect(zh.aboutTitle, '关于');
+  expect(zh.noticeBanDurationMinutes(calc(2)), equals('2 分钟'));
+  expect(
+    lookupAppLocalizations(const Locale('en')).appName,
+    "FlSpeak",
+  );
+  expect(custom.connectGreetingMorning('Alice'), r'早上好');
+  expect(e2eL10nZh.settingsTitle, '设置');
+}
+''';
+      final violations = scanTestFile('test/sample_test.dart', bad);
+      expect(violations, hasLength(5));
+      expect(
+        violations.every((v) => v.rule == 'test-no-l10n-literal-assertion'),
+        isTrue,
+      );
+
+      const allowed = '''
+void main() {
+  // expect(l10n.aboutTitle, '关于');
+  const note = "expect(l10n.aboutTitle, '关于')";
+  final zh = DummyUser('Alice');
+  expect(zh.name, 'Alice');
+  expect(l10n.localeName, 'zh');
+  expect(l10n.aboutTitle, isNotEmpty);
+  expect(l10n.noticeBanDurationMinutes(2), contains('2'));
+  expect(find.text(l10n.aboutTitle), findsOneWidget);
+  expect(describe(l10n), l10n.aboutTitle);
+}
+''';
+      expect(scanTestFile('test/allowed_test.dart', allowed), isEmpty);
+    });
+  });
+
   group('scanArbPair', () {
     test('passes when keys align and fails on drift or orphan metadata', () {
       expect(

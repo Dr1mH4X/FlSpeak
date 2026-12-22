@@ -8,6 +8,7 @@
 | 你在改什么（Changing） | 动手前必读（Read） | 核心人工核查点 |
 |---|---|---|
 | Flutter 界面、弹窗、文案 | [ui.md](ui.md)、[lib/AGENTS.md](../../lib/AGENTS.md) | 经 `lib/widgets/prism.dart` 复用 `prism_ui` 并 `hide` 冲突 `material_ui` 控件；文案极简、无实现细节外溢；图标按钮提供 `semanticLabel`；文案入 `arb/`。 |
+| Dart 测试、本地化校验 | [../testing.md](../testing.md) | 禁纯文案复读测试；Widget 定位优先用稳定 `Key`，文案绑定断言引用生成 `l10n`；动态插值只断言参数；ARB 测试只测结构。 |
 | Flutter 性能、列表、动画、休眠 | [ui-performance.md](ui-performance.md)、[../ui-design.md](../ui-design.md) | 长列表用 `PrismListView`/`SliverPrismList`；窄 `.select` + `MemoBuilder`/`WidthBuilder`；高频绘制隔 `RepaintBoundary` + `CustomPaint(repaint:)`；后台同步休眠；缩略图限 `cacheWidth`。 |
 | 会话生命周期、Actor、并发 | [../architecture.md](../architecture.md)、[../backend.md](../backend.md)、[core/AGENTS.md](../../core/AGENTS.md) | `Client` 协议调用仅经 `core/session` Actor 串行执行；断线/切频道清理收口至子状态 `reset_*`。 |
 | 连接边界、地址校验、文件/图片传输 | [../connection-boundary.md](../connection-boundary.md)、[core/AGENTS.md](../../core/AGENTS.md) | 不连官方云或 myTeamSpeak；放宽边界先写 [决策记录](../../.agents/notes/AGENTS.md) 并补相似域名与重定向测试。 |

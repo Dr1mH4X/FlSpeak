@@ -35,6 +35,7 @@ List<RuleViolation> scanRepository(Directory root) {
     ...checkRustBoundaries(root),
     ...checkForbiddenHostLiterals(root),
     ...checkDartRules(root),
+    ...checkTestL10nRules(root),
     ...checkArbKeyParity(root),
     ...checkPlatformSecurity(root),
     ...checkCiVersionConsistency(root),
@@ -441,6 +442,176 @@ List<int> _findBoxDecorationWithBorderRadius(String codeOnly) {
     if (found) hits.add(match.start);
   }
   return hits;
+}
+
+// ── 3b. Test localization copy-assertion guardrails ─────────────────────────
+
+const _l10nDefaultAliases = <String>{
+  'l10n',
+  '_l10n',
+  'localizations',
+  'zhL10n',
+  'enL10n',
+};
+
+const _l10nLocaleAliases = <String>{'zh', '_zh', 'en', '_en'};
+
+const _l10nNonMessageMembers = <String>{
+  'localeName',
+  'toString',
+  'runtimeType',
+  'hashCode',
+};
+
+final _l10nAliasPattern = RegExp(r'^[A-Za-z_]\w*[lL]10n\w*$');
+
+final _l10nBindingPattern = RegExp(
+  r'\b(?:late\s+)?(?:final|var)\s+(?:[A-Za-z_]\w*\??\s+)?([A-Za-z_]\w*)\s*=\s*(?:lookupAppLocalizations|AppLocalizations\.of)\b',
+);
+
+final _l10nFileMarkerPattern = RegExp(
+  r'\b(?:lookupAppLocalizations|AppLocalizations)\b',
+);
+
+final _expectCallPattern = RegExp(r'\bexpect\s*\(');
+final _inlineLookupPattern = RegExp(
+  r'(?:lookupAppLocalizations|AppLocalizations\.of)\s*\(',
+);
+final _identPattern = RegExp(r'[A-Za-z_]\w*');
+final _equalsCallPattern = RegExp(r'equals\s*\(');
+
+List<RuleViolation> checkTestL10nRules(Directory root) {
+  final violations = <RuleViolation>[];
+  final testDir = Directory(p.join(root.path, 'test'));
+  if (!testDir.existsSync()) return violations;
+
+  for (final file in _filesWithExtension(testDir, '.dart')) {
+    final rel = _relPosix(file.path, root.path);
+    violations.addAll(scanTestFile(rel, file.readAsStringSync()));
+  }
+  return violations;
+}
+
+List<RuleViolation> scanTestFile(String rawRel, String source) {
+  final rel = _posix(rawRel);
+  final violations = <RuleViolation>[];
+  final stripped = _stripComments(source, isDart: true);
+  final stringSpans = _stringLiterals(stripped, isDart: true).toList();
+  var spanCursor = 0;
+
+  bool isInsideString(int offset) {
+    while (spanCursor < stringSpans.length &&
+        stringSpans[spanCursor].end <= offset) {
+      spanCursor++;
+    }
+    return spanCursor < stringSpans.length &&
+        stringSpans[spanCursor].start <= offset &&
+        offset < stringSpans[spanCursor].end;
+  }
+
+  final hasL10nMarker = _l10nFileMarkerPattern
+      .allMatches(stripped)
+      .any((m) => !isInsideString(m.start));
+  spanCursor = 0;
+
+  final receivers = <String>{
+    ..._l10nDefaultAliases,
+    if (hasL10nMarker) ..._l10nLocaleAliases,
+  };
+  for (final m in _l10nBindingPattern.allMatches(stripped)) {
+    if (!isInsideString(m.start)) {
+      receivers.add(m.group(1)!);
+    }
+  }
+  spanCursor = 0;
+
+  int skipWs(int i) {
+    while (i < stripped.length && stripped.codeUnitAt(i) <= 0x20) {
+      i++;
+    }
+    return i;
+  }
+
+  for (final match in _expectCallPattern.allMatches(stripped)) {
+    if (isInsideString(match.start)) continue;
+    var i = skipWs(match.end);
+
+    final inlineMatch = _inlineLookupPattern.matchAsPrefix(stripped, i);
+    if (inlineMatch != null) {
+      final close = _skipBalancedParens(stripped, inlineMatch.end - 1);
+      if (close == null) continue;
+      i = close;
+      if (i < stripped.length && (stripped[i] == '!' || stripped[i] == '?')) {
+        i++;
+      }
+    } else {
+      final recvMatch = _identPattern.matchAsPrefix(stripped, i);
+      if (recvMatch == null) continue;
+      final recv = recvMatch.group(0)!;
+      if (!receivers.contains(recv) && !_l10nAliasPattern.hasMatch(recv)) {
+        continue;
+      }
+      i = recvMatch.end;
+    }
+
+    i = skipWs(i);
+    if (i >= stripped.length || stripped[i] != '.') continue;
+    i = skipWs(i + 1);
+    final memberMatch = _identPattern.matchAsPrefix(stripped, i);
+    if (memberMatch == null) continue;
+    final member = memberMatch.group(0)!;
+    if (_l10nNonMessageMembers.contains(member)) continue;
+    i = skipWs(memberMatch.end);
+
+    if (i < stripped.length && stripped[i] == '(') {
+      final close = _skipBalancedParens(stripped, i);
+      if (close == null) continue;
+      i = skipWs(close);
+    }
+
+    if (i >= stripped.length || stripped[i] != ',') continue;
+    i = skipWs(i + 1);
+
+    final equalsMatch = _equalsCallPattern.matchAsPrefix(stripped, i);
+    if (equalsMatch != null) {
+      i = skipWs(equalsMatch.end);
+    }
+
+    if (_matchStringLiteral(stripped, i, isDart: true) != null) {
+      violations.add(
+        RuleViolation(
+          rel,
+          _lineAt(source, match.start),
+          'test-no-l10n-literal-assertion',
+          'do not assert localized message "$member" against a string literal; delete pure copy-echo tests or assert dynamic parameters only (see docs/testing.md)',
+        ),
+      );
+    }
+  }
+
+  return violations;
+}
+
+int? _skipBalancedParens(String source, int openParen) {
+  if (openParen >= source.length || source[openParen] != '(') return null;
+  var depth = 0;
+  var i = openParen;
+  while (i < source.length) {
+    final span = _matchStringLiteral(source, i, isDart: true);
+    if (span != null) {
+      i = span.end;
+      continue;
+    }
+    final ch = source[i];
+    if (ch == '(') {
+      depth++;
+    } else if (ch == ')') {
+      depth--;
+      if (depth == 0) return i + 1;
+    }
+    i++;
+  }
+  return null;
 }
 
 // ── 4. ARB localization key parity ──────────────────────────────────────────
