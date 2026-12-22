@@ -770,21 +770,21 @@ impl SecretStore {
     /// 显式重置本地凭据库：先将旧文件归档为 `.bak`，再重建主密钥并写入校验后的空库以解除 `Locked`。
     pub fn reset(&mut self) -> Result<Option<PathBuf>, SecretStoreError> {
         let path = self.file_path();
-        let mut backup = if path.exists() {
+        let backup = if path.exists() {
             Some(archive_file(&path)?)
         } else {
             None
         };
         #[cfg(any(target_os = "macos", test))]
-        {
+        let backup = {
             let enc_path = self.dir.join(ENCRYPTED_SECRETS_FILE);
             if path != enc_path && enc_path.exists() {
                 let enc_backup = archive_file(&enc_path)?;
-                if backup.is_none() {
-                    backup = Some(enc_backup);
-                }
+                backup.or(Some(enc_backup))
+            } else {
+                backup
             }
-        }
+        };
 
         match &mut self.driver {
             #[cfg(any(target_os = "macos", target_os = "ios", target_os = "windows", test))]
