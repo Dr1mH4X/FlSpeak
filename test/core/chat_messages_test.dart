@@ -22,6 +22,7 @@ class _FakeHistorySession extends Fake implements CoreSession {
   >
   loadCalls = [];
   int clearCalls = 0;
+  int clearMediaCacheCalls = 0;
   Future<CoreHistoryPage> Function({
     int? targetMode,
     int? targetId,
@@ -62,6 +63,11 @@ class _FakeHistorySession extends Fake implements CoreSession {
   @override
   Future<void> clearHistory() async {
     clearCalls++;
+  }
+
+  @override
+  Future<void> clearMediaCache() async {
+    clearMediaCacheCalls++;
   }
 }
 
@@ -507,6 +513,40 @@ void main() {
         final notices = container.read(noticeCenterProvider);
         expect(notices, isNotEmpty);
         expect(notices.last.tone, equals(NoticeTone.info));
+      },
+    );
+
+    test(
+      'clearMediaCache calls CoreSession.clearMediaCache and emits info notice',
+      () async {
+        final fake = _FakeHistorySession();
+        final controller = _SeededSessionController(
+          const SessionView(
+            state: CoreSessionState.connected(clientId: 1, channelId: 7),
+            activeServerId: 'srv-1',
+            connectionEpoch: 1,
+          ),
+        );
+        final container = ProviderContainer(
+          overrides: [
+            coreSessionProvider.overrideWithValue(fake),
+            appLocalizationsProvider.overrideWithValue(
+              lookupAppLocalizations(const Locale('en')),
+            ),
+            sessionViewProvider.overrideWith(() => controller),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        final ok = await container
+            .read(sessionViewProvider.notifier)
+            .clearMediaCache();
+        expect(ok, isTrue);
+        expect(fake.clearMediaCacheCalls, equals(1));
+        final notices = container.read(noticeCenterProvider);
+        expect(notices, isNotEmpty);
+        expect(notices.first.tone, equals(NoticeTone.info));
+        expect(notices.first.message, equals('Cache cleared'));
       },
     );
   });

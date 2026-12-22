@@ -16,7 +16,9 @@ import 'package:material_ui/material_ui.dart'
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:path/path.dart' as p;
 
+import '../../core/logging/logger.dart';
 import '../../core/models.dart';
 import '../../core/notices.dart';
 import '../../core/hotkey_runtime.dart';
@@ -46,11 +48,19 @@ import 'widgets/theme_settings_view.dart';
 
 part 'settings_general_subpages.dart';
 part 'settings_sound_cues_subpage.dart';
+part 'settings_storage_subpage.dart';
 part 'settings_voice_subpage.dart';
 
 enum SettingsCategory { appearance, general, about }
 
-enum GeneralSubcategory { voice, soundCues, hotkeys, screenShare, imageUpload }
+enum GeneralSubcategory {
+  voice,
+  soundCues,
+  hotkeys,
+  screenShare,
+  imageUpload,
+  storage,
+}
 
 /// 设置项页面：宽屏为左侧全局导航侧边栏 + 右侧总览；窄屏为总览。
 /// 二三级详情通过 `showExtend(forceFull: true)` 整页推入，窄屏为 CardPageRoute，
@@ -149,6 +159,7 @@ class _SettingsPageState extends _SettingsPageStateBase
     with
         _SettingsGeneralSubpagesMixin,
         _SettingsSoundCuesSubpageMixin,
+        _SettingsStorageSubpageMixin,
         _SettingsVoiceSubpageMixin {
   Widget _buildOverviewContent(AppLocalizations l10n) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -207,49 +218,6 @@ class _SettingsPageState extends _SettingsPageStateBase
     ],
   );
 
-  Future<void> _confirmClearChatHistory(
-    BuildContext context,
-    AppLocalizations l10n,
-  ) async {
-    final scheme = context.scheme;
-    final confirmed = await showAppModal<bool>(
-      context,
-      title: l10n.settingsClearChatHistoryTitle,
-      builder: (modalContext) => Text(
-        l10n.settingsClearChatHistoryBody,
-        style: modalContext.texts.bodyMedium?.copyWith(
-          color: scheme.onSurfaceVariant,
-          height: 1.5,
-        ),
-      ),
-      footer: (modalContext) => Flexible(
-        child: Wrap(
-          alignment: WrapAlignment.end,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          spacing: 8,
-          runSpacing: 8,
-          children: [
-            TextButton(
-              onPressed: () => Navigator.of(modalContext).pop(false),
-              child: Text(l10n.commonCancel),
-            ),
-            FilledButton(
-              style: ButtonStyle.from(
-                backgroundColor: scheme.error,
-                foregroundColor: scheme.onError,
-              ),
-              onPressed: () => Navigator.of(modalContext).pop(true),
-              child: Text(l10n.settingsClearChatHistoryConfirm),
-            ),
-          ],
-        ),
-      ),
-    );
-    if (confirmed == true && mounted) {
-      await ref.read(sessionViewProvider.notifier).clearChatHistory();
-    }
-  }
-
   Widget _buildGeneralMenuContent(
     AppLocalizations l10n, {
     required bool showHotkeys,
@@ -301,9 +269,10 @@ class _SettingsPageState extends _SettingsPageStateBase
                     _enterGeneralSubcategory(GeneralSubcategory.imageUpload),
               ),
               SettingsTile(
-                icon: Icons.delete_sweep_outlined,
-                title: l10n.settingsClearChatHistory,
-                onTap: () => unawaited(_confirmClearChatHistory(context, l10n)),
+                icon: Icons.storage_outlined,
+                title: l10n.settingsStorage,
+                onTap: () =>
+                    _enterGeneralSubcategory(GeneralSubcategory.storage),
               ),
               if (showDesktopTray)
                 SettingsTile(
@@ -367,6 +336,7 @@ class _SettingsPageState extends _SettingsPageStateBase
       GeneralSubcategory.hotkeys => l10n.settingsHotkeys,
       GeneralSubcategory.screenShare => l10n.settingsScreenShare,
       GeneralSubcategory.imageUpload => l10n.imageHostTitle,
+      GeneralSubcategory.storage => l10n.settingsStorage,
       null => switch (_activeCategory) {
         SettingsCategory.appearance => l10n.settingsTheme,
         SettingsCategory.general => l10n.settingsGeneral,
@@ -400,6 +370,7 @@ class _SettingsPageState extends _SettingsPageStateBase
             l10n,
           ),
           GeneralSubcategory.imageUpload => const ImageHostSettingsView(),
+          GeneralSubcategory.storage => _buildStorageSubpageContent(l10n),
         },
         SettingsCategory.about => const AboutCard(),
         null => const SizedBox.shrink(),

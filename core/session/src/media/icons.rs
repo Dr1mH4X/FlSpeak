@@ -472,6 +472,10 @@ enum IconDiskJob {
         store_path: PathBuf,
         active_server_ids: Vec<String>,
     },
+    ClearChannelIcons {
+        store_path: PathBuf,
+        on_done: tokio::sync::oneshot::Sender<Result<(), String>>,
+    },
 }
 
 impl DiskJob for IconDiskJob {
@@ -588,6 +592,12 @@ impl DiskJob for IconDiskJob {
                 let refs: Vec<&str> = active_server_ids.iter().map(String::as_str).collect();
                 cache::prune_orphans(&store_path, CHANNEL_ICON_SPEC, &refs);
             }
+            IconDiskJob::ClearChannelIcons {
+                store_path,
+                on_done,
+            } => {
+                let _ = on_done.send(cache::clear_all(&store_path, CHANNEL_ICON_SPEC));
+            }
         }
     }
 }
@@ -607,6 +617,18 @@ impl IconDiskQueue {
 
     fn dispatch(&self, job: IconDiskJob) {
         self.inner.dispatch(job);
+    }
+
+    pub(crate) fn clear_channel_icons(
+        &self,
+        store_path: PathBuf,
+    ) -> tokio::sync::oneshot::Receiver<Result<(), String>> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.dispatch(IconDiskJob::ClearChannelIcons {
+            store_path,
+            on_done: tx,
+        });
+        rx
     }
 
     pub(crate) fn load_channel_icon(

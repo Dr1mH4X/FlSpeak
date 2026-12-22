@@ -696,6 +696,24 @@ impl Actor {
             SessionCommand::ClearHistory { reply } => {
                 let _ = reply.send(self.clear_history().await);
             }
+            SessionCommand::ClearMediaCache { reply } => {
+                let result = self
+                    .media
+                    .clear_media_cache(&self.store_path)
+                    .await
+                    .map_err(|err| {
+                        tracing::warn!(
+                            target: "session",
+                            error = %err,
+                            "failed to clear media cache"
+                        );
+                        SessionError::Storage(err)
+                    });
+                if result.is_ok() {
+                    tracing::info!(target: "session", "media cache cleared");
+                }
+                let _ = reply.send(result);
+            }
         }
         true
     }

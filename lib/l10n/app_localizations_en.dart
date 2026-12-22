@@ -2082,4 +2082,31 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsHotkeyToggleScreenShare => 'Toggle screen share';
+
+  @override
+  String get settingsStorage => 'Storage & data';
+
+  @override
+  String get settingsStorageDirectories => 'Directories';
+
+  @override
+  String get settingsStorageDataDir => 'Data directory';
+
+  @override
+  String get settingsStorageCacheDir => 'Cache directory';
+
+  @override
+  String get settingsStorageLogDir => 'Log directory';
+
+  @override
+  String get settingsStorageCopyPath => 'Copy path';
+
+  @override
+  String get settingsStorageCleanup => 'Cleanup';
+
+  @override
+  String get settingsClearCache => 'Clear cache';
+
+  @override
+  String get settingsCacheCleared => 'Cache cleared';
 }

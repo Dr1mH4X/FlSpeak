@@ -1015,5 +1015,14 @@
   "settingsClearChatHistoryConfirm": "清除",
   "settingsChatHistoryCleared": "已清除本地聊天记录",
   "settingsHotkeyDisconnect": "断开连接",
-  "settingsHotkeyToggleScreenShare": "开关屏幕共享"
+  "settingsHotkeyToggleScreenShare": "开关屏幕共享",
+  "settingsStorage": "存储与数据",
+  "settingsStorageDirectories": "目录",
+  "settingsStorageDataDir": "数据目录",
+  "settingsStorageCacheDir": "缓存目录",
+  "settingsStorageLogDir": "日志目录",
+  "settingsStorageCopyPath": "复制地址",
+  "settingsStorageCleanup": "清理",
+  "settingsClearCache": "清理缓存",
+  "settingsCacheCleared": "已清理缓存"
 }

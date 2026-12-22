@@ -203,6 +203,10 @@ enum RemoteImageDiskJob {
         cache_base: PathBuf,
         file_name: String,
     },
+    ClearAll {
+        cache_base: PathBuf,
+        on_done: oneshot::Sender<Result<(), String>>,
+    },
 }
 
 impl DiskJob for RemoteImageDiskJob {
@@ -241,6 +245,12 @@ impl DiskJob for RemoteImageDiskJob {
                 file_name,
             } => {
                 cache::remove_flat_entry(&cache_base, REMOTE_IMAGE_CACHE, &file_name);
+            }
+            RemoteImageDiskJob::ClearAll {
+                cache_base,
+                on_done,
+            } => {
+                let _ = on_done.send(cache::clear_flat_all(&cache_base, REMOTE_IMAGE_CACHE));
             }
         }
     }
@@ -318,6 +328,27 @@ fn remote_loader() -> &'static RemoteImageLoader {
 
 fn cache_file_name(canonical_url: &str) -> String {
     format!("{}.bin", cache::sha256_hex(canonical_url))
+}
+
+/// 清空第三方图片内存负缓存与磁盘 `remote-images/` 目录（按 FIFO 队列与在途落盘串行）。
+pub(crate) async fn clear_remote_image_cache(store_path: &std::path::Path) -> Result<(), String> {
+    let loader = remote_loader();
+    loader
+        .negative_cache
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clear();
+    let Some(cache_base) = cache::resolve_cache_base(store_path).or_else(cache::global_cache_root)
+    else {
+        return Ok(());
+    };
+    let (tx, rx) = oneshot::channel();
+    loader.disk.dispatch(RemoteImageDiskJob::ClearAll {
+        cache_base,
+        on_done: tx,
+    });
+    rx.await
+        .map_err(|_| "remote image disk worker dropped clear request".to_string())?
 }
 
 /// 上传成功后直写远程图片缓存，避免发送方随即二次回拉。

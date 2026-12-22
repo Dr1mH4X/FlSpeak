@@ -197,6 +197,12 @@ final memberAvatarRevisionsProvider =
       MemberAvatarRevisionsController.new,
     );
 
+/// 清理成员头像内存缓存并失效版本号，供「清理缓存」调用。
+void clearMemberAvatarCache(Ref ref) {
+  ref.invalidate(_memberAvatarCacheProvider);
+  ref.invalidate(memberAvatarRevisionsProvider);
+}
+
 final memberAvatarProvider = FutureProvider.autoDispose
     .family<Uint8List?, String>((ref, uid) {
       final cache = ref.watch(_memberAvatarCacheProvider);

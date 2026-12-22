@@ -379,6 +379,30 @@ pub(super) fn remove_flat_entry(cache_base: &Path, spec: FlatCacheSpec, file_nam
     remove_file_in_dir(&flat_dir(cache_base, spec), file_name);
 }
 
+fn remove_dir_if_exists(dir: &Path, label: &str) -> Result<(), String> {
+    match std::fs::remove_dir_all(dir) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(format!("failed to clear {label} cache directory: {err}")),
+    }
+}
+
+/// 清空按服务器组织的指定可重建媒体缓存根目录（不影响兄弟目录与持久数据）。
+pub(super) fn clear_all(store_path: &Path, spec: MediaCacheSpec) -> Result<(), String> {
+    let Some(base) = resolve_cache_base(store_path) else {
+        return Ok(());
+    };
+    remove_dir_if_exists(&base.join(spec.dir_name), spec.dir_name)
+}
+
+/// 清空平铺组织的指定可重建媒体缓存目录（不影响兄弟目录与持久数据）。
+pub(super) fn clear_flat_all(cache_base: &Path, spec: FlatCacheSpec) -> Result<(), String> {
+    if cache_base.as_os_str().is_empty() {
+        return Ok(());
+    }
+    remove_dir_if_exists(&cache_base.join(spec.dir_name), spec.dir_name)
+}
+
 pub(super) fn save_atomic(
     store_path: &Path,
     spec: MediaCacheSpec,
@@ -878,6 +902,50 @@ mod tests {
         );
         remove_server(&store_path, TEST_SPEC, "b.example:9987");
         assert!(!server_dir(&store_path, TEST_SPEC, "b.example:9987").exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clear_all_and_clear_flat_all_remove_only_target_cache_subdir() {
+        let (dir, store_path) = temp_store_path("clear-all");
+        let flat_spec = FlatCacheSpec {
+            dir_name: "remote-images",
+            max_entry_bytes: 1024,
+            max_files: 16,
+            max_bytes: 4096,
+            sync_all: false,
+        };
+        save(&store_path, TEST_SPEC, "srv:9987", "a.bin", &[1, 2]).unwrap();
+        save_flat(&dir, flat_spec, "r.bin", &[3, 4]).unwrap();
+
+        let prefs = dir.join("preferences.json");
+        let server_icons = dir.join("server-icons");
+        let logs = dir.join("logs");
+        let history = dir.join("history");
+        let self_avatar = dir.join("self-avatar.bin");
+        std::fs::create_dir_all(&server_icons).unwrap();
+        std::fs::create_dir_all(&logs).unwrap();
+        std::fs::create_dir_all(&history).unwrap();
+        std::fs::write(&prefs, b"{}").unwrap();
+        std::fs::write(&self_avatar, b"avatar").unwrap();
+
+        clear_all(&store_path, TEST_SPEC).unwrap();
+        assert!(!dir.join(TEST_SPEC.dir_name).exists());
+        assert!(dir.join(flat_spec.dir_name).exists());
+
+        clear_flat_all(&dir, flat_spec).unwrap();
+        assert!(!dir.join(flat_spec.dir_name).exists());
+
+        // Second call is idempotent on missing directories.
+        clear_all(&store_path, TEST_SPEC).unwrap();
+        clear_flat_all(&dir, flat_spec).unwrap();
+
+        assert!(prefs.exists());
+        assert!(server_icons.exists());
+        assert!(logs.exists());
+        assert!(history.exists());
+        assert!(self_avatar.exists());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -233,6 +233,10 @@ enum ChannelImageDiskJob {
         store_path: PathBuf,
         active_server_ids: Vec<String>,
     },
+    ClearAll {
+        store_path: PathBuf,
+        on_done: tokio::sync::oneshot::Sender<Result<(), String>>,
+    },
 }
 
 impl DiskJob for ChannelImageDiskJob {
@@ -289,6 +293,12 @@ impl DiskJob for ChannelImageDiskJob {
             } => {
                 let refs: Vec<&str> = active_server_ids.iter().map(String::as_str).collect();
                 cache::prune_orphans(&store_path, SPEC, &refs);
+            }
+            ChannelImageDiskJob::ClearAll {
+                store_path,
+                on_done,
+            } => {
+                let _ = on_done.send(cache::clear_all(&store_path, SPEC));
             }
         }
     }
@@ -364,6 +374,18 @@ impl ChannelImageDiskQueue {
             store_path,
             active_server_ids,
         });
+    }
+
+    pub(crate) fn clear_all(
+        &self,
+        store_path: PathBuf,
+    ) -> tokio::sync::oneshot::Receiver<Result<(), String>> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.dispatch(ChannelImageDiskJob::ClearAll {
+            store_path,
+            on_done: tx,
+        });
+        rx
     }
 
     #[cfg(test)]

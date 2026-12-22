@@ -80,6 +80,7 @@ Future<void> main() async {
         preferencesStoreProvider.overrideWithValue(preferences),
         identityAvatarInitialBytesProvider.overrideWithValue(initialSelfAvatar),
         storePathProvider.overrideWithValue(storePath),
+        cacheDirProvider.overrideWithValue(cacheDir),
         loggingFailureProvider.overrideWithValue(logging.error),
         sessionBootstrapProvider.overrideWithValue(bootstrap),
       ],

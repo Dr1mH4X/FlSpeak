@@ -378,6 +378,27 @@ mixin _SessionConnectionChatMixin on _SessionControllerBase {
     return ok;
   }
 
+  /// 清理可重建的媒体磁盘缓存与内存图像/头像/频道图标缓存，不影响日志与持久数据。
+  Future<bool> clearMediaCache() async {
+    final ok = await _run(
+      () => ref.read(coreSessionProvider).clearMediaCache(),
+    );
+    if (ok && ref.mounted) {
+      if (!kDebugMode || BindingBase.debugBindingType() != null) {
+        final imageCache = PaintingBinding.instance.imageCache;
+        imageCache.clear();
+        imageCache.clearLiveImages();
+      }
+      clearMemberAvatarCache(ref);
+      ref.invalidate(channelIconProvider);
+      _notify(
+        ref.read(appLocalizationsProvider).settingsCacheCleared,
+        tone: NoticeTone.info,
+      );
+    }
+    return ok;
+  }
+
   void selectDirectRecipient(String uid, {int? clientId}) {
     state = state.copyWith(
       chatScope: ChatScope.direct,

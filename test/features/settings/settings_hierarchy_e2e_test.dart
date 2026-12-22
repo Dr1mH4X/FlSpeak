@@ -56,7 +56,7 @@ void main() {
         expect(find.widgetWithText(SettingsTile, '快捷键'), findsOneWidget);
         expect(find.widgetWithText(SettingsTile, '屏幕共享'), findsOneWidget);
         expect(find.widgetWithText(SettingsTile, '图片上传'), findsOneWidget);
-        expect(find.widgetWithText(SettingsTile, '清除聊天记录'), findsOneWidget);
+        expect(find.widgetWithText(SettingsTile, '存储与数据'), findsOneWidget);
         expect(find.widgetWithText(SettingsTile, '自动检查更新'), findsOneWidget);
         expect(
           find.widgetWithText(SettingsOptionsTile<AppLogLevel>, '日志等级'),

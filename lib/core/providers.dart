@@ -3,7 +3,9 @@ import 'dart:io';
 import 'dart:ui';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/painting.dart' show PaintingBinding;
 import 'package:flutter_webrtc/flutter_webrtc.dart' show SourceType;
+import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flspeak_ffi/flspeak_ffi.dart';
@@ -12,6 +14,7 @@ import '../l10n/app_localizations.dart';
 import 'audio_selection.dart';
 import 'channel_display.dart';
 import 'headless_tray.dart';
+import 'identity/avatars.dart' show clearMemberAvatarCache;
 import 'identity/identity.dart';
 import 'image_host.dart';
 import 'models.dart';
@@ -125,6 +128,11 @@ final clockProvider = Provider<DateTime Function()>((ref) => DateTime.now);
 final storePathProvider = Provider<String>(
   (ref) =>
       throw StateError('storePathProvider must be overridden in ProviderScope'),
+);
+
+/// 可重建媒体缓存根目录；测试未显式覆盖时回退至 `storePath` 同级 `cache/` 目录。
+final cacheDirProvider = Provider<String>(
+  (ref) => p.join(p.dirname(ref.watch(storePathProvider)), 'cache'),
 );
 
 /// 日志初始化失败的原因；null 表示文件日志可用。启动后提示一次。

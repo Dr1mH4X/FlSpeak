@@ -35,6 +35,7 @@ pub(crate) use channel_images::{
     generate_chat_image_filename, is_supported_raster_image, raster_image_format,
 };
 pub(crate) use icons::{IconCache, IconDiskQueue};
+pub(crate) use images::clear_remote_image_cache;
 pub(crate) use progress::{ProgressThrottle, chunked_upload_body};
 
 #[cfg(test)]

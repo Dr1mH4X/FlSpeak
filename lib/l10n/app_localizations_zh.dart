@@ -2013,4 +2013,31 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get settingsHotkeyToggleScreenShare => '开关屏幕共享';
+
+  @override
+  String get settingsStorage => '存储与数据';
+
+  @override
+  String get settingsStorageDirectories => '目录';
+
+  @override
+  String get settingsStorageDataDir => '数据目录';
+
+  @override
+  String get settingsStorageCacheDir => '缓存目录';
+
+  @override
+  String get settingsStorageLogDir => '日志目录';
+
+  @override
+  String get settingsStorageCopyPath => '复制地址';
+
+  @override
+  String get settingsStorageCleanup => '清理';
+
+  @override
+  String get settingsClearCache => '清理缓存';
+
+  @override
+  String get settingsCacheCleared => '已清理缓存';
 }

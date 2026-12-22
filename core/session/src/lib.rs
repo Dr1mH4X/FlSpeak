@@ -900,6 +900,9 @@ pub enum SessionCommand {
     ClearHistory {
         reply: oneshot::Sender<Result<(), SessionError>>,
     },
+    ClearMediaCache {
+        reply: oneshot::Sender<Result<(), SessionError>>,
+    },
     Shutdown,
 }
 
@@ -2037,6 +2040,12 @@ impl SessionHandle {
     pub async fn clear_history(&self) -> Result<(), SessionError> {
         let (reply, rx) = oneshot::channel();
         self.send(SessionCommand::ClearHistory { reply })?;
+        rx.await.map_err(|_| SessionError::Closed)?
+    }
+
+    pub async fn clear_media_cache(&self) -> Result<(), SessionError> {
+        let (reply, rx) = oneshot::channel();
+        self.send(SessionCommand::ClearMediaCache { reply })?;
         rx.await.map_err(|_| SessionError::Closed)?
     }
 

@@ -891,3 +891,60 @@ async fn actor_clear_history_works_connected_and_disconnected_and_emits_empty_hi
     actor.clear_history().await.unwrap();
     let _ = tokio::fs::remove_dir_all(&dir).await;
 }
+
+#[tokio::test]
+async fn actor_clear_media_cache_removes_rebuildable_dirs_and_preserves_persistent_files() {
+    let dir = std::env::temp_dir().join(format!(
+        "flspeak-actor-clear-media-cache-{}",
+        rand::random::<u64>()
+    ));
+    let cache_root = dir.join("cache");
+    let data_root = dir.join("data");
+    tokio::fs::create_dir_all(&cache_root).await.unwrap();
+    tokio::fs::create_dir_all(&data_root).await.unwrap();
+    let store_path = data_root.join("preferences.json");
+    tokio::fs::write(&store_path, b"{}").await.unwrap();
+    crate::media::configure_cache_root(data_root.clone(), cache_root.clone());
+
+    for cache_dir in [
+        "avatars",
+        "channel-icons",
+        "channel-images",
+        "remote-images",
+    ] {
+        let path = cache_root.join(cache_dir);
+        tokio::fs::create_dir_all(&path).await.unwrap();
+        tokio::fs::write(path.join("sample.bin"), b"data")
+            .await
+            .unwrap();
+    }
+    for persist_dir in ["server-icons", "logs", "history"] {
+        let path = data_root.join(persist_dir);
+        tokio::fs::create_dir_all(&path).await.unwrap();
+        tokio::fs::write(path.join("keep.txt"), b"keep")
+            .await
+            .unwrap();
+    }
+    let self_avatar = data_root.join("self-avatar.bin");
+    tokio::fs::write(&self_avatar, b"self").await.unwrap();
+
+    let mut actor = audio_actor();
+    actor.store_path = store_path.clone();
+    actor.media.clear_media_cache(&store_path).await.unwrap();
+
+    for cache_dir in [
+        "avatars",
+        "channel-icons",
+        "channel-images",
+        "remote-images",
+    ] {
+        assert!(!cache_root.join(cache_dir).exists());
+    }
+    for persist_dir in ["server-icons", "logs", "history"] {
+        assert!(data_root.join(persist_dir).join("keep.txt").exists());
+    }
+    assert!(store_path.exists());
+    assert!(self_avatar.exists());
+
+    let _ = tokio::fs::remove_dir_all(&dir).await;
+}

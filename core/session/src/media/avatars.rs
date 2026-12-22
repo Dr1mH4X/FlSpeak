@@ -216,6 +216,10 @@ enum AvatarDiskJob {
     ClearSelfSnapshot {
         store_path: PathBuf,
     },
+    ClearAll {
+        store_path: PathBuf,
+        on_done: tokio::sync::oneshot::Sender<Result<(), String>>,
+    },
 }
 
 impl DiskJob for AvatarDiskJob {
@@ -298,6 +302,12 @@ impl DiskJob for AvatarDiskJob {
                         "failed to clear the self avatar snapshot"
                     );
                 }
+            }
+            AvatarDiskJob::ClearAll {
+                store_path,
+                on_done,
+            } => {
+                let _ = on_done.send(cache::clear_all(&store_path, SPEC));
             }
         }
     }
@@ -382,6 +392,18 @@ impl AvatarDiskQueue {
             store_path,
             active_server_ids,
         });
+    }
+
+    pub(crate) fn clear_all(
+        &self,
+        store_path: PathBuf,
+    ) -> tokio::sync::oneshot::Receiver<Result<(), String>> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.dispatch(AvatarDiskJob::ClearAll {
+            store_path,
+            on_done: tx,
+        });
+        rx
     }
 
     pub(crate) fn load_self_snapshot(

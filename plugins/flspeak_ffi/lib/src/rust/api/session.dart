@@ -201,6 +201,8 @@ abstract class CoreSession implements RustOpaqueInterface {
 
   Future<void> clearHistory();
 
+  Future<void> clearMediaCache();
+
   /// 向私聊对端发送关闭私聊状态（`clientchatclosed`），忽略未连接或协议拒绝。
   Future<void> closePrivateChat({required int clientId});
 

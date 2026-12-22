@@ -3874,6 +3874,60 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Toggle screen share'**
   String get settingsHotkeyToggleScreenShare;
+
+  /// No description provided for @settingsStorage.
+  ///
+  /// In en, this message translates to:
+  /// **'Storage & data'**
+  String get settingsStorage;
+
+  /// No description provided for @settingsStorageDirectories.
+  ///
+  /// In en, this message translates to:
+  /// **'Directories'**
+  String get settingsStorageDirectories;
+
+  /// No description provided for @settingsStorageDataDir.
+  ///
+  /// In en, this message translates to:
+  /// **'Data directory'**
+  String get settingsStorageDataDir;
+
+  /// No description provided for @settingsStorageCacheDir.
+  ///
+  /// In en, this message translates to:
+  /// **'Cache directory'**
+  String get settingsStorageCacheDir;
+
+  /// No description provided for @settingsStorageLogDir.
+  ///
+  /// In en, this message translates to:
+  /// **'Log directory'**
+  String get settingsStorageLogDir;
+
+  /// No description provided for @settingsStorageCopyPath.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy path'**
+  String get settingsStorageCopyPath;
+
+  /// No description provided for @settingsStorageCleanup.
+  ///
+  /// In en, this message translates to:
+  /// **'Cleanup'**
+  String get settingsStorageCleanup;
+
+  /// No description provided for @settingsClearCache.
+  ///
+  /// In en, this message translates to:
+  /// **'Clear cache'**
+  String get settingsClearCache;
+
+  /// No description provided for @settingsCacheCleared.
+  ///
+  /// In en, this message translates to:
+  /// **'Cache cleared'**
+  String get settingsCacheCleared;
 }
 
 class _AppLocalizationsDelegate

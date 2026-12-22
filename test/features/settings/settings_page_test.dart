@@ -25,7 +25,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:flspeak/core/audio_selection.dart';
 import 'package:flspeak/core/hotkey_runtime.dart';
 import 'package:flspeak/core/hotkeys.dart';
+import 'package:flspeak/core/logging/logger.dart';
 import 'package:flspeak/core/models.dart';
+import 'package:flspeak/core/notices.dart';
 import 'package:flspeak/core/preferences.dart';
 import 'package:flspeak/core/providers.dart';
 import 'package:flspeak/core/update_check.dart';
@@ -45,6 +47,7 @@ class _Core extends Fake implements CoreSession {
 
   final AudioDevicesView devices;
   int clearHistoryCalls = 0;
+  int clearMediaCacheCalls = 0;
 
   @override
   Future<AudioDevicesView> listAudioDevices() async => devices;
@@ -52,6 +55,11 @@ class _Core extends Fake implements CoreSession {
   @override
   Future<void> clearHistory() async {
     clearHistoryCalls++;
+  }
+
+  @override
+  Future<void> clearMediaCache() async {
+    clearMediaCacheCalls++;
   }
 }
 
@@ -1936,19 +1944,17 @@ void main() {
   );
 
   testWidgets(
-    'Level 2 General clear chat history entry confirms before clearing without ListHeader or Tooltip',
+    'Level 2 General links to Storage & data without direct clear history or ListHeader',
     (tester) async {
       tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
 
-      final core = _Core();
-      final session = _Session();
       final container = ProviderContainer(
         overrides: [
-          coreSessionProvider.overrideWithValue(core),
-          sessionViewProvider.overrideWith(() => session),
+          coreSessionProvider.overrideWithValue(_Core()),
+          sessionViewProvider.overrideWith(_Session.new),
           preferencesStoreProvider.overrideWithValue(
             PreferencesStore.inMemory(
               preferences: const SessionPreferences(
@@ -1980,44 +1986,178 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      session.setView(
-        SessionView(
-          state: const CoreSessionState.connected(clientId: 1, channelId: 5),
-          messages: [
-            ChatMessage(
-              from: 'Alice',
-              fromUid: 'alice',
-              text: 'saved line',
-              at: DateTime(2026),
-              scope: ChatScope.channel,
-              targetId: 5,
-            ),
-          ],
-        ),
-      );
-      await tester.pumpAndSettle();
-
       expect(find.byType(ListHeader), findsNothing);
       expect(find.byType(Tooltip), findsNothing);
-      expect(find.widgetWithText(SettingsTile, '清除聊天记录'), findsOneWidget);
-
-      // Cancel keeps history intact.
-      await tester.tap(find.widgetWithText(SettingsTile, '清除聊天记录'));
-      await tester.pumpAndSettle();
-      expect(find.text('清除本地聊天记录？'), findsOneWidget);
-      expect(find.text('将删除本机保存的所有服务器聊天记录，无法恢复。'), findsOneWidget);
-      await tester.tap(find.text('取消'));
-      await tester.pumpAndSettle();
-      expect(core.clearHistoryCalls, equals(0));
-      expect(container.read(sessionViewProvider).messages, hasLength(1));
-
-      // Confirm invokes clearHistory and wipes messages.
-      await tester.tap(find.widgetWithText(SettingsTile, '清除聊天记录'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('清除'));
-      await tester.pumpAndSettle();
-      expect(core.clearHistoryCalls, equals(1));
-      expect(container.read(sessionViewProvider).messages, isEmpty);
+      expect(find.widgetWithText(SettingsTile, '存储与数据'), findsOneWidget);
+      expect(find.widgetWithText(SettingsTile, '清除聊天记录'), findsNothing);
     },
   );
+
+  for (final platform in const [TargetPlatform.macOS, TargetPlatform.android]) {
+    testWidgets(
+      'Level 3 Storage & data copies hidden directory paths and runs cache/history cleanup on ${platform.name}',
+      (tester) async {
+        debugDefaultTargetPlatformOverride = platform;
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final copiedTexts = <String>[];
+        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          SystemChannels.platform,
+          (call) async {
+            if (call.method == 'Clipboard.setData') {
+              final args = call.arguments as Map<Object?, Object?>;
+              copiedTexts.add(args['text']! as String);
+            }
+            return null;
+          },
+        );
+        addTearDown(
+          () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+            SystemChannels.platform,
+            null,
+          ),
+        );
+
+        const storePath = '/tmp/flspeak-storage-test/data/preferences.json';
+        const dataDir = '/tmp/flspeak-storage-test/data';
+        const cacheDir = '/tmp/flspeak-storage-test/cache';
+        final logDir = logDirectoryFor(storePath).path;
+
+        final core = _Core();
+        final session = _Session();
+        final container = ProviderContainer(
+          overrides: [
+            coreSessionProvider.overrideWithValue(core),
+            storePathProvider.overrideWithValue(storePath),
+            cacheDirProvider.overrideWithValue(cacheDir),
+            sessionViewProvider.overrideWith(() => session),
+            preferencesStoreProvider.overrideWithValue(
+              PreferencesStore.inMemory(
+                preferences: const SessionPreferences(
+                  nickname: 'Test',
+                  locale: 'zh',
+                ),
+              ),
+            ),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: MaterialApp(
+              theme: buildAppTheme(Brightness.light),
+              locale: const Locale('zh'),
+              localizationsDelegates: appLocalizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              builder: (context, child) =>
+                  PrismRootScope(brightness: Brightness.light, child: child!),
+              home: const SettingsPage(
+                initialCategory: SettingsCategory.general,
+                initialGeneralSubcategory: GeneralSubcategory.storage,
+                asDetail: true,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        session.setView(
+          SessionView(
+            state: const CoreSessionState.connected(clientId: 1, channelId: 5),
+            messages: [
+              ChatMessage(
+                from: 'Alice',
+                fromUid: 'alice',
+                text: 'saved line',
+                at: DateTime(2026),
+                scope: ChatScope.channel,
+                targetId: 5,
+              ),
+            ],
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Two ListHeader sections and zero Tooltip widgets.
+        expect(find.widgetWithText(ListHeader, '目录'), findsOneWidget);
+        expect(find.widgetWithText(ListHeader, '清理'), findsOneWidget);
+        expect(find.byType(Tooltip), findsNothing);
+
+        // Raw absolute paths and byte sizes must not be displayed inline.
+        expect(find.textContaining(dataDir), findsNothing);
+        expect(find.textContaining(cacheDir), findsNothing);
+        expect(find.textContaining(logDir), findsNothing);
+        expect(find.textContaining(' MB'), findsNothing);
+        expect(find.textContaining(' KB'), findsNothing);
+
+        // All three directory rows expose copy icon buttons across desktop and Android.
+        expect(find.widgetWithText(SettingsTile, '数据目录'), findsOneWidget);
+        expect(find.widgetWithText(SettingsTile, '缓存目录'), findsOneWidget);
+        expect(find.widgetWithText(SettingsTile, '日志目录'), findsOneWidget);
+        expect(find.text('复制地址'), findsNothing);
+        expect(find.byIcon(Icons.copy_rounded), findsNWidgets(3));
+        expect(find.bySemanticsLabel('复制地址'), findsNWidgets(3));
+
+        await tester.tap(
+          find.descendant(
+            of: find.widgetWithText(SettingsTile, '数据目录'),
+            matching: find.byIcon(Icons.copy_rounded),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.descendant(
+            of: find.widgetWithText(SettingsTile, '缓存目录'),
+            matching: find.byIcon(Icons.copy_rounded),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.descendant(
+            of: find.widgetWithText(SettingsTile, '日志目录'),
+            matching: find.byIcon(Icons.copy_rounded),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(copiedTexts, equals([dataDir, cacheDir, logDir]));
+        expect(
+          container.read(noticeCenterProvider).first.message,
+          equals('已复制'),
+        );
+
+        // Clear cache executes immediately without confirmation modal.
+        await tester.tap(find.widgetWithText(SettingsTile, '清理缓存'));
+        await tester.pumpAndSettle();
+        expect(core.clearMediaCacheCalls, equals(1));
+        expect(
+          container.read(noticeCenterProvider).first.message,
+          equals('已清理缓存'),
+        );
+
+        // Clear chat history requires confirmation modal.
+        await tester.tap(find.widgetWithText(SettingsTile, '清除聊天记录'));
+        await tester.pumpAndSettle();
+        expect(find.text('清除本地聊天记录？'), findsOneWidget);
+        expect(find.text('将删除本机保存的所有服务器聊天记录，无法恢复。'), findsOneWidget);
+        await tester.tap(find.text('取消'));
+        await tester.pumpAndSettle();
+        expect(core.clearHistoryCalls, equals(0));
+        expect(container.read(sessionViewProvider).messages, hasLength(1));
+
+        await tester.tap(find.widgetWithText(SettingsTile, '清除聊天记录'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('清除'));
+        await tester.pumpAndSettle();
+        expect(core.clearHistoryCalls, equals(1));
+        expect(container.read(sessionViewProvider).messages, isEmpty);
+      },
+    );
+  }
 }

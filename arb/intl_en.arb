@@ -1022,5 +1022,14 @@
   "settingsClearChatHistoryConfirm": "Clear",
   "settingsChatHistoryCleared": "Local chat history cleared",
   "settingsHotkeyDisconnect": "Disconnect",
-  "settingsHotkeyToggleScreenShare": "Toggle screen share"
+  "settingsHotkeyToggleScreenShare": "Toggle screen share",
+  "settingsStorage": "Storage & data",
+  "settingsStorageDirectories": "Directories",
+  "settingsStorageDataDir": "Data directory",
+  "settingsStorageCacheDir": "Cache directory",
+  "settingsStorageLogDir": "Log directory",
+  "settingsStorageCopyPath": "Copy path",
+  "settingsStorageCleanup": "Cleanup",
+  "settingsClearCache": "Clear cache",
+  "settingsCacheCleared": "Cache cleared"
 }

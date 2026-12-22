@@ -763,6 +763,46 @@ impl MediaTransferState {
         self.avatar_disk.load_self_snapshot(store_path, callback);
     }
 
+    /// 清理可重建的媒体缓存（头像、频道图标、频道图片与第三方图片）及负缓存/冷却表，
+    /// 不触碰 `server-icons/`、`self-avatar.bin`、日志或聊天历史。
+    pub(super) async fn clear_media_cache(
+        &mut self,
+        store_path: &std::path::Path,
+    ) -> Result<(), String> {
+        self.avatar_negative_cache.clear();
+        self.avatar_cooldowns.clear();
+        self.avatars_fetched_without_hash.clear();
+        let avatars_rx = self.avatar_disk.clear_all(store_path.to_path_buf());
+        let icons_rx = self.icon_disk.clear_channel_icons(store_path.to_path_buf());
+        let channel_images_rx = self.channel_image_disk.clear_all(store_path.to_path_buf());
+        let (avatars, icons, channel_images, remote_images) = tokio::join!(
+            avatars_rx,
+            icons_rx,
+            channel_images_rx,
+            crate::media::clear_remote_image_cache(store_path),
+        );
+        let mut errors = Vec::new();
+        for (label, res) in [
+            ("avatars", avatars),
+            ("channel-icons", icons),
+            ("channel-images", channel_images),
+        ] {
+            match res {
+                Ok(Ok(())) => {}
+                Ok(Err(err)) => errors.push(err),
+                Err(_) => errors.push(format!("{label} disk worker dropped clear request")),
+            }
+        }
+        if let Err(err) = remote_images {
+            errors.push(err);
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join("; "))
+        }
+    }
+
     pub(super) fn remove_server(&mut self, store_path: &std::path::Path, server_id: &str) -> bool {
         self.avatar_disk
             .remove_server(store_path.to_path_buf(), server_id.to_owned());
