@@ -16,8 +16,8 @@ description: 执行正式发版流程（dev 提交、CI 校验、合入 main、�
 
 若只需单独编写、补写或改写 `docs/release/<tag>.md`，只执行步骤 3 并在汇报后结束；完整发版按 1→5 依次执行：
 
-1. **检查本地改动并推送至 `dev`**：确认当前分支为 `dev`，检查 `git status --porcelain`。若有未提交改动，按 `git-commit` 技能分逻辑提交；无改动则跳过提交。若本地 `dev` 领先 `origin/dev`，执行 `git push origin dev` 并核对 `HEAD` 与 `origin/dev` 对齐。
-2. **手动触发并同步盯守 `dev` 分支 CI**：通过 `workflow_dispatch` 触发器运行 `gh workflow run ci.yml --ref dev`，取出对应 `headSha` 的新 `run-id`。直接在当前会话同步盯盘 `gh run watch <run-id> --exit-status` 直到完成，禁止加 `&` 或丢到 background 脱管。若失败，用 `gh run view <run-id> --log-failed` 定位问题，修复后按 `git-commit` 提交并推送至 `dev`，重新触发并盯盘，直到全绿再进入下一步。
+1. **检查本地改动、预检并推送至 `dev`**：确认当前分支为 `dev`，检查 `git status --porcelain`。若有未提交改动，按 `git-commit` 技能分逻辑提交；无改动则跳过提交。若本地 `dev` 领先 `origin/dev`，先按 `fls-pre-push-checks` 技能执行本地最小覆盖检查集（仅作快速门禁，不替代远端跨平台 CI），通过后执行 `git push origin dev` 并核对 `HEAD` 与 `origin/dev` 对齐。
+2. **手动触发并同步盯守 `dev` 分支 CI**：推送后先确认远端 ref 已指向目标 `HEAD`（`git ls-remote origin refs/heads/dev`），再通过 `workflow_dispatch` 触发 `gh workflow run ci.yml --ref dev`，取出并核验 `headSha` 等于目标 `HEAD` 的新 `run-id`（若检出旧提交则重触发）。直接在当前会话同步盯盘 `gh run watch <run-id> --exit-status` 直到完成，禁止加 `&` 或丢到 background 脱管。若失败，用 `gh run view <run-id> --log-failed` 定位问题，修复后按 `git-commit` 提交、跑 `fls-pre-push-checks` 并推送至 `dev`，重新触发并盯盘，直到全绿再进入下一步。
 3. **生成发版日志并等待用户检查**：
    - **定 tag 与提交范围**：`git fetch --tags` 后取 `git describe --tags --abbrev=0 --match 'v*' main` 作上一版（跳过 `nightly` 滚动标签）；tag 由用户指定，未指定时按 semver 推断（含 `feat`/破坏性进 minor/major，否则 patch；无 `v*` tag 时由用户定首版）。`git rev-list --count main..dev` 为 `0` 时直接在 `main` 取 `<prev>..main`，否则取 `<prev>..<branch>`。
    - **提炼用户结果**：跑 `git log` 不加 `--first-parent` 以穿透 merge commit，按 `Merge pull request #N` / `(#N)` 溯源（跳过总发布 merge commit 本身）；拿不准时用 `git show <sha>` 核实，省略无用户感知的内部重构/测试/文档改动。
@@ -34,6 +34,7 @@ git branch --show-current
 git status --porcelain
 git push origin dev
 git rev-parse HEAD origin/dev
+git ls-remote origin refs/heads/dev
 gh workflow run ci.yml --ref dev
 gh run list --workflow=ci.yml --branch=dev --event=workflow_dispatch --limit=1 --json databaseId,status,conclusion,headSha
 gh run watch <run-id> --exit-status
