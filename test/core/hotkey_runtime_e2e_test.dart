@@ -183,7 +183,6 @@ void main() {
       expect(initialSyncCount, greaterThanOrEqualTo(1));
 
       await openSettingsFromApp(tester, container);
-      await navigateToGeneralSettings(tester);
       await navigateToHotkeysSettings(tester);
 
       await bindHotkeyViaModal(
@@ -225,7 +224,6 @@ void main() {
         );
 
         await openSettingsFromApp(tester, container);
-        await navigateToGeneralSettings(tester);
         await navigateToHotkeysSettings(tester);
         await clearHotkeyViaModal(
           tester,
@@ -339,7 +337,6 @@ void main() {
 
           // Trigger a second sync via UI binding before first sync completes.
           await openSettingsFromApp(tester, container);
-          await navigateToGeneralSettings(tester);
           await navigateToHotkeysSettings(tester);
           await bindHotkeyViaModal(
             tester,
@@ -694,7 +691,6 @@ void main() {
         );
 
         await openSettingsFromApp(tester, container);
-        await navigateToGeneralSettings(tester);
         await navigateToHotkeysSettings(tester);
 
         // Hold push-to-talk before opening recorder.
@@ -837,7 +833,6 @@ void main() {
           expect(mockChannel.syncBindingsCalls.length, initialSyncs);
 
           await openSettingsFromApp(tester, container);
-          await navigateToGeneralSettings(tester);
           await navigateToHotkeysSettings(tester);
           expect(mockChannel.syncBindingsCalls.length, initialSyncs);
 
@@ -1558,7 +1553,6 @@ void main() {
         );
 
         await openSettingsFromApp(tester, container1);
-        await navigateToGeneralSettings(tester);
         await navigateToHotkeysSettings(tester);
         await bindHotkeyViaModal(
           tester,
@@ -1587,7 +1581,6 @@ void main() {
           seedJson: savedJson,
         );
         await openSettingsFromApp(tester, container2);
-        await navigateToGeneralSettings(tester);
         await navigateToHotkeysSettings(tester);
         final tile = readTile(
           tester,
@@ -1669,7 +1662,6 @@ void main() {
         );
 
         await openSettingsFromApp(tester, container);
-        await navigateToGeneralSettings(tester);
         await navigateToVoiceSettings(tester);
         expect(
           find.byKey(const ValueKey('settings-hotkey-pushToTalk')),
@@ -1715,7 +1707,6 @@ void main() {
         );
 
         await openSettingsFromApp(tester, container);
-        await navigateToGeneralSettings(tester);
         await navigateToHotkeysSettings(tester);
 
         await mockChannel.sendNativeKeyDown(tester, HotkeyWireIds.pushToTalk);
@@ -1752,7 +1743,6 @@ void main() {
         );
 
         await openSettingsFromApp(tester, container);
-        await navigateToGeneralSettings(tester);
         await navigateToVoiceSettings(tester);
         expect(
           readTile(
@@ -1858,7 +1848,6 @@ void main() {
         expect(container.read(sessionViewProvider).muted, isTrue);
 
         await openSettingsFromApp(tester, container);
-        await navigateToGeneralSettings(tester);
         await navigateToHotkeysSettings(tester);
         granted = true;
         mockChannel.requestPermissionResult = true;
@@ -1900,7 +1889,6 @@ void main() {
         );
 
         await openSettingsFromApp(tester, container);
-        await navigateToGeneralSettings(tester);
         await navigateToHotkeysSettings(tester);
         await clearHotkeyViaModal(
           tester,
@@ -1933,7 +1921,6 @@ void main() {
         );
 
         await openSettingsFromApp(tester, container);
-        await navigateToGeneralSettings(tester);
         await navigateToHotkeysSettings(tester);
 
         await bindHotkeyViaModal(
@@ -2010,7 +1997,6 @@ void main() {
           seedJson: persisted,
         );
         await openSettingsFromApp(tester, restartedContainer);
-        await navigateToGeneralSettings(tester);
         await navigateToHotkeysSettings(tester);
         expect(
           readTile(
@@ -2135,7 +2121,6 @@ void main() {
         );
         await tester.pumpAndSettle();
         await openSettingsFromApp(tester, container);
-        await navigateToGeneralSettings(tester);
         await navigateToHotkeysSettings(tester);
         expect(mockChannel.syncBindingsCalls.length, initialSyncs);
 
@@ -2175,7 +2160,6 @@ void main() {
         );
 
         await openSettingsFromApp(tester, container);
-        await navigateToGeneralSettings(tester);
         await navigateToVoiceSettings(tester);
         expect(
           readTile(
@@ -2277,7 +2261,6 @@ void main() {
 
         // Level 3 Hotkeys shows in-app-only only on the conflicted row.
         await openSettingsFromApp(tester, container);
-        await navigateToGeneralSettings(tester);
         await navigateToHotkeysSettings(tester);
         expect(
           readTile(
@@ -2313,7 +2296,6 @@ void main() {
         );
 
         await openSettingsFromApp(tester, container);
-        await navigateToGeneralSettings(tester);
         await navigateToVoiceSettings(tester);
         expect(
           readTile(

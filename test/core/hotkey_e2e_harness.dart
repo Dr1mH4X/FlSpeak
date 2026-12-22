@@ -503,20 +503,12 @@ Future<void> openSettingsFromApp(
   await tester.pumpAndSettle();
 }
 
-Future<void> navigateToGeneralSettings(WidgetTester tester) async {
-  final tile = find.byKey(const ValueKey('settings-general'));
-  expect(tile, findsOneWidget);
-  await tester.ensureVisible(tile);
-  await tester.tap(tile);
-  await tester.pumpAndSettle();
-}
-
 Future<void> navigateToHotkeysSettings(WidgetTester tester) async {
-  final tile = find.byKey(const ValueKey('settings-general-hotkeys'));
+  final tile = find.byKey(const ValueKey('settings-hotkeys'));
   expect(
     tile,
     findsOneWidget,
-    reason: 'Level 2 General settings must contain Hotkeys entry',
+    reason: 'Level 1 Settings overview must contain Hotkeys entry on desktop',
   );
   await tester.ensureVisible(tile);
   await tester.tap(tile);
@@ -524,7 +516,7 @@ Future<void> navigateToHotkeysSettings(WidgetTester tester) async {
 }
 
 Future<void> navigateToVoiceSettings(WidgetTester tester) async {
-  final tile = find.byKey(const ValueKey('settings-general-voice'));
+  final tile = find.byKey(const ValueKey('settings-voice'));
   expect(tile, findsOneWidget);
   await tester.ensureVisible(tile);
   await tester.tap(tile);

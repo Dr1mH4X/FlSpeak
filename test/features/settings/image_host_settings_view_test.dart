@@ -157,11 +157,9 @@ void main() {
     WidgetTester tester, {
     Locale locale = const Locale('zh'),
   }) async {
-    await tester.tap(find.byKey(const ValueKey('settings-general')));
-    await tester.pumpAndSettle();
-    await tester.tap(
-      find.byKey(const ValueKey('settings-general-image-upload')),
-    );
+    final tile = find.byKey(const ValueKey('settings-image-upload'));
+    await tester.ensureVisible(tile);
+    await tester.tap(tile);
     await tester.pumpAndSettle();
   }
 
@@ -253,7 +251,15 @@ void main() {
         find.text(modeLabel(const Locale('zh'), ImageUploadMode.tsServer)).last,
       );
       await tester.pumpAndSettle();
-      expect(find.byType(ListHeader), findsNothing);
+      expect(find.byType(ListHeader), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('image-host-cloud-header')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('image-host-http-header')),
+        findsNothing,
+      );
       expect(api.imageUploadSettings.mode, CoreImageUploadMode.tsServer);
       expect(api.imageUploadSettings.modeExplicit, isTrue);
 
@@ -264,18 +270,17 @@ void main() {
       expect(backBtn, findsOneWidget);
       await tester.tap(backBtn);
       await tester.pumpAndSettle();
-      expect(
-        find.byKey(const ValueKey('settings-general-image-upload')),
-        findsOneWidget,
+      final imageUploadEntry = find.byKey(
+        const ValueKey('settings-image-upload'),
       );
+      expect(imageUploadEntry, findsOneWidget);
       expect(find.byType(ImageHostSettingsView), findsNothing);
 
       // Reopening stays on Server files because mode was explicitly chosen.
-      await tester.tap(
-        find.byKey(const ValueKey('settings-general-image-upload')),
-      );
+      await tester.ensureVisible(imageUploadEntry);
+      await tester.tap(imageUploadEntry);
       await tester.pumpAndSettle();
-      expect(find.byType(ListHeader), findsNothing);
+      expect(find.byType(ListHeader), findsOneWidget);
       expect(find.text(zh.cloudImageCdkLabel), findsNothing);
     },
   );
@@ -375,7 +380,7 @@ void main() {
         find.byKey(const ValueKey('image-host-http-header')),
         findsNothing,
       );
-      expect(find.byType(ListHeader), findsNothing);
+      expect(find.byType(ListHeader), findsOneWidget);
       expect(api.quotaCalls, 1);
       expect(api.validateCalls, 0);
 
@@ -576,11 +581,11 @@ void main() {
     api.pendingQuota = pending;
 
     await pumpSettings(tester);
-    await tester.tap(find.byKey(const ValueKey('settings-general')));
-    await tester.pumpAndSettle();
-    await tester.tap(
-      find.byKey(const ValueKey('settings-general-image-upload')),
+    final imageUploadEntry = find.byKey(
+      const ValueKey('settings-image-upload'),
     );
+    await tester.ensureVisible(imageUploadEntry);
+    await tester.tap(imageUploadEntry);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 350));
 

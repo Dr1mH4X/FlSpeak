@@ -384,7 +384,16 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsTitle => '设置';
 
   @override
-  String get settingsGeneral => '通用';
+  String get settingsSectionCall => '通话';
+
+  @override
+  String get settingsSectionPreferences => '偏好';
+
+  @override
+  String get settingsSectionData => '数据';
+
+  @override
+  String get settingsSectionOther => '其他';
 
   @override
   String get settingsVoice => '语音';
@@ -415,6 +424,9 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get settingsVoiceDevices => '设备';
+
+  @override
+  String get settingsVoiceDisplay => '显示';
 
   @override
   String get settingsPttMode => '按住说话';
@@ -1948,6 +1960,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get cloudImageQuotaUnavailable => '暂时无法查询额度';
 
   @override
+  String get imageUploadService => '服务';
+
+  @override
   String get imageUploadModeLabel => '上传方式';
 
   @override
@@ -2020,7 +2035,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsHotkeyToggleScreenShare => '开关屏幕共享';
 
   @override
-  String get settingsStorage => '存储与数据';
+  String get settingsStorage => '存储';
 
   @override
   String get settingsStorageDirectories => '目录';

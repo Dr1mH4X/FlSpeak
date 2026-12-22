@@ -139,8 +139,7 @@ Widget _app(ProviderContainer container, Widget home) =>
     );
 
 const _voicePage = SettingsPage(
-  initialCategory: SettingsCategory.general,
-  initialGeneralSubcategory: GeneralSubcategory.voice,
+  initialCategory: SettingsCategory.voice,
   asDetail: true,
 );
 

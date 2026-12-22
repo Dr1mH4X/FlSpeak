@@ -104,7 +104,7 @@ class _Controller extends SessionController {
 
 void main() {
   testWidgets(
-    'Level 3 Sound Cues exposes master switch, volume slider, 7 group toggles, and group modal preview/replace/reset',
+    'Level 2 Sound Cues exposes master switch, volume slider, 7 group toggles, and group modal preview/replace/reset',
     (tester) async {
       debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
       addTearDown(() => debugDefaultTargetPlatformOverride = null);
@@ -151,18 +151,13 @@ void main() {
       await tester.pumpAndSettle();
 
       final zh = lookupAppLocalizations(const Locale('zh'));
-      // Overview -> General (zero ListHeader) -> Sound Cues (has ListHeader).
-      await tester.tap(find.byKey(const ValueKey('settings-general')));
-      await tester.pumpAndSettle();
-      expect(find.byType(ListHeader), findsNothing);
-      expect(
-        find.byKey(const ValueKey('settings-general-sound-cues')),
-        findsOneWidget,
-      );
+      // Overview (grouped with ListHeader) -> Sound Cues (has ListHeader).
+      expect(find.byType(ListHeader), findsNWidgets(4));
+      final soundCuesTile = find.byKey(const ValueKey('settings-sound-cues'));
+      expect(soundCuesTile, findsOneWidget);
 
-      await tester.tap(
-        find.byKey(const ValueKey('settings-general-sound-cues')),
-      );
+      await tester.ensureVisible(soundCuesTile);
+      await tester.tap(soundCuesTile);
       await tester.pumpAndSettle();
       expect(find.byType(ListHeader), findsNWidgets(2));
       expect(find.byType(Tooltip), findsNothing);

@@ -281,9 +281,9 @@ void main() {
       final zh = lookupAppLocalizations(const Locale('zh'));
       container.read(routerProvider).go(AppRoutes.settings);
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('settings-general')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('settings-general-voice')));
+      final voiceEntry = find.byKey(const ValueKey('settings-voice'));
+      await tester.ensureVisible(voiceEntry);
+      await tester.tap(voiceEntry);
       await tester.pumpAndSettle();
 
       final shortcut = find.byKey(const ValueKey('settings-hotkey-pushToTalk'));
@@ -443,9 +443,9 @@ void main() {
       final zh = lookupAppLocalizations(const Locale('zh'));
       container.read(routerProvider).go(AppRoutes.settings);
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('settings-general')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('settings-general-voice')));
+      final voiceEntry = find.byKey(const ValueKey('settings-voice'));
+      await tester.ensureVisible(voiceEntry);
+      await tester.tap(voiceEntry);
       await tester.pumpAndSettle();
       expect(syncCalls, 1);
       final shortcutTile = tester.widget<SettingsTile>(
@@ -1299,9 +1299,9 @@ void main() {
       );
 
       final zh = lookupAppLocalizations(const Locale('zh'));
-      final generalCategory = find.byKey(const ValueKey('settings-general'));
-      await tester.ensureVisible(generalCategory);
-      await tester.tap(generalCategory);
+      final voiceCategory = find.byKey(const ValueKey('settings-voice'));
+      await tester.ensureVisible(voiceCategory);
+      await tester.tap(voiceCategory);
       await tester.pumpAndSettle();
 
       // 二级页是覆盖侧栏的整页路由。
@@ -1316,7 +1316,7 @@ void main() {
       expect(
         find.descendant(
           of: find.byType(ScaffoldBar),
-          matching: find.text(zh.settingsGeneral),
+          matching: find.text(zh.settingsVoice),
         ),
         findsOneWidget,
       );
@@ -1330,7 +1330,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(sidebarSurface().color, baselineSidebarColor);
-      expect(find.byKey(const ValueKey('settings-general')), findsOneWidget);
+      expect(find.byKey(const ValueKey('settings-voice')), findsOneWidget);
     },
   );
 

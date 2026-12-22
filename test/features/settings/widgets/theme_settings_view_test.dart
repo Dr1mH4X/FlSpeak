@@ -140,7 +140,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // 返回后验证 VoiceMeterSource 已迁入「通用 -> 语音」。
+      // 返回后验证 VoiceMeterSource 位于「语音」终末页。
       await tester.tap(
         find.bySemanticsLabel(
           MaterialLocalizations.of(tester.element(find.byType(SettingsPage)))
@@ -148,9 +148,9 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('settings-general')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('settings-general-voice')));
+      final voiceEntry = find.byKey(const ValueKey('settings-voice'));
+      await tester.ensureVisible(voiceEntry);
+      await tester.tap(voiceEntry);
       await tester.pumpAndSettle();
       expect(
         find.byKey(const ValueKey('settings-voice-meter')),

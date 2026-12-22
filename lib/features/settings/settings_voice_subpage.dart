@@ -175,6 +175,7 @@ mixin _SettingsVoiceSubpageMixin
             preferencesProvider.select((p) => p.voiceMeterSource),
           );
           return generateSection(
+            title: l10n.settingsVoiceDisplay,
             items: [
               SettingsOptionsTile<VoiceMeterSource>(
                 key: const ValueKey('settings-voice-meter'),

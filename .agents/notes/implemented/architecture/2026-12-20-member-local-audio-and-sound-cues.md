@@ -41,4 +41,4 @@ Status: implemented
 - [音频帧不过 FFI](2026-10-08-audio-boundary.md)
 - [双工音频引擎](2026-10-18-full-duplex-audio.md)
 - [麦克风增益流水线与隐式设备记忆](2026-12-13-microphone-gain-and-device-memory.md)
-- [设置页三级导航与子标题规范](2026-11-07-settings-three-level-navigation-and-subheadings.md)
+- [设置页两级分组目录与终末页统一规范](2026-12-22-settings-two-level-grouped-hub.md)

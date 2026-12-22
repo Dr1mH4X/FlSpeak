@@ -88,7 +88,7 @@ String _formatEpochDate(int epochSeconds) {
   return '$year-$month-$day';
 }
 
-/// 三级「图片上传」设置页面：通过弹出选项切换上传方式，按当前方式动态展示对应配置区。
+/// 二级「图片上传」设置页面：通过弹出选项切换上传方式，按当前方式动态展示对应配置区。
 class ImageHostSettingsView extends ConsumerStatefulWidget {
   const ImageHostSettingsView({super.key});
 
@@ -953,6 +953,7 @@ class _ImageHostSettingsViewState extends ConsumerState<ImageHostSettingsView> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             generateSection(
+              title: l10n.imageUploadService,
               items: [
                 SettingsOptionsTile<ImageUploadMode>(
                   key: const ValueKey('image-host-mode'),

@@ -785,11 +785,29 @@ abstract class AppLocalizations {
   /// **'Settings'**
   String get settingsTitle;
 
-  /// No description provided for @settingsGeneral.
+  /// No description provided for @settingsSectionCall.
   ///
   /// In en, this message translates to:
-  /// **'General'**
-  String get settingsGeneral;
+  /// **'Call'**
+  String get settingsSectionCall;
+
+  /// No description provided for @settingsSectionPreferences.
+  ///
+  /// In en, this message translates to:
+  /// **'Preferences'**
+  String get settingsSectionPreferences;
+
+  /// No description provided for @settingsSectionData.
+  ///
+  /// In en, this message translates to:
+  /// **'Data'**
+  String get settingsSectionData;
+
+  /// No description provided for @settingsSectionOther.
+  ///
+  /// In en, this message translates to:
+  /// **'Other'**
+  String get settingsSectionOther;
 
   /// No description provided for @settingsVoice.
   ///
@@ -850,6 +868,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Devices'**
   String get settingsVoiceDevices;
+
+  /// No description provided for @settingsVoiceDisplay.
+  ///
+  /// In en, this message translates to:
+  /// **'Display'**
+  String get settingsVoiceDisplay;
 
   /// No description provided for @settingsPttMode.
   ///
@@ -3749,6 +3773,12 @@ abstract class AppLocalizations {
   /// **'Could not load quota'**
   String get cloudImageQuotaUnavailable;
 
+  /// No description provided for @imageUploadService.
+  ///
+  /// In en, this message translates to:
+  /// **'Service'**
+  String get imageUploadService;
+
   /// No description provided for @imageUploadModeLabel.
   ///
   /// In en, this message translates to:
@@ -3884,7 +3914,7 @@ abstract class AppLocalizations {
   /// No description provided for @settingsStorage.
   ///
   /// In en, this message translates to:
-  /// **'Storage & data'**
+  /// **'Storage'**
   String get settingsStorage;
 
   /// No description provided for @settingsStorageDirectories.

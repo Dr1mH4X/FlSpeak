@@ -1046,8 +1046,7 @@ class _NoticeBannerBridgeState extends ConsumerState<_NoticeBannerBridge> {
         navContext,
         props: const ExtendProps(forceFull: true),
         builder: (_) => const SettingsPage(
-          initialCategory: SettingsCategory.general,
-          initialGeneralSubcategory: GeneralSubcategory.imageUpload,
+          initialCategory: SettingsCategory.imageUpload,
           asDetail: true,
         ),
       ).whenComplete(() {

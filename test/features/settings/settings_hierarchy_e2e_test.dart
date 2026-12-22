@@ -18,96 +18,84 @@ import 'package:flspeak/features/settings/widgets/settings_section.dart';
 import '../../core/hotkey_e2e_harness.dart';
 
 void main() {
-  group('Settings 3-level hierarchy and Level 3 Hotkeys page', () {
+  group('Settings 2-level grouped hub and Level 2 Hotkeys page', () {
     testWidgets(
-      'Level 1 overview renders Language, Appearance, General, and About without ListHeader',
+      'Level 1 overview renders grouped sections with ListHeader and direct entries',
       (tester) async {
         useTestPlatform(TargetPlatform.macOS);
         final controller = E2eSessionController();
         await mountE2eSettingsPage(tester, controller: controller);
 
-        expect(find.byKey(const ValueKey('settings-language')), findsOneWidget);
+        expect(find.byType(ListHeader), findsNWidgets(4));
+        expect(
+          find.widgetWithText(ListHeader, e2eL10nZh.settingsSectionCall),
+          findsOneWidget,
+        );
+        expect(
+          find.widgetWithText(ListHeader, e2eL10nZh.settingsSectionPreferences),
+          findsOneWidget,
+        );
+        expect(
+          find.widgetWithText(ListHeader, e2eL10nZh.settingsSectionData),
+          findsOneWidget,
+        );
+        expect(
+          find.widgetWithText(ListHeader, e2eL10nZh.settingsSectionOther),
+          findsOneWidget,
+        );
+        expect(find.byKey(const ValueKey('settings-general')), findsNothing);
+        expect(find.byKey(const ValueKey('settings-voice')), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('settings-sound-cues')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('settings-screen-share')),
+          findsOneWidget,
+        );
         expect(find.byKey(const ValueKey('settings-theme')), findsOneWidget);
-        expect(find.byKey(const ValueKey('settings-general')), findsOneWidget);
+        expect(find.byKey(const ValueKey('settings-language')), findsOneWidget);
+        expect(find.byKey(const ValueKey('settings-hotkeys')), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('settings-close-to-tray')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('settings-image-upload')),
+          findsOneWidget,
+        );
+        expect(find.byKey(const ValueKey('settings-storage')), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('settings-log-level')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('settings-auto-update')),
+          findsOneWidget,
+        );
         expect(find.byKey(const ValueKey('settings-about')), findsOneWidget);
-        expect(
-          find.byType(ListHeader),
-          findsNothing,
-          reason: 'Level 1 overview must not contain ListHeader subheadings',
-        );
       },
     );
 
     testWidgets(
-      'Level 2 General renders Voice, Hotkeys, Screen Share, Image Host, Auto Update, and Log Level without ListHeader',
+      'Level 2 Hotkeys renders ListHeader and all hotkey action rows directly from overview',
       (tester) async {
         useTestPlatform(TargetPlatform.macOS);
         final controller = E2eSessionController();
         await mountE2eSettingsPage(tester, controller: controller);
 
-        await navigateToGeneralSettings(tester);
-
-        expect(
-          find.byKey(const ValueKey('settings-general-voice')),
-          findsOneWidget,
-        );
-        expect(
-          find.byKey(const ValueKey('settings-general-sound-cues')),
-          findsOneWidget,
-        );
-        expect(
-          find.byKey(const ValueKey('settings-general-hotkeys')),
-          findsOneWidget,
-        );
-        expect(
-          find.byKey(const ValueKey('settings-general-screen-share')),
-          findsOneWidget,
-        );
-        expect(
-          find.byKey(const ValueKey('settings-general-image-upload')),
-          findsOneWidget,
-        );
-        expect(
-          find.byKey(const ValueKey('settings-general-storage')),
-          findsOneWidget,
-        );
-        expect(
-          find.byKey(const ValueKey('settings-general-auto-update')),
-          findsOneWidget,
-        );
-        expect(
-          find.byKey(const ValueKey('settings-general-log-level')),
-          findsOneWidget,
-        );
-        expect(
-          find.byType(ListHeader),
-          findsNothing,
-          reason:
-              'Level 2 General page must not contain ListHeader subheadings',
-        );
-      },
-    );
-
-    testWidgets(
-      'Level 3 Hotkeys renders ListHeader and all five hotkey action rows',
-      (tester) async {
-        useTestPlatform(TargetPlatform.macOS);
-        final controller = E2eSessionController();
-        await mountE2eSettingsPage(tester, controller: controller);
-
-        await navigateToGeneralSettings(tester);
         await navigateToHotkeysSettings(tester);
 
         expect(
           find.byType(ListHeader),
           findsWidgets,
-          reason: 'Level 3 Hotkeys page must use ListHeader section headings',
+          reason: 'Level 2 Hotkeys page must use ListHeader section headings',
         );
         for (final wireId in HotkeyWireIds.all) {
           expect(
             findHotkeyTileOnHotkeysPage(tester, wireId),
             findsOneWidget,
-            reason: 'Level 3 Hotkeys page must display row for $wireId',
+            reason: 'Level 2 Hotkeys page must display row for $wireId',
           );
         }
       },
@@ -125,7 +113,6 @@ void main() {
         );
 
         await openSettingsFromApp(tester, container);
-        await navigateToGeneralSettings(tester);
         await navigateToHotkeysSettings(tester);
 
         final micTile = findHotkeyTileOnHotkeysPage(
@@ -163,7 +150,6 @@ void main() {
         );
 
         await openSettingsFromApp(tester, container);
-        await navigateToGeneralSettings(tester);
         await navigateToHotkeysSettings(tester);
 
         final speakerTile = findHotkeyTileOnHotkeysPage(
@@ -189,23 +175,20 @@ void main() {
 
   group('Settings hierarchy navigation, zero tooltips, and permission UI', () {
     testWidgets(
-      'Escape and back button navigate cleanly across Level 3 Hotkeys, Level 2 General, and Level 1 overview',
+      'Escape and back button navigate cleanly between Level 2 Hotkeys and Level 1 overview',
       (tester) async {
         useTestPlatform(TargetPlatform.macOS);
         final controller = E2eSessionController();
         await mountE2eSettingsPage(tester, controller: controller);
 
-        await navigateToGeneralSettings(tester);
         await navigateToHotkeysSettings(tester);
-        expect(find.byType(ListHeader), findsWidgets);
+        expect(find.byType(ListHeader), findsOneWidget);
 
         await sendPlatformKeyEvent(tester, LogicalKeyboardKey.escape);
         await tester.pumpAndSettle();
-        expect(
-          find.byKey(const ValueKey('settings-general-hotkeys')),
-          findsOneWidget,
-        );
-        expect(find.byType(ListHeader), findsNothing);
+        expect(find.byKey(const ValueKey('settings-hotkeys')), findsOneWidget);
+        expect(find.byKey(const ValueKey('settings-theme')), findsOneWidget);
+        expect(find.byType(ListHeader), findsNWidgets(4));
 
         await navigateToHotkeysSettings(tester);
         final backBtn = find.bySemanticsLabel(
@@ -216,31 +199,18 @@ void main() {
         expect(backBtn, findsOneWidget);
         await tester.tap(backBtn);
         await tester.pumpAndSettle();
-        expect(
-          find.byKey(const ValueKey('settings-general-hotkeys')),
-          findsOneWidget,
-        );
-
-        await sendPlatformKeyEvent(tester, LogicalKeyboardKey.escape);
-        await tester.pumpAndSettle();
-        expect(find.byKey(const ValueKey('settings-general')), findsOneWidget);
+        expect(find.byKey(const ValueKey('settings-hotkeys')), findsOneWidget);
         expect(find.byKey(const ValueKey('settings-theme')), findsOneWidget);
-        expect(
-          find.byKey(const ValueKey('settings-general-hotkeys')),
-          findsNothing,
-        );
+        expect(find.byType(ListHeader), findsNWidgets(4));
       },
     );
 
     testWidgets(
-      'Level 3 Hotkeys renders zero Tooltip widgets across overview, general, hotkeys, and recorder',
+      'Level 2 Hotkeys renders zero Tooltip widgets across overview, hotkeys, and recorder',
       (tester) async {
         useTestPlatform(TargetPlatform.macOS);
         final controller = E2eSessionController();
         await mountE2eSettingsPage(tester, controller: controller);
-        expect(find.byType(Tooltip), findsNothing);
-
-        await navigateToGeneralSettings(tester);
         expect(find.byType(Tooltip), findsNothing);
 
         await navigateToHotkeysSettings(tester);
@@ -268,7 +238,6 @@ void main() {
         final controller = E2eSessionController();
         await mountE2eSettingsPage(tester, controller: controller);
 
-        await navigateToGeneralSettings(tester);
         await navigateToHotkeysSettings(tester);
 
         final voiceModeTile = findHotkeyTileOnHotkeysPage(
@@ -331,7 +300,6 @@ void main() {
         );
 
         await openSettingsFromApp(tester, container);
-        await navigateToGeneralSettings(tester);
         await navigateToHotkeysSettings(tester);
 
         final authBtn = findHotkeyAuthorizeButtons();
@@ -380,7 +348,6 @@ void main() {
         );
 
         await openSettingsFromApp(tester, container);
-        await navigateToGeneralSettings(tester);
         await navigateToHotkeysSettings(tester);
 
         expect(mockChannel.syncBindingsCalls, isNotEmpty);
@@ -424,7 +391,6 @@ void main() {
           },
         );
 
-        await navigateToGeneralSettings(tester);
         await navigateToVoiceSettings(tester);
 
         expect(
@@ -462,7 +428,6 @@ void main() {
           },
         );
 
-        await navigateToGeneralSettings(tester);
         await navigateToVoiceSettings(tester);
 
         expect(
@@ -495,7 +460,6 @@ void main() {
           },
         );
 
-        await navigateToGeneralSettings(tester);
         await navigateToVoiceSettings(tester);
 
         expect(
@@ -550,7 +514,6 @@ void main() {
         );
 
         await openSettingsFromApp(tester, container);
-        await navigateToGeneralSettings(tester);
         // Wait past the transient permissionDenied banner before tapping the top row.
         await tester.pump(const Duration(seconds: 5));
         await tester.pumpAndSettle();
@@ -603,7 +566,6 @@ void main() {
         );
 
         await openSettingsFromApp(tester, container);
-        await navigateToGeneralSettings(tester);
         await navigateToHotkeysSettings(tester);
 
         await bindHotkeyViaModal(
@@ -659,7 +621,6 @@ void main() {
           },
         );
 
-        await navigateToGeneralSettings(tester);
         await navigateToVoiceSettings(tester);
 
         final linkedTile = find.byKey(
@@ -691,7 +652,6 @@ void main() {
         );
 
         await openSettingsFromApp(tester, container);
-        await navigateToGeneralSettings(tester);
         // Wait past the transient permissionDenied banner before tapping the top row.
         await tester.pump(const Duration(seconds: 5));
         await tester.pumpAndSettle();
@@ -732,7 +692,6 @@ void main() {
         );
 
         await openSettingsFromApp(tester, container);
-        await navigateToGeneralSettings(tester);
         // Wait past the transient permissionDenied banner before tapping the top row.
         await tester.pump(const Duration(seconds: 5));
         await tester.pumpAndSettle();
@@ -799,7 +758,6 @@ void main() {
         );
 
         await openSettingsFromApp(tester, container);
-        await navigateToGeneralSettings(tester);
         // Wait past the transient permissionDenied banner before tapping the top row.
         await tester.pump(const Duration(seconds: 5));
         await tester.pumpAndSettle();
@@ -823,7 +781,6 @@ void main() {
         final controller = E2eSessionController(initialPttMode: false);
         await mountE2eSettingsPage(tester, controller: controller);
 
-        await navigateToGeneralSettings(tester);
         await navigateToVoiceSettings(tester);
 
         expect(
@@ -832,6 +789,10 @@ void main() {
         );
         expect(
           find.widgetWithText(ListHeader, e2eL10nZh.settingsVoiceDevices),
+          findsOneWidget,
+        );
+        expect(
+          find.widgetWithText(ListHeader, e2eL10nZh.settingsVoiceDisplay),
           findsOneWidget,
         );
         expect(
@@ -867,7 +828,6 @@ void main() {
         );
 
         await openSettingsFromApp(tester, container);
-        await navigateToGeneralSettings(tester);
         await navigateToHotkeysSettings(tester);
 
         final tile = findHotkeyTileOnHotkeysPage(
@@ -911,7 +871,6 @@ void main() {
         );
 
         await openSettingsFromApp(tester, container);
-        await navigateToGeneralSettings(tester);
         await navigateToHotkeysSettings(tester);
 
         final speakerTile = findHotkeyTileOnHotkeysPage(
@@ -971,7 +930,6 @@ void main() {
         );
 
         await openSettingsFromApp(tester, container);
-        await navigateToGeneralSettings(tester);
         await navigateToHotkeysSettings(tester);
 
         final modeTile = findHotkeyTileOnHotkeysPage(
@@ -1011,7 +969,6 @@ void main() {
         );
 
         await openSettingsFromApp(tester, container);
-        await navigateToGeneralSettings(tester);
         await navigateToHotkeysSettings(tester);
 
         final micTile = findHotkeyTileOnHotkeysPage(
@@ -1054,7 +1011,6 @@ void main() {
         );
 
         await openSettingsFromApp(tester, container);
-        await navigateToGeneralSettings(tester);
         await navigateToHotkeysSettings(tester);
 
         final pttTile = findHotkeyTileOnHotkeysPage(
@@ -1097,7 +1053,6 @@ void main() {
         );
 
         await openSettingsFromApp(tester, container);
-        await navigateToGeneralSettings(tester);
         await navigateToHotkeysSettings(tester);
 
         final micTile = findHotkeyTileOnHotkeysPage(
@@ -1135,7 +1090,6 @@ void main() {
         final controller = E2eSessionController();
         await mountE2eSettingsPage(tester, controller: controller);
 
-        await navigateToGeneralSettings(tester);
         await navigateToHotkeysSettings(tester);
 
         final micTile = findHotkeyTileOnHotkeysPage(
@@ -1197,7 +1151,6 @@ void main() {
         );
 
         await openSettingsFromApp(tester, container);
-        await navigateToGeneralSettings(tester);
         await navigateToHotkeysSettings(tester);
 
         final micTile = findHotkeyTileOnHotkeysPage(
@@ -1275,7 +1228,6 @@ void main() {
         );
 
         await openSettingsFromApp(tester, container);
-        await navigateToGeneralSettings(tester);
         await navigateToHotkeysSettings(tester);
 
         final speakerTile = findHotkeyTileOnHotkeysPage(
@@ -1350,7 +1302,6 @@ void main() {
         );
 
         await openSettingsFromApp(tester, container);
-        await navigateToGeneralSettings(tester);
         await navigateToHotkeysSettings(tester);
 
         final speakerTile = findHotkeyTileOnHotkeysPage(
@@ -1403,7 +1354,6 @@ void main() {
         );
 
         await openSettingsFromApp(tester, container);
-        await navigateToGeneralSettings(tester);
         await navigateToHotkeysSettings(tester);
 
         final pttTile = findHotkeyTileOnHotkeysPage(
@@ -1464,16 +1414,9 @@ void main() {
         );
 
         await openSettingsFromApp(tester, container);
-        await navigateToGeneralSettings(tester);
 
-        expect(
-          find.byKey(const ValueKey('settings-general-hotkeys')),
-          findsNothing,
-        );
-        expect(
-          find.byKey(const ValueKey('settings-general-voice')),
-          findsOneWidget,
-        );
+        expect(find.byKey(const ValueKey('settings-hotkeys')), findsNothing);
+        expect(find.byKey(const ValueKey('settings-voice')), findsOneWidget);
 
         await navigateToVoiceSettings(tester);
         expect(
@@ -1527,7 +1470,6 @@ void main() {
         );
 
         await openSettingsFromApp(tester, container);
-        await navigateToGeneralSettings(tester);
         await navigateToHotkeysSettings(tester);
 
         final micTile = findHotkeyTileOnHotkeysPage(
@@ -1558,7 +1500,6 @@ void main() {
         );
 
         await openSettingsFromApp(tester, container);
-        await navigateToGeneralSettings(tester);
         await navigateToHotkeysSettings(tester);
 
         final micTile = findHotkeyTileOnHotkeysPage(

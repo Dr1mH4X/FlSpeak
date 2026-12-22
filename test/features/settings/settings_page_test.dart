@@ -267,23 +267,15 @@ void main() {
         expect(find.bySemanticsLabel(_zh.sidebarCollapse), findsOneWidget);
       }
 
-      // 点击一级菜单项「通用」进入二级页面
-      final generalCategory = find.byKey(const ValueKey('settings-general'));
-      await tester.ensureVisible(generalCategory);
-      await tester.tap(generalCategory);
-      await tester.pumpAndSettle();
-
-      // 二级通用页面展示语音、屏幕共享与图片上传入口，且无小标题
+      // 一级分组目录直接展示通话、偏好、数据、其他四组入口
+      expect(find.byType(ListHeader), findsNWidgets(4));
+      expect(find.byKey(const ValueKey('settings-voice')), findsOneWidget);
       expect(
-        find.byKey(const ValueKey('settings-general-voice')),
+        find.byKey(const ValueKey('settings-screen-share')),
         findsOneWidget,
       );
       expect(
-        find.byKey(const ValueKey('settings-general-screen-share')),
-        findsOneWidget,
-      );
-      expect(
-        find.byKey(const ValueKey('settings-general-image-upload')),
+        find.byKey(const ValueKey('settings-image-upload')),
         findsOneWidget,
       );
       expect(
@@ -291,18 +283,23 @@ void main() {
         findsNothing,
       );
 
-      // 点击二级「语音」进入三级独立页面
-      final voiceTile = find.byKey(const ValueKey('settings-general-voice'));
+      // 点击一级「语音」直接进入二级终末页
+      final voiceTile = find.byKey(const ValueKey('settings-voice'));
+      await tester.ensureVisible(voiceTile);
       await tester.tap(voiceTile);
       await tester.pumpAndSettle();
 
-      // 三级页面允许小标题并完整展示配置
+      // 二级语音终末页使用分组小标题并完整展示配置
       expect(
         find.widgetWithText(ListHeader, _zh.settingsVoiceMicrophone),
         findsOneWidget,
       );
       expect(
         find.widgetWithText(ListHeader, _zh.settingsVoiceDevices),
+        findsOneWidget,
+      );
+      expect(
+        find.widgetWithText(ListHeader, _zh.settingsVoiceDisplay),
         findsOneWidget,
       );
       expect(
@@ -318,7 +315,7 @@ void main() {
         findsOneWidget,
       );
 
-      // 点击顶部返回按钮返回二级通用菜单
+      // 点击顶部返回按钮直接返回一级分组目录
       final backBtn = find.bySemanticsLabel(
         MaterialLocalizations.of(tester.element(find.byType(SettingsPage)))
             .backButtonTooltip,
@@ -327,34 +324,16 @@ void main() {
       await tester.tap(backBtn);
       await tester.pumpAndSettle();
 
-      // 返回二级通用后重新见到通用子项入口
+      // 返回一级目录后重新见到分组入口且不再展示语音终末页内容
+      expect(find.byKey(const ValueKey('settings-voice')), findsOneWidget);
       expect(
-        find.byKey(const ValueKey('settings-general-voice')),
+        find.byKey(const ValueKey('settings-screen-share')),
         findsOneWidget,
       );
-      expect(
-        find.byKey(const ValueKey('settings-general-screen-share')),
-        findsOneWidget,
-      );
-      expect(
-        find.byKey(const ValueKey('settings-voice-ptt-mode')),
-        findsNothing,
-      );
-
-      // 再次点击返回按钮返回一级菜单
-      await tester.tap(backBtn);
-      await tester.pumpAndSettle();
-
-      // 返回一级菜单后重新见到各个大类入口（语音和屏幕共享已降级至通用下）
       expect(find.byKey(const ValueKey('settings-theme')), findsOneWidget);
-      expect(find.byKey(const ValueKey('settings-general')), findsOneWidget);
       expect(find.byKey(const ValueKey('settings-about')), findsOneWidget);
       expect(
-        find.byKey(const ValueKey('settings-general-voice')),
-        findsNothing,
-      );
-      expect(
-        find.byKey(const ValueKey('settings-general-screen-share')),
+        find.byKey(const ValueKey('settings-voice-ptt-mode')),
         findsNothing,
       );
     },
@@ -407,13 +386,20 @@ void main() {
       // 窄屏下侧栏隐藏
       expect(find.byType(AppNavigationSidebar), findsNothing);
 
-      // 点击通用大类进入二级通用页面
-      final generalCategory = find.byKey(const ValueKey('settings-general'));
-      await tester.ensureVisible(generalCategory);
-      await tester.tap(generalCategory);
+      // 一级目录直接呈现直出选项与模块入口
+      expect(
+        find.byKey(const ValueKey('settings-auto-update')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const ValueKey('settings-log-level')), findsOneWidget);
+
+      // 点击语音进入二级终末页
+      final voiceCategory = find.byKey(const ValueKey('settings-voice'));
+      await tester.ensureVisible(voiceCategory);
+      await tester.tap(voiceCategory);
       await tester.pumpAndSettle();
 
-      // 二级页面已呈现并包含返回按钮与通用选项
+      // 二级终末页已呈现并包含返回按钮与语音选项
       expect(
         find.bySemanticsLabel(
           MaterialLocalizations.of(tester.element(find.byType(SettingsPage)))
@@ -422,22 +408,18 @@ void main() {
         findsOneWidget,
       );
       expect(
-        find.byKey(const ValueKey('settings-general-voice')),
+        find.byKey(const ValueKey('settings-voice-ptt-mode')),
         findsOneWidget,
       );
       expect(
-        find.byKey(const ValueKey('settings-general-auto-update')),
-        findsOneWidget,
-      );
-      expect(
-        find.byKey(const ValueKey('settings-general-log-level')),
+        find.byKey(const ValueKey('settings-voice-meter')),
         findsOneWidget,
       );
     },
   );
 
   testWidgets(
-    'general settings toggles auto check update and switches log level via popup',
+    'overview toggles auto check update and switches log level directly via popup',
     (tester) async {
       final container = ProviderContainer(
         overrides: [
@@ -473,24 +455,16 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      final generalCategory = find.byKey(const ValueKey('settings-general'));
-      await tester.tap(generalCategory);
-      await tester.pumpAndSettle();
-
-      // 自动检查更新默认开启，切换后更新偏好
+      // 自动检查更新默认开启，一级直接切换后更新偏好
       expect(container.read(preferencesProvider).autoCheckUpdate, isTrue);
-      final autoUpdateTile = find.byKey(
-        const ValueKey('settings-general-auto-update'),
-      );
+      final autoUpdateTile = find.byKey(const ValueKey('settings-auto-update'));
       await tester.ensureVisible(autoUpdateTile);
       await tester.tap(autoUpdateTile);
       await tester.pumpAndSettle();
       expect(container.read(preferencesProvider).autoCheckUpdate, isFalse);
 
-      // 日志等级通过 popup 菜单切换
-      final logLevelTile = find.byKey(
-        const ValueKey('settings-general-log-level'),
-      );
+      // 日志等级在一级通过 popup 菜单直接切换
+      final logLevelTile = find.byKey(const ValueKey('settings-log-level'));
       await tester.ensureVisible(logLevelTile);
       expect(
         find.descendant(
@@ -552,16 +526,11 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      final generalCategory = find.byKey(const ValueKey('settings-general'));
-      expect(generalCategory, findsOneWidget);
-      await tester.ensureVisible(generalCategory);
-      await tester.tap(generalCategory);
-      await tester.pumpAndSettle();
-
       final screenShareTile = find.byKey(
-        const ValueKey('settings-general-screen-share'),
+        const ValueKey('settings-screen-share'),
       );
       expect(screenShareTile, findsOneWidget);
+      await tester.ensureVisible(screenShareTile);
       await tester.tap(screenShareTile);
       await tester.pumpAndSettle();
 
@@ -596,7 +565,7 @@ void main() {
   );
 
   testWidgets(
-    'ESC key performs breadcrumb navigation from level 3 to level 2 to level 1 and preserves subheading rules',
+    'ESC key navigates directly from level 2 terminal page back to level 1 grouped hub',
     (tester) async {
       final container = ProviderContainer(
         overrides: [
@@ -632,24 +601,26 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // 一级概览无小标题分组
+      // 一级概览使用四组分段小标题
       expect(find.text(_zh.settingsTitle), findsWidgets);
-      final generalCategory = find.byKey(const ValueKey('settings-general'));
-      await tester.tap(generalCategory);
-      await tester.pumpAndSettle();
+      expect(find.byType(ListHeader), findsNWidgets(4));
 
-      // 二级通用无小标题
-      final voiceTile = find.byKey(const ValueKey('settings-general-voice'));
+      final voiceTile = find.byKey(const ValueKey('settings-voice'));
+      await tester.ensureVisible(voiceTile);
       await tester.tap(voiceTile);
       await tester.pumpAndSettle();
 
-      // 三级语音拥有小标题
+      // 二级语音拥有完整小标题
       expect(
         find.widgetWithText(ListHeader, _zh.settingsVoiceMicrophone),
         findsOneWidget,
       );
       expect(
         find.widgetWithText(ListHeader, _zh.settingsVoiceDevices),
+        findsOneWidget,
+      );
+      expect(
+        find.widgetWithText(ListHeader, _zh.settingsVoiceDisplay),
         findsOneWidget,
       );
       expect(
@@ -665,29 +636,17 @@ void main() {
         findsOneWidget,
       );
 
-      // 按 ESC 退回二级通用
+      // 按 ESC 一步退回一级分组目录
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);
       await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('settings-voice')), findsOneWidget);
       expect(
-        find.byKey(const ValueKey('settings-general-voice')),
+        find.byKey(const ValueKey('settings-screen-share')),
         findsOneWidget,
       );
-      expect(
-        find.byKey(const ValueKey('settings-general-screen-share')),
-        findsOneWidget,
-      );
+      expect(find.byKey(const ValueKey('settings-theme')), findsOneWidget);
       expect(
         find.byKey(const ValueKey('settings-voice-ptt-mode')),
-        findsNothing,
-      );
-
-      // 再次按 ESC 退回一级概览
-      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
-      await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey('settings-theme')), findsOneWidget);
-      expect(find.byKey(const ValueKey('settings-general')), findsOneWidget);
-      expect(
-        find.byKey(const ValueKey('settings-general-voice')),
         findsNothing,
       );
     },
@@ -784,8 +743,8 @@ void main() {
           .toList();
       expect(overviewHeights.every((h) => h >= 48.0), isTrue);
 
-      // 进入通用二级页：整页路由淡入，页面不做水平位移。
-      await tester.tap(find.byKey(const ValueKey('settings-general')));
+      // 进入语音二级页：整页路由淡入，页面不做水平位移。
+      await tester.tap(find.byKey(const ValueKey('settings-voice')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 80));
 
@@ -793,22 +752,22 @@ void main() {
         tester.element(find.byType(SettingsPage).last),
       )!;
       expect(route.animation!.value, inExclusiveRange(0.0, 1.0));
-      final incomingGeneralBox = tester.renderObject<RenderBox>(
+      final incomingVoiceBox = tester.renderObject<RenderBox>(
         find.byType(SettingsPage).last,
       );
       expect(
-        incomingGeneralBox.localToGlobal(Offset.zero).dx,
+        incomingVoiceBox.localToGlobal(Offset.zero).dx,
         closeTo(baseX, 0.01),
       );
       await tester.pumpAndSettle();
 
-      // 通用页使用 Switch 且行高一致
-      expect(find.byType(Switch), findsOneWidget);
-      final generalHeights = tester
+      // 语音页使用 Switch 且行高一致
+      expect(find.byType(Switch), findsWidgets);
+      final detailHeights = tester
           .renderObjectList<RenderBox>(find.byType(ListRow))
           .map((box) => box.size.height)
           .toList();
-      expect(generalHeights.every((h) => h >= 48.0), isTrue);
+      expect(detailHeights.every((h) => h >= 48.0), isTrue);
 
       // 返回概览页：整页路由退栈。
       final backFinder = find.bySemanticsLabel(
@@ -817,10 +776,12 @@ void main() {
       );
       await tester.tap(backFinder);
       await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey('settings-general')), findsOneWidget);
+      expect(find.byKey(const ValueKey('settings-voice')), findsOneWidget);
 
       // 进入关于二级页并验证无 InkSparkle 污染
-      await tester.tap(find.byKey(const ValueKey('settings-about')));
+      final aboutEntry = find.byKey(const ValueKey('settings-about'));
+      await tester.ensureVisible(aboutEntry);
+      await tester.tap(aboutEntry);
       await tester.pumpAndSettle();
       for (final ink in tester.widgetList<InkWell>(find.byType(InkWell))) {
         expect(ink.splashFactory, NoSplash.splashFactory);
@@ -962,13 +923,13 @@ void main() {
       );
       expect(backFinder, findsNothing);
 
-      await tester.tap(find.byKey(const ValueKey('settings-general')));
+      await tester.tap(find.byKey(const ValueKey('settings-voice')));
       await tester.pumpAndSettle();
       expect(backFinder, findsOneWidget);
 
       final backAtNarrow = tester.getTopLeft(backFinder);
       final cardAtNarrow = tester.getTopLeft(
-        find.byType(SettingsOptionsTile<AppLogLevel>),
+        find.byKey(const ValueKey('settings-voice-ptt-mode')),
       );
 
       tester.view.physicalSize = const Size(1600, 700);
@@ -976,7 +937,7 @@ void main() {
 
       final backAtWide = tester.getTopLeft(backFinder);
       final cardAtWide = tester.getTopLeft(
-        find.byType(SettingsOptionsTile<AppLogLevel>),
+        find.byKey(const ValueKey('settings-voice-ptt-mode')),
       );
 
       expect(backAtWide.dx, backAtNarrow.dx);
@@ -1045,6 +1006,14 @@ void main() {
         );
         expect(tester.getTopLeft(titleFinder).dy, greaterThanOrEqualTo(40.0));
 
+        final firstHeaderText = find.descendant(
+          of: find.byType(ListHeader).first,
+          matching: find.text(_zh.settingsSectionCall),
+        );
+        final firstHeaderTop = tester.getTopLeft(firstHeaderText).dy;
+        expect(firstHeaderTop, greaterThanOrEqualTo(40.0 + pageToolbarHeight));
+        expect(firstHeaderTop, lessThanOrEqualTo(40.0 + pageToolbarHeight + 20));
+
         final tile = find.byType(SettingsOptionsTile<String?>);
         expect(
           tester.getTopLeft(tile).dy,
@@ -1108,10 +1077,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byKey(const ValueKey('settings-general')));
-      await tester.pumpAndSettle();
-
-      await tester.tap(find.byKey(const ValueKey('settings-general-voice')));
+      await tester.tap(find.byKey(const ValueKey('settings-voice')));
       await tester.pumpAndSettle();
 
       final pttHotkeyTile = find.byKey(
@@ -1204,10 +1170,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byKey(const ValueKey('settings-general')));
-      await tester.pumpAndSettle();
-
-      await tester.tap(find.byKey(const ValueKey('settings-general-voice')));
+      await tester.tap(find.byKey(const ValueKey('settings-voice')));
       await tester.pumpAndSettle();
 
       expect(find.text('Studio Mic'), findsOneWidget);
@@ -1276,9 +1239,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byKey(const ValueKey('settings-general')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('settings-general-voice')));
+      await tester.tap(find.byKey(const ValueKey('settings-voice')));
       await tester.pumpAndSettle();
 
       final pttTile = find.byKey(const ValueKey('settings-hotkey-pushToTalk'));
@@ -1302,7 +1263,7 @@ void main() {
   );
 
   testWidgets(
-    'Android hides Hotkeys entry in General and hides Voice hotkey row in both modes',
+    'Android hides Hotkeys entry on overview and hides Voice hotkey row in both modes',
     (tester) async {
       debugDefaultTargetPlatformOverride = TargetPlatform.android;
       addTearDown(() => debugDefaultTargetPlatformOverride = null);
@@ -1353,18 +1314,10 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byKey(const ValueKey('settings-general')));
-      await tester.pumpAndSettle();
-      expect(
-        find.byKey(const ValueKey('settings-general-hotkeys')),
-        findsNothing,
-      );
-      expect(
-        find.byKey(const ValueKey('settings-general-voice')),
-        findsOneWidget,
-      );
+      expect(find.byKey(const ValueKey('settings-hotkeys')), findsNothing);
+      expect(find.byKey(const ValueKey('settings-voice')), findsOneWidget);
 
-      await tester.tap(find.byKey(const ValueKey('settings-general-voice')));
+      await tester.tap(find.byKey(const ValueKey('settings-voice')));
       await tester.pumpAndSettle();
       expect(
         find.byKey(const ValueKey('settings-voice-ptt-mode')),
@@ -1442,8 +1395,7 @@ void main() {
               builder: (context, child) =>
                   PrismRootScope(brightness: Brightness.light, child: child!),
               home: const SettingsPage(
-                initialCategory: SettingsCategory.general,
-                initialGeneralSubcategory: GeneralSubcategory.hotkeys,
+                initialCategory: SettingsCategory.hotkeys,
                 asDetail: true,
               ),
             ),
@@ -1531,8 +1483,7 @@ void main() {
             builder: (context, child) =>
                 PrismRootScope(brightness: Brightness.light, child: child!),
             home: const SettingsPage(
-              initialCategory: SettingsCategory.general,
-              initialGeneralSubcategory: GeneralSubcategory.hotkeys,
+              initialCategory: SettingsCategory.hotkeys,
               asDetail: true,
             ),
           ),
@@ -1622,8 +1573,7 @@ void main() {
             builder: (context, child) =>
                 PrismRootScope(brightness: Brightness.light, child: child!),
             home: const SettingsPage(
-              initialCategory: SettingsCategory.general,
-              initialGeneralSubcategory: GeneralSubcategory.hotkeys,
+              initialCategory: SettingsCategory.hotkeys,
               asDetail: true,
             ),
           ),
@@ -1851,8 +1801,7 @@ void main() {
             builder: (context, child) =>
                 PrismRootScope(brightness: Brightness.light, child: child!),
             home: const SettingsPage(
-              initialCategory: SettingsCategory.general,
-              initialGeneralSubcategory: GeneralSubcategory.hotkeys,
+              initialCategory: SettingsCategory.hotkeys,
               asDetail: true,
             ),
           ),
@@ -1910,8 +1859,7 @@ void main() {
             builder: (context, child) =>
                 PrismRootScope(brightness: Brightness.light, child: child!),
             home: const SettingsPage(
-              initialCategory: SettingsCategory.general,
-              initialGeneralSubcategory: GeneralSubcategory.hotkeys,
+              initialCategory: SettingsCategory.hotkeys,
               asDetail: true,
             ),
           ),
@@ -2080,7 +2028,7 @@ void main() {
   );
 
   testWidgets(
-    'Level 2 General links to Storage & data without direct clear history or ListHeader',
+    'Level 1 overview links to Storage without exposing clear history directly',
     (tester) async {
       tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1;
@@ -2113,21 +2061,15 @@ void main() {
             supportedLocales: AppLocalizations.supportedLocales,
             builder: (context, child) =>
                 PrismRootScope(brightness: Brightness.light, child: child!),
-            home: const SettingsPage(
-              initialCategory: SettingsCategory.general,
-              asDetail: true,
-            ),
+            home: const SettingsPage(),
           ),
         ),
       );
       await tester.pumpAndSettle();
 
-      expect(find.byType(ListHeader), findsNothing);
+      expect(find.byType(ListHeader), findsNWidgets(4));
       expect(find.byType(Tooltip), findsNothing);
-      expect(
-        find.byKey(const ValueKey('settings-general-storage')),
-        findsOneWidget,
-      );
+      expect(find.byKey(const ValueKey('settings-storage')), findsOneWidget);
       expect(
         find.byKey(const ValueKey('settings-storage-clear-chat-history')),
         findsNothing,
@@ -2137,7 +2079,7 @@ void main() {
 
   for (final platform in const [TargetPlatform.macOS, TargetPlatform.android]) {
     testWidgets(
-      'Level 3 Storage & data copies hidden directory paths and runs cache/history cleanup on ${platform.name}',
+      'Level 2 Storage copies hidden directory paths and runs cache/history cleanup on ${platform.name}',
       (tester) async {
         debugDefaultTargetPlatformOverride = platform;
         addTearDown(() => debugDefaultTargetPlatformOverride = null);
@@ -2201,8 +2143,7 @@ void main() {
               builder: (context, child) =>
                   PrismRootScope(brightness: Brightness.light, child: child!),
               home: const SettingsPage(
-                initialCategory: SettingsCategory.general,
-                initialGeneralSubcategory: GeneralSubcategory.storage,
+                initialCategory: SettingsCategory.storage,
                 asDetail: true,
               ),
             ),

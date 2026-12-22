@@ -995,10 +995,7 @@ void main() {
               child: const ViewScope(
                 size: Size(900, 700),
                 isMobile: false,
-                child: SettingsPage(
-                  initialCategory: SettingsCategory.general,
-                  asDetail: true,
-                ),
+                child: SettingsPage(),
               ),
             ),
           ),
@@ -1017,11 +1014,9 @@ void main() {
           initialCloseToTray: true,
         );
 
-        final tileFinder = find.byKey(
-          const ValueKey('settings-general-close-to-tray'),
-        );
+        final tileFinder = find.byKey(const ValueKey('settings-close-to-tray'));
         final autoUpdateFinder = find.byKey(
-          const ValueKey('settings-general-auto-update'),
+          const ValueKey('settings-auto-update'),
         );
         expect(tileFinder, findsOneWidget);
         expect(autoUpdateFinder, findsOneWidget);
@@ -1034,6 +1029,7 @@ void main() {
         expect(find.byType(Tooltip), findsNothing);
         expect(container.read(preferencesProvider).closeToTray, isTrue);
 
+        await tester.ensureVisible(tileFinder);
         await tester.tap(tileFinder);
         await tester.pumpAndSettle();
         expect(container.read(preferencesProvider).closeToTray, isFalse);
@@ -1051,11 +1047,11 @@ void main() {
       );
 
       expect(
-        find.byKey(const ValueKey('settings-general-close-to-tray')),
+        find.byKey(const ValueKey('settings-close-to-tray')),
         findsNothing,
       );
       expect(
-        find.byKey(const ValueKey('settings-general-auto-update')),
+        find.byKey(const ValueKey('settings-auto-update')),
         findsOneWidget,
       );
     }, variant: TargetPlatformVariant.only(TargetPlatform.android));

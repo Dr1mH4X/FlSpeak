@@ -390,7 +390,16 @@ class AppLocalizationsEn extends AppLocalizations {
   String get settingsTitle => 'Settings';
 
   @override
-  String get settingsGeneral => 'General';
+  String get settingsSectionCall => 'Call';
+
+  @override
+  String get settingsSectionPreferences => 'Preferences';
+
+  @override
+  String get settingsSectionData => 'Data';
+
+  @override
+  String get settingsSectionOther => 'Other';
 
   @override
   String get settingsVoice => 'Voice';
@@ -421,6 +430,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsVoiceDevices => 'Devices';
+
+  @override
+  String get settingsVoiceDisplay => 'Display';
 
   @override
   String get settingsPttMode => 'Push to talk';
@@ -2010,6 +2022,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get cloudImageQuotaUnavailable => 'Could not load quota';
 
   @override
+  String get imageUploadService => 'Service';
+
+  @override
   String get imageUploadModeLabel => 'Upload mode';
 
   @override
@@ -2088,7 +2103,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get settingsHotkeyToggleScreenShare => 'Toggle screen share';
 
   @override
-  String get settingsStorage => 'Storage & data';
+  String get settingsStorage => 'Storage';
 
   @override
   String get settingsStorageDirectories => 'Directories';

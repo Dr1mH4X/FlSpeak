@@ -626,7 +626,7 @@ void main() {
         ),
       );
 
-      // 切到设置标签并进入「通用」->「语音」。
+      // 切到设置标签并进入「语音」二级终末页。
       await tester.tap(
         find.descendant(
           of: find.byType(NavigationDock),
@@ -634,25 +634,16 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('settings-general')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('settings-general-voice')));
+      final voiceEntry = find.byKey(const ValueKey('settings-voice'));
+      await tester.ensureVisible(voiceEntry);
+      await tester.tap(voiceEntry);
       await tester.pumpAndSettle();
       expect(find.byType(NavigationDock), findsNothing);
 
-      // 三级 -> 二级
+      // 二级终末页 -> 一级概览，底栏重新显现
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
-      expect(
-        find.byKey(const ValueKey('settings-general-voice')),
-        findsOneWidget,
-      );
-      expect(find.byType(NavigationDock), findsNothing);
-
-      // 二级 -> 一级概览，底栏重新显现
-      await tester.binding.handlePopRoute();
-      await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey('settings-general')), findsOneWidget);
+      expect(find.byKey(const ValueKey('settings-voice')), findsOneWidget);
       expect(find.byType(NavigationDock), findsOneWidget);
 
       // 一级概览侧滑 -> 切回主页标签，不退出应用
