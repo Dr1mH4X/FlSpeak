@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:flspeak_ffi/flspeak_ffi.dart';
 import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart'
@@ -14,6 +16,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:flspeak/core/models.dart';
+import 'package:flspeak/core/preferences.dart';
 import 'package:flspeak/core/providers.dart';
 import 'package:flspeak/l10n/app_localizations.dart';
 import 'package:flspeak/localization.dart';
@@ -21,17 +24,30 @@ import 'package:flspeak/theme/app_theme.dart';
 import 'package:flspeak/features/workspace/widgets/client_actions.dart';
 import 'package:flspeak/widgets/prism.dart';
 
+class _FakeCore extends Fake implements CoreSession {
+  @override
+  Future<Uint8List?> fetchAvatar({required String uid}) async => null;
+}
+
 class _Controller extends SessionController {
   final calls = <({String uid, int? clientId, String message})>[];
+  final renameCalls = <String>[];
   bool succeed = false;
   @override
   SessionView build() => const SessionView(
     state: CoreSessionState.connected(clientId: 1, channelId: 1),
+    clients: [ClientView(id: 1, nickname: 'Self', uid: 'self', channelId: 1)],
   );
   @override
   Future<bool> pokeClient(String uid, String message, {int? clientId}) async {
     calls.add((uid: uid, clientId: clientId, message: message));
     return succeed;
+  }
+
+  @override
+  Future<bool> updateNickname(String rawNickname) async {
+    renameCalls.add(rawNickname);
+    return true;
   }
 }
 
@@ -158,6 +174,132 @@ void main() {
       await tester.pumpAndSettle();
       final menuLeft = tester.getTopLeft(find.byType(PopupMenu)).dx;
       expect(menuLeft, greaterThan(100));
+    },
+  );
+
+  testWidgets(
+    'right-clicking self opens rename and avatar menu and launches edit mode directly',
+    (tester) async {
+      final controller = _Controller();
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(_FakeCore()),
+          sessionViewProvider.overrideWith(() => controller),
+          preferencesStoreProvider.overrideWithValue(
+            PreferencesStore.inMemory(
+              preferences: const SessionPreferences(
+                nickname: 'Self',
+                locale: 'zh',
+              ),
+            ),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: buildAppTheme(Brightness.light),
+            locale: const Locale('zh'),
+            localizationsDelegates: appLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            builder: (context, child) =>
+                PrismRootScope(brightness: Brightness.light, child: child!),
+            home: const Scaffold(
+              body: ClientActionsButton(
+                client: ClientView(
+                  id: 1,
+                  nickname: 'Self',
+                  uid: 'self',
+                  channelId: 1,
+                ),
+                child: SizedBox(width: 240, height: 40, child: Text('Self')),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('Self'), buttons: kSecondaryButton);
+      await tester.pumpAndSettle();
+      final popupMenu = tester.widget<PopupMenu>(find.byType(PopupMenu));
+      expect(
+        popupMenu.items.map((item) => item.label).toList(),
+        equals(['修改昵称', '管理头像']),
+      );
+
+      await tester.tap(find.text('修改昵称'));
+      await tester.pumpAndSettle();
+      expect(find.byType(TextField), findsOneWidget);
+      await tester.enterText(find.byType(TextField), 'NewSelf');
+      await tester.tap(find.widgetWithText(FilledButton, '完成'));
+      await tester.pumpAndSettle();
+      expect(controller.renameCalls, equals(['NewSelf']));
+      expect(find.text('身份'), findsNothing);
+
+      await tester.tap(find.text('Self'), buttons: kSecondaryButton);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('管理头像'));
+      await tester.pumpAndSettle();
+      expect(find.text('头像'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'compact self chip opens details, rename, and avatar actions menu on tap',
+    (tester) async {
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(_FakeCore()),
+          sessionViewProvider.overrideWith(_Controller.new),
+          preferencesStoreProvider.overrideWithValue(
+            PreferencesStore.inMemory(
+              preferences: const SessionPreferences(
+                nickname: 'Self',
+                locale: 'zh',
+              ),
+            ),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: buildAppTheme(Brightness.light),
+            locale: const Locale('zh'),
+            localizationsDelegates: appLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            builder: (context, child) =>
+                PrismRootScope(brightness: Brightness.light, child: child!),
+            home: Scaffold(
+              body: ClientActionsButton(
+                client: const ClientView(
+                  id: 1,
+                  nickname: 'Self',
+                  uid: 'self',
+                  channelId: 1,
+                ),
+                compactMenuOnTap: true,
+                onShowDetails: () {},
+                child: const Text('Self'),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('Self'));
+      await tester.pumpAndSettle();
+      final popupMenu = tester.widget<PopupMenu>(find.byType(PopupMenu));
+      expect(
+        popupMenu.items.map((item) => item.label).toList(),
+        equals(['用户详情', '修改昵称', '管理头像']),
+      );
     },
   );
 }

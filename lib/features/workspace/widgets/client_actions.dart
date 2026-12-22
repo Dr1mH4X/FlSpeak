@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flspeak_ffi/flspeak_ffi.dart';
 import 'package:material_ui/material_ui.dart'
     hide
@@ -16,8 +18,10 @@ import '../../../core/providers.dart';
 import '../../../l10n/app_localizations.dart';
 import '../../../router.dart';
 import '../../../theme/app_theme.dart';
+import '../../../widgets/avatar_dialog.dart';
 import '../../../widgets/common.dart';
 import '../../../widgets/prism.dart';
+import '../../connect/widgets/identity_dialog.dart';
 import '../workspace_state.dart';
 import 'member_audio_dialog.dart';
 import 'member_permissions_dialog.dart';
@@ -86,9 +90,9 @@ class ClientActionsButton extends ConsumerWidget {
       ),
     );
 
-    if (isSelf || client.uid.isEmpty) {
+    if (client.uid.isEmpty) {
       if (compactMenuOnTap) {
-        return buildTile(client.uid.isNotEmpty ? onShowDetails : null);
+        return buildTile(null);
       }
       return buildTile(() {
         ref
@@ -98,6 +102,68 @@ class ClientActionsButton extends ConsumerWidget {
       });
     }
     final l10n = AppLocalizations.of(context);
+    if (isSelf) {
+      final (:connected, :busy) = ref.watch(
+        sessionViewProvider.select(
+          (view) => (connected: view.connected, busy: view.busy),
+        ),
+      );
+      final menuEnabled = connected && !busy;
+      final selfMenuItems = [
+        if (compactMenuOnTap && onShowDetails != null)
+          PopupMenuItem(
+            glyph: AppGlyphs.account,
+            label: l10n.memberDetails,
+            onPressed: onShowDetails,
+          ),
+        PopupMenuItem(
+          glyph: AppGlyphs.edit,
+          label: l10n.identityRename,
+          onPressed: menuEnabled
+              ? () => unawaited(
+                  showCurrentIdentityDialog(context, ref, startEditing: true),
+                )
+              : null,
+        ),
+        PopupMenuItem(
+          glyph: AppGlyphs.photos,
+          label: l10n.avatarManage,
+          onPressed: menuEnabled
+              ? () => unawaited(
+                  showAvatarDialog(
+                    context,
+                    uid: client.uid,
+                    nickname: client.nickname,
+                  ),
+                )
+              : null,
+        ),
+      ];
+      if (compactMenuOnTap) {
+        return PopupAnchor(
+          bare: true,
+          placement: PopupPlacement.overAnchorStart,
+          targetBuilder: (open) => ContextMenuRegion(
+            menuItems: menuEnabled ? selfMenuItems : null,
+            child: buildTile(menuEnabled ? open : (onShowDetails ?? () {})),
+          ),
+          popupBuilder: (_) => PopupMenu(items: selfMenuItems),
+        );
+      }
+      final details = buildTile(() {
+        ref
+            .read(selectedMemberProvider.notifier)
+            .select(client, serverId: activeServerId);
+        ref.read(routerProvider).go(AppRoutes.workspace);
+      });
+      return SecondaryMenu(
+        openOnSecondaryTap: true,
+        enabled: menuEnabled,
+        moreSemanticLabel: l10n.memberActions(client.nickname),
+        items: selfMenuItems,
+        builder: (_, _) => details,
+      );
+    }
     final access = ref.watch(
       sessionAccessProvider.select((value) => value.asData?.value),
     );

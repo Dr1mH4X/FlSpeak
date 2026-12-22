@@ -388,4 +388,56 @@ void main() {
     expect(find.text('头像'), findsOneWidget);
     expect(find.text('选择图片'), findsOneWidget);
   });
+
+  testWidgets(
+    'startEditing opens input immediately and async failure keeps edit mode open until success',
+    (tester) async {
+      var allowCommit = false;
+      final submitted = <String>[];
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            locale: const Locale('zh'),
+            localizationsDelegates: appLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            theme: buildAppTheme(Brightness.light),
+            home: Scaffold(
+              body: Builder(
+                builder: (context) => ElevatedButton(
+                  onPressed: () => showIdentityDialog(
+                    context,
+                    nickname: 'InitialName',
+                    serverCount: 1,
+                    startEditing: true,
+                    onCommitRename: (value) async {
+                      submitted.add(value);
+                      return allowCommit;
+                    },
+                  ),
+                  child: const Text('Open'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle();
+      expect(find.byType(TextField), findsOneWidget);
+
+      await tester.enterText(find.byType(TextField), 'UpdatedName');
+      await tester.tap(find.text('完成'));
+      await tester.pumpAndSettle();
+      expect(submitted, equals(['UpdatedName']));
+      expect(find.text('身份'), findsOneWidget);
+      expect(find.byType(TextField), findsOneWidget);
+
+      allowCommit = true;
+      await tester.tap(find.text('完成'));
+      await tester.pumpAndSettle();
+      expect(submitted, equals(['UpdatedName', 'UpdatedName']));
+      expect(find.text('身份'), findsNothing);
+    },
+  );
 }

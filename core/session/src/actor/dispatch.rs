@@ -714,6 +714,13 @@ impl Actor {
                 }
                 let _ = reply.send(result);
             }
+            SessionCommand::UpdateNickname { nickname, reply } => {
+                reply_logged(
+                    "update_nickname",
+                    reply,
+                    self.update_nickname(nickname).await,
+                );
+            }
         }
         true
     }

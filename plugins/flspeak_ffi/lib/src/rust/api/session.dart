@@ -471,6 +471,8 @@ abstract class CoreSession implements RustOpaqueInterface {
   /// 在按需订阅模式下订阅聚焦的频道（全服订阅已开启时为空操作）。
   Future<void> subscribeChannel({required int channelId});
 
+  Future<void> updateNickname({required String nickname});
+
   Future<ServerProfileView> updateServer({
     required String id,
     required String label,

@@ -399,6 +399,29 @@ mixin _SessionConnectionChatMixin on _SessionControllerBase {
     return ok;
   }
 
+  /// 更新身份昵称；已连接时先向当前服务器发送 `clientupdate`，成功后同步本地身份名。
+  Future<bool> updateNickname(String rawNickname) async {
+    final trimmed = rawNickname.trim();
+    final effective = trimmed.isEmpty
+        ? SessionPreferences.fallbackNickname
+        : trimmed;
+    if (!state.connected) {
+      ref.read(preferencesProvider.notifier).setNickname(rawNickname);
+      return true;
+    }
+    if (state.selfClient?.nickname == effective) {
+      ref.read(preferencesProvider.notifier).setNickname(rawNickname);
+      return true;
+    }
+    final ok = await _run(
+      () => ref.read(coreSessionProvider).updateNickname(nickname: effective),
+    );
+    if (ok && ref.mounted) {
+      ref.read(preferencesProvider.notifier).setNickname(rawNickname);
+    }
+    return ok;
+  }
+
   void selectDirectRecipient(String uid, {int? clientId}) {
     state = state.copyWith(
       chatScope: ChatScope.direct,

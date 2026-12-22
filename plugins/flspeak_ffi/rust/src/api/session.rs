@@ -1073,6 +1073,10 @@ impl CoreSession {
         Ok(self.handle.clear_media_cache().await?)
     }
 
+    pub async fn update_nickname(&self, nickname: String) -> Result<(), CoreError> {
+        Ok(self.handle.update_nickname(nickname).await?)
+    }
+
     pub async fn send_text(
         &self,
         target_mode: i32,

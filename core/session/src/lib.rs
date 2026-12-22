@@ -903,6 +903,10 @@ pub enum SessionCommand {
     ClearMediaCache {
         reply: oneshot::Sender<Result<(), SessionError>>,
     },
+    UpdateNickname {
+        nickname: String,
+        reply: oneshot::Sender<Result<(), SessionError>>,
+    },
     Shutdown,
 }
 
@@ -2046,6 +2050,12 @@ impl SessionHandle {
     pub async fn clear_media_cache(&self) -> Result<(), SessionError> {
         let (reply, rx) = oneshot::channel();
         self.send(SessionCommand::ClearMediaCache { reply })?;
+        rx.await.map_err(|_| SessionError::Closed)?
+    }
+
+    pub async fn update_nickname(&self, nickname: String) -> Result<(), SessionError> {
+        let (reply, rx) = oneshot::channel();
+        self.send(SessionCommand::UpdateNickname { nickname, reply })?;
         rx.await.map_err(|_| SessionError::Closed)?
     }
 
