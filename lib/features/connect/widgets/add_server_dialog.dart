@@ -136,10 +136,8 @@ class _AddServerFormState extends ConsumerState<_AddServerForm> {
   bool _optionsExpanded = false;
   bool _hadServerPassword = false;
   bool _hadDefaultChannelPassword = false;
-  bool _hadPrivilegeKey = false;
   bool _clearServerPassword = false;
   bool _clearDefaultChannelPassword = false;
-  bool _clearPrivilegeKey = false;
   bool _serverPasswordEdited = false;
   bool _defaultChannelPasswordEdited = false;
   bool _privilegeKeyEdited = false;
@@ -162,12 +160,10 @@ class _AddServerFormState extends ConsumerState<_AddServerForm> {
       _defaultChannel.text = server.defaultChannel ?? '';
       _hadServerPassword = server.hasServerPassword;
       _hadDefaultChannelPassword = server.hasDefaultChannelPassword;
-      _hadPrivilegeKey = server.hasPrivilegeKey;
       _optionsExpanded =
           (server.defaultChannel?.isNotEmpty ?? false) ||
           _hadServerPassword ||
-          _hadDefaultChannelPassword ||
-          _hadPrivilegeKey;
+          _hadDefaultChannelPassword;
       _icon =
           ref.read(preferencesProvider).serverIcons[server.id] ??
           ServerIconChoice.auto;
@@ -247,13 +243,15 @@ class _AddServerFormState extends ConsumerState<_AddServerForm> {
         value: _defaultChannelPassword.text,
         trim: false,
       ),
-      privilegeKey: _buildSecretUpdate(
-        edited: _privilegeKeyEdited,
-        cleared: _clearPrivilegeKey,
-        hadExisting: _hadPrivilegeKey,
-        value: _privilegeKey.text,
-        trim: true,
-      ),
+      privilegeKey: widget.server == null
+          ? _buildSecretUpdate(
+              edited: _privilegeKeyEdited,
+              cleared: false,
+              hadExisting: false,
+              value: _privilegeKey.text,
+              trim: true,
+            )
+          : const SecretUpdateView.unchanged(),
     );
     final ServerProfileView profile;
     try {
@@ -460,32 +458,31 @@ class _AddServerFormState extends ConsumerState<_AddServerForm> {
               _clearDefaultChannelPassword = true;
             }),
           ),
-          const SizedBox(height: 12),
-          _SecretInputSection(
-            key: const ValueKey('server-privilege-key-section'),
-            fieldKey: const ValueKey('server-privilege-key-field'),
-            clearKey: const ValueKey('server-privilege-key-clear'),
-            label: l10n.serverPrivilegeKeyLabel,
-            labelStyle: labelStyle,
-            controller: _privilegeKey,
-            enabled: !_submitting,
-            obscureText: false,
-            showSavedPlaceholder:
-                _hadPrivilegeKey && !_clearPrivilegeKey && !_privilegeKeyEdited,
-            savedPlaceholder: l10n.serverSecretSavedPlaceholder,
-            emptyHint: l10n.serverPrivilegeKeyHint,
-            clearLabel: l10n.serverSecretClear,
-            onChanged: (_) => setState(() {
-              _privilegeKeyEdited = true;
-              _clearPrivilegeKey = false;
-              if (_error != null) _error = null;
-            }),
-            onClear: () => setState(() {
-              _privilegeKey.clear();
-              _privilegeKeyEdited = false;
-              _clearPrivilegeKey = true;
-            }),
-          ),
+          if (widget.server == null) ...[
+            const SizedBox(height: 12),
+            _SecretInputSection(
+              key: const ValueKey('server-privilege-key-section'),
+              fieldKey: const ValueKey('server-privilege-key-field'),
+              clearKey: const ValueKey('server-privilege-key-clear'),
+              label: l10n.serverPrivilegeKeyLabel,
+              labelStyle: labelStyle,
+              controller: _privilegeKey,
+              enabled: !_submitting,
+              obscureText: false,
+              showSavedPlaceholder: false,
+              savedPlaceholder: l10n.serverSecretSavedPlaceholder,
+              emptyHint: l10n.serverPrivilegeKeyHint,
+              clearLabel: l10n.serverSecretClear,
+              onChanged: (_) => setState(() {
+                _privilegeKeyEdited = true;
+                if (_error != null) _error = null;
+              }),
+              onClear: () => setState(() {
+                _privilegeKey.clear();
+                _privilegeKeyEdited = false;
+              }),
+            ),
+          ],
         ],
         const SizedBox(height: 20),
         Row(

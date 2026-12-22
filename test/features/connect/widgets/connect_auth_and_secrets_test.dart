@@ -30,6 +30,7 @@ class _AuthController extends SessionController {
 
   final SessionView _initial;
   final connectCalls = <ConnectAuthOptionsView?>[];
+  final addCalls = <ServerProfileOptionsView?>[];
   final updateCalls = <ServerProfileOptionsView?>[];
   int resetCalls = 0;
   final List<CoreError?> scriptedConnectErrors = [];
@@ -52,6 +53,23 @@ class _AuthController extends SessionController {
       throw nextError;
     }
     return true;
+  }
+
+  @override
+  Future<ServerProfileView> addServer({
+    required String label,
+    required String address,
+    ServerProfileOptionsView? options,
+  }) async {
+    addCalls.add(options);
+    return ServerProfileView(
+      id: 'added-1',
+      label: label,
+      host: address,
+      port: 9987,
+      explicitPort: false,
+      defaultChannel: options?.defaultChannel,
+    );
   }
 
   @override
@@ -343,7 +361,7 @@ void main() {
       await tester.tap(useCurrent);
       await tester.pumpAndSettle();
 
-      // Clear server password, leave default channel password unchanged, set trimmed privilege key.
+      // Clear server password, leave default channel password unchanged, and omit one-time privilege key in edit mode.
       final clearServerPassword = find.byKey(
         const ValueKey('server-password-clear'),
       );
@@ -351,6 +369,64 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(clearServerPassword);
       await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('server-privilege-key-section')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('server-privilege-key-field')),
+        findsNothing,
+      );
+
+      await tester.tap(find.byKey(const ValueKey('server-dialog-submit')));
+      await tester.pumpAndSettle();
+
+      expect(controller.updateCalls, hasLength(1));
+      final opts = controller.updateCalls.single!;
+      expect(opts.defaultChannel, r'Voice/Squad\/1');
+      expect(opts.serverPassword, const SecretUpdateView.clear());
+      expect(opts.defaultChannelPassword, const SecretUpdateView.unchanged());
+      expect(opts.privilegeKey, const SecretUpdateView.unchanged());
+    },
+  );
+
+  testWidgets(
+    'add server dialog exposes privilege key under connection options and trims it on submit',
+    (tester) async {
+      final controller = _AuthController(const SessionView());
+      final container = ProviderContainer(
+        overrides: [
+          sessionViewProvider.overrideWith(() => controller),
+          preferencesStoreProvider.overrideWithValue(
+            PreferencesStore.inMemory(),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        _wrapApp(
+          container,
+          Builder(
+            builder: (context) => FilledButton(
+              onPressed: () => showAddServerDialog(context),
+              child: const Text('Add'),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Add'));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.byKey(const ValueKey('server-address-field')),
+        'ts.example.com',
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('server-connection-options-toggle')),
+      );
+      await tester.pumpAndSettle();
+
       final privilegeKeyField = find.byKey(
         const ValueKey('server-privilege-key-field'),
       );
@@ -362,12 +438,11 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('server-dialog-submit')));
       await tester.pumpAndSettle();
 
-      expect(controller.updateCalls, hasLength(1));
-      final opts = controller.updateCalls.single!;
-      expect(opts.defaultChannel, r'Voice/Squad\/1');
-      expect(opts.serverPassword, const SecretUpdateView.clear());
-      expect(opts.defaultChannelPassword, const SecretUpdateView.unchanged());
-      expect(opts.privilegeKey, const SecretUpdateView.set_(value: 'KEY-123'));
+      expect(controller.addCalls, hasLength(1));
+      expect(
+        controller.addCalls.single!.privilegeKey,
+        const SecretUpdateView.set_(value: 'KEY-123'),
+      );
     },
   );
 }
