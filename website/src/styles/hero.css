@@ -15,40 +15,6 @@
   margin: 0 auto 44px;
 }
 
-.hero-eyebrow-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 14px;
-  margin-bottom: 24px;
-  border-radius: 999px;
-  background: var(--m3-surface-low);
-  border: 1px solid var(--card-border);
-  color: var(--m3-on-surface-variant);
-  font-size: 0.82rem;
-  font-weight: 500;
-  transition:
-    background-color 180ms var(--ease-effects-fast),
-    border-color 180ms var(--ease-effects-fast),
-    color 180ms var(--ease-effects-fast),
-    transform 180ms var(--ease-effects-fast);
-}
-
-.hero-eyebrow-pill:hover {
-  background: var(--m3-surface-container);
-  border-color: var(--m3-primary);
-  color: var(--m3-on-surface);
-  transform: translateY(-1px);
-}
-
-.eyebrow-pulse-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--m3-status-live);
-  box-shadow: 0 0 0 3px rgba(63, 191, 135, 0.2);
-}
-
 .hero-display-title {
   margin: 0 0 18px;
   display: flex;

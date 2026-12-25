@@ -171,13 +171,6 @@ export const SponsorSection: React.FC<SponsorSectionProps> = ({
     },
   ];
 
-  const planBullets = [
-    t('sponsorPlanBulletQuota'),
-    t('sponsorPlanBulletSize'),
-    t('sponsorPlanBulletRetention'),
-    t('sponsorPlanBulletPrivacy'),
-  ];
-
   const directLinksReady = hasDirectPlanLinks();
   const quota = result
     ? getQuotaSummary(result.monthly_quota_bytes, result.used_bytes)
@@ -253,17 +246,6 @@ export const SponsorSection: React.FC<SponsorSectionProps> = ({
                         })}
                   </p>
                 </div>
-
-                <ul className="sp-plan-features">
-                  {planBullets.map((bullet) => (
-                    <li key={bullet} className="sp-plan-feature">
-                      <span className="sp-plan-feature-icon" aria-hidden="true">
-                        <LuCheck size={15} strokeWidth={2.4} />
-                      </span>
-                      <span>{bullet}</span>
-                    </li>
-                  ))}
-                </ul>
 
                 <a
                   href={href}

@@ -26,7 +26,26 @@ export const Footer: React.FC<FooterProps> = ({ repoSlug, t }) => {
             </span>
             <span className="footer-brand-name">{t('appTitle')}</span>
           </div>
-          <p className="footer-license">{t('footerLicense')}</p>
+          <p className="footer-license">
+            {t('footerLicensePrefix')}
+            <a
+              href={`${repoUrl}/blob/main/LICENSE`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="footer-inline-link"
+            >
+              AGPL-3.0
+            </a>
+            {t('footerLicenseMiddle')}
+            <a
+              href="https://github.com/Dr1mH4X/tsclient-rs"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="footer-inline-link"
+            >
+              tsclient-rs
+            </a>
+          </p>
         </div>
 
         <nav className="footer-links-col" aria-label="Footer links">
@@ -56,22 +75,6 @@ export const Footer: React.FC<FooterProps> = ({ repoSlug, t }) => {
             className="footer-ext-link"
           >
             {t('footerLinkIssues')}
-          </a>
-          <a
-            href={`${repoUrl}/blob/main/LICENSE`}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="footer-ext-link"
-          >
-            {t('footerLinkLicense')}
-          </a>
-          <a
-            href="https://github.com/Dr1mH4X/tsclient-rs"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="footer-ext-link"
-          >
-            {t('footerPoweredBy')}
           </a>
         </nav>
       </div>

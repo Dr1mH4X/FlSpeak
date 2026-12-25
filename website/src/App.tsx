@@ -133,7 +133,6 @@ export const App: React.FC = () => {
               detectedOs={detectedOs}
               onSelectPlatform={handleSelectPlatform}
               releaseTag={manifest.tag}
-              hasChangelog={changelogVersions.length > 0}
               classifiedAssets={classifiedAssets}
               repoSlug={repoSlug}
               theme={theme}

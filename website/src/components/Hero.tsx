@@ -1,5 +1,5 @@
 import React, { useMemo } from 'react';
-import { LuArrowDown, LuChevronRight } from 'react-icons/lu';
+import { LuArrowDown } from 'react-icons/lu';
 import type { ThemeMode } from '../hooks/useTheme';
 import type { TranslationKey } from '../i18n/translations';
 import type {
@@ -26,7 +26,6 @@ interface HeroProps {
   detectedOs: DetectedOs;
   onSelectPlatform: (platform: PlatformId) => void;
   releaseTag: string | null;
-  hasChangelog: boolean;
   classifiedAssets: ClassifiedAsset[];
   repoSlug?: string;
   theme: ThemeMode;
@@ -43,7 +42,6 @@ export const Hero: React.FC<HeroProps> = ({
   detectedOs,
   onSelectPlatform,
   releaseTag,
-  hasChangelog,
   classifiedAssets,
   repoSlug = 'Dr1mH4X/FlSpeak',
   theme,
@@ -99,19 +97,9 @@ export const Hero: React.FC<HeroProps> = ({
     return archLabel;
   }, [recommendedAsset, selectedPlatform, selectedArch, t]);
 
-  const displayTag = releaseTag || 'v0.1.0';
-
   return (
     <section className="hero-section">
       <div className="hero-header-stack">
-        {(releaseTag || hasChangelog) && (
-          <a href="#/changelog" className="hero-eyebrow-pill">
-            <span className="eyebrow-pulse-dot" aria-hidden="true" />
-            <span>{t('eyebrowReleased', { tag: displayTag })}</span>
-            <LuChevronRight size={13} strokeWidth={2} aria-hidden="true" />
-          </a>
-        )}
-
         <h1 className="hero-display-title">
           <span className="hero-brand-line" aria-label={t('appTitle')}>
             {BRAND_CHARS.map((ch, idx) => (

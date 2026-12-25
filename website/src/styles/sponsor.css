@@ -195,9 +195,7 @@
 }
 
 .sp-plan-price-block {
-  padding-bottom: 18px;
-  margin-bottom: 18px;
-  border-bottom: 1px solid var(--subtle-border);
+  margin-bottom: 22px;
 }
 
 .sp-plan-price {
@@ -226,32 +224,6 @@
   font-size: 0.82rem;
   color: var(--m3-on-surface-variant);
   font-variant-numeric: tabular-nums;
-}
-
-.sp-plan-features {
-  margin: 0 0 24px;
-  padding: 0;
-  list-style: none;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  flex: 1;
-}
-
-.sp-plan-feature {
-  display: flex;
-  align-items: flex-start;
-  gap: 9px;
-  font-size: 0.87rem;
-  line-height: 1.48;
-  color: var(--m3-on-surface-variant);
-}
-
-.sp-plan-feature-icon {
-  display: inline-flex;
-  margin-top: 2px;
-  flex-shrink: 0;
-  color: var(--m3-primary);
 }
 
 .sp-plan-cta {

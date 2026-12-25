@@ -66,6 +66,19 @@
   color: var(--m3-on-surface-variant);
 }
 
+.footer-inline-link {
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, currentColor 40%, transparent);
+  text-underline-offset: 2px;
+  transition: color 150ms ease, text-decoration-color 150ms ease;
+}
+
+.footer-inline-link:hover {
+  color: var(--m3-primary);
+  text-decoration-color: currentColor;
+}
+
 .footer-links-col {
   display: flex;
   align-items: center;
