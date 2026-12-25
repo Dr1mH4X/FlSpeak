@@ -145,6 +145,7 @@ export const translations = {
     footerLinkGithub: 'GitHub',
     footerLinkReleases: 'Releases',
     footerLinkIssues: '问题反馈',
+    footerLinkTelegram: '交流群组',
   },
   en: {
     appTitle: 'FlSpeak',
@@ -290,6 +291,7 @@ export const translations = {
     footerLinkGithub: 'GitHub',
     footerLinkReleases: 'Releases',
     footerLinkIssues: 'Issues',
+    footerLinkTelegram: 'Community',
   },
 } as const;
 

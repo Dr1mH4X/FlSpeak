@@ -20,6 +20,10 @@ _Yet another teamspeak client, multi-platform and open-source._
   </a>
   <img src="https://img.shields.io/badge/TeamSpeak-2580C3?style=for-the-badge&logo=teamspeak&logoColor=white" alt="TeamSpeak Support">
 
+  <a href="https://t.me/+6SV537naGlg2NmRl">
+    <img src="https://img.shields.io/badge/Telegram-OpenTeamSpeak-26A5E4?style=for-the-badge&logo=telegram&logoColor=white" alt="OpenTeamSpeak Telegram Group">
+  </a>
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://dr1mh4x.github.io/FlSpeak/readme-preview-dark.gif">
   <source media="(prefers-color-scheme: light)" srcset="https://dr1mh4x.github.io/FlSpeak/readme-preview-light.gif">
@@ -45,6 +49,10 @@ For other platforms, see [GitHub Releases](https://github.com/Dr1mH4X/FlSpeak/re
 ## Contributing
 
 Everything starts somewhere—why not right here. See [CONTRIBUTING.md](CONTRIBUTING.md) for the full workflow and commit guidelines.
+
+## Community
+
+- [OpenTeamSpeak Telegram Group](https://t.me/+6SV537naGlg2NmRl) — Discussion and formal release notifications for FlSpeak and TeamSpeakClaw.
 
 ## License & Disclaimer
 

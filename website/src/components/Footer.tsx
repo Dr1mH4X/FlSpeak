@@ -76,6 +76,14 @@ export const Footer: React.FC<FooterProps> = ({ repoSlug, t }) => {
           >
             {t('footerLinkIssues')}
           </a>
+          <a
+            href="https://t.me/+6SV537naGlg2NmRl"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="footer-ext-link"
+          >
+            {t('footerLinkTelegram')}
+          </a>
         </nav>
       </div>
     </footer>

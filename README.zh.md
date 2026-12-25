@@ -20,6 +20,10 @@ _又一个多平台，开放的 teamspeak 客户端._
   </a>
   <img src="https://img.shields.io/badge/TeamSpeak-2580C3?style=for-the-badge&logo=teamspeak&logoColor=white" alt="TeamSpeak Support">
 
+  <a href="https://t.me/+6SV537naGlg2NmRl">
+    <img src="https://img.shields.io/badge/Telegram-OpenTeamSpeak-26A5E4?style=for-the-badge&logo=telegram&logoColor=white" alt="OpenTeamSpeak Telegram 群组">
+  </a>
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://dr1mh4x.github.io/FlSpeak/readme-preview-dark.gif">
   <source media="(prefers-color-scheme: light)" srcset="https://dr1mh4x.github.io/FlSpeak/readme-preview-light.gif">
@@ -45,6 +49,10 @@ _又一个多平台，开放的 teamspeak 客户端._
 ## 参与贡献
 
 万事起头，不妨就从这里开始。完整流程与提交规范请查看 [CONTRIBUTING.zh.md](CONTRIBUTING.zh.md)。
+
+## 社区
+
+- [OpenTeamSpeak Telegram 群组](https://t.me/+6SV537naGlg2NmRl) — FlSpeak 与 TeamSpeakClaw 交流及正式版发版通知。
 
 ## 许可证与免责声明
 
