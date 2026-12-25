@@ -887,6 +887,17 @@
   "mediaSaveImage": "Save image",
   "mediaSaveSuccess": "Image saved",
   "mediaSaveFailed": "Could not save the image. Try again.",
+  "mediaZoomIn": "Zoom in",
+  "mediaZoomOut": "Zoom out",
+  "chatImageStackExpand": "Expand {count}",
+  "@chatImageStackExpand": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "chatImageStackCollapse": "Collapse",
   "memberLocalVolume": "Local volume",
   "memberLocalAudio": "Local audio",
   "memberLocalVolumeReset": "Reset local volume",

@@ -3,7 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/gestures.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:material_ui/material_ui.dart' hide PopupMenuItem;
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:markdown/markdown.dart' as md;
 import 'package:url_launcher/url_launcher.dart';
@@ -12,7 +12,8 @@ import '../../../core/image_host.dart';
 import '../../../core/models.dart';
 import '../../../l10n/app_localizations.dart';
 import '../../../theme/app_theme.dart';
-import '../../../widgets/prism.dart' show AppShape;
+import '../../../widgets/prism.dart'
+    show AppShape, ContextMenuRegion, PopupMenuItem;
 import '../../../widgets/remote_image.dart';
 
 /// TS6 官方客户端发图时使用的消息结构。
@@ -273,6 +274,8 @@ class MessageContent extends StatefulWidget {
     this.channelId,
     this.selectable = true,
     this.onImageTap,
+    this.onImageSave,
+    this.extraImageMenuItems = const <PopupMenuItem>[],
     this.onLinkTap,
     this.highlightQuery = '',
     this.activeHighlight = false,
@@ -292,6 +295,12 @@ class MessageContent extends StatefulWidget {
 
   /// 点击正文图片时把 URL 交给上层（例如打开全屏浏览）。
   final ValueChanged<String>? onImageTap;
+
+  /// 右键/长按正文图片触发保存时的回调；为 null 时不在图片内部嵌套菜单。
+  final ValueChanged<String>? onImageSave;
+
+  /// 内联图片菜单中附加在「保存图片」之后的消息级操作项。
+  final List<PopupMenuItem> extraImageMenuItems;
 
   /// 点击正文链接时的回调；未传入时调用系统默认浏览器打开。
   final ValueChanged<String>? onLinkTap;
@@ -382,6 +391,8 @@ class _MessageContentState extends State<MessageContent> {
         url: standaloneImage,
         channelId: widget.channelId,
         onTap: widget.onImageTap,
+        onSave: widget.onImageSave,
+        extraMenuItems: widget.extraImageMenuItems,
       );
     }
 
@@ -511,6 +522,8 @@ class _MessageContentState extends State<MessageContent> {
           url: rawUrl,
           channelId: widget.channelId,
           onTap: isAllowedTs ? widget.onImageTap : null,
+          onSave: isAllowedTs ? widget.onImageSave : null,
+          extraMenuItems: widget.extraImageMenuItems,
         );
       },
     );
@@ -823,11 +836,19 @@ Color? _parseHexColor(String raw) {
 }
 
 class _UrlImage extends StatelessWidget {
-  const _UrlImage({required this.url, this.channelId, required this.onTap});
+  const _UrlImage({
+    required this.url,
+    this.channelId,
+    required this.onTap,
+    this.onSave,
+    this.extraMenuItems = const <PopupMenuItem>[],
+  });
 
   final String url;
   final int? channelId;
   final ValueChanged<String>? onTap;
+  final ValueChanged<String>? onSave;
+  final List<PopupMenuItem> extraMenuItems;
 
   @override
   Widget build(BuildContext context) {
@@ -839,7 +860,7 @@ class _UrlImage extends StatelessWidget {
       channelId: channelId,
       cacheWidth: maxDecodeWidth,
     );
-    return _ImageFrame(
+    Widget content = _ImageFrame(
       child: onTap == null
           ? image
           : GestureDetector(
@@ -848,6 +869,17 @@ class _UrlImage extends StatelessWidget {
               child: image,
             ),
     );
+    if (onSave != null) {
+      final l10n = AppLocalizations.of(context);
+      content = ContextMenuRegion(
+        menuItems: [
+          PopupMenuItem(label: l10n.commonSave, onPressed: () => onSave!(url)),
+          ...extraMenuItems,
+        ],
+        child: content,
+      );
+    }
+    return content;
   }
 }
 

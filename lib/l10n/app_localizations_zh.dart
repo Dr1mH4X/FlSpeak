@@ -1777,6 +1777,20 @@ class AppLocalizationsZh extends AppLocalizations {
   String get mediaSaveFailed => '图片保存失败，请重试。';
 
   @override
+  String get mediaZoomIn => '放大';
+
+  @override
+  String get mediaZoomOut => '缩小';
+
+  @override
+  String chatImageStackExpand(int count) {
+    return '展开 $count';
+  }
+
+  @override
+  String get chatImageStackCollapse => '收起';
+
+  @override
   String get memberLocalVolume => '本地音量';
 
   @override

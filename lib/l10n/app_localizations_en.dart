@@ -1835,6 +1835,20 @@ class AppLocalizationsEn extends AppLocalizations {
   String get mediaSaveFailed => 'Could not save the image. Try again.';
 
   @override
+  String get mediaZoomIn => 'Zoom in';
+
+  @override
+  String get mediaZoomOut => 'Zoom out';
+
+  @override
+  String chatImageStackExpand(int count) {
+    return 'Expand $count';
+  }
+
+  @override
+  String get chatImageStackCollapse => 'Collapse';
+
+  @override
   String get memberLocalVolume => 'Local volume';
 
   @override

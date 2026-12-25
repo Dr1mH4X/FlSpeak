@@ -3431,6 +3431,30 @@ abstract class AppLocalizations {
   /// **'Could not save the image. Try again.'**
   String get mediaSaveFailed;
 
+  /// No description provided for @mediaZoomIn.
+  ///
+  /// In en, this message translates to:
+  /// **'Zoom in'**
+  String get mediaZoomIn;
+
+  /// No description provided for @mediaZoomOut.
+  ///
+  /// In en, this message translates to:
+  /// **'Zoom out'**
+  String get mediaZoomOut;
+
+  /// No description provided for @chatImageStackExpand.
+  ///
+  /// In en, this message translates to:
+  /// **'Expand {count}'**
+  String chatImageStackExpand(int count);
+
+  /// No description provided for @chatImageStackCollapse.
+  ///
+  /// In en, this message translates to:
+  /// **'Collapse'**
+  String get chatImageStackCollapse;
+
   /// No description provided for @memberLocalVolume.
   ///
   /// In en, this message translates to:

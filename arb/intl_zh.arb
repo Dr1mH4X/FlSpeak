@@ -880,6 +880,17 @@
   "mediaSaveImage": "保存图片",
   "mediaSaveSuccess": "图片已保存",
   "mediaSaveFailed": "图片保存失败，请重试。",
+  "mediaZoomIn": "放大",
+  "mediaZoomOut": "缩小",
+  "chatImageStackExpand": "展开 {count}",
+  "@chatImageStackExpand": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "chatImageStackCollapse": "收起",
   "memberLocalVolume": "本地音量",
   "memberLocalAudio": "本地音频",
   "memberLocalVolumeReset": "重置本地音量",

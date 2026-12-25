@@ -30,6 +30,9 @@ class _Welcome extends StatelessWidget {
               MessageContent(
                 text: body,
                 selectable: false,
+                onImageSave: (url) => unawaited(
+                  saveMediaImage(context, MediaImageItem(url: url)),
+                ),
                 style:
                     texts.bodyMedium?.copyWith(
                       fontSize: 14,
@@ -172,11 +175,85 @@ class _MessageSelectionBoundaryState extends State<_MessageSelectionBoundary> {
   }
 }
 
+class _MessageHeader extends StatelessWidget {
+  const _MessageHeader({
+    required this.message,
+    required this.highlightQuery,
+    required this.activeHighlight,
+  });
+
+  final ChatMessage message;
+  final String highlightQuery;
+  final bool activeHighlight;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = context.scheme;
+    final texts = context.texts;
+    return SelectionContainer.disabled(
+      child: Row(
+        children: [
+          Flexible(
+            child: highlightQuery.trim().isEmpty
+                ? Text(
+                    message.from,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: texts.labelLarge?.copyWith(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  )
+                : Text.rich(
+                    TextSpan(
+                      children: buildHighlightTextSpans(
+                        message.from,
+                        highlightQuery,
+                        baseStyle: texts.labelLarge?.copyWith(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w500,
+                        ),
+                        highlightStyle:
+                            (texts.labelLarge?.copyWith(
+                                      fontSize: 14,
+                                      fontWeight: FontWeight.w600,
+                                    ) ??
+                                    const TextStyle())
+                                .copyWith(
+                                  backgroundColor: activeHighlight
+                                      ? scheme.primary
+                                      : scheme.tertiaryContainer,
+                                  color: activeHighlight
+                                      ? scheme.onPrimary
+                                      : scheme.onTertiaryContainer,
+                                ),
+                      ),
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+          ),
+          const SizedBox(width: 8),
+          Text(
+            clockTime(message.at),
+            style: texts.labelSmall?.copyWith(
+              fontSize: 12,
+              color: scheme.onSurfaceVariant,
+              fontFeatures: tabularFigures,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _MessageRow extends StatelessWidget {
   const _MessageRow({
     this.avatar,
     required this.message,
     required this.onImageTap,
+    this.onSaveImage,
     this.highlightQuery = '',
     this.activeHighlight = false,
     this.animateEntry = false,
@@ -187,11 +264,14 @@ class _MessageRow extends StatelessWidget {
     this.onQuote,
     this.onStartSelect,
     this.onToggleSelect,
+    this.collapseStackKey,
+    this.onCollapseStack,
   });
 
   final ChatMessage message;
   final Widget? avatar;
   final ValueChanged<String> onImageTap;
+  final ValueChanged<MediaImageItem>? onSaveImage;
   final String highlightQuery;
   final bool activeHighlight;
   final bool animateEntry;
@@ -202,18 +282,36 @@ class _MessageRow extends StatelessWidget {
   final VoidCallback? onQuote;
   final VoidCallback? onStartSelect;
   final VoidCallback? onToggleSelect;
+  final Key? collapseStackKey;
+  final VoidCallback? onCollapseStack;
 
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     final scheme = context.scheme;
     final texts = context.texts;
+    final pinnedChannelId = pinnedChannelIdForMessage(message);
+    final standaloneImageUrl = standaloneImageUrlForMessage(message);
+    final messageMenuItems = <PopupMenuItem>[
+      PopupMenuItem(label: l10n.commonCopy, onPressed: onCopy),
+      if (onQuote != null)
+        PopupMenuItem(label: l10n.chatQuote, onPressed: onQuote),
+      PopupMenuItem(label: l10n.chatSelectMessages, onPressed: onStartSelect),
+    ];
+    final rowMenuItems = <PopupMenuItem>[
+      if (standaloneImageUrl != null && onSaveImage != null)
+        PopupMenuItem(
+          label: l10n.commonSave,
+          onPressed: () => onSaveImage!(
+            MediaImageItem(url: standaloneImageUrl, channelId: pinnedChannelId),
+          ),
+        ),
+      ...messageMenuItems,
+    ];
 
-    final bodyContent = MessageContent(
+    Widget bodyContent = MessageContent(
       text: message.text,
-      channelId: message.scope == ChatScope.channel && message.targetId > 0
-          ? message.targetId
-          : null,
+      channelId: pinnedChannelId,
       selectable: false,
       highlightQuery: highlightQuery,
       activeHighlight: activeHighlight,
@@ -221,7 +319,33 @@ class _MessageRow extends StatelessWidget {
           texts.bodyMedium?.copyWith(color: scheme.onSurface, height: 1.5) ??
           const TextStyle(),
       onImageTap: selecting ? null : onImageTap,
+      onImageSave:
+          !selecting && standaloneImageUrl == null && onSaveImage != null
+          ? (url) => onSaveImage!(
+              MediaImageItem(url: url, channelId: pinnedChannelId),
+            )
+          : null,
+      extraImageMenuItems: messageMenuItems,
     );
+
+    if (onCollapseStack != null && !selecting) {
+      bodyContent = Wrap(
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: 12,
+        runSpacing: 8,
+        children: [
+          bodyContent,
+          SelectionContainer.disabled(
+            child: TonalButton(
+              key: collapseStackKey,
+              size: TonalButtonSize.compact,
+              label: l10n.chatImageStackCollapse,
+              onPressed: onCollapseStack,
+            ),
+          ),
+        ],
+      );
+    }
 
     final content = Row(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -247,60 +371,10 @@ class _MessageRow extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              SelectionContainer.disabled(
-                child: Row(
-                  children: [
-                    Flexible(
-                      child: highlightQuery.trim().isEmpty
-                          ? Text(
-                              message.from,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: texts.labelLarge?.copyWith(
-                                fontSize: 14,
-                                fontWeight: FontWeight.w500,
-                              ),
-                            )
-                          : Text.rich(
-                              TextSpan(
-                                children: buildHighlightTextSpans(
-                                  message.from,
-                                  highlightQuery,
-                                  baseStyle: texts.labelLarge?.copyWith(
-                                    fontSize: 14,
-                                    fontWeight: FontWeight.w500,
-                                  ),
-                                  highlightStyle:
-                                      (texts.labelLarge?.copyWith(
-                                                fontSize: 14,
-                                                fontWeight: FontWeight.w600,
-                                              ) ??
-                                              const TextStyle())
-                                          .copyWith(
-                                            backgroundColor: activeHighlight
-                                                ? scheme.primary
-                                                : scheme.tertiaryContainer,
-                                            color: activeHighlight
-                                                ? scheme.onPrimary
-                                                : scheme.onTertiaryContainer,
-                                          ),
-                                ),
-                              ),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                    ),
-                    const SizedBox(width: 8),
-                    Text(
-                      clockTime(message.at),
-                      style: texts.labelSmall?.copyWith(
-                        fontSize: 12,
-                        color: scheme.onSurfaceVariant,
-                        fontFeatures: tabularFigures,
-                      ),
-                    ),
-                  ],
-                ),
+              _MessageHeader(
+                message: message,
+                highlightQuery: highlightQuery,
+                activeHighlight: activeHighlight,
               ),
               const SizedBox(height: 2),
               if (!selecting && selectionDelegate != null)
@@ -350,21 +424,123 @@ class _MessageRow extends StatelessWidget {
                 : Colors.transparent,
             shape: AppShape.md,
           ),
-          child: ContextMenuRegion(
-            menuItems: [
-              PopupMenuItem(label: l10n.commonCopy, onPressed: onCopy),
-              if (onQuote != null)
-                PopupMenuItem(label: l10n.chatQuote, onPressed: onQuote),
-              PopupMenuItem(
-                label: l10n.chatSelectMessages,
-                onPressed: onStartSelect,
-              ),
-            ],
-            child: content,
-          ),
+          child: ContextMenuRegion(menuItems: rowMenuItems, child: content),
         ),
       );
     }
+
+    if (!animateEntry || MediaQuery.disableAnimationsOf(context)) {
+      return row;
+    }
+    return _AnimatedMessageEntry(child: row);
+  }
+}
+
+class _ImageStackRow extends StatelessWidget {
+  const _ImageStackRow({
+    this.avatar,
+    required this.entries,
+    required this.activeIndex,
+    required this.onActiveIndexChanged,
+    required this.onOpenImage,
+    required this.onExpand,
+    required this.onSaveImage,
+    required this.onCopy,
+    this.onQuote,
+    required this.onStartSelect,
+    this.highlightQuery = '',
+    this.activeHighlight = false,
+    this.animateEntry = false,
+  });
+
+  final Widget? avatar;
+  final List<ImageStackEntry> entries;
+  final int activeIndex;
+  final ValueChanged<int> onActiveIndexChanged;
+  final ValueChanged<ImageStackEntry> onOpenImage;
+  final VoidCallback onExpand;
+  final ValueChanged<MediaImageItem> onSaveImage;
+  final VoidCallback onCopy;
+  final VoidCallback? onQuote;
+  final VoidCallback onStartSelect;
+  final String highlightQuery;
+  final bool activeHighlight;
+  final bool animateEntry;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
+    final scheme = context.scheme;
+    final clampedIndex = activeIndex.clamp(0, entries.length - 1);
+    final activeEntry = entries[clampedIndex];
+    final activeMessage = activeEntry.message;
+
+    final content = SelectionContainer.disabled(
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          avatar ??
+              ClientAvatar(
+                nickname: activeMessage.from,
+                size: AvatarSize.medium,
+              ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _MessageHeader(
+                  message: activeMessage,
+                  highlightQuery: highlightQuery,
+                  activeHighlight: activeHighlight,
+                ),
+                const SizedBox(height: 2),
+                ChatImageStackDeck(
+                  entries: entries,
+                  activeIndex: clampedIndex,
+                  onActiveIndexChanged: onActiveIndexChanged,
+                  onOpenImage: onOpenImage,
+                  onExpand: onExpand,
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+
+    final row = Padding(
+      padding: const EdgeInsets.only(bottom: 20),
+      child: DecoratedBox(
+        decoration: ShapeDecoration(
+          color: activeHighlight
+              ? scheme.primaryContainer.withValues(alpha: 0.22)
+              : Colors.transparent,
+          shape: AppShape.md,
+        ),
+        child: ContextMenuRegion(
+          menuItems: [
+            PopupMenuItem(
+              label: l10n.commonSave,
+              onPressed: () => onSaveImage(
+                MediaImageItem(
+                  url: activeEntry.url,
+                  channelId: activeEntry.channelId,
+                ),
+              ),
+            ),
+            PopupMenuItem(label: l10n.commonCopy, onPressed: onCopy),
+            if (onQuote != null)
+              PopupMenuItem(label: l10n.chatQuote, onPressed: onQuote),
+            PopupMenuItem(
+              label: l10n.chatSelectMessages,
+              onPressed: onStartSelect,
+            ),
+          ],
+          child: content,
+        ),
+      ),
+    );
 
     if (!animateEntry || MediaQuery.disableAnimationsOf(context)) {
       return row;
