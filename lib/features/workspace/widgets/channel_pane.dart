@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart' show setEquals;
 import 'package:flutter/gestures.dart';
+import 'package:flutter/rendering.dart' show RenderProxyBox;
 import 'package:material_ui/material_ui.dart'
     hide
         ButtonStyle,
@@ -75,6 +76,24 @@ class ChannelPanel extends StatelessWidget {
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     final scheme = context.scheme;
+    Widget buildTree(double extraBottomInset) => Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SectionLabel(label: l10n.channelsSection),
+        Expanded(
+          child: _ChannelTree(
+            onChannelSelected: onChannelSelected,
+            bottomInset: bottomInset + extraBottomInset,
+            onCompactDirectChat: onCompactDirectChat,
+            onCompactWatchStream: onCompactWatchStream,
+            onShowChannelDetails: onShowChannelDetails,
+            onShowChannelFiles: onShowChannelFiles,
+            onShowMemberDetails: onShowMemberDetails,
+          ),
+        ),
+      ],
+    );
+
     return Surface(
       color: showHeader ? scheme.surfaceContainerLow : context.pageColor,
       child: Column(
@@ -82,31 +101,18 @@ class ChannelPanel extends StatelessWidget {
         children: [
           if (showHeader) const _ChannelHeader(),
           Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                SectionLabel(label: l10n.channelsSection),
-                Expanded(
-                  child: _ChannelTree(
-                    onChannelSelected: onChannelSelected,
-                    bottomInset: bottomInset,
-                    onCompactDirectChat: onCompactDirectChat,
-                    onCompactWatchStream: onCompactWatchStream,
-                    onShowChannelDetails: onShowChannelDetails,
-                    onShowChannelFiles: onShowChannelFiles,
-                    onShowMemberDetails: onShowMemberDetails,
-                  ),
-                ),
-              ],
-            ),
+            child: showUserFooter
+                ? _FloatingFooterHost(
+                    treeBuilder: buildTree,
+                    footer: SafeArea(
+                      top: false,
+                      left: false,
+                      right: false,
+                      child: _UserFooter(onDisconnect: onDisconnect),
+                    ),
+                  )
+                : buildTree(0),
           ),
-          if (showUserFooter)
-            SafeArea(
-              top: false,
-              left: false,
-              right: false,
-              child: _UserFooter(onDisconnect: onDisconnect),
-            ),
         ],
       ),
     );
@@ -1028,11 +1034,18 @@ class _UserFooterState extends ConsumerState<_UserFooter> {
       },
     );
 
-    return Padding(
-      padding: const EdgeInsets.all(8),
-      child: SurfaceCard(
-        shape: AppShape.md,
-        clip: true,
+    final useGlass = LiquidGlassScope.of(context);
+    final floatingLevel = floatingSurfaceLevelFor(scheme);
+    final ribbonFill = useGlass
+        ? scheme.surfaceContainerLowest.withValues(
+            alpha: context.isDark ? 0.42 : 0.45,
+          )
+        : surfaceColorFor(floatingLevel.next, scheme);
+
+    final cardBody = ClipRSuperellipse(
+      borderRadius: AppRadius.xl,
+      child: SurfaceScope(
+        level: floatingLevel,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -1125,10 +1138,8 @@ class _UserFooterState extends ConsumerState<_UserFooter> {
                   Expanded(
                     child: DecoratedBox(
                       decoration: ShapeDecoration(
-                        color: scheme.primaryContainer.withValues(alpha: 0.28),
-                        shape: RoundedSuperellipseBorder(
-                          borderRadius: Radii.mediumAll,
-                        ),
+                        color: ribbonFill,
+                        shape: AppShape.full,
                       ),
                       child: const SizedBox(
                         height: 40,
@@ -1170,6 +1181,123 @@ class _UserFooterState extends ConsumerState<_UserFooter> {
         ),
       ),
     );
+
+    final Widget floatingCard = useGlass
+        ? LiquidGlass(
+            style: glassPillStyleOf(context),
+            borderRadius: AppRadius.xl,
+            shadows: dockShadowsOf(context),
+            child: cardBody,
+          )
+        : DecoratedBox(
+            decoration: ShapeDecoration(
+              color: surfaceColorFor(floatingLevel, scheme),
+              shape: AppShape.xl,
+              shadows: dockShadowsOf(context),
+            ),
+            child: cardBody,
+          );
+
+    return Padding(padding: const EdgeInsets.all(8), child: floatingCard);
+  }
+}
+
+/// 将用户状态卡悬浮在频道树底部，并按实测高度补足列表底部滚动留白。
+class _FloatingFooterHost extends StatefulWidget {
+  const _FloatingFooterHost({required this.treeBuilder, required this.footer});
+
+  final Widget Function(double footerInset) treeBuilder;
+  final Widget footer;
+
+  @override
+  State<_FloatingFooterHost> createState() => _FloatingFooterHostState();
+}
+
+class _FloatingFooterHostState extends State<_FloatingFooterHost> {
+  double _footerHeight = 0;
+
+  void _handleHeightChanged(double height) {
+    if (!mounted || (_footerHeight - height).abs() <= 0.5) {
+      return;
+    }
+    setState(() => _footerHeight = height);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Stack(
+      children: [
+        Positioned.fill(child: widget.treeBuilder(_footerHeight)),
+        Positioned(
+          left: 0,
+          right: 0,
+          bottom: 0,
+          child: _MeasureFooterHeight(
+            onHeightChanged: _handleHeightChanged,
+            child: widget.footer,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _MeasureFooterHeight extends SingleChildRenderObjectWidget {
+  const _MeasureFooterHeight({
+    required this.onHeightChanged,
+    required super.child,
+  });
+
+  final ValueChanged<double> onHeightChanged;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _RenderMeasureFooterHeight(onHeightChanged);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderMeasureFooterHeight renderObject,
+  ) {
+    renderObject.onHeightChanged = onHeightChanged;
+  }
+}
+
+class _RenderMeasureFooterHeight extends RenderProxyBox {
+  _RenderMeasureFooterHeight(this.onHeightChanged);
+
+  ValueChanged<double> onHeightChanged;
+  double? _lastHeight;
+  bool _scheduled = false;
+
+  @override
+  void detach() {
+    _scheduled = false;
+    super.detach();
+  }
+
+  @override
+  void performLayout() {
+    super.performLayout();
+    final height = size.height;
+    if (_lastHeight != null && (height - _lastHeight!).abs() <= 0.5) {
+      return;
+    }
+    _lastHeight = height;
+    if (_scheduled) {
+      return;
+    }
+    _scheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _scheduled = false;
+      if (!attached) {
+        return;
+      }
+      final current = _lastHeight;
+      if (current != null) {
+        onHeightChanged(current);
+      }
+    });
   }
 }
 
