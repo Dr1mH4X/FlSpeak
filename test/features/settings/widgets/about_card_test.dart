@@ -387,4 +387,52 @@ void main() {
       expect(notices.first.tone, NoticeTone.error);
     },
   );
+
+  testWidgets(
+    'about links expose non-duplicated single-node link semantics without nested buttons',
+    (tester) async {
+      final semantics = tester.ensureSemantics();
+      try {
+        await tester.pumpWidget(buildTestWidget(locale: const Locale('zh')));
+        await tester.pumpAndSettle();
+
+        for (final keyName in const [
+          'about-link-website',
+          'about-link-source',
+          'about-link-issues',
+          'about-link-license',
+          'about-link-tsclient',
+          'about-link-prism-ui',
+          'about-link-openprotocol',
+        ]) {
+          final node = tester.getSemantics(find.byKey(ValueKey(keyName)));
+          final data = node.getSemanticsData();
+          expect(data.flagsCollection.isLink, isTrue, reason: keyName);
+          expect(data.hasAction(SemanticsAction.tap), isTrue, reason: keyName);
+          expect(data.label, isNotEmpty, reason: keyName);
+          final lines = data.label.split('\n');
+          expect(
+            lines.length == 2 && lines[0] == lines[1],
+            isFalse,
+            reason: '$keyName duplicated label: ${data.label}',
+          );
+          var hasButtonChild = false;
+          void checkChildren(SemanticsNode current) {
+            current.visitChildren((child) {
+              if (child.getSemanticsData().flagsCollection.isButton) {
+                hasButtonChild = true;
+              }
+              checkChildren(child);
+              return true;
+            });
+          }
+
+          checkChildren(node);
+          expect(hasButtonChild, isFalse, reason: keyName);
+        }
+      } finally {
+        semantics.dispose();
+      }
+    },
+  );
 }

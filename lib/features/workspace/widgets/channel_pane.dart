@@ -540,14 +540,12 @@ class _ChannelTile extends StatelessWidget {
     Color foreground,
   ) {
     final label = collapsed ? l10n.channelExpand : l10n.channelCollapse;
-    return Semantics(
-      container: true,
-      button: true,
-      label: label,
-      excludeSemantics: true,
-      child: AnimatedInkWell(
-        onTap: onToggleCollapse,
-        customBorder: AppShape.sm,
+    return AnimatedInkWell(
+      onTap: onToggleCollapse,
+      customBorder: AppShape.sm,
+      child: Semantics(
+        label: label,
+        expanded: !collapsed,
         child: SizedBox(
           width: 24,
           height: 36,
@@ -638,99 +636,92 @@ class _ChannelTile extends StatelessWidget {
         enabled: menuItems.isNotEmpty,
         openOnSecondaryTap: true,
         items: menuItems,
-        builder: (context, _) => Semantics(
-          button: true,
-          selected: selected,
-          child: AnimatedContainer(
-            duration: MediaQuery.disableAnimationsOf(context)
-                ? Duration.zero
-                : Motion.effectsFast,
-            curve: Motion.effectsDefaultCurve,
-            decoration: ShapeDecoration(
-              color: selected ? scheme.primaryContainer : Colors.transparent,
-              shape: AppShape.md,
-            ),
-            child: ClipRSuperellipse(
-              borderRadius: AppRadius.md,
-              child: AnimatedInkWell(
-                onTap: onTap,
-                customBorder: AppShape.md,
-                child: SizedBox(
-                  height: 48,
-                  child: Padding(
-                    padding: const EdgeInsets.only(right: 14),
-                    child: spacer == null
-                        ? Padding(
-                            padding: EdgeInsets.only(
-                              left: hasChildren && onToggleCollapse != null
-                                  ? 4
-                                  : 12,
-                            ),
-                            child: Row(
-                              children: [
-                                if (hasChildren && onToggleCollapse != null)
-                                  _buildCollapseToggle(
-                                    context,
-                                    l10n,
-                                    foreground,
-                                  ),
-                                ChannelIcon(
-                                  iconId: channel.iconId,
-                                  color: foreground,
-                                ),
-                                const SizedBox(width: 10),
-                                Expanded(
-                                  child: Text(
-                                    name,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: context.texts.bodyMedium?.copyWith(
-                                      fontSize: 14,
-                                      color: selected
-                                          ? scheme.onPrimaryContainer
-                                          : scheme.onSurfaceVariant,
-                                      fontWeight: selected
-                                          ? FontWeight.w500
-                                          : FontWeight.w400,
-                                    ),
-                                  ),
-                                ),
-                                if (channel.passwordProtected == true)
-                                  Padding(
-                                    padding: const EdgeInsets.only(left: 6),
-                                    child: Icon(
-                                      Icons.lock_rounded,
-                                      size: IconSizes.small,
-                                      color: foreground,
-                                      semanticLabel:
-                                          l10n.channelPasswordProtected,
-                                    ),
-                                  ),
-                                if (unreadCount > 0)
-                                  _buildUnreadPill(context, l10n),
-                              ],
-                            ),
-                          )
-                        : (hasChildren && onToggleCollapse != null) ||
-                              unreadCount > 0
-                        ? Row(
+        builder: (context, _) => AnimatedContainer(
+          duration: MediaQuery.disableAnimationsOf(context)
+              ? Duration.zero
+              : Motion.effectsFast,
+          curve: Motion.effectsDefaultCurve,
+          decoration: ShapeDecoration(
+            color: selected ? scheme.primaryContainer : Colors.transparent,
+            shape: AppShape.md,
+          ),
+          child: ClipRSuperellipse(
+            borderRadius: AppRadius.md,
+            child: AnimatedInkWell(
+              onTap: onTap,
+              selected: selected,
+              customBorder: AppShape.md,
+              child: SizedBox(
+                height: 48,
+                child: Padding(
+                  padding: const EdgeInsets.only(right: 14),
+                  child: spacer == null
+                      ? Padding(
+                          padding: EdgeInsets.only(
+                            left: hasChildren && onToggleCollapse != null
+                                ? 4
+                                : 12,
+                          ),
+                          child: Row(
                             children: [
                               if (hasChildren && onToggleCollapse != null)
-                                Padding(
-                                  padding: const EdgeInsets.only(left: 4),
-                                  child: _buildCollapseToggle(
-                                    context,
-                                    l10n,
-                                    foreground,
+                                _buildCollapseToggle(context, l10n, foreground),
+                              ChannelIcon(
+                                iconId: channel.iconId,
+                                color: foreground,
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Text(
+                                  name,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: context.texts.bodyMedium?.copyWith(
+                                    fontSize: 14,
+                                    color: selected
+                                        ? scheme.onPrimaryContainer
+                                        : scheme.onSurfaceVariant,
+                                    fontWeight: selected
+                                        ? FontWeight.w500
+                                        : FontWeight.w400,
                                   ),
                                 ),
-                              Expanded(child: _spacerBody(context, foreground)),
+                              ),
+                              if (channel.passwordProtected == true)
+                                Padding(
+                                  padding: const EdgeInsets.only(left: 6),
+                                  child: Icon(
+                                    Icons.lock_rounded,
+                                    size: IconSizes.small,
+                                    color: foreground,
+                                    semanticLabel:
+                                        l10n.channelPasswordProtected,
+                                  ),
+                                ),
                               if (unreadCount > 0)
                                 _buildUnreadPill(context, l10n),
                             ],
-                          )
-                        : _spacerBody(context, foreground),
-                  ),
+                          ),
+                        )
+                      : (hasChildren && onToggleCollapse != null) ||
+                            unreadCount > 0
+                      ? Row(
+                          children: [
+                            if (hasChildren && onToggleCollapse != null)
+                              Padding(
+                                padding: const EdgeInsets.only(left: 4),
+                                child: _buildCollapseToggle(
+                                  context,
+                                  l10n,
+                                  foreground,
+                                ),
+                              ),
+                            Expanded(child: _spacerBody(context, foreground)),
+                            if (unreadCount > 0)
+                              _buildUnreadPill(context, l10n),
+                          ],
+                        )
+                      : _spacerBody(context, foreground),
                 ),
               ),
             ),
@@ -872,11 +863,29 @@ class _MemberTile extends ConsumerWidget {
       onSurface: true,
     );
 
+    final memberLabels = <String>[
+      client.nickname,
+      if (speaking) l10n.memberSpeaking,
+      if (isAi)
+        l10n.clientTypeAiAssistant
+      else if (client.clientType == ClientType.bot)
+        l10n.clientTypeBot
+      else if (client.clientType == ClientType.flSpeak)
+        l10n.clientTypeFlSpeak,
+      ...describeMemberStatusFlags(
+        l10n,
+        client: client,
+        sharingScreen: sharingScreen,
+        locallyMuted: locallyMuted,
+      ),
+    ];
+
     return Padding(
       padding: EdgeInsets.only(left: 32.0 + (depth - 1) * 16.0, right: 6),
       child: ClientActionsButton(
         client: client,
         compactMenuOnTap: compactMenuOnTap,
+        radioSemanticLabel: compactMenuOnTap ? null : memberLabels.join(', '),
         onShowDetails: onShowDetails,
         onDirectChat: onDirectChat,
         onWatchStream: onWatchStream,
@@ -1420,40 +1429,36 @@ class _IconToggle extends StatelessWidget {
     final scheme = context.scheme;
     final activeBackground = activeContainer ?? scheme.errorContainer;
     final activeForeground = activeOnContainer ?? scheme.onErrorContainer;
-    return Semantics(
-      label: label,
-      button: true,
-      toggled: active,
-      child: IconButton(
-        onPressed: onTap,
-        isSelected: active,
-        style: ButtonStyle.from(
-          backgroundColor: active ? activeBackground : Colors.transparent,
-          foregroundColor: active ? activeForeground : scheme.onSurfaceVariant,
-          shape: AppShape.circle,
-          minimumSize: const Size(36, 36),
-          maximumSize: const Size(36, 36),
-          padding: EdgeInsets.zero,
+    return IconButton(
+      onPressed: onTap,
+      isSelected: active,
+      semanticLabel: label,
+      style: ButtonStyle.from(
+        backgroundColor: active ? activeBackground : Colors.transparent,
+        foregroundColor: active ? activeForeground : scheme.onSurfaceVariant,
+        shape: AppShape.circle,
+        minimumSize: const Size(36, 36),
+        maximumSize: const Size(36, 36),
+        padding: EdgeInsets.zero,
+      ),
+      icon: AnimatedSwitcher(
+        duration: MediaQuery.disableAnimationsOf(context)
+            ? Duration.zero
+            : Motion.effectsFast,
+        switchInCurve: Motion.effectsFastCurve,
+        switchOutCurve: Motion.effectsFastCurve.flipped,
+        transitionBuilder: (child, animation) => FadeTransition(
+          opacity: animation,
+          child: ScaleTransition(
+            scale: animation.drive(Tween(begin: 0.8, end: 1.0)),
+            child: child,
+          ),
         ),
-        icon: AnimatedSwitcher(
-          duration: MediaQuery.disableAnimationsOf(context)
-              ? Duration.zero
-              : Motion.effectsFast,
-          switchInCurve: Motion.effectsFastCurve,
-          switchOutCurve: Motion.effectsFastCurve.flipped,
-          transitionBuilder: (child, animation) => FadeTransition(
-            opacity: animation,
-            child: ScaleTransition(
-              scale: animation.drive(Tween(begin: 0.8, end: 1.0)),
-              child: child,
-            ),
-          ),
-          child: Icon(
-            icon,
-            key: ValueKey(icon),
-            size: IconSizes.toolbar,
-            color: active ? activeForeground : scheme.onSurfaceVariant,
-          ),
+        child: Icon(
+          icon,
+          key: ValueKey(icon),
+          size: IconSizes.toolbar,
+          color: active ? activeForeground : scheme.onSurfaceVariant,
         ),
       ),
     );

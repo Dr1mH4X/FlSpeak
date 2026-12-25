@@ -57,16 +57,13 @@ class NetworkStatus extends StatelessWidget {
 
     return Row(
       children: [
-        Semantics(
-          expanded: expanded,
-          child: IconButton(
-            onPressed: onToggle,
-            style: ButtonStyle.from(foregroundColor: color),
-            icon: Icon(
-              Icons.wifi_rounded,
-              size: IconSizes.toolbar,
-              semanticLabel: l10n.networkStatus,
-            ),
+        IconButton(
+          onPressed: onToggle,
+          style: ButtonStyle.from(foregroundColor: color),
+          icon: Semantics(
+            expanded: expanded,
+            label: l10n.networkStatus,
+            child: const Icon(Icons.wifi_rounded, size: IconSizes.toolbar),
           ),
         ),
         const SizedBox(width: 4),

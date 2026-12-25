@@ -4,6 +4,44 @@ import 'package:flspeak_ffi/flspeak_ffi.dart';
 import '../../../l10n/app_localizations.dart';
 import '../../../theme/app_theme.dart';
 
+/// 收集成员当前状态标志的本地化语义标签，供读屏与单选行复用。
+List<String> describeMemberStatusFlags(
+  AppLocalizations l10n, {
+  required ClientView client,
+  required bool sharingScreen,
+  bool locallyMuted = false,
+}) {
+  final labels = <String>[];
+  if (locallyMuted) {
+    labels.add(l10n.memberLocallyMuted);
+  }
+  if (client.isPrioritySpeaker ?? false) {
+    labels.add(l10n.memberStatusPrioritySpeaker);
+  }
+  if (client.hasInputHardware == false) {
+    labels.add(l10n.memberNoMicHardware);
+  } else if (client.inputMuted ?? false) {
+    labels.add(l10n.memberMicMuted);
+  }
+  if (client.hasOutputHardware == false) {
+    labels.add(l10n.memberNoSpeakerHardware);
+  } else if (client.outputOnlyMuted ?? false) {
+    labels.add(l10n.memberOutputOnlyMuted);
+  } else if (client.outputMuted ?? false) {
+    labels.add(l10n.memberSpeakerMuted);
+  }
+  if (client.away ?? false) {
+    labels.add(switch (client.awayMessage) {
+      null || '' => l10n.memberAway,
+      final message => l10n.memberAwayWith(message),
+    });
+  }
+  if (sharingScreen) {
+    labels.add(l10n.streamSharing);
+  }
+  return labels;
+}
+
 /// 成员行右侧的状态图标，固定按「本地静音 → 优先发言人 → 麦 → 扬声器 → 离开 → 屏幕共享」自左向右对齐。
 class MemberStatusFlags extends StatelessWidget {
   const MemberStatusFlags({

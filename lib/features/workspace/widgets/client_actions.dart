@@ -32,6 +32,7 @@ class ClientActionsButton extends ConsumerWidget {
     required this.client,
     this.child = const SizedBox.shrink(),
     this.compactMenuOnTap = false,
+    this.radioSemanticLabel,
     this.onShowDetails,
     this.onDirectChat,
     this.onWatchStream,
@@ -41,6 +42,7 @@ class ClientActionsButton extends ConsumerWidget {
   final ClientView client;
   final Widget child;
   final bool compactMenuOnTap;
+  final String? radioSemanticLabel;
   final VoidCallback? onShowDetails;
   final VoidCallback? onDirectChat;
   final ValueChanged<StreamView>? onWatchStream;
@@ -67,10 +69,8 @@ class ClientActionsButton extends ConsumerWidget {
         );
     final foreground = isSelected ? scheme.onPrimaryContainer : null;
 
-    Widget buildTile(VoidCallback? onTap) => Semantics(
-      button: true,
-      selected: isSelected,
-      child: PressSurface(
+    Widget buildTile(VoidCallback? onTap) {
+      final surface = PressSurface(
         fill: isSelected ? scheme.primaryContainer : Colors.transparent,
         shape: AppShape.md,
         foreground: foreground,
@@ -87,8 +87,22 @@ class ClientActionsButton extends ConsumerWidget {
             child: child,
           ),
         ),
-      ),
-    );
+      );
+      final radioLabel = radioSemanticLabel;
+      if (!compactMenuOnTap && radioLabel != null && onTap != null) {
+        return Semantics(
+          container: true,
+          inMutuallyExclusiveGroup: true,
+          checked: isSelected,
+          selected: isSelected,
+          enabled: true,
+          label: radioLabel,
+          onTap: onTap,
+          child: ExcludeSemantics(child: surface),
+        );
+      }
+      return surface;
+    }
 
     if (client.uid.isEmpty) {
       if (compactMenuOnTap) {
@@ -344,13 +358,16 @@ class _PokeFormState extends ConsumerState<_PokeForm> {
           ),
         ),
         const SizedBox(height: 6),
-        TextField(
-          key: const ValueKey('poke-message-field'),
-          controller: _message,
-          autofocus: true,
-          enabled: !_busy,
-          decoration: const InputDecoration(),
-          onSubmitted: (_) => _send(),
+        Semantics(
+          label: l10n.pokeMessage,
+          child: TextField(
+            key: const ValueKey('poke-message-field'),
+            controller: _message,
+            autofocus: true,
+            enabled: !_busy,
+            decoration: const InputDecoration(),
+            onSubmitted: (_) => _send(),
+          ),
         ),
         const SizedBox(height: 16),
         ModalActionBar(

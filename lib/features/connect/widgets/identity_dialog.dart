@@ -218,15 +218,14 @@ class _IdentityDialogContentState extends State<_IdentityDialogContent> {
     final uid = widget.avatarUid;
     if (uid == null) {
       return Consumer(
-        builder: (context, ref, _) => Semantics(
+        builder: (context, ref, _) => AnimatedInkWell(
           key: const ValueKey('identity-avatar'),
-          button: true,
-          label: l10n.avatarManage,
-          child: AnimatedInkWell(
-            customBorder: AppShape.circle,
-            onTap: () => ref
-                .read(noticeCenterProvider.notifier)
-                .show(l10n.avatarRequiresConnection, tone: NoticeTone.info),
+          customBorder: AppShape.circle,
+          onTap: () => ref
+              .read(noticeCenterProvider.notifier)
+              .show(l10n.avatarRequiresConnection, tone: NoticeTone.info),
+          child: Semantics(
+            label: l10n.avatarManage,
             child: IdentityAvatar(
               nickname: labelNickname,
               size: 36,
@@ -242,14 +241,13 @@ class _IdentityDialogContentState extends State<_IdentityDialogContent> {
         final bytes = avatar is AsyncData<Uint8List?>
             ? avatar.value
             : widget.avatarBytes;
-        return Semantics(
+        return AnimatedInkWell(
           key: const ValueKey('identity-avatar'),
-          button: true,
-          label: l10n.avatarManage,
-          child: AnimatedInkWell(
-            customBorder: AppShape.circle,
-            onTap: () =>
-                showAvatarDialog(context, uid: uid, nickname: dialogNickname),
+          customBorder: AppShape.circle,
+          onTap: () =>
+              showAvatarDialog(context, uid: uid, nickname: dialogNickname),
+          child: Semantics(
+            label: l10n.avatarManage,
             child: IdentityAvatar(
               nickname: labelNickname,
               size: 36,
@@ -360,36 +358,40 @@ class _IdentityDialogContentState extends State<_IdentityDialogContent> {
         ),
         const SizedBox(width: 8),
         Expanded(
-          child: TextField(
-            key: const ValueKey('identity-nickname-field'),
-            controller: _draft,
-            autofocus: true,
-            enabled: !_busy,
-            autocorrect: false,
-            textInputAction: TextInputAction.done,
-            onTapOutside: (_) => FocusManager.instance.primaryFocus?.unfocus(),
-            inputFormatters: [LengthLimitingTextInputFormatter(32)],
-            style: context.texts.bodyLarge?.copyWith(fontSize: 14),
-            onChanged: (_) => setState(() {}),
-            onSubmitted: (_) => _commit(),
-            decoration: InputDecoration(
-              isDense: true,
-              hintText: l10n.connectNicknameLabel,
-              contentPadding: const EdgeInsets.symmetric(
-                horizontal: 8,
-                vertical: 8,
-              ),
-              border: AppShape.input.copyWith(
-                borderRadius: AppRadius.sm,
-                borderSide: BorderSide(color: scheme.outline),
-              ),
-              enabledBorder: AppShape.input.copyWith(
-                borderRadius: AppRadius.sm,
-                borderSide: BorderSide(color: scheme.outline),
-              ),
-              focusedBorder: AppShape.input.copyWith(
-                borderRadius: AppRadius.sm,
-                borderSide: BorderSide(color: scheme.primary, width: 2),
+          child: Semantics(
+            label: l10n.connectNicknameLabel,
+            child: TextField(
+              key: const ValueKey('identity-nickname-field'),
+              controller: _draft,
+              autofocus: true,
+              enabled: !_busy,
+              autocorrect: false,
+              textInputAction: TextInputAction.done,
+              onTapOutside: (_) =>
+                  FocusManager.instance.primaryFocus?.unfocus(),
+              inputFormatters: [LengthLimitingTextInputFormatter(32)],
+              style: context.texts.bodyLarge?.copyWith(fontSize: 14),
+              onChanged: (_) => setState(() {}),
+              onSubmitted: (_) => _commit(),
+              decoration: InputDecoration(
+                isDense: true,
+                hintText: l10n.connectNicknameLabel,
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 8,
+                  vertical: 8,
+                ),
+                border: AppShape.input.copyWith(
+                  borderRadius: AppRadius.sm,
+                  borderSide: BorderSide(color: scheme.outline),
+                ),
+                enabledBorder: AppShape.input.copyWith(
+                  borderRadius: AppRadius.sm,
+                  borderSide: BorderSide(color: scheme.outline),
+                ),
+                focusedBorder: AppShape.input.copyWith(
+                  borderRadius: AppRadius.sm,
+                  borderSide: BorderSide(color: scheme.primary, width: 2),
+                ),
               ),
             ),
           ),

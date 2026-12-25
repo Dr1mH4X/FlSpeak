@@ -96,6 +96,7 @@ class _PermissionsFormState extends ConsumerState<_PermissionsForm> {
                 title: Text(group.name),
                 trailing: kind == GroupKind.server
                     ? Switch(
+                        semanticLabel: group.name,
                         value: group.member,
                         onChanged:
                             !available ||

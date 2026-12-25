@@ -18,6 +18,7 @@ import 'package:material_ui/material_ui.dart'
         PopupMenuItem,
         Switch,
         TextButton;
+import 'package:flutter/rendering.dart' show SemanticsNode;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -1012,7 +1013,10 @@ void main() {
         );
         final firstHeaderTop = tester.getTopLeft(firstHeaderText).dy;
         expect(firstHeaderTop, greaterThanOrEqualTo(40.0 + pageToolbarHeight));
-        expect(firstHeaderTop, lessThanOrEqualTo(40.0 + pageToolbarHeight + 20));
+        expect(
+          firstHeaderTop,
+          lessThanOrEqualTo(40.0 + pageToolbarHeight + 20),
+        );
 
         final tile = find.byType(SettingsOptionsTile<String?>);
         expect(
@@ -2260,4 +2264,128 @@ void main() {
       },
     );
   }
+
+  testWidgets(
+    'settings switches carry semantic labels and storage directory rows avoid nested buttons',
+    (tester) async {
+      final semantics = tester.ensureSemantics();
+      try {
+        for (final category in [
+          null,
+          SettingsCategory.voice,
+          SettingsCategory.soundCues,
+        ]) {
+          final container = ProviderContainer(
+            overrides: [
+              coreSessionProvider.overrideWithValue(_Core()),
+              storePathProvider.overrideWithValue(
+                '/tmp/flspeak-a11y/prefs.json',
+              ),
+              cacheDirProvider.overrideWithValue('/tmp/flspeak-a11y/cache'),
+              sessionViewProvider.overrideWith(_Session.new),
+              preferencesStoreProvider.overrideWithValue(
+                PreferencesStore.inMemory(
+                  preferences: const SessionPreferences(
+                    nickname: 'Test',
+                    locale: 'zh',
+                  ),
+                ),
+              ),
+            ],
+          );
+          addTearDown(container.dispose);
+
+          await tester.pumpWidget(
+            UncontrolledProviderScope(
+              container: container,
+              child: MaterialApp(
+                theme: buildAppTheme(Brightness.light),
+                locale: const Locale('zh'),
+                localizationsDelegates: appLocalizationsDelegates,
+                supportedLocales: AppLocalizations.supportedLocales,
+                builder: (context, child) =>
+                    PrismRootScope(brightness: Brightness.light, child: child!),
+                home: SettingsPage(
+                  key: ValueKey('a11y-$category'),
+                  initialCategory: category,
+                  asDetail: category != null,
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          final switches = tester.widgetList<Switch>(find.byType(Switch));
+          expect(switches, isNotEmpty, reason: 'category=$category');
+          for (final sw in switches) {
+            expect(
+              sw.semanticLabel,
+              isNotNull,
+              reason: 'Switch missing semanticLabel in $category',
+            );
+            expect(sw.semanticLabel!.trim(), isNotEmpty);
+          }
+        }
+
+        final storageContainer = ProviderContainer(
+          overrides: [
+            coreSessionProvider.overrideWithValue(_Core()),
+            storePathProvider.overrideWithValue('/tmp/flspeak-a11y/prefs.json'),
+            cacheDirProvider.overrideWithValue('/tmp/flspeak-a11y/cache'),
+            sessionViewProvider.overrideWith(_Session.new),
+            preferencesStoreProvider.overrideWithValue(
+              PreferencesStore.inMemory(
+                preferences: const SessionPreferences(
+                  nickname: 'Test',
+                  locale: 'zh',
+                ),
+              ),
+            ),
+          ],
+        );
+        addTearDown(storageContainer.dispose);
+
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: storageContainer,
+            child: MaterialApp(
+              theme: buildAppTheme(Brightness.light),
+              locale: const Locale('zh'),
+              localizationsDelegates: appLocalizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              builder: (context, child) =>
+                  PrismRootScope(brightness: Brightness.light, child: child!),
+              home: const SettingsPage(
+                key: ValueKey('a11y-storage'),
+                initialCategory: SettingsCategory.storage,
+                asDetail: true,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final dataRowNode = tester.getSemantics(
+          find.text(_zh.settingsStorageDataDir),
+        );
+        expect(dataRowNode.getSemanticsData().flagsCollection.isButton, isTrue);
+        expect(dataRowNode.label, contains(_zh.settingsStorageDataDir));
+        var hasNestedButton = false;
+        void inspect(SemanticsNode node) {
+          node.visitChildren((child) {
+            if (child.getSemanticsData().flagsCollection.isButton) {
+              hasNestedButton = true;
+            }
+            inspect(child);
+            return true;
+          });
+        }
+
+        inspect(dataRowNode);
+        expect(hasNestedButton, isFalse);
+      } finally {
+        semantics.dispose();
+      }
+    },
+  );
 }

@@ -205,33 +205,43 @@ class _CompactWorkspaceBottomBarState
                   canRequestFocus: false,
                   skipTraversal: true,
                   onKeyEvent: widget.onKeyEvent,
-                  child: TextField(
-                    key: const ValueKey('chat-composer-field'),
-                    controller: widget.input,
-                    focusNode: widget.focusNode,
-                    enabled: widget.canSend,
-                    minLines: 1,
-                    maxLines: 5,
-                    keyboardType: TextInputType.multiline,
-                    onTapOutside: (_) =>
-                        FocusManager.instance.primaryFocus?.unfocus(),
-                    style: texts.bodyMedium?.copyWith(color: scheme.onSurface),
-                    decoration: InputDecoration(
-                      hintText: widget.hintText,
-                      hintMaxLines: 1,
-                      hintStyle: texts.bodyMedium?.copyWith(
-                        color: scheme.onSurfaceVariant,
+                  child: Semantics(
+                    label: widget.hintText,
+                    child: TextField(
+                      key: const ValueKey('chat-composer-field'),
+                      controller: widget.input,
+                      focusNode: widget.focusNode,
+                      enabled: widget.canSend,
+                      minLines: 1,
+                      maxLines: 5,
+                      keyboardType: TextInputType.multiline,
+                      onTapOutside: (_) =>
+                          FocusManager.instance.primaryFocus?.unfocus(),
+                      style: texts.bodyMedium?.copyWith(
+                        color: scheme.onSurface,
                       ),
-                      filled: false,
-                      hoverColor: Colors.transparent,
-                      isDense: true,
-                      border: const NoInputBorder(),
-                      enabledBorder: const NoInputBorder(),
-                      focusedBorder: const NoInputBorder(),
-                      disabledBorder: const NoInputBorder(),
-                      errorBorder: const NoInputBorder(),
-                      focusedErrorBorder: const NoInputBorder(),
-                      contentPadding: const EdgeInsets.fromLTRB(14, 10, 4, 10),
+                      decoration: InputDecoration(
+                        hintText: widget.hintText,
+                        hintMaxLines: 1,
+                        hintStyle: texts.bodyMedium?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                        filled: false,
+                        hoverColor: Colors.transparent,
+                        isDense: true,
+                        border: const NoInputBorder(),
+                        enabledBorder: const NoInputBorder(),
+                        focusedBorder: const NoInputBorder(),
+                        disabledBorder: const NoInputBorder(),
+                        errorBorder: const NoInputBorder(),
+                        focusedErrorBorder: const NoInputBorder(),
+                        contentPadding: const EdgeInsets.fromLTRB(
+                          14,
+                          10,
+                          4,
+                          10,
+                        ),
+                      ),
                     ),
                   ),
                 ),
@@ -329,25 +339,22 @@ class _CompactWorkspaceBottomBarState
             context,
             floating: floating,
             color: bgColor,
-            child: Semantics(
+            child: AnimatedInkWell(
               key: const ValueKey('compact-voice-mute-toggle'),
-              button: true,
-              label: muted ? l10n.voiceUnmute : l10n.voiceMute,
-              child: AnimatedInkWell(
-                customBorder: AppShape.full,
-                onTap: () => unawaited(
-                  ref.read(sessionViewProvider.notifier).setMuted(!muted),
-                ),
-                onLongPress: () {
-                  HapticFeedback.selectionClick();
-                  _switchToVoiceControl();
-                },
-                child: Center(
-                  child: Icon(
-                    muted ? Icons.mic_off_rounded : Icons.mic_rounded,
-                    size: IconSizes.toolbar,
-                    color: fgColor,
-                  ),
+              customBorder: AppShape.full,
+              onTap: () => unawaited(
+                ref.read(sessionViewProvider.notifier).setMuted(!muted),
+              ),
+              onLongPress: () {
+                HapticFeedback.selectionClick();
+                _switchToVoiceControl();
+              },
+              child: Center(
+                child: Icon(
+                  muted ? Icons.mic_off_rounded : Icons.mic_rounded,
+                  size: IconSizes.toolbar,
+                  color: fgColor,
+                  semanticLabel: muted ? l10n.voiceUnmute : l10n.voiceMute,
                 ),
               ),
             ),
@@ -718,33 +725,29 @@ class _VoiceControlSegment extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Semantics(
-      button: true,
-      label: label,
-      child: SizedBox.expand(
-        child: DecoratedBox(
-          decoration: BoxDecoration(color: backgroundColor),
-          child: AnimatedInkWell(
-            onTap: onTap,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 10),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Icon(icon, size: IconSizes.medium, color: foregroundColor),
-                  const SizedBox(width: 6),
-                  Flexible(
-                    child: Text(
-                      label,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: context.texts.labelLarge?.copyWith(
-                        color: foregroundColor,
-                      ),
+    return SizedBox.expand(
+      child: DecoratedBox(
+        decoration: BoxDecoration(color: backgroundColor),
+        child: AnimatedInkWell(
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(icon, size: IconSizes.medium, color: foregroundColor),
+                const SizedBox(width: 6),
+                Flexible(
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: context.texts.labelLarge?.copyWith(
+                      color: foregroundColor,
                     ),
                   ),
-                ],
-              ),
+                ),
+              ],
             ),
           ),
         ),

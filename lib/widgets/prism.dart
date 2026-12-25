@@ -1,7 +1,9 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart'
-    show SynchronousFuture, defaultTargetPlatform;
+    show SynchronousFuture, TargetPlatform, defaultTargetPlatform;
+import 'package:flutter/rendering.dart' show PipelineOwner, RenderProxyBox;
+import 'package:flutter/services.dart' show LengthLimitingTextInputFormatter;
 import 'package:material_ui/material_ui.dart'
     hide
         AlertDialog,
@@ -24,7 +26,7 @@ import 'package:material_ui/material_ui.dart'
         TextButton,
         TextField,
         TextFormField;
-import 'package:prism_ui/icons/icons.dart' show GlyphIcon, Glyphs;
+import 'package:prism_ui/icons/icons.dart' show Glyph, GlyphIcon, Glyphs;
 import 'package:prism_ui/prism_ui.dart' as prism;
 
 import '../core/preferences.dart';
@@ -59,7 +61,6 @@ export 'package:prism_ui/prism_ui.dart'
         ColorSchemeExtension,
         ColorStyle,
         ContextMenuRegion,
-        DecorationListItem,
         Divider,
         ElasticButton,
         ElasticHover,
@@ -124,8 +125,6 @@ export 'package:prism_ui/prism_ui.dart'
         PrismScaffold,
         ScaffoldBar,
         ScaffoldSurface,
-        SearchField,
-        SegmentedControl,
         SelectableText,
         SelectionArea,
         SelectionBadge,
@@ -137,7 +136,6 @@ export 'package:prism_ui/prism_ui.dart'
         Slider,
         SliderShape,
         SliverPrismList,
-        SnapSheetRoute,
         SpringCurve,
         Surface,
         SurfaceLevel,
@@ -148,7 +146,6 @@ export 'package:prism_ui/prism_ui.dart'
         TextFormField,
         TextSelectionMenu,
         ThemeCrossFade,
-        TonalButton,
         TonalButtonGroup,
         TonalButtonSize,
         TonalButtonTheme,
@@ -513,6 +510,7 @@ class AnimatedInkWell extends StatelessWidget {
     this.hoverColor,
     this.inkColor,
     this.statesController,
+    this.selected = false,
     super.key,
   });
 
@@ -524,6 +522,7 @@ class AnimatedInkWell extends StatelessWidget {
   final Color? hoverColor;
   final Color? inkColor;
   final WidgetStatesController? statesController;
+  final bool selected;
 
   @override
   Widget build(BuildContext context) {
@@ -550,9 +549,602 @@ class AnimatedInkWell extends StatelessWidget {
       look: prism.PressLook.tint,
       inkColor: inkColor,
       statesController: statesController,
+      selected: selected,
       onPressed: onTap,
       childFills: true,
       child: body,
+    );
+  }
+}
+
+/// 补齐上游 `prism_ui` `SnapSheetRoute` 缺失的路由语义边界与入场动画语义变换同步。
+class SnapSheetRoute<T> extends prism.SnapSheetRoute<T> {
+  SnapSheetRoute({
+    required super.builder,
+    required super.sheetBarrierColor,
+    required super.barrierLabel,
+    super.detents = prism.snapSheetDetents,
+    super.fitsContent = false,
+  });
+
+  @override
+  Widget buildPage(
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+  ) {
+    return Semantics(
+      scopesRoute: true,
+      explicitChildNodes: true,
+      child: _SheetSemanticsSync(
+        animation: animation,
+        secondaryAnimation: secondaryAnimation,
+        child: super.buildPage(context, animation, secondaryAnimation),
+      ),
+    );
+  }
+}
+
+class _SheetSemanticsSync extends SingleChildRenderObjectWidget {
+  const _SheetSemanticsSync({
+    required this.animation,
+    required this.secondaryAnimation,
+    required super.child,
+  });
+
+  final Animation<double> animation;
+  final Animation<double> secondaryAnimation;
+
+  @override
+  _RenderSheetSemanticsSync createRenderObject(BuildContext context) =>
+      _RenderSheetSemanticsSync(animation, secondaryAnimation);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderSheetSemanticsSync renderObject,
+  ) {
+    renderObject
+      ..animation = animation
+      ..secondaryAnimation = secondaryAnimation;
+  }
+}
+
+class _RenderSheetSemanticsSync extends RenderProxyBox {
+  _RenderSheetSemanticsSync(this._animation, this._secondaryAnimation);
+
+  Animation<double> _animation;
+  Animation<double> _secondaryAnimation;
+  double _lastAnimationValue = -1;
+  double _lastSecondaryValue = -1;
+
+  set animation(Animation<double> value) {
+    if (identical(value, _animation)) return;
+    if (attached) {
+      _animation
+        ..removeListener(_handleAnimation)
+        ..removeStatusListener(_handleStatus);
+      value
+        ..addListener(_handleAnimation)
+        ..addStatusListener(_handleStatus);
+    }
+    _animation = value;
+    _markViewportSemantics();
+  }
+
+  set secondaryAnimation(Animation<double> value) {
+    if (identical(value, _secondaryAnimation)) return;
+    if (attached) {
+      _secondaryAnimation
+        ..removeListener(_handleSecondary)
+        ..removeStatusListener(_handleStatus);
+      value
+        ..addListener(_handleSecondary)
+        ..addStatusListener(_handleStatus);
+    }
+    _secondaryAnimation = value;
+    _markViewportSemantics();
+  }
+
+  @override
+  void attach(PipelineOwner owner) {
+    super.attach(owner);
+    _animation
+      ..addListener(_handleAnimation)
+      ..addStatusListener(_handleStatus);
+    _secondaryAnimation
+      ..addListener(_handleSecondary)
+      ..addStatusListener(_handleStatus);
+  }
+
+  @override
+  void detach() {
+    _animation
+      ..removeListener(_handleAnimation)
+      ..removeStatusListener(_handleStatus);
+    _secondaryAnimation
+      ..removeListener(_handleSecondary)
+      ..removeStatusListener(_handleStatus);
+    super.detach();
+  }
+
+  void _handleAnimation() {
+    final v = _animation.value;
+    if ((v - _lastAnimationValue).abs() >= 0.05 || v == 1.0 || v == 0.0) {
+      _lastAnimationValue = v;
+      _markViewportSemantics();
+    }
+  }
+
+  void _handleSecondary() {
+    final v = _secondaryAnimation.value;
+    if ((v - _lastSecondaryValue).abs() >= 0.05 || v == 1.0 || v == 0.0) {
+      _lastSecondaryValue = v;
+      _markViewportSemantics();
+    }
+  }
+
+  void _handleStatus(AnimationStatus status) {
+    if (status == AnimationStatus.completed ||
+        status == AnimationStatus.dismissed) {
+      _markViewportSemantics();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _markViewportSemantics();
+      });
+    }
+  }
+
+  void _markViewportSemantics() {
+    if (!attached || owner?.semanticsOwner == null) return;
+    void markDepth(RenderObject node, int depth) {
+      node.markNeedsSemanticsUpdate();
+      if (depth <= 0) return;
+      node.visitChildren((child) => markDepth(child, depth - 1));
+    }
+
+    markDepth(this, 6);
+  }
+}
+
+BorderRadius _groupedRowRadiusOf(prism.ItemPosition? position) {
+  final isStart =
+      position == prism.ItemPosition.start ||
+      position == prism.ItemPosition.startAndEnd;
+  final isEnd =
+      position == prism.ItemPosition.end ||
+      position == prism.ItemPosition.startAndEnd;
+  return prism.AppRadius.vertical(
+    top: isStart ? prism.AppCorner.xl : prism.AppCorner.none,
+    bottom: isEnd ? prism.AppCorner.xl : prism.AppCorner.none,
+  );
+}
+
+/// 分组列表行：
+/// - `onPressed == null && !invalid` 时渲染静态表面容器，避免 `RenderCardSurface`
+///   将整行标为禁用按钮而在 macOS 无障碍树中吞掉内部的滑块与按钮；
+/// - `radio == true` 时暴露互斥单选语义，使选中态在读屏与 macOS AX 中可读。
+class DecorationListItem extends StatelessWidget {
+  const DecorationListItem({
+    super.key,
+    this.contentPadding,
+    required this.title,
+    this.leading,
+    this.trailing,
+    this.subtitle,
+    this.isSelected,
+    this.onPressed,
+    this.horizontalTitleGap,
+    this.minVerticalPadding,
+    this.invalid = false,
+    this.radio = false,
+    this.semanticLabel,
+  });
+
+  final Widget title;
+  final Widget? subtitle;
+  final Widget? leading;
+  final Widget? trailing;
+  final bool? isSelected;
+  final double? horizontalTitleGap;
+  final EdgeInsetsGeometry? contentPadding;
+  final VoidCallback? onPressed;
+  final double? minVerticalPadding;
+  final bool invalid;
+  final bool radio;
+  final String? semanticLabel;
+
+  @override
+  Widget build(BuildContext context) {
+    if (onPressed == null && !invalid) {
+      final position = prism.ItemPositionProvider.of(context)?.position;
+      final isEnd =
+          position == prism.ItemPosition.end ||
+          position == prism.ItemPosition.startAndEnd;
+      final prismScheme = prism.Theme.of(context).colorScheme;
+      final level = prism.SurfaceScope.of(context).next;
+      final fill = level.colorOf(prismScheme);
+      final shape = prism.AppShape.of(_groupedRowRadiusOf(position));
+      final resolvedPadding =
+          (contentPadding ?? const EdgeInsets.symmetric(horizontal: 16))
+              .resolve(Directionality.of(context));
+      final leadingIndent = leading == null
+          ? resolvedPadding.left
+          : resolvedPadding.left + 24 + (horizontalTitleGap ?? 16);
+      final row = DecoratedBox(
+        decoration: ShapeDecoration(color: fill, shape: shape),
+        child: prism.SurfaceScope(
+          level: level,
+          child: prism.ListRow(
+            leading: leading,
+            padding:
+                contentPadding ?? const EdgeInsets.symmetric(horizontal: 16),
+            title: title,
+            subtitle: subtitle,
+            minVerticalPadding:
+                minVerticalPadding ?? prism.listRowVerticalPadding,
+            horizontalTitleGap: horizontalTitleGap,
+            trailing: trailing,
+          ),
+        ),
+      );
+      if (isEnd) return row;
+      return CustomPaint(
+        foregroundPainter: _StaticRowSeparatorPainter(
+          color: prism.Divider.colorOf(context),
+          startIndent: leadingIndent,
+          endIndent: 14,
+          textDirection: Directionality.of(context),
+          devicePixelRatio: MediaQuery.devicePixelRatioOf(context),
+        ),
+        child: row,
+      );
+    }
+
+    final item = prism.DecorationListItem(
+      contentPadding: contentPadding,
+      title: title,
+      leading: leading,
+      trailing: trailing,
+      subtitle: subtitle,
+      isSelected: isSelected,
+      onPressed: onPressed,
+      horizontalTitleGap: horizontalTitleGap,
+      minVerticalPadding: minVerticalPadding,
+      invalid: invalid,
+    );
+
+    if (radio && onPressed != null) {
+      final label = semanticLabel ?? _extractSemanticLabel(title);
+      if (label != null && label.isNotEmpty) {
+        return Semantics(
+          container: true,
+          inMutuallyExclusiveGroup: true,
+          checked: isSelected == true,
+          selected: isSelected == true,
+          enabled: true,
+          label: label,
+          onTap: onPressed,
+          child: ExcludeSemantics(child: item),
+        );
+      }
+    }
+    return item;
+  }
+}
+
+class _StaticRowSeparatorPainter extends CustomPainter {
+  const _StaticRowSeparatorPainter({
+    required this.color,
+    required this.startIndent,
+    required this.endIndent,
+    required this.textDirection,
+    required this.devicePixelRatio,
+  });
+
+  final Color color;
+  final double startIndent;
+  final double endIndent;
+  final TextDirection textDirection;
+  final double devicePixelRatio;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final pixels = (devicePixelRatio * 0.75).round();
+    final thickness = (pixels < 1 ? 1 : pixels) / devicePixelRatio;
+    final (left, right) = switch (textDirection) {
+      TextDirection.ltr => (startIndent, size.width - endIndent),
+      TextDirection.rtl => (endIndent, size.width - startIndent),
+    };
+    if (right <= left) return;
+    canvas.drawRect(
+      Rect.fromLTRB(left, size.height - thickness, right, size.height),
+      Paint()..color = color,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_StaticRowSeparatorPainter oldDelegate) =>
+      oldDelegate.color != color ||
+      oldDelegate.startIndent != startIndent ||
+      oldDelegate.endIndent != endIndent ||
+      oldDelegate.textDirection != textDirection ||
+      oldDelegate.devicePixelRatio != devicePixelRatio;
+}
+
+/// 分段单选控件：保留 `prism_ui` 视觉与动效，将每段语义改为互斥单选以便暴露选中态。
+class SegmentedControl<T> extends StatelessWidget {
+  const SegmentedControl({
+    super.key,
+    required this.segments,
+    required this.value,
+    required this.onChanged,
+  });
+
+  static const double _height = 44;
+  static const double _inset = 4;
+
+  final List<(T, String)> segments;
+  final T value;
+  final ValueChanged<T> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = prism.Theme.of(context).colorScheme;
+    final count = segments.length;
+    final index = segments.indexWhere((segment) => segment.$1 == value);
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    return Container(
+      height: _height,
+      padding: const EdgeInsets.all(_inset),
+      decoration: ShapeDecoration(
+        color: prism.SurfaceScope.of(context).next.colorOf(colorScheme),
+        shape: prism.AppShape.full,
+      ),
+      child: Stack(
+        children: [
+          if (index >= 0)
+            AnimatedAlign(
+              duration: reduceMotion
+                  ? Duration.zero
+                  : const Duration(milliseconds: 250),
+              curve: Curves.easeOutCubic,
+              alignment: AlignmentDirectional(
+                count == 1 ? 0 : index * 2 / (count - 1) - 1,
+                0,
+              ),
+              child: FractionallySizedBox(
+                widthFactor: 1 / count,
+                heightFactor: 1,
+                child: DecoratedBox(
+                  decoration: ShapeDecoration(
+                    color: colorScheme.primary,
+                    shape: prism.AppShape.full,
+                  ),
+                ),
+              ),
+            ),
+          Row(
+            children: [
+              for (final (option, label) in segments)
+                Expanded(
+                  child: Semantics(
+                    container: true,
+                    inMutuallyExclusiveGroup: true,
+                    checked: option == value,
+                    selected: option == value,
+                    enabled: true,
+                    label: label,
+                    onTap: option == value ? () {} : () => onChanged(option),
+                    child: ExcludeSemantics(
+                      child: prism.PressSurface(
+                        fill: const Color(0x00000000),
+                        shape: prism.AppShape.full,
+                        look: option == value
+                            ? prism.PressLook.none
+                            : prism.PressLook.ink,
+                        ringStandsOff: option == value,
+                        selected: option == value,
+                        childFills: true,
+                        onPressed: option == value
+                            ? () {}
+                            : () => onChanged(option),
+                        child: Center(
+                          child: AnimatedDefaultTextStyle(
+                            duration: reduceMotion
+                                ? Duration.zero
+                                : const Duration(milliseconds: 200),
+                            style: prism.AppTextStyle.subheadline
+                                .of(context, emphasized: option == value)
+                                .copyWith(
+                                  color: option == value
+                                      ? colorScheme.onPrimary
+                                      : colorScheme.onSurfaceVariant,
+                                ),
+                            child: Text(
+                              label,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 搜索框：将清空与尾部按钮置于 `TextField` 语义兄弟位，避免被 macOS `FlutterTextField` 吞掉。
+class SearchField extends StatefulWidget {
+  const SearchField({
+    super.key,
+    this.onChanged,
+    this.controller,
+    this.focusNode,
+    this.autofocus = false,
+    this.height,
+    this.fill,
+    this.glyph = Glyphs.search,
+    this.hintText,
+    this.onSubmitted,
+    this.trailing,
+  });
+
+  static const int _maxLength = 256;
+  static const double _glyphInset = 12;
+  static const double _textInset = 41;
+  static const double _clearReach = 49;
+  static const double _clearSize = 24;
+
+  final ValueChanged<String>? onChanged;
+  final TextEditingController? controller;
+  final FocusNode? focusNode;
+  final bool autofocus;
+  final double? height;
+  final Color? fill;
+  final Glyph glyph;
+  final String? hintText;
+  final VoidCallback? onSubmitted;
+  final Widget? trailing;
+
+  @override
+  State<SearchField> createState() => _SearchFieldState();
+}
+
+class _SearchFieldState extends State<SearchField> {
+  TextEditingController? _ownedController;
+  FocusNode? _ownedFocusNode;
+
+  TextEditingController get _controller =>
+      widget.controller ?? (_ownedController ??= TextEditingController());
+
+  FocusNode get _focusNode =>
+      widget.focusNode ?? (_ownedFocusNode ??= FocusNode());
+
+  @override
+  void dispose() {
+    _ownedController?.dispose();
+    _ownedFocusNode?.dispose();
+    super.dispose();
+  }
+
+  void _handleClear() {
+    _controller.clear();
+    widget.onChanged?.call('');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final localizations = prism.UiLocalizations.of(context);
+    final colorScheme = prism.Theme.of(context).colorScheme;
+    final effectiveHint = widget.hintText ?? localizations.search;
+    final trailing = widget.trailing;
+    final height = widget.height ?? prism.TonalButtonSize.bar.button;
+
+    return ListenableBuilder(
+      listenable: Listenable.merge([_controller, _focusNode]),
+      builder: (_, _) {
+        final empty = _controller.text.isEmpty;
+        final showFocusRing =
+            _focusNode.hasFocus &&
+            FocusManager.instance.highlightMode ==
+                FocusHighlightMode.traditional;
+        return DecoratedBox(
+          decoration: ShapeDecoration(
+            color: widget.fill ?? Colors.transparent,
+            shape: prism.AppShape.full.copyWith(
+              side: showFocusRing
+                  ? prism.focusRingSide(colorScheme)
+                  : BorderSide.none,
+            ),
+          ),
+          child: SizedBox(
+            height: height,
+            child: Row(
+              children: [
+                SizedBox(
+                  width: SearchField._textInset,
+                  child: Padding(
+                    padding: const EdgeInsetsDirectional.only(
+                      start: SearchField._glyphInset,
+                    ),
+                    child: Align(
+                      alignment: AlignmentDirectional.centerStart,
+                      child: ExcludeSemantics(
+                        child: GlyphIcon(
+                          widget.glyph,
+                          size: 20,
+                          color: colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                Expanded(
+                  child: Semantics(
+                    label: effectiveHint,
+                    child: prism.TextField(
+                      controller: _controller,
+                      focusNode: _focusNode,
+                      autofocus: widget.autofocus,
+                      maxLines: 1,
+                      textAlignVertical: TextAlignVertical.center,
+                      textInputAction: TextInputAction.search,
+                      style: prism.AppTextStyle.body.of(context),
+                      inputFormatters: [
+                        LengthLimitingTextInputFormatter(
+                          SearchField._maxLength,
+                        ),
+                      ],
+                      onChanged: widget.onChanged,
+                      onSubmitted: (_) => widget.onSubmitted?.call(),
+                      decoration: prism.InputDecoration(
+                        filled: false,
+                        hoverColor: Colors.transparent,
+                        isDense: true,
+                        hintText: effectiveHint,
+                        border: const prism.NoInputBorder(),
+                        enabledBorder: const prism.NoInputBorder(),
+                        focusedBorder: const prism.NoInputBorder(),
+                        disabledBorder: const prism.NoInputBorder(),
+                        errorBorder: const prism.NoInputBorder(),
+                        focusedErrorBorder: const prism.NoInputBorder(),
+                        contentPadding: EdgeInsetsDirectional.only(
+                          end: empty && trailing == null ? 12 : 0,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                ?trailing,
+                if (!empty)
+                  SizedBox(
+                    width: SearchField._clearReach,
+                    child: IconButton(
+                      semanticLabel: localizations.clearSearch,
+                      onPressed: _handleClear,
+                      style: prism.ButtonStyle.from(
+                        foregroundColor: colorScheme.onSurface,
+                      ),
+                      icon: const GlyphIcon(
+                        Glyphs.clearField,
+                        size: SearchField._clearSize,
+                        fill: 1,
+                      ),
+                    ),
+                  )
+                else if (trailing != null)
+                  const SizedBox(width: 8),
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 }
@@ -564,15 +1156,19 @@ class OptionsValueButton extends StatelessWidget {
     super.key,
     required this.label,
     required this.onPressed,
+    this.embedded = false,
   });
 
   final String label;
   final VoidCallback onPressed;
 
+  /// 当位于整行已可点击的设置行尾部时设为 true，避免在语义树中嵌套第二层按钮。
+  final bool embedded;
+
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    return prism.TextButton(
+    final button = prism.TextButton(
       onPressed: onPressed,
       style: prism.ButtonStyle.from(
         foregroundColor: scheme.onSurfaceVariant,
@@ -600,7 +1196,71 @@ class OptionsValueButton extends StatelessWidget {
         ],
       ),
     );
+    if (!embedded) return button;
+    return Semantics(
+      label: label,
+      child: ExcludeSemantics(child: button),
+    );
   }
+}
+
+String? _extractSemanticLabel(Widget widget) {
+  switch (widget) {
+    case Semantics(:final properties, :final child):
+      final label = properties.label;
+      if (label != null && label.isNotEmpty) return label;
+      return child == null ? null : _extractSemanticLabel(child);
+    case Icon(:final semanticLabel):
+      if (semanticLabel != null && semanticLabel.isNotEmpty) {
+        return semanticLabel;
+      }
+      return null;
+    case Text(:final data, :final semanticsLabel):
+      final value = semanticsLabel ?? data;
+      return value != null && value.isNotEmpty ? value : null;
+    case Badge(:final child):
+      return child == null ? null : _extractSemanticLabel(child);
+    case AnimatedSwitcher(:final child):
+      return child == null ? null : _extractSemanticLabel(child);
+    case FittedBox(:final child):
+      return child == null ? null : _extractSemanticLabel(child);
+    case Padding(:final child):
+      return child == null ? null : _extractSemanticLabel(child);
+    case Center(:final child):
+      return child == null ? null : _extractSemanticLabel(child);
+    case Flexible(:final child):
+      return _extractSemanticLabel(child);
+    case Row(:final children):
+      final parts = <String>[
+        for (final child in children) ?_extractSemanticLabel(child),
+      ];
+      return parts.isEmpty ? null : parts.join(' ');
+    default:
+      return null;
+  }
+}
+
+/// 规避 Flutter macOS `AXPlatformNodeCocoa.isAccessibilitySelectorAllowed:` 在
+/// `Restriction::kDisabled` 下对所有选择器返回 `NO` 导致禁用按钮退化为 `AXUnknown` 的问题。
+Widget _wrapDisabledButtonForMacOS({
+  required Widget button,
+  required Widget content,
+  String? semanticLabel,
+}) {
+  if (defaultTargetPlatform != TargetPlatform.macOS) {
+    return button;
+  }
+  final label = semanticLabel ?? _extractSemanticLabel(content);
+  if (label == null || label.isEmpty) {
+    return button;
+  }
+  return Semantics(
+    container: true,
+    button: true,
+    readOnly: true,
+    label: label,
+    child: ExcludeSemantics(child: button),
+  );
 }
 
 /// 隔离上游 `prism_ui` `_StyledButtonState.didUpdateWidget` 在启用/选中态切换时同步触发 `setState` 的问题。
@@ -614,6 +1274,7 @@ class IconButton extends StatelessWidget {
     this.iconSize,
     this.padding,
     this.style,
+    this.semanticLabel,
   }) : _filled = false;
 
   const IconButton.filled({
@@ -623,6 +1284,7 @@ class IconButton extends StatelessWidget {
     this.iconSize,
     this.padding,
     this.style,
+    this.semanticLabel,
   }) : selectedIcon = null,
        isSelected = null,
        _filled = true;
@@ -634,31 +1296,45 @@ class IconButton extends StatelessWidget {
   final double? iconSize;
   final EdgeInsetsGeometry? padding;
   final prism.ButtonStyle? style;
+  final String? semanticLabel;
   final bool _filled;
 
   @override
   Widget build(BuildContext context) {
     final key = ValueKey((onPressed != null, isSelected ?? false));
-    if (_filled) {
-      return prism.IconButton.filled(
-        key: key,
-        onPressed: onPressed,
-        icon: icon,
-        iconSize: iconSize,
-        padding: padding,
-        style: style,
+    final activeIcon = isSelected == true && selectedIcon != null
+        ? selectedIcon!
+        : icon;
+    Widget wrapIcon(Widget target) => semanticLabel == null
+        ? target
+        : Semantics(label: semanticLabel, child: target);
+    final Widget button = _filled
+        ? prism.IconButton.filled(
+            key: key,
+            onPressed: onPressed,
+            icon: wrapIcon(icon),
+            iconSize: iconSize,
+            padding: padding,
+            style: style,
+          )
+        : prism.IconButton(
+            key: key,
+            onPressed: onPressed,
+            icon: wrapIcon(icon),
+            selectedIcon: selectedIcon == null ? null : wrapIcon(selectedIcon!),
+            isSelected: isSelected,
+            iconSize: iconSize,
+            padding: padding,
+            style: style,
+          );
+    if (onPressed == null) {
+      return _wrapDisabledButtonForMacOS(
+        button: button,
+        content: activeIcon,
+        semanticLabel: semanticLabel,
       );
     }
-    return prism.IconButton(
-      key: key,
-      onPressed: onPressed,
-      icon: icon,
-      selectedIcon: selectedIcon,
-      isSelected: isSelected,
-      iconSize: iconSize,
-      padding: padding,
-      style: style,
-    );
+    return button;
   }
 }
 
@@ -703,21 +1379,25 @@ class TextButton extends _PrismLabelButton {
   @override
   Widget build(BuildContext context) {
     final key = ValueKey(onPressed != null);
-    if (icon case final icon?) {
-      return prism.TextButton.icon(
+    final Widget button = switch (icon) {
+      final icon? => prism.TextButton.icon(
         key: key,
         onPressed: onPressed,
         style: style,
         icon: icon,
         label: child,
-      );
+      ),
+      null => prism.TextButton(
+        key: key,
+        onPressed: onPressed,
+        style: style,
+        child: child,
+      ),
+    };
+    if (onPressed == null) {
+      return _wrapDisabledButtonForMacOS(button: button, content: child);
     }
-    return prism.TextButton(
-      key: key,
-      onPressed: onPressed,
-      style: style,
-      child: child,
-    );
+    return button;
   }
 }
 
@@ -740,21 +1420,25 @@ class FilledButton extends _PrismLabelButton {
   @override
   Widget build(BuildContext context) {
     final key = ValueKey(onPressed != null);
-    if (icon case final icon?) {
-      return prism.FilledButton.icon(
+    final Widget button = switch (icon) {
+      final icon? => prism.FilledButton.icon(
         key: key,
         onPressed: onPressed,
         style: style,
         icon: icon,
         label: child,
-      );
+      ),
+      null => prism.FilledButton(
+        key: key,
+        onPressed: onPressed,
+        style: style,
+        child: child,
+      ),
+    };
+    if (onPressed == null) {
+      return _wrapDisabledButtonForMacOS(button: button, content: child);
     }
-    return prism.FilledButton(
-      key: key,
-      onPressed: onPressed,
-      style: style,
-      child: child,
-    );
+    return button;
   }
 }
 
@@ -777,20 +1461,57 @@ class OutlinedButton extends _PrismLabelButton {
   @override
   Widget build(BuildContext context) {
     final key = ValueKey(onPressed != null);
-    if (icon case final icon?) {
-      return prism.OutlinedButton.icon(
+    final Widget button = switch (icon) {
+      final icon? => prism.OutlinedButton.icon(
         key: key,
         onPressed: onPressed,
         style: style,
         icon: icon,
         label: child,
+      ),
+      null => prism.OutlinedButton(
+        key: key,
+        onPressed: onPressed,
+        style: style,
+        child: child,
+      ),
+    };
+    if (onPressed == null) {
+      return _wrapDisabledButtonForMacOS(button: button, content: child);
+    }
+    return button;
+  }
+}
+
+class TonalButton extends StatelessWidget {
+  const TonalButton({
+    super.key,
+    this.size = prism.TonalButtonSize.section,
+    this.glyph,
+    required this.label,
+    required this.onPressed,
+  });
+
+  final prism.TonalButtonSize size;
+  final Glyph? glyph;
+  final String label;
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final button = prism.TonalButton(
+      size: size,
+      glyph: glyph,
+      label: label,
+      onPressed: onPressed,
+    );
+    if (onPressed == null) {
+      return _wrapDisabledButtonForMacOS(
+        button: button,
+        content: Text(label),
+        semanticLabel: label,
       );
     }
-    return prism.OutlinedButton(
-      key: key,
-      onPressed: onPressed,
-      style: style,
-      child: child,
-    );
+    return button;
   }
 }

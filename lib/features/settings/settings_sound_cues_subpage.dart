@@ -33,6 +33,7 @@ mixin _SettingsSoundCuesSubpageMixin on _SettingsPageStateBase {
                 icon: Icons.notifications_active_outlined,
                 title: l10n.settingsSoundCuesEnabled,
                 trailing: Switch(
+                  semanticLabel: l10n.settingsSoundCuesEnabled,
                   value: soundCues.enabled,
                   onChanged: (enabled) =>
                       _updateSoundCuesEnabled(ref, soundCues, enabled: enabled),
@@ -99,6 +100,7 @@ mixin _SettingsSoundCuesSubpageMixin on _SettingsPageStateBase {
       title: _soundCueGroupLabel(l10n, group),
       subtitle: hasCustom ? l10n.settingsSoundCueCustom : null,
       trailing: Switch(
+        semanticLabel: _soundCueGroupLabel(l10n, group),
         value: enabled,
         onChanged: (next) => _toggleSoundCueGroup(ref, soundCues, group, next),
       ),

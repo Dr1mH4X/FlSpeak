@@ -99,6 +99,8 @@ class _ThemeChoiceSection<T> extends StatelessWidget {
             key: option.key,
             title: Text(option.label),
             isSelected: option.value == value,
+            radio: true,
+            semanticLabel: option.label,
             trailing: option.value == value ? const SelectionCheck() : null,
             onPressed: () => onChanged(option.value),
           ),
@@ -449,17 +451,22 @@ class _TextScaleSectionState extends ConsumerState<_TextScaleSection> {
                         ),
                       ),
                       Expanded(
-                        child: Slider(
-                          key: const ValueKey('settings-text-scale-slider'),
-                          min: minTextScale,
-                          max: maxTextScale,
-                          divisions: divisions,
-                          value: scale,
-                          label: percent,
-                          onChanged: enabled
-                              ? (value) => setState(() => _draft = value)
-                              : null,
-                          onChangeEnd: (value) => _update(scale: value),
+                        child: MergeSemantics(
+                          child: Semantics(
+                            label: l10n.settingsTextScale,
+                            child: Slider(
+                              key: const ValueKey('settings-text-scale-slider'),
+                              min: minTextScale,
+                              max: maxTextScale,
+                              divisions: divisions,
+                              value: scale,
+                              label: percent,
+                              onChanged: enabled
+                                  ? (value) => setState(() => _draft = value)
+                                  : null,
+                              onChangeEnd: (value) => _update(scale: value),
+                            ),
+                          ),
                         ),
                       ),
                       ExcludeSemantics(

@@ -380,12 +380,12 @@ class _CompactOverviewTitle extends ConsumerWidget {
             _ => l10n.voiceConnected,
           };
 
-    return Semantics(
-      button: true,
-      label: '$serverLabel · ${l10n.networkStatus}: $pingText',
-      child: AnimatedInkWell(
-        onTap: () => unawaited(_openNetworkSheet(context)),
-        customBorder: AppShape.full,
+    return AnimatedInkWell(
+      onTap: () => unawaited(_openNetworkSheet(context)),
+      customBorder: AppShape.full,
+      child: Semantics(
+        label: '$serverLabel · ${l10n.networkStatus}: $pingText',
+        excludeSemantics: true,
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
           child: Row(

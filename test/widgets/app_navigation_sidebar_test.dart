@@ -1,5 +1,8 @@
+import 'dart:ui' show CheckedState;
+
 import 'package:flspeak_ffi/flspeak_ffi.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -403,4 +406,95 @@ void main() {
     first.read(sidebarExpandedProvider.notifier).setExpanded(false);
     expect(first.read(sidebarExpandedProvider), isFalse);
   });
+
+  testWidgets(
+    'sidebar items expose single-layer actionable semantics and mutually exclusive destination selection',
+    (tester) async {
+      final semantics = tester.ensureSemantics();
+      try {
+        final container = ProviderContainer(
+          overrides: [
+            coreSessionProvider.overrideWithValue(_FakeCore()),
+            sessionViewProvider.overrideWith(_TestSessionController.new),
+            storePathProvider.overrideWithValue('/tmp/flspeak/prefs.json'),
+            preferencesStoreProvider.overrideWithValue(
+              PreferencesStore.inMemory(
+                preferences: const SessionPreferences(nickname: 'Test'),
+              ),
+            ),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: MaterialApp(
+              theme: buildAppTheme(Brightness.light),
+              localizationsDelegates: appLocalizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              builder: (context, child) =>
+                  PrismRootScope(brightness: Brightness.light, child: child!),
+              home: const Scaffold(
+                body: ViewScope(
+                  size: Size(1000, 700),
+                  isMobile: false,
+                  windowControls: Size(78, 32),
+                  child: Row(
+                    children: [
+                      AppNavigationSidebar(
+                        selectedDestination: AppNavDestination.home,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        for (final (keyName, label) in [
+          ('sidebar-toggle', _en.sidebarExpand),
+          ('sidebar-home', _en.homeTitle),
+          ('sidebar-add-server', _en.serverAdd),
+          ('sidebar-settings', _en.settingsTitle),
+        ]) {
+          final node = tester.getSemantics(find.bySemanticsLabel(label));
+          final data = node.getSemanticsData();
+          expect(data.hasAction(SemanticsAction.tap), isTrue, reason: keyName);
+          var hasButtonChild = false;
+          void checkChildren(SemanticsNode current) {
+            current.visitChildren((child) {
+              if (child.getSemanticsData().flagsCollection.isButton) {
+                hasButtonChild = true;
+              }
+              checkChildren(child);
+              return true;
+            });
+          }
+
+          checkChildren(node);
+          expect(hasButtonChild, isFalse, reason: keyName);
+        }
+
+        final homeData = tester
+            .getSemantics(find.bySemanticsLabel(_en.homeTitle))
+            .getSemanticsData();
+        final settingsData = tester
+            .getSemantics(find.bySemanticsLabel(_en.settingsTitle))
+            .getSemanticsData();
+        expect(homeData.flagsCollection.isInMutuallyExclusiveGroup, isTrue);
+        expect(homeData.flagsCollection.isChecked, CheckedState.isTrue);
+        expect(settingsData.flagsCollection.isInMutuallyExclusiveGroup, isTrue);
+        expect(settingsData.flagsCollection.isChecked, CheckedState.isFalse);
+
+        tester.semantics.tap(find.semantics.byLabel(_en.sidebarExpand));
+        await tester.pumpAndSettle();
+        expect(container.read(sidebarExpandedProvider), isTrue);
+      } finally {
+        semantics.dispose();
+      }
+    },
+  );
 }

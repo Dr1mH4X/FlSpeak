@@ -583,39 +583,35 @@ class _RemoteImageState extends ConsumerState<RemoteImage> {
       ),
     );
 
-    Widget confirmationRequired({required VoidCallback onTap}) => Semantics(
+    Widget confirmationRequired({required VoidCallback onTap}) => PressSurface(
       key: const ValueKey('remote-image-placeholder'),
-      button: true,
-      label: l10n.chatExternalImageTapToLoad,
-      child: PressSurface(
-        fill: Colors.transparent,
-        shape: AppShape.md,
-        look: PressLook.tint,
-        onPressed: onTap,
-        childFills: true,
-        child: Center(
-          child: Padding(
-            padding: const EdgeInsets.all(8),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(
-                  Icons.image_outlined,
-                  color: color,
-                  size: IconSizes.standard,
+      fill: Colors.transparent,
+      shape: AppShape.md,
+      look: PressLook.tint,
+      onPressed: onTap,
+      childFills: true,
+      child: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(8),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.image_outlined,
+                color: color,
+                size: IconSizes.standard,
+              ),
+              const SizedBox(height: 6),
+              Flexible(
+                child: Text(
+                  l10n.chatExternalImageTapToLoad,
+                  textAlign: TextAlign.center,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: color),
                 ),
-                const SizedBox(height: 6),
-                Flexible(
-                  child: Text(
-                    l10n.chatExternalImageTapToLoad,
-                    textAlign: TextAlign.center,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(color: color),
-                  ),
-                ),
-              ],
-            ),
+              ),
+            ],
           ),
         ),
       ),

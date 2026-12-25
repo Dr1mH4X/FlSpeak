@@ -239,39 +239,43 @@ class _AboutCardState extends ConsumerState<AboutCard> {
                 cursor: SystemMouseCursors.click,
                 child: Semantics(
                   key: const ValueKey('about-link-license'),
+                  container: true,
                   link: true,
                   label: 'GNU Affero General Public License v3.0 (AGPL-3.0)',
-                  child: AnimatedInkWell(
-                    customBorder: AppShape.sm,
-                    onTap: () => _openUrl(_licenseUrl),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        vertical: 4,
-                        horizontal: 2,
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Flexible(
-                            child: Text(
-                              'GNU Affero General Public License v3.0 (AGPL-3.0)',
-                              style: context.texts.bodyMedium?.copyWith(
-                                color: scheme.primary,
-                                fontWeight: FontWeight.w600,
-                                decoration: TextDecoration.underline,
-                                decorationColor: scheme.primary.withValues(
-                                  alpha: 0.4,
+                  onTap: () => _openUrl(_licenseUrl),
+                  child: ExcludeSemantics(
+                    child: AnimatedInkWell(
+                      customBorder: AppShape.sm,
+                      onTap: () => _openUrl(_licenseUrl),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          vertical: 4,
+                          horizontal: 2,
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Flexible(
+                              child: Text(
+                                'GNU Affero General Public License v3.0 (AGPL-3.0)',
+                                style: context.texts.bodyMedium?.copyWith(
+                                  color: scheme.primary,
+                                  fontWeight: FontWeight.w600,
+                                  decoration: TextDecoration.underline,
+                                  decorationColor: scheme.primary.withValues(
+                                    alpha: 0.4,
+                                  ),
                                 ),
                               ),
                             ),
-                          ),
-                          const SizedBox(width: 4),
-                          Icon(
-                            Icons.open_in_new_rounded,
-                            size: 14,
-                            color: scheme.primary,
-                          ),
-                        ],
+                            const SizedBox(width: 4),
+                            Icon(
+                              Icons.open_in_new_rounded,
+                              size: 14,
+                              color: scheme.primary,
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   ),
@@ -474,13 +478,13 @@ class _InteractiveLinkState extends State<_InteractiveLink> {
           fontWeight: FontWeight.w600,
         );
 
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
-      child: Semantics(
-        link: true,
-        label: widget.text,
+    return Semantics(
+      container: true,
+      link: true,
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: widget.onTap,

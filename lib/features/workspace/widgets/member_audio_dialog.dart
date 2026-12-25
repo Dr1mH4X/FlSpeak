@@ -104,6 +104,7 @@ class _MemberLocalAudioFormState extends ConsumerState<_MemberLocalAudioForm> {
             ),
             Switch(
               key: const ValueKey('member-audio-mute'),
+              semanticLabel: l10n.memberLocalMute,
               value: effectiveMuted,
               onChanged: (value) {
                 final currentOffset = effectiveOffset;

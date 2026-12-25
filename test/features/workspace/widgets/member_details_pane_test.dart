@@ -2,6 +2,7 @@ import 'dart:typed_data';
 
 import 'package:flspeak_ffi/flspeak_ffi.dart';
 import 'package:flutter/gestures.dart';
+import 'package:flutter/semantics.dart';
 import 'package:material_ui/material_ui.dart'
     hide
         ButtonStyle,
@@ -594,6 +595,32 @@ void main() {
       controller.updateSpeaking(const {});
       await tester.pumpAndSettle();
       expect(find.byType(AiSpeakingHalo), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'member details UID copy button exposes localized copy semantics',
+    (tester) async {
+      final semantics = tester.ensureSemantics();
+      try {
+        await _mountWorkspace(
+          tester,
+          sidePanel: const SizedBox(width: 320, child: ChannelPanel()),
+        );
+        await tester.tap(find.text(_peer.nickname));
+        await tester.pumpAndSettle();
+
+        final copyFinder = find.descendant(
+          of: find.byType(MemberDetailsPane),
+          matching: find.bySemanticsLabel(_zh.commonCopy),
+        );
+        expect(copyFinder, findsOneWidget);
+        final data = tester.getSemantics(copyFinder).getSemanticsData();
+        expect(data.flagsCollection.isButton, isTrue);
+        expect(data.hasAction(SemanticsAction.tap), isTrue);
+      } finally {
+        semantics.dispose();
+      }
     },
   );
 }

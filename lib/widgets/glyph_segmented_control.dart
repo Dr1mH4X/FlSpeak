@@ -73,52 +73,62 @@ class GlyphSegmentedControl<T> extends StatelessWidget {
             children: [
               for (final segment in segments)
                 Expanded(
-                  child: PressSurface(
-                    fill: const Color(0x00000000),
-                    shape: AppShape.full,
-                    look: segment.value == value
-                        ? PressLook.none
-                        : PressLook.ink,
-                    ringStandsOff: segment.value == value,
+                  child: Semantics(
+                    container: true,
+                    inMutuallyExclusiveGroup: true,
+                    checked: segment.value == value,
                     selected: segment.value == value,
-                    childFills: true,
-                    onPressed: segment.value == value
+                    enabled: true,
+                    label: segment.label,
+                    onTap: segment.value == value
                         ? () {}
                         : () => onChanged(segment.value),
-                    child: Center(
-                      child: Semantics(
-                        label: segment.label,
-                        child: IconTheme(
-                          data: IconThemeData(
-                            size: IconSizes.medium,
-                            color: segment.value == value
-                                ? colorScheme.onPrimary
-                                : colorScheme.onSurfaceVariant,
-                          ),
-                          child: AnimatedSwitcher(
-                            duration: reduceMotion
-                                ? Duration.zero
-                                : _glyphDuration,
-                            switchInCurve: Curves.easeOutCubic,
-                            switchOutCurve: Curves.easeInCubic,
-                            transitionBuilder: (child, animation) =>
-                                FadeTransition(
-                                  opacity: animation,
-                                  child: ScaleTransition(
-                                    scale: Tween<double>(
-                                      begin: 0.85,
-                                      end: 1,
-                                    ).animate(animation),
-                                    child: child,
+                    child: ExcludeSemantics(
+                      child: PressSurface(
+                        fill: const Color(0x00000000),
+                        shape: AppShape.full,
+                        look: segment.value == value
+                            ? PressLook.none
+                            : PressLook.ink,
+                        ringStandsOff: segment.value == value,
+                        selected: segment.value == value,
+                        childFills: true,
+                        onPressed: segment.value == value
+                            ? () {}
+                            : () => onChanged(segment.value),
+                        child: Center(
+                          child: IconTheme(
+                            data: IconThemeData(
+                              size: IconSizes.medium,
+                              color: segment.value == value
+                                  ? colorScheme.onPrimary
+                                  : colorScheme.onSurfaceVariant,
+                            ),
+                            child: AnimatedSwitcher(
+                              duration: reduceMotion
+                                  ? Duration.zero
+                                  : _glyphDuration,
+                              switchInCurve: Curves.easeOutCubic,
+                              switchOutCurve: Curves.easeInCubic,
+                              transitionBuilder: (child, animation) =>
+                                  FadeTransition(
+                                    opacity: animation,
+                                    child: ScaleTransition(
+                                      scale: Tween<double>(
+                                        begin: 0.85,
+                                        end: 1,
+                                      ).animate(animation),
+                                      child: child,
+                                    ),
                                   ),
-                                ),
-                            child: reduceMotion
-                                ? GlyphIcon(segment.glyph)
-                                : AnimatedGlyph(
-                                    key: ValueKey(segment.glyph),
-                                    glyph: segment.glyph,
-                                    filled: segment.value == value,
-                                  ),
+                              child: reduceMotion
+                                  ? GlyphIcon(segment.glyph)
+                                  : AnimatedGlyph(
+                                      key: ValueKey(segment.glyph),
+                                      glyph: segment.glyph,
+                                      filled: segment.value == value,
+                                    ),
+                            ),
                           ),
                         ),
                       ),

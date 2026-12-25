@@ -412,38 +412,41 @@ mixin _ChatComposerMixin on _ChatPaneStateBase {
                     canRequestFocus: false,
                     skipTraversal: true,
                     onKeyEvent: _handleKeyEvent,
-                    child: TextField(
-                      key: const ValueKey('chat-composer-field'),
-                      controller: _input,
-                      focusNode: _focus,
-                      enabled: _canSend,
-                      minLines: 1,
-                      maxLines: 5,
-                      keyboardType: TextInputType.multiline,
-                      // 触屏没有 Tab 键：点输入框外收起键盘。
-                      onTapOutside: (_) =>
-                          FocusManager.instance.primaryFocus?.unfocus(),
-                      style: texts.bodyMedium?.copyWith(
-                        color: scheme.onSurface,
-                      ),
-                      decoration: InputDecoration(
-                        hintText: hintText,
-                        hintMaxLines: 1,
-                        hintStyle: hintStyle,
-                        filled: false,
-                        hoverColor: Colors.transparent,
-                        isDense: true,
-                        border: const NoInputBorder(),
-                        enabledBorder: const NoInputBorder(),
-                        focusedBorder: const NoInputBorder(),
-                        disabledBorder: const NoInputBorder(),
-                        errorBorder: const NoInputBorder(),
-                        focusedErrorBorder: const NoInputBorder(),
-                        // 文本距弧边的总内边距 = 容器 8 + 22 = 30，
-                        // 与有效圆角半径（60 高钳制后的 30）光学对齐。
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 22,
-                          vertical: 11,
+                    child: Semantics(
+                      label: hintText,
+                      child: TextField(
+                        key: const ValueKey('chat-composer-field'),
+                        controller: _input,
+                        focusNode: _focus,
+                        enabled: _canSend,
+                        minLines: 1,
+                        maxLines: 5,
+                        keyboardType: TextInputType.multiline,
+                        // 触屏没有 Tab 键：点输入框外收起键盘。
+                        onTapOutside: (_) =>
+                            FocusManager.instance.primaryFocus?.unfocus(),
+                        style: texts.bodyMedium?.copyWith(
+                          color: scheme.onSurface,
+                        ),
+                        decoration: InputDecoration(
+                          hintText: hintText,
+                          hintMaxLines: 1,
+                          hintStyle: hintStyle,
+                          filled: false,
+                          hoverColor: Colors.transparent,
+                          isDense: true,
+                          border: const NoInputBorder(),
+                          enabledBorder: const NoInputBorder(),
+                          focusedBorder: const NoInputBorder(),
+                          disabledBorder: const NoInputBorder(),
+                          errorBorder: const NoInputBorder(),
+                          focusedErrorBorder: const NoInputBorder(),
+                          // 文本距弧边的总内边距 = 容器 8 + 22 = 30，
+                          // 与有效圆角半径（60 高钳制后的 30）光学对齐。
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 22,
+                            vertical: 11,
+                          ),
                         ),
                       ),
                     ),
@@ -731,8 +734,14 @@ class _ScopeOptionRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
     final scheme = context.scheme;
     final foreground = selected ? scheme.onPrimaryContainer : null;
+    final semanticLabel = [
+      title,
+      if (subtitle != null && subtitle!.isNotEmpty) subtitle!,
+      if (unread) l10n.chatUnread,
+    ].join(', ');
     final row = DecoratedBox(
       decoration: ShapeDecoration(
         color: selected ? scheme.primaryContainer : Colors.transparent,
@@ -740,6 +749,7 @@ class _ScopeOptionRow extends StatelessWidget {
       ),
       child: AnimatedInkWell(
         onTap: onTap,
+        selected: selected,
         child: ListRow(
           leading: Icon(icon, color: foreground),
           title: Text(
@@ -751,7 +761,16 @@ class _ScopeOptionRow extends StatelessWidget {
         ),
       ),
     );
-    return row;
+    return Semantics(
+      container: true,
+      inMutuallyExclusiveGroup: true,
+      checked: selected,
+      selected: selected,
+      enabled: true,
+      label: semanticLabel,
+      onTap: onTap,
+      child: ExcludeSemantics(child: row),
+    );
   }
 }
 

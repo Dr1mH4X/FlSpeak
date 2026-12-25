@@ -52,13 +52,12 @@ class IdentityCard extends StatelessWidget {
                       size: 56,
                       image: avatarBytes,
                     )
-                  : Semantics(
+                  : AnimatedInkWell(
                       key: const ValueKey('identity-avatar'),
-                      button: true,
-                      label: l10n.avatarManage,
-                      child: AnimatedInkWell(
-                        customBorder: AppShape.circle,
-                        onTap: onAvatarTap,
+                      customBorder: AppShape.circle,
+                      onTap: onAvatarTap,
+                      child: Semantics(
+                        label: l10n.avatarManage,
                         child: IdentityAvatar(
                           nickname: nickname,
                           size: 56,

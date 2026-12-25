@@ -686,16 +686,19 @@ class _ChannelFilesPaneState extends ConsumerState<ChannelFilesPane> {
             child: Row(
               children: [
                 Expanded(
-                  child: TextField(
-                    key: const ValueKey('file-password-field'),
-                    controller: _password,
-                    obscureText: true,
-                    autocorrect: false,
-                    enableSuggestions: false,
-                    decoration: InputDecoration(
-                      hintText: l10n.channelPasswordLabel,
+                  child: Semantics(
+                    label: l10n.channelPasswordLabel,
+                    child: TextField(
+                      key: const ValueKey('file-password-field'),
+                      controller: _password,
+                      obscureText: true,
+                      autocorrect: false,
+                      enableSuggestions: false,
+                      decoration: InputDecoration(
+                        hintText: l10n.channelPasswordLabel,
+                      ),
+                      onSubmitted: (_) => _load(),
                     ),
-                    onSubmitted: (_) => _load(),
                   ),
                 ),
                 const SizedBox(width: 12),
@@ -957,13 +960,16 @@ class _EntryNameFormState extends State<_EntryNameForm> {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        TextField(
-          key: const ValueKey('file-name-field'),
-          controller: _controller,
-          autofocus: true,
-          autocorrect: false,
-          decoration: InputDecoration(hintText: widget.hintText),
-          onSubmitted: (_) => _submit(),
+        Semantics(
+          label: widget.hintText,
+          child: TextField(
+            key: const ValueKey('file-name-field'),
+            controller: _controller,
+            autofocus: true,
+            autocorrect: false,
+            decoration: InputDecoration(hintText: widget.hintText),
+            onSubmitted: (_) => _submit(),
+          ),
         ),
         if (_error != null)
           Padding(

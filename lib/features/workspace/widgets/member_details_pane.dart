@@ -111,17 +111,16 @@ class MemberDetailsPane extends ConsumerWidget {
                       crossAxisAlignment: CrossAxisAlignment.center,
                       children: [
                         if (isSelf)
-                          Semantics(
+                          AnimatedInkWell(
                             key: const ValueKey('member-details-avatar'),
-                            button: true,
-                            label: l10n.avatarManage,
-                            child: AnimatedInkWell(
-                              customBorder: AppShape.circle,
-                              onTap: () => showAvatarDialog(
-                                context,
-                                uid: member.uid,
-                                nickname: member.nickname,
-                              ),
+                            customBorder: AppShape.circle,
+                            onTap: () => showAvatarDialog(
+                              context,
+                              uid: member.uid,
+                              nickname: member.nickname,
+                            ),
+                            child: Semantics(
+                              label: l10n.avatarManage,
                               child: avatar,
                             ),
                           )
@@ -300,7 +299,10 @@ class MemberDetailsPane extends ConsumerWidget {
                                     padding: const EdgeInsets.all(4),
                                     minimumSize: const Size.square(32),
                                   ),
-                                  icon: const Icon(Icons.copy_rounded),
+                                  icon: Icon(
+                                    Icons.copy_rounded,
+                                    semanticLabel: l10n.commonCopy,
+                                  ),
                                   onPressed: () async {
                                     await Clipboard.setData(
                                       ClipboardData(text: member.uid),

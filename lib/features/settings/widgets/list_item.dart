@@ -17,8 +17,13 @@ final class _DefaultAction extends _ListItemAction {
 final class _ToggleAction extends _ListItemAction {
   final bool value;
   final ValueChanged<bool>? onChanged;
+  final String? semanticLabel;
 
-  const _ToggleAction({required this.value, this.onChanged});
+  const _ToggleAction({
+    required this.value,
+    this.onChanged,
+    this.semanticLabel,
+  });
 }
 
 final class _CheckboxAction extends _ListItemAction {
@@ -149,6 +154,7 @@ class ListItem<T> extends StatelessWidget {
     this.padding = const EdgeInsets.only(left: 16, right: 8),
     required bool value,
     ValueChanged<bool>? onChanged,
+    String? semanticLabel,
     this.horizontalTitleGap,
     this.minTileHeight,
     this.minVerticalPadding = listRowVerticalPadding,
@@ -156,7 +162,11 @@ class ListItem<T> extends StatelessWidget {
     this.selected = false,
     this.destructive = false,
     this.invalid = false,
-  }) : _action = _ToggleAction(value: value, onChanged: onChanged),
+  }) : _action = _ToggleAction(
+         value: value,
+         onChanged: onChanged,
+         semanticLabel: semanticLabel,
+       ),
        trailing = null,
        onTap = null;
 
@@ -233,6 +243,7 @@ class ListItem<T> extends StatelessWidget {
               return OptionsValueButton(
                 label: optionsDelegate.textBuilder(optionsDelegate.value),
                 onPressed: open,
+                embedded: true,
               );
             },
             popupBuilder: (_) => PopupMenu(
@@ -269,6 +280,7 @@ class ListItem<T> extends StatelessWidget {
           trailing: Switch(
             value: toggleAction.value,
             onChanged: toggleAction.onChanged,
+            semanticLabel: toggleAction.semanticLabel,
           ),
         );
       case _DefaultAction():

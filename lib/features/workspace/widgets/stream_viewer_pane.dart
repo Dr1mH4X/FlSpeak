@@ -674,14 +674,14 @@ class _PublisherViewerCountTrigger extends StatelessWidget {
   Widget _buildChip(BuildContext context, VoidCallback onTap) {
     final l10n = AppLocalizations.of(context);
     final label = l10n.streamViewerCount(viewerCount);
-    return Semantics(
-      button: true,
-      label: '${l10n.streamViewersTitle}: $label',
-      child: PressSurface(
-        fill: Colors.transparent,
-        shape: AppShape.full,
-        look: PressLook.tint,
-        onPressed: onTap,
+    return PressSurface(
+      fill: Colors.transparent,
+      shape: AppShape.full,
+      look: PressLook.tint,
+      onPressed: onTap,
+      child: Semantics(
+        label: '${l10n.streamViewersTitle}: $label',
+        excludeSemantics: true,
         child: MetaChip(
           key: const ValueKey('stream-publisher-viewer-count'),
           label: label,

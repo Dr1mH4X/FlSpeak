@@ -219,6 +219,7 @@ class _SettingsPageState extends _SettingsPageStateBase
                   icon: Icons.close_fullscreen_rounded,
                   title: l10n.settingsCloseToTray,
                   trailing: Switch(
+                    semanticLabel: l10n.settingsCloseToTray,
                     value: closeToTray,
                     onChanged: ref
                         .read(preferencesProvider.notifier)
@@ -281,6 +282,7 @@ class _SettingsPageState extends _SettingsPageStateBase
                 icon: Icons.update_rounded,
                 title: l10n.settingsAutoCheckUpdate,
                 trailing: Switch(
+                  semanticLabel: l10n.settingsAutoCheckUpdate,
                   value: autoCheckUpdate,
                   onChanged: ref
                       .read(preferencesProvider.notifier)

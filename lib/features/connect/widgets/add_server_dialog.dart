@@ -297,51 +297,64 @@ class _AddServerFormState extends ConsumerState<_AddServerForm> {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Row(
-          children: [
-            Text(l10n.connectAddressLabel, style: labelStyle),
-            Text(' *', style: labelStyle?.copyWith(color: scheme.error)),
-          ],
+        Text.rich(
+          TextSpan(
+            text: l10n.connectAddressLabel,
+            style: labelStyle,
+            children: [
+              TextSpan(
+                text: ' *',
+                style: labelStyle?.copyWith(color: scheme.error),
+                semanticsLabel: '',
+              ),
+            ],
+          ),
         ),
         const SizedBox(height: 6),
-        TextField(
-          key: const ValueKey('server-address-field'),
-          controller: _address,
-          enabled: !_submitting && !addressLocked,
-          focusNode: _addressFocus,
-          autofocus: true,
-          autocorrect: false,
-          keyboardType: TextInputType.url,
-          textInputAction: TextInputAction.next,
-          onTapOutside: (_) => FocusManager.instance.primaryFocus?.unfocus(),
-          onChanged: (_) {
-            if (_error != null) {
-              setState(() => _error = null);
-            }
-          },
-          style: context.texts.bodyMedium?.copyWith(
-            fontFeatures: tabularFigures,
-          ),
-          decoration: InputDecoration(
-            hintText: l10n.connectAddressHint,
-            errorText: _error,
-            helperText: addressLocked ? l10n.serverAddressDisconnect : null,
+        Semantics(
+          label: l10n.connectAddressLabel,
+          child: TextField(
+            key: const ValueKey('server-address-field'),
+            controller: _address,
+            enabled: !_submitting && !addressLocked,
+            focusNode: _addressFocus,
+            autofocus: true,
+            autocorrect: false,
+            keyboardType: TextInputType.url,
+            textInputAction: TextInputAction.next,
+            onTapOutside: (_) => FocusManager.instance.primaryFocus?.unfocus(),
+            onChanged: (_) {
+              if (_error != null) {
+                setState(() => _error = null);
+              }
+            },
+            style: context.texts.bodyMedium?.copyWith(
+              fontFeatures: tabularFigures,
+            ),
+            decoration: InputDecoration(
+              hintText: l10n.connectAddressHint,
+              errorText: _error,
+              helperText: addressLocked ? l10n.serverAddressDisconnect : null,
+            ),
           ),
         ),
         const SizedBox(height: 16),
         Text(l10n.serverLabelField, style: labelStyle),
         const SizedBox(height: 6),
-        TextField(
-          key: const ValueKey('server-label-field'),
-          controller: _label,
-          enabled: !_submitting,
-          autocorrect: false,
-          textInputAction: _optionsExpanded
-              ? TextInputAction.next
-              : TextInputAction.done,
-          onTapOutside: (_) => FocusManager.instance.primaryFocus?.unfocus(),
-          onSubmitted: _optionsExpanded ? null : (_) => submit(),
-          decoration: InputDecoration(hintText: l10n.serverLabelHint),
+        Semantics(
+          label: l10n.serverLabelField,
+          child: TextField(
+            key: const ValueKey('server-label-field'),
+            controller: _label,
+            enabled: !_submitting,
+            autocorrect: false,
+            textInputAction: _optionsExpanded
+                ? TextInputAction.next
+                : TextInputAction.done,
+            onTapOutside: (_) => FocusManager.instance.primaryFocus?.unfocus(),
+            onSubmitted: _optionsExpanded ? null : (_) => submit(),
+            decoration: InputDecoration(hintText: l10n.serverLabelHint),
+          ),
         ),
         const SizedBox(height: 16),
         _ConnectionOptionsToggle(
@@ -408,15 +421,19 @@ class _AddServerFormState extends ConsumerState<_AddServerForm> {
             ],
           ),
           const SizedBox(height: 6),
-          TextField(
-            key: const ValueKey('server-default-channel-field'),
-            controller: _defaultChannel,
-            enabled: !_submitting,
-            autocorrect: false,
-            textInputAction: TextInputAction.next,
-            onTapOutside: (_) => FocusManager.instance.primaryFocus?.unfocus(),
-            decoration: InputDecoration(
-              hintText: l10n.serverDefaultChannelHint,
+          Semantics(
+            label: l10n.serverDefaultChannelLabel,
+            child: TextField(
+              key: const ValueKey('server-default-channel-field'),
+              controller: _defaultChannel,
+              enabled: !_submitting,
+              autocorrect: false,
+              textInputAction: TextInputAction.next,
+              onTapOutside: (_) =>
+                  FocusManager.instance.primaryFocus?.unfocus(),
+              decoration: InputDecoration(
+                hintText: l10n.serverDefaultChannelHint,
+              ),
             ),
           ),
           const SizedBox(height: 12),
@@ -506,14 +523,13 @@ class _ConnectionOptionsToggle extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = context.scheme;
-    return Semantics(
-      button: true,
-      expanded: expanded,
-      child: PressSurface(
-        fill: Colors.transparent,
-        shape: AppShape.all(8),
-        look: PressLook.tint,
-        onPressed: onTap,
+    return PressSurface(
+      fill: Colors.transparent,
+      shape: AppShape.all(8),
+      look: PressLook.tint,
+      onPressed: onTap,
+      child: Semantics(
+        expanded: expanded,
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
           child: Row(
@@ -593,17 +609,20 @@ class _SecretInputSection extends StatelessWidget {
           ],
         ),
         const SizedBox(height: 6),
-        TextField(
-          key: fieldKey,
-          controller: controller,
-          enabled: enabled,
-          obscureText: obscureText,
-          autocorrect: false,
-          enableSuggestions: false,
-          onTapOutside: (_) => FocusManager.instance.primaryFocus?.unfocus(),
-          onChanged: onChanged,
-          decoration: InputDecoration(
-            hintText: showSavedPlaceholder ? savedPlaceholder : emptyHint,
+        Semantics(
+          label: label,
+          child: TextField(
+            key: fieldKey,
+            controller: controller,
+            enabled: enabled,
+            obscureText: obscureText,
+            autocorrect: false,
+            enableSuggestions: false,
+            onTapOutside: (_) => FocusManager.instance.primaryFocus?.unfocus(),
+            onChanged: onChanged,
+            decoration: InputDecoration(
+              hintText: showSavedPlaceholder ? savedPlaceholder : emptyHint,
+            ),
           ),
         ),
       ],

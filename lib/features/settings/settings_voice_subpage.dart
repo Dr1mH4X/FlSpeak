@@ -60,6 +60,7 @@ mixin _SettingsVoiceSubpageMixin
                 icon: Icons.record_voice_over_rounded,
                 title: l10n.settingsPttMode,
                 trailing: Switch(
+                  semanticLabel: l10n.settingsPttMode,
                   value: pttMode,
                   onChanged: (enabled) => unawaited(
                     ref.read(sessionViewProvider.notifier).setPttMode(enabled),
@@ -98,6 +99,7 @@ mixin _SettingsVoiceSubpageMixin
                 icon: Icons.settings_voice_rounded,
                 title: l10n.settingsNoiseSuppression,
                 trailing: Switch(
+                  semanticLabel: l10n.settingsNoiseSuppression,
                   value: noiseSuppression,
                   onChanged: ref
                       .read(preferencesProvider.notifier)

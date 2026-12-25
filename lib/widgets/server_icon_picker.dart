@@ -64,42 +64,49 @@ class ServerIconGrid extends StatelessWidget {
             key: ValueKey('server-icon-${icon.id}'),
             width: 80,
             child: Semantics(
-              button: true,
+              container: true,
+              inMutuallyExclusiveGroup: true,
+              checked: selected == icon,
               selected: selected == icon,
-              child: AnimatedInkWell(
-                onTap: () => onSelected(icon),
-                borderRadius: Radii.largeAll,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 8),
-                  child: Column(
-                    children: [
-                      ExpressiveFrame(
-                        size: 48,
-                        color: selected == icon
-                            ? scheme.primaryContainer
-                            : scheme.surfaceContainerHigh,
-                        child: ServerIconGlyph(
-                          choice: icon,
-                          serverIconBytes: serverIconBytes,
+              enabled: true,
+              label: icon.label(l10n),
+              onTap: () => onSelected(icon),
+              child: ExcludeSemantics(
+                child: AnimatedInkWell(
+                  onTap: () => onSelected(icon),
+                  borderRadius: Radii.largeAll,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 8),
+                    child: Column(
+                      children: [
+                        ExpressiveFrame(
                           size: 48,
-                          useAutoGlyph: true,
-                          fallbackColor: selected == icon
-                              ? scheme.onPrimaryContainer
-                              : scheme.onSurfaceVariant,
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                      Text(
-                        icon.label(l10n),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: context.texts.labelMedium?.copyWith(
                           color: selected == icon
-                              ? scheme.primary
-                              : scheme.onSurfaceVariant,
+                              ? scheme.primaryContainer
+                              : scheme.surfaceContainerHigh,
+                          child: ServerIconGlyph(
+                            choice: icon,
+                            serverIconBytes: serverIconBytes,
+                            size: 48,
+                            useAutoGlyph: true,
+                            fallbackColor: selected == icon
+                                ? scheme.onPrimaryContainer
+                                : scheme.onSurfaceVariant,
+                          ),
                         ),
-                      ),
-                    ],
+                        const SizedBox(height: 8),
+                        Text(
+                          icon.label(l10n),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: context.texts.labelMedium?.copyWith(
+                            color: selected == icon
+                                ? scheme.primary
+                                : scheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),

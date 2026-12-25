@@ -8,7 +8,9 @@ import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/icons/icons.dart';
-import 'package:prism_ui/prism_ui.dart';
+import 'package:prism_ui/prism_ui.dart' hide SearchField;
+
+import '../prism.dart' show SearchField;
 
 part 'scaffold_actions.dart';
 part 'scaffold_search.dart';
@@ -459,22 +461,12 @@ class ScaffoldState extends State<Scaffold>
   }) {
     final localizations = UiLocalizations.of(context);
     final label = useCloseIcon ? localizations.close : localizations.back;
-    return Semantics(
-      label: label,
-      button: true,
-      child: AppBarActionButton(
-        data: useCloseIcon
-            ? IconButtonData(
-                glyph: Glyphs.close,
-                onPressed: onPressed,
-                tooltip: localizations.close,
-              )
-            : IconButtonData(
-                glyph: Glyphs.backFor(Theme.of(context).platform),
-                onPressed: onPressed,
-                tooltip: localizations.back,
-              ),
-      ),
+    final glyph = useCloseIcon
+        ? Glyphs.close
+        : Glyphs.backFor(Theme.of(context).platform);
+    return AppBarActionButton(
+      data: IconButtonData(glyph: glyph, onPressed: onPressed, tooltip: label),
+      icon: Semantics(label: label, child: GlyphIcon(glyph)),
     );
   }
 

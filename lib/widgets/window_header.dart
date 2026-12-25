@@ -204,91 +204,75 @@ class WindowHeaderActions extends StatelessWidget {
             children: [
               AspectRatio(
                 aspectRatio: 1,
-                child: Semantics(
-                  label: isPinned ? l10n.windowUnpin : l10n.windowPin,
-                  button: true,
-                  child: IconButton(
-                    style: ButtonStyle(
-                      shape: const WidgetStatePropertyAll(CircleBorder()),
-                      minimumSize: const WidgetStatePropertyAll(Size.zero),
-                      maximumSize: const WidgetStatePropertyAll(Size.infinite),
-                      iconSize: const WidgetStatePropertyAll(pinIconSize),
-                      backgroundColor: WidgetStateProperty.resolveWith((
-                        states,
-                      ) {
-                        if (isPinned) {
-                          return Theme.of(context)
-                              .colorScheme
-                              .secondaryContainer;
-                        }
-                        return null;
-                      }),
-                      foregroundColor: WidgetStateProperty.resolveWith((
-                        states,
-                      ) {
-                        if (isPinned) {
-                          return Theme.of(context)
-                              .colorScheme
-                              .onSecondaryContainer;
-                        }
-                        return null;
-                      }),
-                    ),
-                    onPressed: () => unawaited(WindowChrome.togglePin()),
-                    icon: Icon(
-                      isPinned
-                          ? Icons.push_pin_rounded
-                          : Icons.push_pin_outlined,
-                    ),
-                  ),
-                ),
-              ),
-              Semantics(
-                label: l10n.windowMinimize,
-                button: true,
-                child: IconButton(
-                  onPressed: () => unawaited(WindowChrome.minimize()),
-                  icon: const CaptionIcon(CaptionGlyph.minimize),
-                ),
-              ),
-              Semantics(
-                label: maximizeLabel,
-                button: true,
-                child: IconButton(
-                  onPressed: () => unawaited(WindowChrome.toggleMaximize()),
-                  icon: CaptionIcon(maximizeGlyph),
-                ),
-              ),
-              Semantics(
-                label: l10n.commonClose,
-                button: true,
                 child: IconButton(
                   style: ButtonStyle(
+                    shape: const WidgetStatePropertyAll(CircleBorder()),
+                    minimumSize: const WidgetStatePropertyAll(Size.zero),
+                    maximumSize: const WidgetStatePropertyAll(Size.infinite),
+                    iconSize: const WidgetStatePropertyAll(pinIconSize),
                     backgroundColor: WidgetStateProperty.resolveWith((states) {
-                      final active =
-                          states.contains(WidgetState.hovered) ||
-                          states.contains(WidgetState.pressed);
-                      return active
-                          ? Theme.of(context).colorScheme.error
-                          : null;
+                      if (isPinned) {
+                        return Theme.of(context).colorScheme.secondaryContainer;
+                      }
+                      return null;
                     }),
                     foregroundColor: WidgetStateProperty.resolveWith((states) {
-                      final active =
-                          states.contains(WidgetState.hovered) ||
-                          states.contains(WidgetState.pressed);
-                      return active
-                          ? Theme.of(context).colorScheme.onError
-                          : null;
-                    }),
-                    overlayColor: WidgetStateProperty.resolveWith((states) {
-                      return states.contains(WidgetState.pressed)
-                          ? Theme.of(context).colorScheme.onError
-                                .withValues(alpha: 0.12)
-                          : Colors.transparent;
+                      if (isPinned) {
+                        return Theme.of(context)
+                            .colorScheme
+                            .onSecondaryContainer;
+                      }
+                      return null;
                     }),
                   ),
-                  onPressed: () => unawaited(WindowChrome.close()),
-                  icon: const CaptionIcon(CaptionGlyph.close),
+                  onPressed: () => unawaited(WindowChrome.togglePin()),
+                  icon: Icon(
+                    isPinned ? Icons.push_pin_rounded : Icons.push_pin_outlined,
+                    semanticLabel: isPinned ? l10n.windowUnpin : l10n.windowPin,
+                  ),
+                ),
+              ),
+              IconButton(
+                onPressed: () => unawaited(WindowChrome.minimize()),
+                icon: Semantics(
+                  label: l10n.windowMinimize,
+                  child: const CaptionIcon(CaptionGlyph.minimize),
+                ),
+              ),
+              IconButton(
+                onPressed: () => unawaited(WindowChrome.toggleMaximize()),
+                icon: Semantics(
+                  label: maximizeLabel,
+                  child: CaptionIcon(maximizeGlyph),
+                ),
+              ),
+              IconButton(
+                style: ButtonStyle(
+                  backgroundColor: WidgetStateProperty.resolveWith((states) {
+                    final active =
+                        states.contains(WidgetState.hovered) ||
+                        states.contains(WidgetState.pressed);
+                    return active ? Theme.of(context).colorScheme.error : null;
+                  }),
+                  foregroundColor: WidgetStateProperty.resolveWith((states) {
+                    final active =
+                        states.contains(WidgetState.hovered) ||
+                        states.contains(WidgetState.pressed);
+                    return active
+                        ? Theme.of(context).colorScheme.onError
+                        : null;
+                  }),
+                  overlayColor: WidgetStateProperty.resolveWith((states) {
+                    return states.contains(WidgetState.pressed)
+                        ? Theme.of(context).colorScheme.onError
+                              .withValues(alpha: 0.12)
+                        : Colors.transparent;
+                  }),
+                ),
+                onPressed: () => unawaited(WindowChrome.close()),
+                icon: Semantics(
+                  label: l10n.commonClose,
+                  child: const CaptionIcon(CaptionGlyph.close),
                 ),
               ),
             ],

@@ -584,62 +584,68 @@ class _SourceCard extends StatelessWidget {
     final hasThumbnail = thumbnail != null && thumbnail.isNotEmpty;
 
     return Semantics(
-      button: true,
+      container: true,
+      inMutuallyExclusiveGroup: true,
+      checked: selected,
       selected: selected,
+      enabled: true,
       label: source.name,
-      child: Card(
-        isSelected: selected,
-        onPressed: onTap,
-        padding: const EdgeInsets.all(8),
-        shape: AppShape.md,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Expanded(
-              child: ClipRSuperellipse(
-                borderRadius: AppRadius.sm,
-                child: ColoredBox(
-                  color: scheme.surfaceContainerHighest,
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      if (hasThumbnail)
-                        Image.memory(
-                          thumbnail,
-                          fit: BoxFit.cover,
-                          gaplessPlayback: true,
-                          errorBuilder: (_, _, _) => _SourceFallbackIcon(
+      onTap: onTap,
+      child: ExcludeSemantics(
+        child: Card(
+          isSelected: selected,
+          onPressed: onTap,
+          padding: const EdgeInsets.all(8),
+          shape: AppShape.md,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Expanded(
+                child: ClipRSuperellipse(
+                  borderRadius: AppRadius.sm,
+                  child: ColoredBox(
+                    color: scheme.surfaceContainerHighest,
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        if (hasThumbnail)
+                          Image.memory(
+                            thumbnail,
+                            fit: BoxFit.cover,
+                            gaplessPlayback: true,
+                            errorBuilder: (_, _, _) => _SourceFallbackIcon(
+                              type: source.type,
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          )
+                        else
+                          _SourceFallbackIcon(
                             type: source.type,
                             color: scheme.onSurfaceVariant,
                           ),
-                        )
-                      else
-                        _SourceFallbackIcon(
-                          type: source.type,
-                          color: scheme.onSurfaceVariant,
-                        ),
-                      if (selected)
-                        const Positioned(
-                          top: 6,
-                          right: 6,
-                          child: SelectionBadge(),
-                        ),
-                    ],
+                        if (selected)
+                          const Positioned(
+                            top: 6,
+                            right: 6,
+                            child: SelectionBadge(),
+                          ),
+                      ],
+                    ),
                   ),
                 ),
               ),
-            ),
-            const SizedBox(height: 6),
-            Text(
-              source.name,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: context.texts.labelMedium?.copyWith(
-                color: selected ? scheme.primary : scheme.onSurface,
-                fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+              const SizedBox(height: 6),
+              Text(
+                source.name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: context.texts.labelMedium?.copyWith(
+                  color: selected ? scheme.primary : scheme.onSurface,
+                  fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );

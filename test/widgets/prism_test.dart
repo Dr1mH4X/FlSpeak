@@ -1,0 +1,531 @@
+import 'dart:ui' show CheckedState, Tristate;
+
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, debugDefaultTargetPlatformOverride;
+import 'package:flutter/semantics.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart'
+    hide
+        ButtonStyle,
+        FilledButton,
+        IconButton,
+        OutlinedButton,
+        Slider,
+        Switch,
+        TextButton,
+        TextField;
+
+import 'package:flspeak/l10n/app_localizations.dart';
+import 'package:flspeak/localization.dart';
+import 'package:flspeak/theme/app_theme.dart';
+import 'package:flspeak/widgets/glyph_segmented_control.dart';
+import 'package:flspeak/widgets/prism.dart';
+
+Widget _wrapApp(Widget home, {Locale locale = const Locale('en')}) {
+  return MaterialApp(
+    theme: buildAppTheme(Brightness.light),
+    locale: locale,
+    localizationsDelegates: appLocalizationsDelegates,
+    supportedLocales: AppLocalizations.supportedLocales,
+    builder: (context, child) =>
+        PrismRootScope(brightness: Brightness.light, child: child!),
+    home: Scaffold(body: home),
+  );
+}
+
+Rect _globalSemanticsRect(SemanticsNode node) {
+  var rect = node.rect;
+  SemanticsNode? current = node;
+  while (current != null) {
+    final transform = current.transform;
+    if (transform != null) {
+      rect = MatrixUtils.transformRect(transform, rect);
+    }
+    current = current.parent;
+  }
+  return rect;
+}
+
+List<SemanticsNode> _descendantsOf(SemanticsNode root) {
+  final nodes = <SemanticsNode>[];
+  void visit(SemanticsNode node) {
+    node.visitChildren((child) {
+      nodes.add(child);
+      visit(child);
+      return true;
+    });
+  }
+
+  visit(root);
+  return nodes;
+}
+
+List<SemanticsNode> _ancestorsOf(SemanticsNode node) {
+  final ancestors = <SemanticsNode>[];
+  var parent = node.parent;
+  while (parent != null) {
+    ancestors.add(parent);
+    parent = parent.parent;
+  }
+  return ancestors;
+}
+
+bool _isDisabledNode(SemanticsNode node) {
+  final flags = node.getSemanticsData().flagsCollection;
+  return flags.isEnabled == Tristate.isFalse;
+}
+
+void main() {
+  testWidgets(
+    'SnapSheetRoute exposes sheet options inside visible semantic bounds after opening',
+    (tester) async {
+      final semantics = tester.ensureSemantics();
+      try {
+        await tester.pumpWidget(
+          _wrapApp(
+            Builder(
+              builder: (context) => TextButton(
+                key: const ValueKey('open-sheet'),
+                onPressed: () {
+                  Navigator.of(context).push<void>(
+                    SnapSheetRoute<void>(
+                      fitsContent: true,
+                      sheetBarrierColor: Colors.black26,
+                      barrierLabel: 'Dismiss',
+                      builder: (_, _) => Material(
+                        type: MaterialType.transparency,
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const SheetDragHandle(),
+                            for (final option in [
+                              'Channel',
+                              'Server',
+                              'Direct',
+                            ])
+                              Semantics(
+                                container: true,
+                                inMutuallyExclusiveGroup: true,
+                                checked: option == 'Channel',
+                                selected: option == 'Channel',
+                                enabled: true,
+                                label: option,
+                                onTap: () {},
+                                child: ExcludeSemantics(
+                                  child: SizedBox(
+                                    height: 48,
+                                    child: Center(child: Text(option)),
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  );
+                },
+                child: const Text('Open'),
+              ),
+            ),
+          ),
+        );
+
+        await tester.tap(find.byKey(const ValueKey('open-sheet')));
+        await tester.pumpAndSettle();
+
+        final dpr = tester.view.devicePixelRatio;
+        for (final option in ['Channel', 'Server', 'Direct']) {
+          final node = tester.getSemantics(find.bySemanticsLabel(option));
+          final globalRect = _globalSemanticsRect(node);
+          final visualRect = tester.getRect(find.text(option));
+          expect(globalRect.height / dpr, closeTo(48, 2));
+          expect(globalRect.top / dpr, lessThanOrEqualTo(visualRect.top + 1));
+          expect(
+            globalRect.bottom / dpr,
+            greaterThanOrEqualTo(visualRect.bottom - 1),
+          );
+          expect(
+            globalRect.bottom,
+            lessThanOrEqualTo(tester.view.physicalSize.height + 1),
+          );
+        }
+      } finally {
+        semantics.dispose();
+      }
+    },
+  );
+
+  testWidgets(
+    'DecorationListItem static row preserves child slider and button semantics, while radio row exposes mutually exclusive selection',
+    (tester) async {
+      final semantics = tester.ensureSemantics();
+      try {
+        var selected = 0;
+        var tappedRadio = -1;
+        var sliderValue = 0.5;
+        var buttonPressed = 0;
+
+        await tester.pumpWidget(
+          _wrapApp(
+            StatefulBuilder(
+              builder: (context, setState) => Column(
+                children: [
+                  generateGroup([
+                    DecorationListItem(
+                      title: Slider(
+                        key: const ValueKey('static-slider'),
+                        value: sliderValue,
+                        onChanged: (v) => setState(() => sliderValue = v),
+                      ),
+                    ),
+                    DecorationListItem(
+                      title: const Text('Test mic'),
+                      trailing: TonalButton(
+                        key: const ValueKey('static-tonal'),
+                        label: 'Start test',
+                        onPressed: () => buttonPressed++,
+                      ),
+                    ),
+                  ]),
+                  generateGroup([
+                    for (var i = 0; i < 2; i++)
+                      DecorationListItem(
+                        key: ValueKey('radio-row-$i'),
+                        title: Text('Option $i'),
+                        radio: true,
+                        isSelected: selected == i,
+                        onPressed: () => setState(() {
+                          selected = i;
+                          tappedRadio = i;
+                        }),
+                      ),
+                  ]),
+                ],
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final sliderNode = tester.getSemantics(
+          find.byKey(const ValueKey('static-slider')),
+        );
+        final tonalNode = tester.getSemantics(
+          find.bySemanticsLabel('Start test'),
+        );
+        for (final node in [sliderNode, tonalNode]) {
+          for (final ancestor in _ancestorsOf(node)) {
+            expect(
+              ancestor.getSemanticsData().flagsCollection.isButton,
+              isFalse,
+            );
+            expect(_isDisabledNode(ancestor), isFalse);
+          }
+        }
+
+        tester.semantics.tap(find.semantics.byLabel('Start test'));
+        await tester.pumpAndSettle();
+        expect(buttonPressed, 1);
+
+        final radio0 = tester.getSemantics(
+          find.byKey(const ValueKey('radio-row-0')),
+        );
+        final radio1 = tester.getSemantics(
+          find.byKey(const ValueKey('radio-row-1')),
+        );
+        expect(
+          radio0.getSemanticsData().flagsCollection.isInMutuallyExclusiveGroup,
+          isTrue,
+        );
+        expect(
+          radio0.getSemanticsData().flagsCollection.isChecked,
+          CheckedState.isTrue,
+        );
+        expect(
+          radio0.getSemanticsData().flagsCollection.isSelected,
+          Tristate.isTrue,
+        );
+        expect(
+          radio1.getSemanticsData().flagsCollection.isChecked,
+          CheckedState.isFalse,
+        );
+        expect(
+          _descendantsOf(radio0)
+              .where((n) => n.getSemanticsData().flagsCollection.isButton),
+          isEmpty,
+        );
+
+        tester.semantics.tap(find.semantics.byLabel('Option 1'));
+        await tester.pumpAndSettle();
+        expect(tappedRadio, 1);
+        expect(
+          tester
+              .getSemantics(find.byKey(const ValueKey('radio-row-1')))
+              .getSemanticsData()
+              .flagsCollection
+              .isChecked,
+          CheckedState.isTrue,
+        );
+      } finally {
+        semantics.dispose();
+      }
+    },
+  );
+
+  testWidgets(
+    'SegmentedControl and GlyphSegmentedControl expose mutually exclusive radio selection without nested buttons',
+    (tester) async {
+      final semantics = tester.ensureSemantics();
+      try {
+        var mode = 'a';
+        var tab = 0;
+
+        await tester.pumpWidget(
+          _wrapApp(
+            StatefulBuilder(
+              builder: (context, setState) => Column(
+                children: [
+                  SegmentedControl<String>(
+                    segments: const [('a', 'Alpha'), ('b', 'Beta')],
+                    value: mode,
+                    onChanged: (v) => setState(() => mode = v),
+                  ),
+                  const SizedBox(height: 12),
+                  GlyphSegmentedControl<int>(
+                    segments: const [
+                      GlyphSegment(
+                        value: 0,
+                        glyph: AppGlyphs.chat,
+                        label: 'Chat',
+                      ),
+                      GlyphSegment(
+                        value: 1,
+                        glyph: AppGlyphs.folder,
+                        label: 'Files',
+                      ),
+                    ],
+                    value: tab,
+                    onChanged: (v) => setState(() => tab = v),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final alpha = tester.getSemantics(find.bySemanticsLabel('Alpha'));
+        final beta = tester.getSemantics(find.bySemanticsLabel('Beta'));
+        expect(
+          alpha.getSemanticsData().flagsCollection.isInMutuallyExclusiveGroup,
+          isTrue,
+        );
+        expect(
+          alpha.getSemanticsData().flagsCollection.isChecked,
+          CheckedState.isTrue,
+        );
+        expect(
+          beta.getSemanticsData().flagsCollection.isChecked,
+          CheckedState.isFalse,
+        );
+        expect(_descendantsOf(alpha), isEmpty);
+
+        tester.semantics.tap(find.semantics.byLabel('Beta'));
+        await tester.pumpAndSettle();
+        expect(mode, 'b');
+        expect(
+          tester
+              .getSemantics(find.bySemanticsLabel('Beta'))
+              .getSemanticsData()
+              .flagsCollection
+              .isChecked,
+          CheckedState.isTrue,
+        );
+
+        final chat = tester.getSemantics(find.bySemanticsLabel('Chat'));
+        final files = tester.getSemantics(find.bySemanticsLabel('Files'));
+        expect(
+          chat.getSemanticsData().flagsCollection.isInMutuallyExclusiveGroup,
+          isTrue,
+        );
+        expect(
+          chat.getSemanticsData().flagsCollection.isChecked,
+          CheckedState.isTrue,
+        );
+        expect(
+          files.getSemanticsData().flagsCollection.isChecked,
+          CheckedState.isFalse,
+        );
+        expect(_descendantsOf(chat), isEmpty);
+
+        tester.semantics.tap(find.semantics.byLabel('Files'));
+        await tester.pumpAndSettle();
+        expect(tab, 1);
+        expect(
+          tester
+              .getSemantics(find.bySemanticsLabel('Files'))
+              .getSemanticsData()
+              .flagsCollection
+              .isChecked,
+          CheckedState.isTrue,
+        );
+      } finally {
+        semantics.dispose();
+      }
+    },
+  );
+
+  testWidgets(
+    'SearchField exposes clear button outside the text field semantics node and labels the input',
+    (tester) async {
+      final semantics = tester.ensureSemantics();
+      final controller = TextEditingController();
+      addTearDown(controller.dispose);
+      try {
+        String? lastChanged;
+
+        await tester.pumpWidget(
+          _wrapApp(
+            SearchField(
+              key: const ValueKey('search'),
+              controller: controller,
+              hintText: 'Search messages',
+              onChanged: (v) => lastChanged = v,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final fieldNode = tester.getSemantics(find.byType(TextField));
+        expect(
+          fieldNode.getSemanticsData().flagsCollection.isTextField,
+          isTrue,
+        );
+        expect(fieldNode.label, contains('Search messages'));
+
+        await tester.enterText(find.byType(TextField), 'hello');
+        await tester.pumpAndSettle();
+
+        final clearNode = tester.getSemantics(
+          find.bySemanticsLabel('Clear search'),
+        );
+        expect(clearNode.getSemanticsData().flagsCollection.isButton, isTrue);
+        expect(
+          _ancestorsOf(clearNode)
+              .any((n) => n.getSemanticsData().flagsCollection.isTextField),
+          isFalse,
+        );
+
+        tester.semantics.tap(find.semantics.byLabel('Clear search'));
+        await tester.pumpAndSettle();
+        expect(controller.text, isEmpty);
+        expect(lastChanged, isEmpty);
+      } finally {
+        semantics.dispose();
+      }
+    },
+  );
+
+  testWidgets(
+    'disabled buttons avoid kDisabled restriction on macOS while keeping disabled state on Android',
+    (tester) async {
+      final semantics = tester.ensureSemantics();
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      try {
+        Widget buildButtons(Key rowKey) => _wrapApp(
+          Row(
+            key: rowKey,
+            children: const [
+              IconButton(
+                key: ValueKey('disabled-icon'),
+                onPressed: null,
+                icon: Icon(Icons.send_rounded, semanticLabel: 'Send'),
+              ),
+              FilledButton(
+                key: ValueKey('disabled-filled'),
+                onPressed: null,
+                child: Text('Submit'),
+              ),
+              TonalButton(
+                key: ValueKey('disabled-tonal'),
+                label: 'Check',
+                onPressed: null,
+              ),
+            ],
+          ),
+        );
+
+        debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+        await tester.pumpWidget(buildButtons(const ValueKey('macos-row')));
+        await tester.pumpAndSettle();
+
+        for (final (key, expectedLabel) in const [
+          ('disabled-icon', 'Send'),
+          ('disabled-filled', 'Submit'),
+          ('disabled-tonal', 'Check'),
+        ]) {
+          final node = tester.getSemantics(find.byKey(ValueKey(key)));
+          final data = node.getSemanticsData();
+          expect(data.flagsCollection.isButton, isTrue);
+          expect(data.flagsCollection.isReadOnly, isTrue);
+          expect(_isDisabledNode(node), isFalse);
+          expect(data.label, expectedLabel);
+        }
+
+        debugDefaultTargetPlatformOverride = TargetPlatform.android;
+        await tester.pumpWidget(buildButtons(const ValueKey('android-row')));
+        await tester.pumpAndSettle();
+
+        final androidIcon = tester.getSemantics(find.bySemanticsLabel('Send'));
+        expect(_isDisabledNode(androidIcon), isTrue);
+      } finally {
+        semantics.dispose();
+      }
+    },
+  );
+
+  testWidgets(
+    'OptionsValueButton(embedded: true) merges value label into parent row without nested button',
+    (tester) async {
+      final semantics = tester.ensureSemantics();
+      try {
+        var pressed = 0;
+        await tester.pumpWidget(
+          _wrapApp(
+            generateGroup([
+              DecorationListItem(
+                key: const ValueKey('options-row'),
+                title: const Text('Language'),
+                onPressed: () => pressed++,
+                trailing: OptionsValueButton(
+                  label: 'System',
+                  onPressed: () => pressed++,
+                  embedded: true,
+                ),
+              ),
+            ]),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final rowNode = tester.getSemantics(
+          find.bySemanticsLabel(RegExp('Language')),
+        );
+        expect(rowNode.getSemanticsData().flagsCollection.isButton, isTrue);
+        expect(rowNode.label, contains('Language'));
+        expect(rowNode.label, contains('System'));
+        expect(
+          _descendantsOf(rowNode)
+              .where((n) => n.getSemanticsData().flagsCollection.isButton),
+          isEmpty,
+        );
+
+        tester.semantics.tap(find.semantics.byLabel(RegExp('Language')));
+        await tester.pumpAndSettle();
+        expect(pressed, 1);
+      } finally {
+        semantics.dispose();
+      }
+    },
+  );
+}

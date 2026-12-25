@@ -127,20 +127,23 @@ class _PrivilegeKeyFormState extends ConsumerState<_PrivilegeKeyForm> {
           ),
         ),
         const SizedBox(height: 6),
-        TextField(
-          key: const ValueKey('privilege-key-field'),
-          controller: _token,
-          autofocus: true,
-          autocorrect: false,
-          enableSuggestions: false,
-          enabled: !_busy,
-          onChanged: (_) {
-            if (_error != null) {
-              setState(() => _error = null);
-            }
-          },
-          onSubmitted: (_) => _submit(),
-          decoration: InputDecoration(errorText: _error),
+        Semantics(
+          label: l10n.privilegeKeyLabel,
+          child: TextField(
+            key: const ValueKey('privilege-key-field'),
+            controller: _token,
+            autofocus: true,
+            autocorrect: false,
+            enableSuggestions: false,
+            enabled: !_busy,
+            onChanged: (_) {
+              if (_error != null) {
+                setState(() => _error = null);
+              }
+            },
+            onSubmitted: (_) => _submit(),
+            decoration: InputDecoration(errorText: _error),
+          ),
         ),
         const SizedBox(height: 16),
         ModalActionBar(

@@ -324,48 +324,59 @@ class _ColorSwatch extends StatelessWidget {
         : Colors.black;
     final swatch = SizedBox.square(
       dimension: size,
-      child: PressSurface(
-        fill: Colors.transparent,
-        shape: AppShape.circle,
-        ringStandsOff: isSelected,
+      child: Semantics(
+        container: true,
+        inMutuallyExclusiveGroup: true,
+        checked: isSelected,
         selected: isSelected,
-        childFills: true,
-        onPressed: onPressed,
-        child: Semantics(
-          button: true,
-          selected: isSelected,
-          label: label,
-          child: Stack(
-            alignment: Alignment.center,
-            children: [
-              AnimatedOpacity(
-                opacity: isSelected ? 1 : 0,
-                duration: _duration,
-                child: DecoratedBox(
-                  decoration: ShapeDecoration(
-                    shape: AppShape.circle.copyWith(
-                      side: BorderSide(color: color, width: _ring),
+        enabled: true,
+        label: label,
+        onTap: onPressed,
+        child: ExcludeSemantics(
+          child: PressSurface(
+            fill: Colors.transparent,
+            shape: AppShape.circle,
+            ringStandsOff: isSelected,
+            selected: isSelected,
+            childFills: true,
+            onPressed: onPressed,
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                AnimatedOpacity(
+                  opacity: isSelected ? 1 : 0,
+                  duration: _duration,
+                  child: DecoratedBox(
+                    decoration: ShapeDecoration(
+                      shape: AppShape.circle.copyWith(
+                        side: BorderSide(color: color, width: _ring),
+                      ),
+                    ),
+                    child: const SizedBox.expand(),
+                  ),
+                ),
+                SizedBox.square(
+                  dimension: dot,
+                  child: DecoratedBox(
+                    decoration: ShapeDecoration(
+                      color: color,
+                      shape: AppShape.circle,
                     ),
                   ),
-                  child: const SizedBox.expand(),
                 ),
-              ),
-              SizedBox.square(
-                dimension: dot,
-                child: DecoratedBox(
-                  decoration: ShapeDecoration(
-                    color: color,
-                    shape: AppShape.circle,
+                AnimatedScale(
+                  scale: isSelected ? 1 : 0,
+                  duration: _duration,
+                  curve: Curves.easeOutBack,
+                  child: GlyphIcon(
+                    Glyphs.check,
+                    size: 18,
+                    fill: 1,
+                    color: check,
                   ),
                 ),
-              ),
-              AnimatedScale(
-                scale: isSelected ? 1 : 0,
-                duration: _duration,
-                curve: Curves.easeOutBack,
-                child: GlyphIcon(Glyphs.check, size: 18, fill: 1, color: check),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
@@ -386,16 +397,15 @@ class _AddColorButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Semantics(
-      button: true,
-      label: label,
-      child: SizedBox.square(
-        dimension: _ColorSwatch.size,
-        child: PressSurface(
-          fill: Colors.transparent,
-          shape: AppShape.circle,
-          childFills: true,
-          onPressed: onPressed,
+    return SizedBox.square(
+      dimension: _ColorSwatch.size,
+      child: PressSurface(
+        fill: Colors.transparent,
+        shape: AppShape.circle,
+        childFills: true,
+        onPressed: onPressed,
+        child: Semantics(
+          label: label,
           child: Center(
             child: Container(
               width: _ColorSwatch.dot,

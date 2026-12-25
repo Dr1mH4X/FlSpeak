@@ -72,18 +72,21 @@ mixin _SettingsStorageSubpageMixin on _SettingsPageStateBase {
       key: ValueKey(keyName),
       icon: icon,
       title: title,
-      trailing: IconButton(
-        key: ValueKey('$keyName-copy'),
-        onPressed: () => unawaited(_copyDirectoryPath(l10n, path)),
-        iconSize: IconSizes.small,
-        style: ButtonStyle.from(
-          foregroundColor: context.scheme.onSurfaceVariant,
-          padding: const EdgeInsets.all(4),
-          minimumSize: const Size.square(32),
-        ),
-        icon: Icon(
-          Icons.copy_rounded,
-          semanticLabel: l10n.settingsStorageCopyPath,
+      trailing: Semantics(
+        container: true,
+        label: l10n.settingsStorageCopyPath,
+        child: ExcludeSemantics(
+          child: IconButton(
+            key: ValueKey('$keyName-copy'),
+            onPressed: () => unawaited(_copyDirectoryPath(l10n, path)),
+            iconSize: IconSizes.small,
+            style: ButtonStyle.from(
+              foregroundColor: context.scheme.onSurfaceVariant,
+              padding: const EdgeInsets.all(4),
+              minimumSize: const Size.square(32),
+            ),
+            icon: const Icon(Icons.copy_rounded),
+          ),
         ),
       ),
       onTap: () => unawaited(_copyDirectoryPath(l10n, path)),

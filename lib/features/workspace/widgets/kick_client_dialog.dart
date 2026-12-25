@@ -115,12 +115,15 @@ class _KickFormState extends ConsumerState<_KickForm> {
           ),
         ),
         const SizedBox(height: 6),
-        TextField(
-          key: const ValueKey('kick-reason-field'),
-          controller: _reason,
-          enabled: !_busy && sameConnection,
-          maxLines: 2,
-          decoration: const InputDecoration(),
+        Semantics(
+          label: l10n.kickReason,
+          child: TextField(
+            key: const ValueKey('kick-reason-field'),
+            controller: _reason,
+            enabled: !_busy && sameConnection,
+            maxLines: 2,
+            decoration: const InputDecoration(),
+          ),
         ),
         if (sameConnection && !targetAvailable)
           Padding(

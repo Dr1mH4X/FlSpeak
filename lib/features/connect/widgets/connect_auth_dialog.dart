@@ -186,20 +186,25 @@ class _ConnectPasswordFormState extends State<_ConnectPasswordForm> {
           style: labelStyle,
         ),
         const SizedBox(height: 6),
-        TextField(
-          key: const ValueKey('connect-auth-password-field'),
-          controller: _password,
-          autofocus: true,
-          obscureText: true,
-          autocorrect: false,
-          enableSuggestions: false,
-          onChanged: (_) {
-            if (_error != null) {
-              setState(() => _error = null);
-            }
-          },
-          onSubmitted: (_) => _submit(),
-          decoration: InputDecoration(errorText: _error),
+        Semantics(
+          label: isServer
+              ? l10n.serverPasswordLabel
+              : l10n.serverDefaultChannelPasswordLabel,
+          child: TextField(
+            key: const ValueKey('connect-auth-password-field'),
+            controller: _password,
+            autofocus: true,
+            obscureText: true,
+            autocorrect: false,
+            enableSuggestions: false,
+            onChanged: (_) {
+              if (_error != null) {
+                setState(() => _error = null);
+              }
+            },
+            onSubmitted: (_) => _submit(),
+            decoration: InputDecoration(errorText: _error),
+          ),
         ),
         if (widget.canSave) ...[
           const SizedBox(height: 12),

@@ -264,6 +264,8 @@ class _FontFamilyViewState extends ConsumerState<FontFamilyView> {
         ),
       },
       isSelected: isSelected,
+      radio: true,
+      semanticLabel: label,
       trailing: isSelected ? const SelectionCheck() : null,
       onPressed: () => _select(choice),
     );

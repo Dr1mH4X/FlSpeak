@@ -14,6 +14,7 @@ import 'package:flspeak/localization.dart';
 import 'package:flspeak/theme/app_theme.dart';
 import 'package:flspeak/widgets/prism.dart';
 import 'package:flspeak_ffi/flspeak_ffi.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart'
@@ -828,6 +829,52 @@ void main() {
       expect(lockedNotice.message, zh.secretsLockedHint);
       expect(find.text(zh.secretsLockedHint), findsNothing);
       expect(find.byType(ActivityIndicator), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'cloud CDK visibility and clear buttons are semantic siblings outside the text field node',
+    (tester) async {
+      final semantics = tester.ensureSemantics();
+      try {
+        await pumpSettings(tester);
+        final zh = lookupAppLocalizations(const Locale('zh'));
+        await openImageUploadSubpage(tester);
+
+        final cdkFinder = find.byKey(const ValueKey('image-host-cloud-cdk'));
+        await tester.enterText(cdkFinder, 'FLS-1111-2222-3333-4444');
+        await tester.pump();
+
+        final fieldNode = tester.getSemantics(cdkFinder);
+        expect(
+          fieldNode.getSemanticsData().flagsCollection.isTextField,
+          isTrue,
+        );
+        expect(fieldNode.label, contains(zh.cloudImageCdkLabel));
+
+        for (final (keyName, expectedLabel) in [
+          ('image-host-cloud-cdk-visibility', zh.cloudImageShowCode),
+          ('image-host-cloud-cdk-clear', zh.imageHostRemove),
+        ]) {
+          final node = tester.getSemantics(find.byKey(ValueKey(keyName)));
+          final data = node.getSemanticsData();
+          expect(data.flagsCollection.isButton, isTrue, reason: keyName);
+          expect(data.label, expectedLabel, reason: keyName);
+          expect(data.hasAction(SemanticsAction.tap), isTrue, reason: keyName);
+          SemanticsNode? ancestor = node.parent;
+          while (ancestor != null) {
+            expect(
+              ancestor.getSemanticsData().flagsCollection.isTextField,
+              isFalse,
+              reason:
+                  '$keyName must not sit inside a text field semantics node',
+            );
+            ancestor = ancestor.parent;
+          }
+        }
+      } finally {
+        semantics.dispose();
+      }
     },
   );
 }

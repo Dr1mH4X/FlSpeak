@@ -355,15 +355,15 @@ class _ConnectPageState extends ConsumerState<ConnectPage> {
         title: desktop ? l10n.homeTitle : l10n.appName,
         actions: [
           if (connected && (desktop || !inCompactTabs))
-            Semantics(
-              label: l10n.workspaceReturn,
-              button: true,
-              child: ElasticPress(
-                child: AppBarActionButton(
-                  data: IconButtonData(
-                    glyph: Glyphs.chevronForward,
-                    onPressed: () => context.go(AppRoutes.workspace),
-                  ),
+            ElasticPress(
+              child: AppBarActionButton(
+                data: IconButtonData(
+                  glyph: Glyphs.chevronForward,
+                  onPressed: () => context.go(AppRoutes.workspace),
+                ),
+                icon: Semantics(
+                  label: l10n.workspaceReturn,
+                  child: const GlyphIcon(Glyphs.chevronForward),
                 ),
               ),
             ),
@@ -546,17 +546,14 @@ class _ServerSection extends StatelessWidget {
             ),
             const SizedBox(width: 12),
             if (context.isCompact)
-              Semantics(
-                key: const ValueKey('connect-add-server'),
-                label: l10n.serverAdd,
-                button: true,
-                child: TonalButtonTheme(
-                  size: TonalButtonSize.section,
-                  child: ElasticPress(
-                    child: IconButton(
-                      onPressed: onAdd,
-                      icon: const GlyphIcon(AppGlyphs.addCircle),
-                    ),
+              TonalButtonTheme(
+                size: TonalButtonSize.section,
+                child: ElasticPress(
+                  child: IconButton(
+                    key: const ValueKey('connect-add-server'),
+                    semanticLabel: l10n.serverAdd,
+                    onPressed: onAdd,
+                    icon: const GlyphIcon(AppGlyphs.addCircle),
                   ),
                 ),
               )

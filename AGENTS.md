@@ -8,7 +8,7 @@ FlSpeak 是 TeamSpeak 第三方客户端：Flutter 负责 UI、纯 UI 偏好、O
 2. **`Client` 串行所有权**：所有 `tsclient-rs` 协议调用只经 `core/session` actor 串行执行，不并发调用协议库（见 [docs/architecture.md](docs/architecture.md)）。
 3. **音频零跨 FFI**：Rust 侧自闭环采集、编解码与播放，Dart 只收 UI 事件与标量电平（见 [docs/audio.md](docs/audio.md)）。
 4. **生成物不手改**：`frb_generated.*`、`plugins/flspeak_ffi/lib/src/rust/**`、`lib/l10n/**` 由生成器产出。
-5. **UI 与文案**：组件优先经 [lib/widgets/prism.dart](lib/widgets/prism.dart) 复用 `prism_ui`；文案极简且不泄漏底层实现细节（见 [docs/defensive-patterns/ui.md](docs/defensive-patterns/ui.md)）。
+5. **UI、文案与无障碍**：组件优先经 [lib/widgets/prism.dart](lib/widgets/prism.dart) 复用 `prism_ui`；文案极简且不泄漏底层实现细节，保持单层语义节点与完整标签（见 [docs/defensive-patterns/ui.md](docs/defensive-patterns/ui.md)）。
 
 ## 协作与流程
 

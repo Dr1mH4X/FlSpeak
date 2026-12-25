@@ -96,28 +96,28 @@ class _MediaTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     final name = mediaFileName(item.url);
-    return Semantics(
-      button: true,
-      label: name.isEmpty ? l10n.mediaViewerTitle : name,
-      child: ContextMenuRegion(
-        menuItems: [
-          PopupMenuItem(
-            label: l10n.commonSave,
-            onPressed: () => unawaited(saveMediaImage(context, item)),
-          ),
-        ],
-        child: Surface(
-          color: context.cardColor,
+    return ContextMenuRegion(
+      menuItems: [
+        PopupMenuItem(
+          label: l10n.commonSave,
+          onPressed: () => unawaited(saveMediaImage(context, item)),
+        ),
+      ],
+      child: Surface(
+        color: context.cardColor,
+        shape: AppShape.xl,
+        clipBehavior: Clip.antiAlias,
+        child: FocusRing(
           shape: AppShape.xl,
-          clipBehavior: Clip.antiAlias,
-          child: FocusRing(
+          child: PressSurface(
+            fill: Colors.transparent,
             shape: AppShape.xl,
-            child: PressSurface(
-              fill: Colors.transparent,
-              shape: AppShape.xl,
-              look: PressLook.tint,
-              onPressed: onTap,
-              childFills: true,
+            look: PressLook.tint,
+            onPressed: onTap,
+            childFills: true,
+            child: Semantics(
+              label: name.isEmpty ? l10n.mediaViewerTitle : name,
+              excludeSemantics: true,
               child: WidthBuilder(
                 builder: (context, width) {
                   final maxDecodeWidth = width.isFinite && width > 0

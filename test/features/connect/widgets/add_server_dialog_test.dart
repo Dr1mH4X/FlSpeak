@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:ui' show Tristate;
 
 import 'package:flspeak_ffi/flspeak_ffi.dart';
 import 'package:flutter/gestures.dart';
+import 'package:flutter/semantics.dart';
 import 'package:material_ui/material_ui.dart'
     hide
         ButtonStyle,
@@ -195,6 +197,73 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('server-dialog-cancel')));
       await tester.pumpAndSettle();
       expect(core.edits, hasLength(1));
+    },
+  );
+
+  testWidgets(
+    'server dialog labels input fields, merges required marker, and exposes single-button connection options toggle',
+    (tester) async {
+      final semantics = tester.ensureSemantics();
+      try {
+        final core = _Core();
+        await _mount(tester, core);
+        await _openEditor(tester, homeRow: true);
+
+        final addressNode = tester.getSemantics(
+          find.byKey(const ValueKey('server-address-field')),
+        );
+        expect(
+          addressNode.getSemanticsData().flagsCollection.isTextField,
+          isTrue,
+        );
+        expect(addressNode.label, contains(_zh.connectAddressLabel));
+
+        final labelNode = tester.getSemantics(
+          find.byKey(const ValueKey('server-label-field')),
+        );
+        expect(
+          labelNode.getSemanticsData().flagsCollection.isTextField,
+          isTrue,
+        );
+        expect(labelNode.label, contains(_zh.serverLabelField));
+
+        // Required asterisk must not split into an isolated semantics node.
+        expect(find.semantics.byLabel(RegExp(r'^\s*\*\s*$')), findsNothing);
+
+        final toggleNode = tester.getSemantics(
+          find.bySemanticsLabel(_zh.serverConnectionOptions),
+        );
+        final toggleData = toggleNode.getSemanticsData();
+        expect(toggleData.flagsCollection.isButton, isTrue);
+        expect(toggleData.hasAction(SemanticsAction.tap), isTrue);
+        expect(toggleData.flagsCollection.isExpanded, Tristate.isFalse);
+        var nestedButton = false;
+        toggleNode.visitChildren((child) {
+          if (child.getSemanticsData().flagsCollection.isButton) {
+            nestedButton = true;
+          }
+          return true;
+        });
+        expect(nestedButton, isFalse);
+
+        tester.semantics.tap(
+          find.semantics.byLabel(_zh.serverConnectionOptions),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          tester
+              .getSemantics(find.bySemanticsLabel(_zh.serverConnectionOptions))
+              .getSemanticsData()
+              .flagsCollection
+              .isExpanded,
+          Tristate.isTrue,
+        );
+
+        await tester.tap(find.byKey(const ValueKey('server-dialog-cancel')));
+        await tester.pumpAndSettle();
+      } finally {
+        semantics.dispose();
+      }
     },
   );
 }

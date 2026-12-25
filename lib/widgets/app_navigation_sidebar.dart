@@ -341,6 +341,7 @@ class _SidebarButton extends StatelessWidget {
     required this.onTap,
     required this.child,
     this.selected = false,
+    this.radio = false,
     this.semanticLabel,
   });
 
@@ -348,6 +349,7 @@ class _SidebarButton extends StatelessWidget {
   final double height;
   final double sideInset;
   final bool selected;
+  final bool radio;
   final String? semanticLabel;
   final VoidCallback onTap;
   final Widget child;
@@ -380,29 +382,41 @@ class _SidebarButton extends StatelessWidget {
         ),
       ),
     );
+    final Widget surface = FocusRing(
+      shape: _itemShape,
+      child: PressSurface(
+        fill: selected ? colors.selectedFill : Colors.transparent,
+        shape: _itemShape,
+        look: PressLook.tint,
+        onPressed: onTap,
+        selected: selected,
+        childFills: true,
+        child: !radio && semanticLabel != null
+            ? Semantics(
+                label: semanticLabel,
+                excludeSemantics: true,
+                child: body,
+              )
+            : body,
+      ),
+    );
     return Padding(
       padding: EdgeInsets.symmetric(
         horizontal: sideInset,
         vertical: _itemGap / 2,
       ),
-      child: Semantics(
-        container: true,
-        button: true,
-        selected: selected,
-        label: semanticLabel,
-        child: FocusRing(
-          shape: _itemShape,
-          child: PressSurface(
-            fill: selected ? colors.selectedFill : Colors.transparent,
-            shape: _itemShape,
-            look: PressLook.tint,
-            onPressed: onTap,
-            selected: selected,
-            childFills: true,
-            child: body,
-          ),
-        ),
-      ),
+      child: radio
+          ? Semantics(
+              container: true,
+              inMutuallyExclusiveGroup: true,
+              checked: selected,
+              selected: selected,
+              enabled: true,
+              label: semanticLabel,
+              onTap: onTap,
+              child: ExcludeSemantics(child: surface),
+            )
+          : surface,
     );
   }
 }
@@ -501,6 +515,7 @@ class _SidebarPane extends StatelessWidget {
             height: _itemSize,
             sideInset: sideInset,
             selected: selectedDestination == AppNavDestination.home,
+            radio: true,
             semanticLabel: l10n.homeTitle,
             onTap: onHome,
             child: _SidebarNavRow(
@@ -608,6 +623,7 @@ class _SidebarPane extends StatelessWidget {
             height: _itemSize,
             sideInset: sideInset,
             selected: selectedDestination == AppNavDestination.settings,
+            radio: true,
             semanticLabel: l10n.settingsTitle,
             onTap: onSettings,
             child: _SidebarNavRow(
@@ -759,6 +775,7 @@ class _SidebarServerTile extends StatelessWidget {
         height: _itemSize,
         sideInset: sideInset,
         selected: selected,
+        radio: true,
         semanticLabel: '${server.label} · ${server.host}:${server.port}',
         onTap: () => onTap?.call(),
         child: _SidebarServerRow(

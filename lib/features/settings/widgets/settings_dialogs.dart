@@ -19,30 +19,42 @@ class SettingsOptionRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = context.scheme;
-    return AnimatedInkWell(
+    return Semantics(
+      container: true,
+      inMutuallyExclusiveGroup: true,
+      checked: selected,
+      selected: selected,
+      enabled: true,
+      label: label,
       onTap: onTap,
-      customBorder: AppShape.md,
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(minHeight: 48),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-          child: Row(
-            children: [
-              Expanded(
-                child: Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: AppTextStyle.subheadline
-                      .of(context)
-                      .copyWith(color: scheme.onSurface),
-                ),
+      child: ExcludeSemantics(
+        child: AnimatedInkWell(
+          onTap: onTap,
+          selected: selected,
+          customBorder: AppShape.md,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 48),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppTextStyle.subheadline
+                          .of(context)
+                          .copyWith(color: scheme.onSurface),
+                    ),
+                  ),
+                  if (selected) ...[
+                    const SizedBox(width: 12),
+                    const SelectionCheck(),
+                  ],
+                ],
               ),
-              if (selected) ...[
-                const SizedBox(width: 12),
-                const SelectionCheck(),
-              ],
-            ],
+            ),
           ),
         ),
       ),

@@ -102,6 +102,7 @@ class _ImageHostSettingsViewState extends ConsumerState<ImageHostSettingsView> {
   final _public = TextEditingController();
   final _token = TextEditingController();
   final _cloudCdk = TextEditingController();
+  final _cloudCdkFocus = FocusNode();
   ImageUploadMode _mode = ImageUploadMode.tsServer;
   ImageHostConfiguration? _savedHttpPut;
   String? _savedCloudCdk;
@@ -124,6 +125,7 @@ class _ImageHostSettingsViewState extends ConsumerState<ImageHostSettingsView> {
     _public.dispose();
     _token.dispose();
     _cloudCdk.dispose();
+    _cloudCdkFocus.dispose();
     super.dispose();
   }
 
@@ -756,64 +758,111 @@ class _ImageHostSettingsViewState extends ConsumerState<ImageHostSettingsView> {
               children: [
                 Text(l10n.cloudImageCdkLabel, style: labelStyle),
                 const SizedBox(height: 6),
-                TextField(
-                  key: const ValueKey('image-host-cloud-cdk'),
-                  controller: _cloudCdk,
-                  enabled: !_busy,
-                  obscureText: _obscureCdk,
-                  autocorrect: false,
-                  enableSuggestions: false,
-                  onChanged: _onCloudCdkChanged,
-                  onSubmitted: (_) => _flushCloudCdkSave(),
-                  decoration: InputDecoration(
-                    hintText: l10n.cloudImageCdkHint,
-                    suffixIconConstraints: const BoxConstraints(),
-                    suffixIcon: Padding(
-                      padding: const EdgeInsetsDirectional.only(end: 6),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          IconButton(
-                            key: const ValueKey(
-                              'image-host-cloud-cdk-visibility',
-                            ),
-                            onPressed: _busy
-                                ? null
-                                : () => setState(
-                                    () => _obscureCdk = !_obscureCdk,
-                                  ),
-                            icon: Semantics(
-                              label: _obscureCdk
-                                  ? l10n.cloudImageShowCode
-                                  : l10n.cloudImageHideCode,
-                              child: Icon(
-                                _obscureCdk
-                                    ? Icons.visibility_outlined
-                                    : Icons.visibility_off_outlined,
-                                size: 18,
-                                color: scheme.onSurfaceVariant,
-                              ),
-                            ),
+                ListenableBuilder(
+                  listenable: _cloudCdkFocus,
+                  builder: (context, _) {
+                    final prismScheme = PrismTheme.of(context).colorScheme;
+                    final focused = _cloudCdkFocus.hasFocus && !_busy;
+                    final hasError = _error != null;
+                    final borderColor = hasError
+                        ? prismScheme.error
+                        : focused
+                        ? prismScheme.primary
+                        : prismScheme.outline;
+                    return DecoratedBox(
+                      decoration: ShapeDecoration(
+                        color: prismScheme.surfaceContainer,
+                        shape: AppShape.md.copyWith(
+                          side: BorderSide(
+                            color: borderColor,
+                            width: focused ? 2 : 1,
                           ),
-                          if (hasTextOrSaved)
-                            IconButton(
-                              key: const ValueKey('image-host-cloud-cdk-clear'),
-                              onPressed: _busy
-                                  ? null
-                                  : () => unawaited(_clearCloudCdkInline()),
-                              icon: Semantics(
-                                label: l10n.imageHostRemove,
-                                child: GlyphIcon(
-                                  Glyphs.close,
-                                  size: 16,
-                                  color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Semantics(
+                              label: l10n.cloudImageCdkLabel,
+                              child: TextField(
+                                key: const ValueKey('image-host-cloud-cdk'),
+                                controller: _cloudCdk,
+                                focusNode: _cloudCdkFocus,
+                                enabled: !_busy,
+                                obscureText: _obscureCdk,
+                                autocorrect: false,
+                                enableSuggestions: false,
+                                onChanged: _onCloudCdkChanged,
+                                onSubmitted: (_) => _flushCloudCdkSave(),
+                                decoration: InputDecoration(
+                                  hintText: l10n.cloudImageCdkHint,
+                                  filled: false,
+                                  hoverColor: Colors.transparent,
+                                  border: const NoInputBorder(),
+                                  enabledBorder: const NoInputBorder(),
+                                  focusedBorder: const NoInputBorder(),
+                                  disabledBorder: const NoInputBorder(),
+                                  errorBorder: const NoInputBorder(),
+                                  focusedErrorBorder: const NoInputBorder(),
+                                  contentPadding:
+                                      const EdgeInsetsDirectional.fromSTEB(
+                                        16,
+                                        16,
+                                        8,
+                                        16,
+                                      ),
                                 ),
                               ),
                             ),
+                          ),
+                          Padding(
+                            padding: const EdgeInsetsDirectional.only(end: 6),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                IconButton(
+                                  key: const ValueKey(
+                                    'image-host-cloud-cdk-visibility',
+                                  ),
+                                  semanticLabel: _obscureCdk
+                                      ? l10n.cloudImageShowCode
+                                      : l10n.cloudImageHideCode,
+                                  onPressed: _busy
+                                      ? null
+                                      : () => setState(
+                                          () => _obscureCdk = !_obscureCdk,
+                                        ),
+                                  icon: Icon(
+                                    _obscureCdk
+                                        ? Icons.visibility_outlined
+                                        : Icons.visibility_off_outlined,
+                                    size: 18,
+                                    color: scheme.onSurfaceVariant,
+                                  ),
+                                ),
+                                if (hasTextOrSaved)
+                                  IconButton(
+                                    key: const ValueKey(
+                                      'image-host-cloud-cdk-clear',
+                                    ),
+                                    semanticLabel: l10n.imageHostRemove,
+                                    onPressed: _busy
+                                        ? null
+                                        : () =>
+                                              unawaited(_clearCloudCdkInline()),
+                                    icon: GlyphIcon(
+                                      Glyphs.close,
+                                      size: 16,
+                                      color: scheme.onSurfaceVariant,
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
                         ],
                       ),
-                    ),
-                  ),
+                    );
+                  },
                 ),
                 if (_error != null) ...[
                   const SizedBox(height: 12),
@@ -856,38 +905,47 @@ class _ImageHostSettingsViewState extends ConsumerState<ImageHostSettingsView> {
               children: [
                 Text(l10n.imageHostUploadBase, style: labelStyle),
                 const SizedBox(height: 6),
-                TextField(
-                  key: const ValueKey('image-host-http-upload'),
-                  controller: _upload,
-                  enabled: !_busy,
-                  autocorrect: false,
-                  decoration: InputDecoration(
-                    hintText: l10n.imageHostUploadHint,
+                Semantics(
+                  label: l10n.imageHostUploadBase,
+                  child: TextField(
+                    key: const ValueKey('image-host-http-upload'),
+                    controller: _upload,
+                    enabled: !_busy,
+                    autocorrect: false,
+                    decoration: InputDecoration(
+                      hintText: l10n.imageHostUploadHint,
+                    ),
                   ),
                 ),
                 const SizedBox(height: 12),
                 Text(l10n.imageHostPublicBase, style: labelStyle),
                 const SizedBox(height: 6),
-                TextField(
-                  key: const ValueKey('image-host-http-public'),
-                  controller: _public,
-                  enabled: !_busy,
-                  autocorrect: false,
-                  decoration: InputDecoration(
-                    hintText: l10n.imageHostPublicHint,
+                Semantics(
+                  label: l10n.imageHostPublicBase,
+                  child: TextField(
+                    key: const ValueKey('image-host-http-public'),
+                    controller: _public,
+                    enabled: !_busy,
+                    autocorrect: false,
+                    decoration: InputDecoration(
+                      hintText: l10n.imageHostPublicHint,
+                    ),
                   ),
                 ),
                 const SizedBox(height: 12),
                 Text(l10n.imageHostToken, style: labelStyle),
                 const SizedBox(height: 6),
-                TextField(
-                  key: const ValueKey('image-host-http-token'),
-                  controller: _token,
-                  enabled: !_busy,
-                  obscureText: true,
-                  autocorrect: false,
-                  enableSuggestions: false,
-                  decoration: const InputDecoration(),
+                Semantics(
+                  label: l10n.imageHostToken,
+                  child: TextField(
+                    key: const ValueKey('image-host-http-token'),
+                    controller: _token,
+                    enabled: !_busy,
+                    obscureText: true,
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    decoration: const InputDecoration(),
+                  ),
                 ),
                 if (_error != null) ...[
                   const SizedBox(height: 12),
