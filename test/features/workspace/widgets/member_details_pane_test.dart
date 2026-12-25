@@ -1,8 +1,7 @@
-import 'dart:typed_data';
-
 import 'package:flspeak_ffi/flspeak_ffi.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/semantics.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart'
     hide
         ButtonStyle,
@@ -15,6 +14,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:flspeak/core/models.dart';
+import 'package:flspeak/core/notices.dart';
 import 'package:flspeak/core/providers.dart';
 import 'package:flspeak/features/workspace/widgets/channel_pane.dart';
 import 'package:flspeak/features/workspace/widgets/member_details_pane.dart';
@@ -599,25 +599,56 @@ void main() {
   );
 
   testWidgets(
-    'member details UID copy button exposes localized copy semantics',
+    'member details UID row copies on tap without trailing copy button',
     (tester) async {
+      String? copiedText;
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') {
+          copiedText =
+              (call.arguments as Map<dynamic, dynamic>)['text'] as String?;
+        }
+        return null;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+      );
+
       final semantics = tester.ensureSemantics();
       try {
-        await _mountWorkspace(
+        final container = await _mountWorkspace(
           tester,
           sidePanel: const SizedBox(width: 320, child: ChannelPanel()),
         );
         await tester.tap(find.text(_peer.nickname));
         await tester.pumpAndSettle();
 
-        final copyFinder = find.descendant(
-          of: find.byType(MemberDetailsPane),
-          matching: find.bySemanticsLabel(_zh.commonCopy),
+        expect(
+          find.descendant(
+            of: find.byType(MemberDetailsPane),
+            matching: find.byIcon(Icons.copy_rounded),
+          ),
+          findsNothing,
         );
-        expect(copyFinder, findsOneWidget);
-        final data = tester.getSemantics(copyFinder).getSemanticsData();
+
+        final uidRow = find.byKey(const ValueKey('member-details-uid'));
+        expect(uidRow, findsOneWidget);
+        final data = tester.getSemantics(uidRow).getSemanticsData();
+        expect(data.label, _zh.memberUid);
+        expect(data.value, _peer.uid);
+        expect(data.hint, _zh.commonCopy);
         expect(data.flagsCollection.isButton, isTrue);
         expect(data.hasAction(SemanticsAction.tap), isTrue);
+
+        await tester.tap(find.text(_peer.uid));
+        await tester.pumpAndSettle();
+
+        expect(copiedText, _peer.uid);
+        expect(
+          container.read(noticeCenterProvider).single.message,
+          _zh.commonCopied,
+        );
       } finally {
         semantics.dispose();
       }

@@ -249,7 +249,7 @@ class MemberDetailsPane extends ConsumerWidget {
                   // 单行精炼属性列表
                   Padding(
                     padding: const EdgeInsets.symmetric(
-                      horizontal: 24,
+                      horizontal: 16,
                       vertical: 12,
                     ),
                     child: Column(
@@ -278,45 +278,30 @@ class MemberDetailsPane extends ConsumerWidget {
                           ),
                         if (member.uid.isNotEmpty)
                           _AttributeRow(
+                            key: const ValueKey('member-details-uid'),
                             label: l10n.memberUid,
-                            content: Row(
-                              children: [
-                                Expanded(
-                                  child: Text(
-                                    member.uid,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: texts.bodyMedium?.copyWith(
-                                      fontFamily: 'RobotoMono',
-                                      letterSpacing: 0.2,
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(width: 4),
-                                IconButton(
-                                  iconSize: IconSizes.small,
-                                  style: ButtonStyle.from(
-                                    padding: const EdgeInsets.all(4),
-                                    minimumSize: const Size.square(32),
-                                  ),
-                                  icon: Icon(
-                                    Icons.copy_rounded,
-                                    semanticLabel: l10n.commonCopy,
-                                  ),
-                                  onPressed: () async {
-                                    await Clipboard.setData(
-                                      ClipboardData(text: member.uid),
-                                    );
-                                    if (!context.mounted) return;
-                                    ref
-                                        .read(noticeCenterProvider.notifier)
-                                        .show(
-                                          l10n.commonCopied,
-                                          tone: NoticeTone.info,
-                                        );
-                                  },
-                                ),
-                              ],
+                            semanticValue: member.uid,
+                            semanticHint: l10n.commonCopy,
+                            onTap: () async {
+                              await Clipboard.setData(
+                                ClipboardData(text: member.uid),
+                              );
+                              if (!context.mounted) return;
+                              ref
+                                  .read(noticeCenterProvider.notifier)
+                                  .show(
+                                    l10n.commonCopied,
+                                    tone: NoticeTone.info,
+                                  );
+                            },
+                            content: Text(
+                              member.uid,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: texts.bodyMedium?.copyWith(
+                                fontFamily: 'RobotoMono',
+                                letterSpacing: 0.2,
+                              ),
                             ),
                           ),
                         if (!isSelf && member.uid.isNotEmpty)
@@ -395,18 +380,28 @@ class MemberDetailsPane extends ConsumerWidget {
 }
 
 class _AttributeRow extends StatelessWidget {
-  const _AttributeRow({required this.label, required this.content});
+  const _AttributeRow({
+    required this.label,
+    required this.content,
+    this.onTap,
+    this.semanticValue,
+    this.semanticHint,
+    super.key,
+  });
 
   final String label;
   final Widget content;
+  final VoidCallback? onTap;
+  final String? semanticValue;
+  final String? semanticHint;
 
   @override
   Widget build(BuildContext context) {
     final scheme = context.scheme;
     final texts = context.texts;
 
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 8),
+    final row = Padding(
+      padding: const EdgeInsets.all(8),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
@@ -425,6 +420,21 @@ class _AttributeRow extends StatelessWidget {
           const SizedBox(width: 12),
           Expanded(child: content),
         ],
+      ),
+    );
+
+    final callback = onTap;
+    if (callback == null) return row;
+
+    return AnimatedInkWell(
+      customBorder: AppShape.sm,
+      onTap: callback,
+      child: Semantics(
+        label: label,
+        value: semanticValue,
+        hint: semanticHint,
+        excludeSemantics: true,
+        child: row,
       ),
     );
   }
