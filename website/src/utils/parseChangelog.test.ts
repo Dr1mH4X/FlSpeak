@@ -271,7 +271,7 @@ test('bilingual translations and curated changelog satisfy brand and parsing inv
     const v010 = parsedReal.find((v) => v.version === 'v0.1.0');
     assert.ok(v010, 'Expected v0.1.0 release node in synced CHANGELOG.md');
     assert.equal(v010.year, '2026');
-    assert.equal(v010.title, '首个正式版本发布');
+    assert.ok(v010.title?.startsWith('首个正式版本发布'));
     assert.ok(v010.summary?.includes('FlSpeak 的首个正式版本'));
     assert.deepEqual(v010.contributors, ['@Dr1mH4X', '@ZeroBlock0']);
     assert.ok(

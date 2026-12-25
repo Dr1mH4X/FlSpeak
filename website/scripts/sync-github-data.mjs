@@ -294,7 +294,7 @@ function formatCuratedReleaseSections(curated, rawCommitSections) {
 
   if (curated.sections.breaking && curated.sections.breaking.length > 0) {
     lines.push(
-      '### 升级注意',
+      '### 升级注意 / Upgrade Notes',
       '',
       ...curated.sections.breaking.map((it) => `* ${it}`),
       ''
@@ -302,7 +302,7 @@ function formatCuratedReleaseSections(curated, rawCommitSections) {
   }
   if (curated.sections.feat && curated.sections.feat.length > 0) {
     lines.push(
-      '### 新增',
+      '### 新增 / Added',
       '',
       ...curated.sections.feat.map((it) => `* ${it}`),
       ''
@@ -310,7 +310,7 @@ function formatCuratedReleaseSections(curated, rawCommitSections) {
   }
   if (curated.sections.fix && curated.sections.fix.length > 0) {
     lines.push(
-      '### 修复',
+      '### 修复 / Fixed',
       '',
       ...curated.sections.fix.map((it) => `* ${it}`),
       ''
@@ -318,7 +318,7 @@ function formatCuratedReleaseSections(curated, rawCommitSections) {
   }
   if (curated.sections.perf && curated.sections.perf.length > 0) {
     lines.push(
-      '### 优化',
+      '### 优化 / Improved',
       '',
       ...curated.sections.perf.map((it) => `* ${it}`),
       ''
@@ -326,7 +326,7 @@ function formatCuratedReleaseSections(curated, rawCommitSections) {
   }
   if (curated.sections.other && curated.sections.other.length > 0) {
     lines.push(
-      '### 其他',
+      '### 其他 / Other',
       '',
       ...curated.sections.other.map((it) => `* ${it}`),
       ''
@@ -335,7 +335,7 @@ function formatCuratedReleaseSections(curated, rawCommitSections) {
 
   if (curated.contributors && curated.contributors.length > 0) {
     lines.push(
-      '### 贡献者',
+      '### 贡献者 / Contributors',
       '',
       ...curated.contributors.map((c) => `* ${c}`),
       ''

@@ -256,6 +256,44 @@ Summary line.
         expect(scanReleaseLog('docs/release/v0.2.0.md', valid), isEmpty);
         expect(scanReleaseLog(r'docs\release\v0.2.0.md', valid), isEmpty);
 
+        const bilingual = '''
+# 0.2.0 (2026-12-06): 语音体验升级 / Voice Upgrade
+
+中文总述。
+
+English summary.
+
+## 新增 / Added
+
+- 中文条目。
+- English item.
+
+## 修复 / Fixed
+
+- 修复问题。
+- Fixed issue.
+
+## 优化 / Improved
+
+- 提升体验。
+- Improved experience.
+
+## 其他 / Other
+
+- 维护更新。
+- Maintenance update.
+
+## 升级注意 / Upgrade Notes
+
+- 请重新启动。
+- Please restart.
+
+## 贡献者 / Contributors
+
+- @alice
+''';
+        expect(scanReleaseLog('docs/release/v0.2.0.md', bilingual), isEmpty);
+
         const invalid = '''
 # 0.2.1 (bad-date): Wrong version
 
@@ -266,6 +304,24 @@ Summary line.
         final violations = scanReleaseLog('docs/release/v0.2.0.md', invalid);
         expect(violations.length, 2);
         expect(violations.every((v) => v.rule == 'release-log-format'), isTrue);
+
+        const dupCategory = '''
+# 0.2.0 (2026-12-06): Duplicate category
+
+## 新增
+
+- 中文
+
+## 新增 / Added
+
+- English
+''';
+        final dupViolations = scanReleaseLog(
+          'docs/release/v0.2.0.md',
+          dupCategory,
+        );
+        expect(dupViolations.length, 1);
+        expect(dupViolations.first.rule, 'release-log-format');
       },
     );
   });

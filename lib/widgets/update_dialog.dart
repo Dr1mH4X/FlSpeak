@@ -44,8 +44,14 @@ class ParsedReleaseNotes {
 final _h1HeadingPattern = RegExp(r'^#\s+');
 final _h2HeadingPattern = RegExp(r'^##\s+(.+)$');
 final _bulletPattern = RegExp(r'^[ \t]*[-*][ \t]+(.+)$');
-final _ignoredSections = {'贡献者', 'contributors'};
-final _breakingSections = {'升级注意', '破坏性变更', 'breaking', 'breaking changes'};
+final _ignoredSections = {'贡献者', 'contributors', '贡献者 / contributors'};
+final _breakingSections = {
+  '升级注意',
+  '破坏性变更',
+  'breaking',
+  'breaking changes',
+  '升级注意 / upgrade notes',
+};
 
 /// 解析 `docs/release/<tag>.md` 风格或通用 Markdown Release 正文。
 ParsedReleaseNotes parseReleaseNotes(String? rawBody) {
@@ -120,7 +126,7 @@ ParsedReleaseNotes parseReleaseNotes(String? rawBody) {
   flushSection();
 
   return ParsedReleaseNotes(
-    summary: summaryBuffer.isEmpty ? null : summaryBuffer.join(' '),
+    summary: summaryBuffer.isEmpty ? null : summaryBuffer.join('\n'),
     sections: List.unmodifiable(sections),
     looseEntries: List.unmodifiable(looseEntries),
   );

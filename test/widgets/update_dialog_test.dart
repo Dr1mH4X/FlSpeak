@@ -183,4 +183,71 @@ void main() {
       expect(upgradeHeading.style?.color, scheme.error);
     },
   );
+
+  testWidgets(
+    'parseReleaseNotes and buildReleaseNotesSpan handle bilingual headings and summary',
+    (tester) async {
+      const raw = '''
+# 0.2.0 (2026-12-25): 频道体验升级 / Channel Upgrade
+
+中文总述。
+
+English summary.
+
+## 新增 / Added
+
+- 中文条目。
+- English item.
+
+## 升级注意 / Upgrade Notes
+
+- 请重新授权限。
+- Please re-grant permission.
+
+## 贡献者 / Contributors
+
+- @alice
+''';
+
+      final parsed = parseReleaseNotes(raw);
+      expect(parsed.summary, '中文总述。\nEnglish summary.');
+      expect(parsed.sections.map((s) => s.title).toList(), [
+        '新增 / Added',
+        '升级注意 / Upgrade Notes',
+      ]);
+
+      late TextSpan span;
+      late ColorScheme scheme;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.light),
+          localizationsDelegates: appLocalizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          locale: const Locale('zh'),
+          home: Builder(
+            builder: (context) {
+              scheme = context.scheme;
+              span = buildReleaseNotesSpan(
+                context,
+                version: '0.2.0',
+                releaseNotes: raw,
+                fallbackMessage: 'fallback',
+              );
+              return const SizedBox.shrink();
+            },
+          ),
+        ),
+      );
+
+      final children = span.children!.whereType<TextSpan>().toList();
+      final addedHeading = children.firstWhere(
+        (s) => s.text == '\n新增 / Added\n',
+      );
+      final upgradeHeading = children.firstWhere(
+        (s) => s.text == '\n升级注意 / Upgrade Notes\n',
+      );
+      expect(addedHeading.style?.color, scheme.primary);
+      expect(upgradeHeading.style?.color, scheme.error);
+    },
+  );
 }

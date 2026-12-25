@@ -1506,14 +1506,21 @@ List<RuleViolation> scanDocHygiene(String rawRel, String content) {
   return violations;
 }
 
-const _releaseHeadingOrder = <String>[
-  '## 新增',
-  '## 修复',
-  '## 优化',
-  '## 其他',
-  '## 升级注意',
-  '## 贡献者',
+const _releaseHeadingOrder = <List<String>>[
+  ['## 新增', '## 新增 / Added'],
+  ['## 修复', '## 修复 / Fixed'],
+  ['## 优化', '## 优化 / Improved'],
+  ['## 其他', '## 其他 / Other'],
+  ['## 升级注意', '## 升级注意 / Upgrade Notes'],
+  ['## 贡献者', '## 贡献者 / Contributors'],
 ];
+
+int _releaseHeadingIndex(String heading) {
+  for (var i = 0; i < _releaseHeadingOrder.length; i++) {
+    if (_releaseHeadingOrder[i].contains(heading)) return i;
+  }
+  return -1;
+}
 
 List<RuleViolation> scanReleaseLog(String rawRel, String content) {
   final rel = _posix(rawRel);
@@ -1536,11 +1543,12 @@ List<RuleViolation> scanReleaseLog(String rawRel, String content) {
   }
 
   var lastIdx = -1;
-  final seen = <String>{};
+  final seen = <int>{};
   for (var i = 0; i < lines.length; i++) {
     final line = lines[i];
     if (!line.startsWith('## ')) continue;
-    final idx = _releaseHeadingOrder.indexOf(line.trim());
+    final trimmed = line.trim();
+    final idx = _releaseHeadingIndex(trimmed);
     if (idx < 0) {
       violations.add(
         RuleViolation(
@@ -1552,7 +1560,7 @@ List<RuleViolation> scanReleaseLog(String rawRel, String content) {
       );
       continue;
     }
-    if (!seen.add(line.trim()) || idx < lastIdx) {
+    if (!seen.add(idx) || idx < lastIdx) {
       violations.add(
         RuleViolation(
           rel,
