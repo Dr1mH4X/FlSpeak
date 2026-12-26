@@ -1,4 +1,4 @@
-// Adapted from FlClash (be84736, GPL-3.0): lib/ui/scaffold/scaffold_actions.dart. See docs/THIRD-PARTY.md.
+// Adapted from FlClash (be84736, GPL-3.0): lib/ui/scaffold/scaffold_actions.dart. See assets/THIRD_PARTY_NOTICES.txt.
 
 part of 'scaffold.dart';
 

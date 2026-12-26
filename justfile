@@ -70,6 +70,11 @@ pub-get:
 l10n:
     flutter gen-l10n
 
+# 更新 Rust 与内嵌源码/权重的开源软件声明（assets/THIRD_PARTY_NOTICES.txt）
+[group('flutter')]
+notices:
+    dart tool/generate_notices.dart
+
 [group('flutter')]
 analyze:
     flutter analyze --no-fatal-infos

@@ -1130,6 +1130,13 @@ class AppLocalizationsEn extends AppLocalizations {
   String get aboutLicense => 'License';
 
   @override
+  String get aboutOpenSourceNotices => 'Open-Source Notices';
+
+  @override
+  String get aboutOpenSourceNoticesFailed =>
+      'Failed to load open-source notices';
+
+  @override
   String get aboutCopySuccess => 'Link copied to clipboard';
 
   @override

@@ -1,4 +1,4 @@
-// Adapted from FlClash (7fd417f/be84736, MIT & GPL-3.0): plugins/window, lib/common/window.dart & lib/common/layout.dart. See docs/THIRD-PARTY.md.
+// Adapted from FlClash (7fd417f/be84736, MIT & GPL-3.0): plugins/window, lib/common/window.dart & lib/common/layout.dart. See assets/THIRD_PARTY_NOTICES.txt.
 
 import 'dart:async';
 

@@ -1,4 +1,4 @@
-// Adapted from FlClash plugins/window (7fd417f, MIT): windows/running_instance.cpp. See docs/THIRD-PARTY.md.
+// Adapted from FlClash plugins/window (7fd417f, MIT): windows/running_instance.cpp. See assets/THIRD_PARTY_NOTICES.txt.
 
 #include "running_instance.h"
 

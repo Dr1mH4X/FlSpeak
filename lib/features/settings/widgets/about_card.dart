@@ -22,6 +22,7 @@ import '../../../theme/app_theme.dart';
 import '../../../widgets/prism.dart';
 import '../../../widgets/update_dialog.dart';
 import '../../../widgets/update_dot.dart';
+import 'open_source_notices_page.dart';
 
 export '../../../core/update_check.dart' show openExternalUrl;
 
@@ -41,11 +42,13 @@ class AboutCard extends ConsumerStatefulWidget {
     super.key,
     this.version,
     this.onOpenUrl,
+    this.onOpenNotices,
     this.isDebug = kDebugMode,
   });
 
   final String? version;
   final Future<bool> Function(String url)? onOpenUrl;
+  final VoidCallback? onOpenNotices;
   final bool isDebug;
 
   @override
@@ -60,6 +63,20 @@ class _AboutCardState extends ConsumerState<AboutCard> {
       return opener(url);
     }
     return ref.read(externalUrlOpenerProvider)(url);
+  }
+
+  void _openNotices() {
+    if (widget.onOpenNotices case final opener?) {
+      opener();
+      return;
+    }
+    unawaited(
+      showExtend<void>(
+        context,
+        props: const ExtendProps(forceFull: true),
+        builder: (_) => const OpenSourceNoticesPage(),
+      ),
+    );
   }
 
   Future<void> _openUpdateDialog(UpdateStateView update) async {
@@ -232,51 +249,94 @@ class _AboutCardState extends ConsumerState<AboutCard> {
               backgroundColor: sectionBg,
               icon: Icons.description_outlined,
               title: l10n.aboutLicense,
-              child: MouseRegion(
-                cursor: SystemMouseCursors.click,
-                child: Semantics(
-                  key: const ValueKey('about-link-license'),
-                  container: true,
-                  link: true,
-                  label: 'GNU Affero General Public License v3.0 (AGPL-3.0)',
-                  onTap: () => _openUrl(_licenseUrl),
-                  child: ExcludeSemantics(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: MouseRegion(
+                      cursor: SystemMouseCursors.click,
+                      child: Semantics(
+                        key: const ValueKey('about-link-license'),
+                        container: true,
+                        link: true,
+                        label:
+                            'GNU Affero General Public License v3.0 (AGPL-3.0)',
+                        onTap: () => _openUrl(_licenseUrl),
+                        child: ExcludeSemantics(
+                          child: AnimatedInkWell(
+                            customBorder: AppShape.sm,
+                            onTap: () => _openUrl(_licenseUrl),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                vertical: 4,
+                                horizontal: 2,
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Flexible(
+                                    child: Text(
+                                      'GNU Affero General Public License v3.0 (AGPL-3.0)',
+                                      style: context.texts.bodyMedium?.copyWith(
+                                        color: scheme.primary,
+                                        fontWeight: FontWeight.w600,
+                                        decoration: TextDecoration.underline,
+                                        decorationColor: scheme.primary
+                                            .withValues(alpha: 0.4),
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 4),
+                                  Icon(
+                                    Icons.open_in_new_rounded,
+                                    size: 14,
+                                    color: scheme.primary,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  const Divider(height: 1),
+                  const SizedBox(height: 6),
+                  MouseRegion(
+                    cursor: SystemMouseCursors.click,
                     child: AnimatedInkWell(
+                      key: const ValueKey('about-open-source-notices'),
                       customBorder: AppShape.sm,
-                      onTap: () => _openUrl(_licenseUrl),
+                      onTap: _openNotices,
                       child: Padding(
                         padding: const EdgeInsets.symmetric(
-                          vertical: 4,
+                          vertical: 6,
                           horizontal: 2,
                         ),
                         child: Row(
-                          mainAxisSize: MainAxisSize.min,
                           children: [
-                            Flexible(
+                            Expanded(
                               child: Text(
-                                'GNU Affero General Public License v3.0 (AGPL-3.0)',
+                                l10n.aboutOpenSourceNotices,
                                 style: context.texts.bodyMedium?.copyWith(
-                                  color: scheme.primary,
-                                  fontWeight: FontWeight.w600,
-                                  decoration: TextDecoration.underline,
-                                  decorationColor: scheme.primary.withValues(
-                                    alpha: 0.4,
-                                  ),
+                                  color: scheme.onSurface,
+                                  fontWeight: FontWeight.w500,
                                 ),
                               ),
                             ),
-                            const SizedBox(width: 4),
                             Icon(
-                              Icons.open_in_new_rounded,
-                              size: 14,
-                              color: scheme.primary,
+                              Icons.chevron_right_rounded,
+                              size: 18,
+                              color: scheme.onSurfaceVariant,
                             ),
                           ],
                         ),
                       ),
                     ),
                   ),
-                ),
+                ],
               ),
             ),
             const SizedBox(height: 24),

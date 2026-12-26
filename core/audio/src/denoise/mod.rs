@@ -1,7 +1,7 @@
 //! 纯 Rust DeepFilterNet3（48 kHz）降噪引擎与异步生命周期控制器。
 //!
 //! 数学管线（Vorbis 窗 STFT/ISTFT、ERB 滤波器组、指数归一化与复数深滤波）参考
-//! Rikorose/DeepFilterNet（MIT / Apache-2.0），见 `docs/THIRD-PARTY.md`。
+//! Rikorose/DeepFilterNet（MIT / Apache-2.0），见 `assets/THIRD_PARTY_NOTICES.txt`。
 
 mod dsp;
 mod engine;

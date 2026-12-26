@@ -8,7 +8,7 @@ Status: implemented
 
 ## Decision
 
-- **纯 Rust DeepFilterNet3 推理子模块与四端统一引擎**：全平台（桌面与 Android）统一以 48 kHz 原生 **DeepFilterNet3 标准版**（约 30 ms STFT/前瞻算法延迟，`f32` 单精度）作为唯一语音降噪引擎。在 `core/audio/src/denoise/` 下按职责拆分为 DSP 数学（`dsp`）、ONNX 归档编译与推理引擎（`engine`）及异步生命周期控制器（`slot`），全部错误以 `thiserror` 结构体 `DenoiseError` 强类型传播。依赖仅来自 crates.io 纯 Rust 包（`tract-onnx`、`tract-pulse`、`realfft`、`num-complex`、`flate2` 的 `rust_backend` 与无 `xattr` 的 `tar`），零 Git 依赖、锁定单线程执行以规避 Android 大小核线程抢占与热节流，并按 MIT/Apache-2.0 在 [第三方代码](../../../../docs/THIRD-PARTY.md) 规范署名。
+- **纯 Rust DeepFilterNet3 推理子模块与四端统一引擎**：全平台（桌面与 Android）统一以 48 kHz 原生 **DeepFilterNet3 标准版**（约 30 ms STFT/前瞻算法延迟，`f32` 单精度）作为唯一语音降噪引擎。在 `core/audio/src/denoise/` 下按职责拆分为 DSP 数学（`dsp`）、ONNX 归档编译与推理引擎（`engine`）及异步生命周期控制器（`slot`），全部错误以 `thiserror` 结构体 `DenoiseError` 强类型传播。依赖仅来自 crates.io 纯 Rust 包（`tract-onnx`、`tract-pulse`、`realfft`、`num-complex`、`flate2` 的 `rust_backend` 与无 `xattr` 的 `tar`），零 Git 依赖、锁定单线程执行以规避 Android 大小核线程抢占与热节流，并按 MIT/Apache-2.0 在 [开源软件声明](../../../../assets/THIRD_PARTY_NOTICES.txt) 规范署名。
 - **连续双解码推理与受监督高频 ERB 掩码**：在 DeepFilterNet3 的训练图结构中，`df_dec` 直接基于原始频谱覆写 `0–4.8 kHz`（前 `nb_df = 96` 频点），因此 `erb_dec` 仅在 `>= 4.8 kHz` 高频段受监督、低频 ERB 频带未受监督。引擎在完整模式（`Full`）下始终连续执行 `enc → erb_dec`（仅掩码 `>= 4.8 kHz`）`→ df_dec`（覆写 `0–4.8 kHz`），不做高信噪比语中跳步或 `-12 dB` 硬切零，以保持 `erb_dec`/`df_dec` 循环状态持续在线、消除低频梳状衰减水声与清辅音截断，仅在连续 100 ms 低于 `-100 dBFS` 的纯数字零静音段防呆跳过；一级过载退化（`ErbHighBandOnly`）跳过 `df_dec` 且仅对受监督的 `>= 4.8 kHz` 施加 ERB 掩码，保持 `0–4.8 kHz` 人声核心无损。
 - **独立权重 crate 静态内嵌**：将约 8 MB 的上游压缩归档 `DeepFilterNet3_onnx.tar.gz` 随仓库存放于独立零依赖内部 crate `core/df3-weights` 并经 `include_bytes!` 导出，仅由 `core/audio` 的 `audio` feature 依赖。修改 `core/audio` 源码不再触发 8 MB 资产重哈希与重编；OS 动态库按需分页映射使关闭降噪时不常驻物理内存；四端、桌面无头托盘与 `cargo test` 零路径部署自洽，严格守住 [连接边界](../../../../docs/connection-boundary.md)。
 - **固定六槽采集管道与 10 ms / 20 ms 帧长对齐**：48 kHz 浮点采集链路固定串联六槽并按功能开关与频道 codec 决定执行或透传，随帧携带 `FrameMeta { lsnr_db: Option<f32> }` 元数据，且「测试麦克风」本地回环（`enter_loopback` 锁定 `codec 4` 与自由发言）完全复用同一条六槽链路。具体顺序与对齐规则如下：
@@ -46,7 +46,7 @@ Status: implemented
 
 - [音频架构](../../../../docs/audio.md)
 - [连接边界](../../../../docs/connection-boundary.md)
-- [第三方代码](../../../../docs/THIRD-PARTY.md)
+- [开源软件声明](../../../../assets/THIRD_PARTY_NOTICES.txt)
 - [麦克风增益流水线与隐式设备记忆](2026-12-13-microphone-gain-and-device-memory.md)
 - [双工音频引擎](2026-10-18-full-duplex-audio.md)
 - [发送侧电平](2026-11-21-transmit-level-meter.md)

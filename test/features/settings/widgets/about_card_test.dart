@@ -28,6 +28,7 @@ void main() {
     String? version,
     bool isDebug = false,
     Future<bool> Function(String url)? onOpenUrl,
+    VoidCallback? onOpenNotices,
     UpdateStateView updateResult = const UpdateStateView(available: false),
     UpdateCheckClient? checkClient,
   }) {
@@ -51,6 +52,7 @@ void main() {
               version: version,
               isDebug: isDebug,
               onOpenUrl: onOpenUrl ?? (_) async => true,
+              onOpenNotices: onOpenNotices,
             ),
           ),
         ),
@@ -94,6 +96,11 @@ void main() {
     );
     expect(find.text(zh.aboutLicense), findsOneWidget);
     expect(find.byKey(const ValueKey('about-link-license')), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('about-open-source-notices')),
+      findsOneWidget,
+    );
+    expect(find.text(zh.aboutOpenSourceNotices), findsOneWidget);
     expect(find.byKey(const ValueKey('about-link-tsclient')), findsOneWidget);
     expect(find.byKey(const ValueKey('about-link-prism-ui')), findsOneWidget);
     expect(
@@ -191,6 +198,20 @@ void main() {
       );
     },
   );
+
+  testWidgets('tapping open-source notices row invokes callback', (
+    tester,
+  ) async {
+    var tapped = 0;
+    await tester.pumpWidget(buildTestWidget(onOpenNotices: () => tapped++));
+    await tester.pumpAndSettle();
+
+    final row = find.byKey(const ValueKey('about-open-source-notices'));
+    await tester.ensureVisible(row);
+    await tester.tap(row);
+    await tester.pumpAndSettle();
+    expect(tapped, 1);
+  });
 
   testWidgets('renders custom version in pill correctly', (tester) async {
     await tester.pumpWidget(buildTestWidget(version: '0.2.5'));

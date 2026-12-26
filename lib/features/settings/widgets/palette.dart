@@ -1,4 +1,4 @@
-// Adapted from FlClash (be84736, GPL-3.0): lib/widgets/palette.dart. See docs/THIRD-PARTY.md.
+// Adapted from FlClash (be84736, GPL-3.0): lib/widgets/palette.dart. See assets/THIRD_PARTY_NOTICES.txt.
 
 import 'package:flutter/foundation.dart' show clampDouble, listEquals;
 import 'package:flutter/gestures.dart';

@@ -1,4 +1,4 @@
-// Adapted from FlClash plugins/window (7fd417f, MIT): windows/window_style.h. See docs/THIRD-PARTY.md.
+// Adapted from FlClash plugins/window (7fd417f, MIT): windows/window_style.h. See assets/THIRD_PARTY_NOTICES.txt.
 
 #ifndef RUNNER_WINDOW_STYLE_H_
 #define RUNNER_WINDOW_STYLE_H_

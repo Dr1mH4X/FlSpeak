@@ -1,4 +1,4 @@
-// Adapted from FlClash (7fd417f, GPL-3.0): lib/ui/icons/caption_icon.dart. See docs/THIRD-PARTY.md.
+// Adapted from FlClash (7fd417f, GPL-3.0): lib/ui/icons/caption_icon.dart. See assets/THIRD_PARTY_NOTICES.txt.
 
 import 'dart:ui' show ClipOp;
 

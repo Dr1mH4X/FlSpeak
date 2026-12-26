@@ -2123,6 +2123,18 @@ abstract class AppLocalizations {
   /// **'License'**
   String get aboutLicense;
 
+  /// No description provided for @aboutOpenSourceNotices.
+  ///
+  /// In en, this message translates to:
+  /// **'Open-Source Notices'**
+  String get aboutOpenSourceNotices;
+
+  /// No description provided for @aboutOpenSourceNoticesFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Failed to load open-source notices'**
+  String get aboutOpenSourceNoticesFailed;
+
   /// No description provided for @aboutCopySuccess.
   ///
   /// In en, this message translates to:

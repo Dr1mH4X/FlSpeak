@@ -1,4 +1,4 @@
-// Adapted from FlClash (be84736, GPL-3.0): lib/ui/list_item.dart. See docs/THIRD-PARTY.md.
+// Adapted from FlClash (be84736, GPL-3.0): lib/ui/list_item.dart. See assets/THIRD_PARTY_NOTICES.txt.
 
 import 'package:material_ui/material_ui.dart'
     hide Checkbox, PopupMenuItem, Switch;

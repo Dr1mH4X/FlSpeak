@@ -1099,6 +1099,12 @@ class AppLocalizationsZh extends AppLocalizations {
   String get aboutLicense => '许可证';
 
   @override
+  String get aboutOpenSourceNotices => '开源软件声明';
+
+  @override
+  String get aboutOpenSourceNoticesFailed => '无法加载开源软件声明';
+
+  @override
   String get aboutCopySuccess => '链接已复制到剪贴板';
 
   @override

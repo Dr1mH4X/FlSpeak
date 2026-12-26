@@ -573,6 +573,8 @@
   "updateNoLongerRemind": "不再提醒",
   "updateCheckFailed": "检查更新失败，请稍后重试",
   "aboutLicense": "许可证",
+  "aboutOpenSourceNotices": "开源软件声明",
+  "aboutOpenSourceNoticesFailed": "无法加载开源软件声明",
   "aboutCopySuccess": "链接已复制到剪贴板",
   "streamSharing": "正在共享屏幕",
   "streamWatch": "观看",

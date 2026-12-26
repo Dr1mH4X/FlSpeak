@@ -1,4 +1,4 @@
-// Adapted from FlClash plugins/window (7fd417f, MIT): windows/running_instance.h. See docs/THIRD-PARTY.md.
+// Adapted from FlClash plugins/window (7fd417f, MIT): windows/running_instance.h. See assets/THIRD_PARTY_NOTICES.txt.
 
 #include <flutter/dart_project.h>
 #include <flutter/flutter_view_controller.h>

@@ -1,4 +1,4 @@
-// Adapted from FlClash plugins/window (7fd417f, MIT): macos/window/Sources/window/WindowStyle.swift & WindowController.swift. See docs/THIRD-PARTY.md.
+// Adapted from FlClash plugins/window (7fd417f, MIT): macos/window/Sources/window/WindowStyle.swift & WindowController.swift. See assets/THIRD_PARTY_NOTICES.txt.
 
 import Cocoa
 import FlutterMacOS

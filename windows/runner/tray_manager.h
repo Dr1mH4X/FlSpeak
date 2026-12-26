@@ -1,4 +1,4 @@
-// Adapted from FlClash plugins/tray (be84736, MIT): windows/tray_plugin.cpp. See docs/THIRD-PARTY.md.
+// Adapted from FlClash plugins/tray (be84736, MIT): windows/tray_plugin.cpp. See assets/THIRD_PARTY_NOTICES.txt.
 
 #ifndef RUNNER_TRAY_MANAGER_H_
 #define RUNNER_TRAY_MANAGER_H_

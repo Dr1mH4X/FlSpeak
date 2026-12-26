@@ -50,4 +50,5 @@ flutter:
   assets:
     - macos/Runner/Assets.xcassets/AppIcon.appiconset/app_icon_256.png
     - assets/sounds/
+    - assets/THIRD_PARTY_NOTICES.txt
 

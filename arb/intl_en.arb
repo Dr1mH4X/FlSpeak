@@ -573,6 +573,8 @@
   "updateNoLongerRemind": "Don't remind again",
   "updateCheckFailed": "Failed to check for updates. Try again later.",
   "aboutLicense": "License",
+  "aboutOpenSourceNotices": "Open-Source Notices",
+  "aboutOpenSourceNoticesFailed": "Failed to load open-source notices",
   "aboutCopySuccess": "Link copied to clipboard",
   "streamSharing": "Sharing screen",
   "streamWatch": "Watch",

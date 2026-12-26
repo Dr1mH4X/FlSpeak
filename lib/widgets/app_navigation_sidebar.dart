@@ -1,4 +1,4 @@
-// Adapted from FlClash (7fd417f/be84736, GPL-3.0): lib/ui/sidebar.dart & prism_ui lib/sidebar.dart. See docs/THIRD-PARTY.md.
+// Adapted from FlClash (7fd417f/be84736, GPL-3.0): lib/ui/sidebar.dart & prism_ui lib/sidebar.dart. See assets/THIRD_PARTY_NOTICES.txt.
 
 import 'dart:async';
 import 'dart:math' as math;

@@ -1,4 +1,4 @@
-// Adapted from FlClash plugins/window (7fd417f, MIT): windows/window_controller.cpp. See docs/THIRD-PARTY.md.
+// Adapted from FlClash plugins/window (7fd417f, MIT): windows/window_controller.cpp. See assets/THIRD_PARTY_NOTICES.txt.
 
 #include "window_controller.h"
 
