@@ -73,6 +73,7 @@
   font-family: var(--font-mono);
   font-size: 0.76rem;
   color: var(--m3-primary);
+  font-variant-numeric: tabular-nums;
 }
 
 /* Timeline Right Column */
@@ -101,6 +102,7 @@
   font-family: var(--font-mono);
   font-size: 0.74rem;
   font-weight: 700;
+  font-variant-numeric: tabular-nums;
 }
 
 .cl-year-line {
@@ -168,6 +170,7 @@
   font-size: 1.05rem;
   font-weight: 700;
   color: var(--m3-on-surface);
+  font-variant-numeric: tabular-nums;
 }
 
 .cl-version-anchor {
@@ -211,6 +214,7 @@
   font-family: var(--font-mono);
   font-size: 0.77rem;
   color: var(--m3-on-surface-variant);
+  font-variant-numeric: tabular-nums;
 }
 
 .cl-date-relative {
@@ -241,7 +245,7 @@
 .cl-sections-stack {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 24px;
 }
 
 .cl-group-title {
@@ -251,9 +255,13 @@
   gap: 8px;
   font-size: 0.78rem;
   font-weight: 700;
-  letter-spacing: 0.03em;
+  letter-spacing: 0.07em;
   text-transform: uppercase;
   color: var(--m3-on-surface-variant);
+}
+
+html[lang='zh-CN'] .cl-group-title {
+  letter-spacing: 0.02em;
 }
 
 .cl-cat-dot {
@@ -284,6 +292,7 @@
   background: var(--m3-surface-container);
   font-family: var(--font-mono);
   font-size: 0.68rem;
+  font-variant-numeric: tabular-nums;
 }
 
 .cl-items-list {
@@ -297,10 +306,18 @@
 
 .cl-item {
   position: relative;
+  max-width: 65ch;
   padding-left: 14px;
   font-size: 0.87rem;
   line-height: 1.55;
   color: var(--m3-on-surface);
+  text-wrap: pretty;
+}
+
+html[lang='zh-CN'] .cl-item {
+  max-width: 40em;
+  max-width: 40ic;
+  line-height: 1.68;
 }
 
 .cl-item::before {
@@ -326,7 +343,7 @@
   background: var(--m3-surface-high);
   color: var(--m3-primary);
   font-family: var(--font-mono);
-  font-size: 0.74rem;
+  font-size: 0.86em;
   font-weight: 600;
 }
 
@@ -337,7 +354,7 @@
 .cl-commit-hash {
   display: inline-block;
   font-family: var(--font-mono);
-  font-size: 0.74rem;
+  font-size: 0.86em;
   color: var(--m3-on-surface-variant);
   text-decoration: underline;
   text-decoration-color: var(--subtle-border);
@@ -403,12 +420,22 @@
   margin: 0;
   font-size: 0.98rem;
   font-weight: 650;
+  text-wrap: balance;
 }
 
 .cl-empty-body {
   margin: 0;
+  max-width: 65ch;
   font-size: 0.85rem;
+  line-height: 1.55;
   color: var(--m3-on-surface-variant);
+  text-wrap: pretty;
+}
+
+html[lang='zh-CN'] .cl-empty-body {
+  max-width: 40em;
+  max-width: 40ic;
+  line-height: 1.68;
 }
 
 .cl-empty-link {

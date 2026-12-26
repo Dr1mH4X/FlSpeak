@@ -64,6 +64,12 @@
   font-size: 0.8rem;
   line-height: 1.5;
   color: var(--m3-on-surface-variant);
+  text-wrap: pretty;
+}
+
+html[lang='zh-CN'] .footer-note,
+html[lang='zh-CN'] .footer-license {
+  line-height: 1.65;
 }
 
 .footer-inline-link {

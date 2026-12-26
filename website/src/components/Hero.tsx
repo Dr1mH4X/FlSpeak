@@ -84,7 +84,7 @@ export const Hero: React.FC<HeroProps> = ({
           : recommendedAsset.arch === 'arm64'
             ? 'ARM64'
             : 'x64';
-      return `${archLabel} · ${recommendedAsset.sizeFormatted}`;
+      return `${archLabel} · ${recommendedAsset.sizeFormatted.replace(' ', '\u00a0')}`;
     }
     const archLabel =
       selectedPlatform === 'macos'

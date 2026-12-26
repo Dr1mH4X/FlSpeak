@@ -3,8 +3,7 @@
    ========================================================================== */
 
 .section-block {
-  padding: 76px 0;
-  border-top: 1px solid var(--subtle-border);
+  padding: 40px 0 88px;
 }
 
 .section-two-col {
@@ -31,6 +30,7 @@
   font-size: 0.78rem;
   font-weight: 700;
   color: var(--m3-primary);
+  font-variant-numeric: tabular-nums;
 }
 
 .section-index-line {
@@ -44,8 +44,15 @@
   margin: 0 0 10px;
   font-size: clamp(1.75rem, 2.6vw, 2.25rem);
   font-weight: 720;
+  line-height: 1.15;
   letter-spacing: -0.025em;
   color: var(--m3-on-surface);
+  text-wrap: balance;
+}
+
+html[lang='zh-CN'] .section-heading {
+  line-height: 1.25;
+  letter-spacing: -0.01em;
 }
 
 .section-meta-badge {
@@ -57,9 +64,17 @@
 
 .section-lead {
   margin: 0 0 22px;
+  max-width: 65ch;
   font-size: 0.9rem;
   line-height: 1.62;
   color: var(--m3-on-surface-variant);
+  text-wrap: pretty;
+}
+
+html[lang='zh-CN'] .section-lead {
+  max-width: 40em;
+  max-width: 40ic;
+  line-height: 1.7;
 }
 
 .section-rail-links {

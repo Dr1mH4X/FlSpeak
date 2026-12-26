@@ -190,6 +190,15 @@
   font-weight: 600;
 }
 
+/* Keep the CJK glyph on the English page on system fonts rather than a Latin mono fallback. */
+html[lang='en'] .nav-lang-code {
+  font-family:
+    system-ui, -apple-system, BlinkMacSystemFont, 'PingFang SC',
+    'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif;
+  font-size: 0.8rem;
+  line-height: 1;
+}
+
 .nav-theme-btn {
   width: 36px;
   padding: 0;

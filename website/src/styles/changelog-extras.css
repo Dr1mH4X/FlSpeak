@@ -19,9 +19,17 @@
 
 .cl-summary-text {
   margin: 0;
+  max-width: 65ch;
   font-size: 0.88rem;
   line-height: 1.6;
   color: var(--m3-on-surface);
+  text-wrap: pretty;
+}
+
+html[lang='zh-CN'] .cl-summary-text {
+  max-width: 40em;
+  max-width: 40ic;
+  line-height: 1.7;
 }
 
 .cl-cat-dot.is-other {
@@ -29,9 +37,7 @@
 }
 
 .cl-contributors-box {
-  margin-top: 14px;
-  padding-top: 12px;
-  border-top: 1px dashed var(--subtle-border);
+  margin-top: 24px;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -42,8 +48,12 @@
   font-size: 0.74rem;
   font-weight: 700;
   text-transform: uppercase;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.07em;
   color: var(--m3-on-surface-variant);
+}
+
+html[lang='zh-CN'] .cl-contributors-label {
+  letter-spacing: 0.02em;
 }
 
 .cl-contributors-list {
@@ -77,9 +87,7 @@
 
 /* Raw Commits Accordion */
 .cl-raw-commits-container {
-  margin-top: 16px;
-  border-top: 1px solid var(--subtle-border);
-  padding-top: 12px;
+  margin-top: 20px;
 }
 
 .cl-raw-commits-toggle {
@@ -120,7 +128,7 @@
   border: 1px solid var(--subtle-border);
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 18px;
 }
 
 .cl-raw-group {
@@ -136,8 +144,13 @@
   gap: 6px;
   font-size: 0.72rem;
   font-weight: 700;
+  letter-spacing: 0.07em;
   text-transform: uppercase;
   color: var(--m3-on-surface-variant);
+}
+
+html[lang='zh-CN'] .cl-raw-group-title {
+  letter-spacing: 0.02em;
 }
 
 .cl-items-list.is-raw-list {
@@ -253,9 +266,7 @@
 }
 
 .cl-toc-nav {
-  margin-top: 24px;
-  padding-top: 18px;
-  border-top: 1px solid var(--subtle-border);
+  margin-top: 32px;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -266,14 +277,18 @@
   font-size: 0.72rem;
   font-weight: 700;
   text-transform: uppercase;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.08em;
   color: var(--m3-on-surface-variant);
+}
+
+html[lang='zh-CN'] .cl-toc-heading {
+  letter-spacing: 0.02em;
 }
 
 .cl-toc-groups {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 18px;
   max-height: 48vh;
   overflow-y: auto;
   padding-right: 4px;
@@ -299,6 +314,7 @@
   font-weight: 700;
   color: var(--m3-primary);
   opacity: 0.9;
+  font-variant-numeric: tabular-nums;
 }
 
 .cl-toc-list {
@@ -343,6 +359,7 @@
   font-family: var(--font-mono);
   font-weight: 600;
   flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
 }
 
 .cl-toc-desc {
@@ -350,6 +367,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 0.76rem;
+  line-height: 1.35;
   opacity: 0.8;
 }
 

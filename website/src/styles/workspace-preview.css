@@ -342,6 +342,7 @@
   font-family: var(--font-mono);
   font-size: 11.5px;
   color: var(--dm-on-v);
+  font-variant-numeric: tabular-nums;
 }
 
 .dm-srv-status {
@@ -351,6 +352,7 @@
   font-family: var(--font-mono);
   font-size: 11.5px;
   color: var(--dm-on-v);
+  font-variant-numeric: tabular-nums;
 }
 
 .dm-srv-status .dm-ic {
@@ -690,6 +692,7 @@
 
 .dm-dock-ch {
   font-size: 11.5px;
+  line-height: 1.35;
   color: var(--dm-on-v);
   white-space: nowrap;
   overflow: hidden;
@@ -879,6 +882,7 @@
   font-family: var(--font-mono);
   font-size: 11px;
   color: var(--dm-outline);
+  font-variant-numeric: tabular-nums;
 }
 
 .dm-msg-tag {
@@ -901,7 +905,7 @@
 .dm-msg-code {
   display: inline-block;
   font-family: var(--font-mono);
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 600;
   padding: 3px 9px;
   border-radius: 8px;
@@ -970,6 +974,7 @@
 .dm-cmd-desc {
   color: var(--dm-on-v);
   flex: 1;
+  line-height: 1.35;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1012,6 +1017,7 @@
   flex: 1;
   min-width: 0;
   font-size: 13.5px;
+  line-height: 1.35;
   color: var(--dm-on);
   white-space: nowrap;
   overflow: hidden;
