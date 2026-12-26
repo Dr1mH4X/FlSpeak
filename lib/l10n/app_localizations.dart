@@ -1229,12 +1229,6 @@ abstract class AppLocalizations {
   /// **'Saving…'**
   String get serverSaving;
 
-  /// No description provided for @serverAddressDisconnect.
-  ///
-  /// In en, this message translates to:
-  /// **'Disconnect to change the address'**
-  String get serverAddressDisconnect;
-
   /// No description provided for @networkStatus.
   ///
   /// In en, this message translates to:
@@ -2024,13 +2018,13 @@ abstract class AppLocalizations {
   /// No description provided for @channelDetails.
   ///
   /// In en, this message translates to:
-  /// **'Channel Details'**
+  /// **'Channel details'**
   String get channelDetails;
 
   /// No description provided for @channelDescription.
   ///
   /// In en, this message translates to:
-  /// **'Channel Description'**
+  /// **'Channel description'**
   String get channelDescription;
 
   /// No description provided for @channelDescriptionEmpty.
@@ -3698,7 +3692,7 @@ abstract class AppLocalizations {
   /// No description provided for @cloudImageCdkRequired.
   ///
   /// In en, this message translates to:
-  /// **'Cloud host needs a redemption code — tap to open settings'**
+  /// **'Cloud host needs a redemption code. Open settings to add one.'**
   String get cloudImageCdkRequired;
 
   /// No description provided for @cloudImageCdkMissingGuide.
@@ -3814,6 +3808,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Hide redemption code'**
   String get cloudImageHideCode;
+
+  /// No description provided for @cloudImageClearCode.
+  ///
+  /// In en, this message translates to:
+  /// **'Clear redemption code'**
+  String get cloudImageClearCode;
 
   /// No description provided for @channelCollapse.
   ///

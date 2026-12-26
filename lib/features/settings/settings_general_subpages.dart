@@ -57,11 +57,11 @@ mixin _SettingsGeneralSubpagesMixin on _SettingsPageStateBase {
       HotkeyRegistrationState.permissionDenied =>
         switch (defaultTargetPlatform) {
           TargetPlatform.macOS =>
-            '$label · ${l10n.settingsPttHotkeyPermissionRequired}',
+            '$label\n${l10n.settingsPttHotkeyPermissionRequired}',
           TargetPlatform.linux =>
-            '$label · ${l10n.settingsPttHotkeyPortalPermissionRequired}',
+            '$label\n${l10n.settingsPttHotkeyPortalPermissionRequired}',
           TargetPlatform.windows =>
-            '$label · ${l10n.settingsPttHotkeyInAppOnly}',
+            '$label\n${l10n.settingsPttHotkeyInAppOnly}',
           TargetPlatform.android ||
           TargetPlatform.iOS ||
           TargetPlatform.fuchsia => label,
@@ -70,7 +70,7 @@ mixin _SettingsGeneralSubpagesMixin on _SettingsPageStateBase {
       HotkeyRegistrationState.unsupportedKey ||
       HotkeyRegistrationState.conflict ||
       HotkeyRegistrationState.failed =>
-        '$label · ${l10n.settingsPttHotkeyInAppOnly}',
+        '$label\n${l10n.settingsPttHotkeyInAppOnly}',
       HotkeyRegistrationState.inactive ||
       HotkeyRegistrationState.registered ||
       null => label,

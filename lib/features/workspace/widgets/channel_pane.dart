@@ -681,9 +681,7 @@ class _ChannelTile extends StatelessWidget {
                                     color: selected
                                         ? scheme.onPrimaryContainer
                                         : scheme.onSurfaceVariant,
-                                    fontWeight: selected
-                                        ? FontWeight.w500
-                                        : FontWeight.w400,
+                                    fontWeight: FontWeight.w400,
                                   ),
                                 ),
                               ),

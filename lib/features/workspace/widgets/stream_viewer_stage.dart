@@ -262,15 +262,44 @@ class _StreamFullscreenStage extends StatelessWidget {
                                   constraints: const BoxConstraints(
                                     maxWidth: 280,
                                   ),
-                                  child: Text(
-                                    '${l10n.streamWatching} · $publisherName',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: context.texts.bodyMedium?.copyWith(
-                                      color: Colors.white,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
+                                  child: compact
+                                      ? Text(
+                                          publisherName,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: context.texts.bodyMedium
+                                              ?.copyWith(
+                                                color: Colors.white,
+                                                fontWeight: FontWeight.w600,
+                                              ),
+                                        )
+                                      : Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Flexible(
+                                              child: Text(
+                                                publisherName,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: context.texts.bodyMedium
+                                                    ?.copyWith(
+                                                      color: Colors.white,
+                                                      fontWeight:
+                                                          FontWeight.w600,
+                                                    ),
+                                              ),
+                                            ),
+                                            const SizedBox(width: 8),
+                                            Text(
+                                              l10n.streamWatching,
+                                              maxLines: 1,
+                                              style: context.texts.bodySmall
+                                                  ?.copyWith(
+                                                    color: Colors.white70,
+                                                  ),
+                                            ),
+                                          ],
+                                        ),
                                 ),
                               ),
                               SizedBox(width: compact ? 6 : 12),

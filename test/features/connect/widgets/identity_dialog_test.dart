@@ -13,7 +13,8 @@ import 'package:flspeak/l10n/app_localizations.dart';
 import 'package:flspeak/localization.dart';
 import 'package:flspeak/theme/app_theme.dart';
 import 'package:flspeak/widgets/monogram.dart';
-import 'package:flspeak/widgets/prism.dart' show TextField;
+import 'package:flspeak/widgets/prism.dart'
+    show Surface, TextField, formSheetShape;
 import 'package:flspeak/features/connect/widgets/identity_dialog.dart';
 
 class _FakeCore extends Fake implements CoreSession {
@@ -357,48 +358,67 @@ void main() {
     expect(find.text('SubmittedViaEnter'), findsOneWidget);
   });
 
-  testWidgets('identity dialog avatar opens the avatar dialog', (tester) async {
-    await tester.pumpWidget(
-      ProviderScope(
-        overrides: [
-          coreSessionProvider.overrideWithValue(_FakeCore()),
-          sessionViewProvider.overrideWith(_AvatarSession.new),
-        ],
-        child: MaterialApp(
-          locale: const Locale('zh'),
-          localizationsDelegates: appLocalizationsDelegates,
-          supportedLocales: AppLocalizations.supportedLocales,
-          theme: buildAppTheme(Brightness.light),
-          home: Scaffold(
-            body: Builder(
-              builder: (context) => ElevatedButton(
-                onPressed: () => showIdentityDialog(
-                  context,
-                  nickname: 'FlSpeakUser',
-                  serverCount: 1,
-                  onRename: (_) {},
-                  avatarUid: 'self-uid',
-                ),
-                child: const Text(
-                  'Open',
-                  key: ValueKey('open-identity-dialog'),
+  testWidgets(
+    'identity dialog avatar switches inline without stacking a second modal',
+    (tester) async {
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            coreSessionProvider.overrideWithValue(_FakeCore()),
+            sessionViewProvider.overrideWith(_AvatarSession.new),
+          ],
+          child: MaterialApp(
+            locale: const Locale('zh'),
+            localizationsDelegates: appLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            theme: buildAppTheme(Brightness.light),
+            home: Scaffold(
+              body: Builder(
+                builder: (context) => ElevatedButton(
+                  onPressed: () => showIdentityDialog(
+                    context,
+                    nickname: 'FlSpeakUser',
+                    serverCount: 1,
+                    onRename: (_) {},
+                    avatarUid: 'self-uid',
+                  ),
+                  child: const Text(
+                    'Open',
+                    key: ValueKey('open-identity-dialog'),
+                  ),
                 ),
               ),
             ),
           ),
         ),
-      ),
-    );
-    await tester.tap(find.byKey(const ValueKey('open-identity-dialog')));
-    await tester.pumpAndSettle();
+      );
+      await tester.tap(find.byKey(const ValueKey('open-identity-dialog')));
+      await tester.pumpAndSettle();
 
-    expect(find.byKey(const ValueKey('identity-avatar')), findsOneWidget);
-    await tester.tap(find.byKey(const ValueKey('identity-avatar')));
-    await tester.pumpAndSettle();
+      final modalSurfaces = find.byWidgetPredicate(
+        (w) => w is Surface && w.shape == formSheetShape,
+      );
+      expect(modalSurfaces, findsOneWidget);
+      expect(find.byKey(const ValueKey('identity-avatar')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('identity-avatar')));
+      await tester.pumpAndSettle();
 
-    expect(find.text(_zh.avatarTitle), findsOneWidget);
-    expect(find.byKey(const ValueKey('avatar-choose')), findsOneWidget);
-  });
+      expect(modalSurfaces, findsOneWidget);
+      expect(find.text(_zh.avatarTitle), findsOneWidget);
+      expect(find.byKey(const ValueKey('avatar-choose')), findsOneWidget);
+      expect(find.byKey(const ValueKey('identity-dialog-done')), findsNothing);
+
+      await tester.tap(find.byKey(const ValueKey('avatar-cancel')));
+      await tester.pumpAndSettle();
+
+      expect(modalSurfaces, findsOneWidget);
+      expect(find.byKey(const ValueKey('identity-avatar')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('identity-dialog-done')),
+        findsOneWidget,
+      );
+    },
+  );
 
   testWidgets(
     'startEditing opens input immediately and async failure keeps edit mode open until success',

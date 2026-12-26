@@ -265,6 +265,7 @@ class _StreamBanner extends StatelessWidget {
   const _StreamBanner({
     this.containerKey,
     required this.title,
+    this.subtitle,
     this.badge,
     required this.actions,
     this.content,
@@ -273,6 +274,7 @@ class _StreamBanner extends StatelessWidget {
 
   final Key? containerKey;
   final String title;
+  final String? subtitle;
   final Widget? badge;
   final List<Widget> actions;
   final Widget? content;
@@ -295,30 +297,35 @@ class _StreamBanner extends StatelessWidget {
               padding: const EdgeInsets.fromLTRB(14, 6, 8, 6),
               child: Row(
                 children: [
-                  Container(
-                    width: 28,
-                    height: 28,
-                    decoration: ShapeDecoration(
-                      color: scheme.primaryContainer,
-                      shape: RoundedSuperellipseBorder(
-                        borderRadius: Radii.smallAll,
-                      ),
-                    ),
-                    child: Icon(
-                      Icons.screen_share_rounded,
-                      size: IconSizes.state,
-                      color: scheme.onPrimaryContainer,
-                    ),
+                  Icon(
+                    Icons.screen_share_rounded,
+                    size: IconSizes.medium,
+                    color: scheme.primary,
                   ),
                   const SizedBox(width: 10),
                   Expanded(
-                    child: Text(
-                      title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: context.texts.bodyMedium?.copyWith(
-                        fontWeight: FontWeight.w600,
-                      ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: context.texts.bodyMedium?.copyWith(
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        if (subtitle case final sub?)
+                          Text(
+                            sub,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: context.texts.bodySmall?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ),
+                      ],
                     ),
                   ),
                   if (badge != null) ...[const SizedBox(width: 8), badge!],
@@ -405,7 +412,10 @@ class _StreamPublisherBanner extends ConsumerWidget {
 
     return _StreamBanner(
       containerKey: const ValueKey('stream-publisher-banner'),
-      title: '${l10n.streamPublishing} · $sourceLabel',
+      title: sourceLabel,
+      subtitle: sourceLabel == l10n.streamSharing
+          ? null
+          : l10n.streamPublishing,
       badge: _PublisherViewerCountTrigger(
         viewerCount: publisher.viewerCount,
         explicitView: explicitView,
@@ -529,9 +539,7 @@ class _RemoteStreamBannerState extends ConsumerState<_RemoteStreamBanner> {
         widget.stageHeight ??
         math.min(216.0, math.max(100.0, (viewportHeight - 290.0) * 0.45));
 
-    final title = isWatching
-        ? '${l10n.streamWatching} · $publisherName'
-        : '$publisherName · ${l10n.streamSharing}';
+    final statusLabel = isWatching ? l10n.streamWatching : l10n.streamSharing;
 
     final actions = isWatching
         ? <Widget>[
@@ -598,7 +606,8 @@ class _RemoteStreamBannerState extends ConsumerState<_RemoteStreamBanner> {
       containerKey: isWatching
           ? const ValueKey('stream-viewer-stage')
           : ValueKey('stream-banner-${stream.id}'),
-      title: title,
+      title: publisherName,
+      subtitle: statusLabel,
       actions: actions,
       contentHeight: isWatching && !viewer.isFullScreen ? stageHeight : null,
       content: isWatching && !viewer.isFullScreen

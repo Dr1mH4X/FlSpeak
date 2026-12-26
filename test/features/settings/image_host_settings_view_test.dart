@@ -854,7 +854,7 @@ void main() {
 
         for (final (keyName, expectedLabel) in [
           ('image-host-cloud-cdk-visibility', zh.cloudImageShowCode),
-          ('image-host-cloud-cdk-clear', zh.imageHostRemove),
+          ('image-host-cloud-cdk-clear', zh.cloudImageClearCode),
         ]) {
           final node = tester.getSemantics(find.byKey(ValueKey(keyName)));
           final data = node.getSemanticsData();

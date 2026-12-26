@@ -641,7 +641,7 @@ class _SourceCard extends StatelessWidget {
                 overflow: TextOverflow.ellipsis,
                 style: context.texts.labelMedium?.copyWith(
                   color: selected ? scheme.primary : scheme.onSurface,
-                  fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                  fontWeight: FontWeight.w500,
                 ),
               ),
             ],

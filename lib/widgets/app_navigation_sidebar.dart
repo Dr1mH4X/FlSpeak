@@ -691,7 +691,7 @@ class _SidebarNavRow extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                   style: context.texts.bodyMedium?.copyWith(
                     color: colors.label,
-                    fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                    fontWeight: FontWeight.w500,
                   ),
                 ),
               ),
@@ -847,7 +847,7 @@ class _SidebarServerRow extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                   style: context.texts.bodyMedium?.copyWith(
                     color: colors.label,
-                    fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                    fontWeight: FontWeight.w500,
                   ),
                 ),
               ),

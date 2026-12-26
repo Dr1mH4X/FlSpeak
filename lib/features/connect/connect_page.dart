@@ -833,18 +833,10 @@ class _EmptyServers extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 48),
         child: Column(
           children: [
-            Container(
-              width: 80,
-              height: 80,
-              decoration: ShapeDecoration(
-                color: scheme.primaryContainer,
-                shape: AppShape.xl,
-              ),
-              child: Icon(
-                Icons.forum_outlined,
-                size: IconSizes.display,
-                color: scheme.onPrimaryContainer,
-              ),
+            Icon(
+              Icons.forum_outlined,
+              size: IconSizes.display,
+              color: scheme.onSurfaceVariant,
             ),
             const SizedBox(height: 24),
             Text(

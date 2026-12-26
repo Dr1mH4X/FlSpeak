@@ -266,4 +266,39 @@ void main() {
       }
     },
   );
+
+  testWidgets(
+    'server icon picker expands inline without stacking a second modal',
+    (tester) async {
+      final core = _Core();
+      final container = await _mount(tester, core);
+      await _openEditor(tester, homeRow: true);
+
+      final modalSurfaces = find.byWidgetPredicate(
+        (w) => w is Surface && w.shape == formSheetShape,
+      );
+      expect(modalSurfaces, findsOneWidget);
+      expect(find.byKey(const ValueKey('server-icon-rocket')), findsNothing);
+
+      await tester.tap(find.byKey(const ValueKey('server-icon-change')));
+      await tester.pumpAndSettle();
+
+      expect(modalSurfaces, findsOneWidget);
+      expect(find.byKey(const ValueKey('server-icon-rocket')), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('server-icon-rocket')));
+      await tester.pumpAndSettle();
+
+      expect(modalSurfaces, findsOneWidget);
+      expect(find.byKey(const ValueKey('server-icon-rocket')), findsNothing);
+
+      await tester.tap(find.byKey(const ValueKey('server-dialog-submit')));
+      await tester.pumpAndSettle();
+
+      expect(
+        container.read(preferencesProvider).serverIcons[_original.id],
+        ServerIconChoice.preset(ServerIcon.rocket),
+      );
+    },
+  );
 }

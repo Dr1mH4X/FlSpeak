@@ -55,13 +55,9 @@ class _ServerPreview extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.all(12),
       decoration: ShapeDecoration(
-        // 对话框已是 surfaceContainerHigh，预览卡往下沉一级并描边才分得开；
-        // 半透明叠底在暗色下会糊在一起。
+        // 对话框已是 surfaceContainerHigh，预览卡靠明度台阶区分，不加描边。
         color: scheme.surfaceContainerLow,
-        shape: RoundedSuperellipseBorder(
-          borderRadius: Radii.xxlAll,
-          side: BorderSide(color: scheme.outline),
-        ),
+        shape: RoundedSuperellipseBorder(borderRadius: Radii.xxlAll),
       ),
       child: Row(
         children: [

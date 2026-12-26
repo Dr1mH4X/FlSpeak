@@ -614,9 +614,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get serverSaving => '正在保存…';
 
   @override
-  String get serverAddressDisconnect => '断开连接后可以修改地址';
-
-  @override
   String get networkStatus => '网络状态';
 
   @override
@@ -1983,6 +1980,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get cloudImageHideCode => '隐藏兑换码';
 
   @override
+  String get cloudImageClearCode => '清除兑换码';
+
+  @override
   String get channelCollapse => '折叠频道';
 
   @override
@@ -2058,7 +2058,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsStorageLogDir => '日志目录';
 
   @override
-  String get settingsStorageCopyPath => '复制地址';
+  String get settingsStorageCopyPath => '复制路径';
 
   @override
   String get settingsStorageCleanup => '清理';

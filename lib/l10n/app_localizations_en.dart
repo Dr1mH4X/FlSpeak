@@ -623,9 +623,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get serverSaving => 'Saving…';
 
   @override
-  String get serverAddressDisconnect => 'Disconnect to change the address';
-
-  @override
   String get networkStatus => 'Network status';
 
   @override
@@ -1075,10 +1072,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get kickConnectionChanged => 'Connection changed. Try again.';
 
   @override
-  String get channelDetails => 'Channel Details';
+  String get channelDetails => 'Channel details';
 
   @override
-  String get channelDescription => 'Channel Description';
+  String get channelDescription => 'Channel description';
 
   @override
   String get channelDescriptionEmpty => 'No description for this channel';
@@ -1975,7 +1972,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get cloudImageCdkRequired =>
-      'Cloud host needs a redemption code — tap to open settings';
+      'Cloud host needs a redemption code. Open settings to add one.';
 
   @override
   String get cloudImageCdkMissingGuide =>
@@ -2043,6 +2040,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get cloudImageHideCode => 'Hide redemption code';
+
+  @override
+  String get cloudImageClearCode => 'Clear redemption code';
 
   @override
   String get channelCollapse => 'Collapse channel';

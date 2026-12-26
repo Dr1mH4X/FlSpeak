@@ -845,7 +845,7 @@ class _ImageHostSettingsViewState extends ConsumerState<ImageHostSettingsView> {
                                     key: const ValueKey(
                                       'image-host-cloud-cdk-clear',
                                     ),
-                                    semanticLabel: l10n.imageHostRemove,
+                                    semanticLabel: l10n.cloudImageClearCode,
                                     onPressed: _busy
                                         ? null
                                         : () =>

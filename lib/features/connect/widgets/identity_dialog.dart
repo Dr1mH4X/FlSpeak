@@ -63,13 +63,10 @@ Future<void> showIdentityDialog(
     onRename != null || onCommitRename != null,
     'Either onRename or onCommitRename must be provided',
   );
-  final contentKey = GlobalKey<_IdentityDialogContentState>();
-
   return showAppModal<void>(
     context,
     title: AppLocalizations.of(context).identityTitle,
     builder: (context) => _IdentityDialogContent(
-      key: contentKey,
       nickname: nickname,
       serverCount: serverCount,
       onRename: onRename,
@@ -78,29 +75,11 @@ Future<void> showIdentityDialog(
       avatarUid: avatarUid,
       avatarBytes: avatarBytes,
     ),
-    footer: (context) => ModalActionBar(
-      actions: [
-        ModalAction(
-          key: const ValueKey('identity-dialog-done'),
-          label: AppLocalizations.of(context).commonDone,
-          tone: ModalActionTone.primary,
-          onPressed: () async {
-            final ok =
-                await (contentKey.currentState?.commitIfEditing() ??
-                    Future.value(true));
-            if (ok && context.mounted) {
-              Navigator.of(context).pop();
-            }
-          },
-        ),
-      ],
-    ),
   );
 }
 
 class _IdentityDialogContent extends StatefulWidget {
   const _IdentityDialogContent({
-    super.key,
     required this.nickname,
     required this.serverCount,
     this.onRename,
@@ -131,6 +110,7 @@ class _IdentityDialogContentState extends State<_IdentityDialogContent> {
   late final TextEditingController _draft = TextEditingController();
   late String _nickname = _displayNickname(widget.nickname);
   bool _editing = false;
+  bool _editingAvatar = false;
   bool _busy = false;
 
   @override
@@ -244,8 +224,7 @@ class _IdentityDialogContentState extends State<_IdentityDialogContent> {
         return AnimatedInkWell(
           key: const ValueKey('identity-avatar'),
           customBorder: AppShape.circle,
-          onTap: () =>
-              showAvatarDialog(context, uid: uid, nickname: dialogNickname),
+          onTap: () => setState(() => _editingAvatar = true),
           child: Semantics(
             label: l10n.avatarManage,
             child: IdentityAvatar(
@@ -263,27 +242,77 @@ class _IdentityDialogContentState extends State<_IdentityDialogContent> {
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     final scheme = context.scheme;
+    final avatarUid = widget.avatarUid;
+    if (_editingAvatar && avatarUid != null) {
+      final avatarNickname = _editing && _draft.text.trim().isNotEmpty
+          ? _draft.text.trim()
+          : _nickname;
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: Semantics(
+              header: true,
+              child: Text(l10n.avatarTitle, style: context.texts.titleMedium),
+            ),
+          ),
+          AvatarEditor(
+            uid: avatarUid,
+            nickname: avatarNickname,
+            onDone: () {
+              if (mounted) {
+                setState(() => _editingAvatar = false);
+              }
+            },
+          ),
+        ],
+      );
+    }
 
-    return Container(
-      padding: const EdgeInsets.all(8),
-      decoration: ShapeDecoration(
-        color: surfaceColorFor(context.raisedSurfaceLevel, scheme),
-        shape: AppShape.xl,
-      ),
-      child: AnimatedSwitcher(
-        duration: Motion.effectsFast,
-        switchInCurve: Motion.effectsFastCurve,
-        switchOutCurve: Motion.effectsFastCurve.flipped,
-        child: _editing
-            ? KeyedSubtree(
-                key: const ValueKey('identity-editor'),
-                child: _buildEditor(context, l10n),
-              )
-            : KeyedSubtree(
-                key: const ValueKey('identity-row'),
-                child: _buildRow(context, l10n),
-              ),
-      ),
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Container(
+          padding: const EdgeInsets.all(8),
+          decoration: ShapeDecoration(
+            color: surfaceColorFor(context.raisedSurfaceLevel, scheme),
+            shape: AppShape.xl,
+          ),
+          child: AnimatedSwitcher(
+            duration: Motion.effectsFast,
+            switchInCurve: Motion.effectsFastCurve,
+            switchOutCurve: Motion.effectsFastCurve.flipped,
+            child: _editing
+                ? KeyedSubtree(
+                    key: const ValueKey('identity-editor'),
+                    child: _buildEditor(context, l10n),
+                  )
+                : KeyedSubtree(
+                    key: const ValueKey('identity-row'),
+                    child: _buildRow(context, l10n),
+                  ),
+          ),
+        ),
+        const SizedBox(height: 20),
+        ModalActionBar(
+          actions: [
+            ModalAction(
+              key: const ValueKey('identity-dialog-done'),
+              label: l10n.commonDone,
+              tone: ModalActionTone.primary,
+              onPressed: () async {
+                final ok = await commitIfEditing();
+                if (ok && context.mounted) {
+                  Navigator.of(context).pop();
+                }
+              },
+            ),
+          ],
+        ),
+      ],
     );
   }
 

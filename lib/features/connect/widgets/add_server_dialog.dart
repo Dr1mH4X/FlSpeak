@@ -141,6 +141,7 @@ class _AddServerFormState extends ConsumerState<_AddServerForm> {
   bool _defaultChannelPasswordEdited = false;
 
   String? _error;
+  bool _pickingIcon = false;
   bool _submitting = false;
 
   @override
@@ -334,7 +335,6 @@ class _AddServerFormState extends ConsumerState<_AddServerForm> {
             decoration: InputDecoration(
               hintText: l10n.connectAddressHint,
               errorText: _error,
-              helperText: addressLocked ? l10n.serverAddressDisconnect : null,
             ),
           ),
         ),
@@ -488,20 +488,29 @@ class _AddServerFormState extends ConsumerState<_AddServerForm> {
               key: const ValueKey('server-icon-change'),
               onPressed: _submitting
                   ? null
-                  : () async {
-                      final icon = await showServerIconPicker(
-                        context,
-                        _icon,
-                        serverIconBytes: widget.server == null
-                            ? null
-                            : view.serverIconBytes[widget.server!.id],
-                      );
-                      if (icon != null && mounted) setState(() => _icon = icon);
-                    },
-              child: Text(l10n.serverIconChange),
+                  : () => setState(() => _pickingIcon = !_pickingIcon),
+              child: Semantics(
+                expanded: _pickingIcon,
+                child: Text(
+                  _pickingIcon ? l10n.commonDone : l10n.serverIconChange,
+                ),
+              ),
             ),
           ],
         ),
+        if (_pickingIcon) ...[
+          const SizedBox(height: 12),
+          ServerIconGrid(
+            selected: _icon,
+            serverIconBytes: widget.server == null
+                ? null
+                : view.serverIconBytes[widget.server!.id],
+            onSelected: (icon) => setState(() {
+              _icon = icon;
+              _pickingIcon = false;
+            }),
+          ),
+        ],
         const SizedBox(height: 8),
       ],
     );

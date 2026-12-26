@@ -23,24 +23,37 @@ Future<void> showAvatarDialog(
   return showAppModal<void>(
     context,
     title: AppLocalizations.of(context).avatarTitle,
-    builder: (_) => _AvatarDialogContent(uid: uid, nickname: nickname),
+    builder: (_) => AvatarEditor(uid: uid, nickname: nickname),
   );
 }
 
-class _AvatarDialogContent extends ConsumerStatefulWidget {
-  const _AvatarDialogContent({required this.uid, required this.nickname});
+class AvatarEditor extends ConsumerStatefulWidget {
+  const AvatarEditor({
+    required this.uid,
+    required this.nickname,
+    this.onDone,
+    super.key,
+  });
 
   final String uid;
   final String nickname;
+  final VoidCallback? onDone;
 
   @override
-  ConsumerState<_AvatarDialogContent> createState() =>
-      _AvatarDialogContentState();
+  ConsumerState<AvatarEditor> createState() => _AvatarEditorState();
 }
 
-class _AvatarDialogContentState extends ConsumerState<_AvatarDialogContent> {
+class _AvatarEditorState extends ConsumerState<AvatarEditor> {
   Uint8List? _picked;
   bool _busy = false;
+
+  void _finish() {
+    if (widget.onDone case final onDone?) {
+      onDone();
+      return;
+    }
+    Navigator.of(context).pop();
+  }
 
   Future<void> _pick() async {
     final l10n = AppLocalizations.of(context);
@@ -72,7 +85,7 @@ class _AvatarDialogContentState extends ConsumerState<_AvatarDialogContent> {
         .uploadAvatar(bytes);
     if (!mounted) return;
     if (saved) {
-      Navigator.of(context).pop();
+      _finish();
       return;
     }
     setState(() => _busy = false);
@@ -84,7 +97,7 @@ class _AvatarDialogContentState extends ConsumerState<_AvatarDialogContent> {
     final deleted = await ref.read(sessionViewProvider.notifier).deleteAvatar();
     if (!mounted) return;
     if (deleted) {
-      Navigator.of(context).pop();
+      _finish();
       return;
     }
     setState(() => _busy = false);
@@ -135,7 +148,7 @@ class _AvatarDialogContentState extends ConsumerState<_AvatarDialogContent> {
             ModalAction(
               key: const ValueKey('avatar-cancel'),
               label: l10n.commonCancel,
-              onPressed: _busy ? null : () => Navigator.of(context).pop(),
+              onPressed: _busy ? null : _finish,
             ),
             ModalAction(
               key: const ValueKey('avatar-save'),
