@@ -112,9 +112,6 @@ class _AboutCardState extends ConsumerState<AboutCard> {
     final String displayVersion = widget.isDebug && !rawVersion.contains('-')
         ? '$rawVersion-debug'
         : rawVersion;
-    final String displayAppName = widget.isDebug
-        ? '${l10n.appName} Debug'
-        : l10n.appName;
 
     final sectionBg = surfaceColorFor(SurfaceLevel.block, scheme);
 
@@ -141,7 +138,7 @@ class _AboutCardState extends ConsumerState<AboutCard> {
             // 2. 应用名称
             Center(
               child: Text(
-                displayAppName,
+                l10n.appName,
                 style: context.texts.headlineSmall?.copyWith(
                   fontWeight: FontWeight.bold,
                   fontSize: 24,

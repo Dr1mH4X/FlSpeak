@@ -203,19 +203,19 @@ void main() {
   });
 
   testWidgets(
-    'appends debug suffixes in debug mode without duplicating prerelease',
+    'appends debug suffix only to version pill in debug mode without duplicating prerelease',
     (tester) async {
       final zh = lookupAppLocalizations(const Locale('zh'));
       await tester.pumpWidget(buildTestWidget(isDebug: true));
       await tester.pumpAndSettle();
-      expect(find.text('${zh.appName} Debug'), findsOneWidget);
+      expect(find.text(zh.appName), findsOneWidget);
       expect(find.text('v0.1.0-debug'), findsOneWidget);
 
       await tester.pumpWidget(
         buildTestWidget(version: '0.1.15-main.123.abc1234', isDebug: true),
       );
       await tester.pumpAndSettle();
-      expect(find.text('${zh.appName} Debug'), findsOneWidget);
+      expect(find.text(zh.appName), findsOneWidget);
       expect(find.text('v0.1.15-main.123.abc1234'), findsOneWidget);
     },
   );
