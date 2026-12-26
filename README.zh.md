@@ -52,7 +52,7 @@ _又一个多平台，开放的 teamspeak 客户端._
 
 ## 社区
 
-- [OpenTeamSpeak Telegram 群组](https://t.me/+6SV537naGlg2NmRl) — FlSpeak 与 TeamSpeakClaw 交流及正式版发版通知。
+- [OpenTeamSpeak 社区](https://t.me/+6SV537naGlg2NmRl)
 
 ## 许可证与免责声明
 

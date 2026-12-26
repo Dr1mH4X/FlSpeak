@@ -52,7 +52,7 @@ Everything starts somewhere—why not right here. See [CONTRIBUTING.md](CONTRIBU
 
 ## Community
 
-- [OpenTeamSpeak Telegram Group](https://t.me/+6SV537naGlg2NmRl) — Discussion and formal release notifications for FlSpeak and TeamSpeakClaw.
+- [OpenTeamSpeak Telegram Group](https://t.me/+6SV537naGlg2NmRl)
 
 ## License & Disclaimer
 
