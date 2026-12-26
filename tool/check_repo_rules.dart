@@ -1506,71 +1506,164 @@ List<RuleViolation> scanDocHygiene(String rawRel, String content) {
   return violations;
 }
 
-const _releaseHeadingOrder = <List<String>>[
-  ['## 新增', '## 新增 / Added'],
-  ['## 修复', '## 修复 / Fixed'],
-  ['## 优化', '## 优化 / Improved'],
-  ['## 其他', '## 其他 / Other'],
-  ['## 升级注意', '## 升级注意 / Upgrade Notes'],
-  ['## 贡献者', '## 贡献者 / Contributors'],
+const _releaseEnHeadings = <String>[
+  '## Added',
+  '## Fixed',
+  '## Improved',
+  '## Other',
+  '## Upgrade Notes',
 ];
 
-int _releaseHeadingIndex(String heading) {
-  for (var i = 0; i < _releaseHeadingOrder.length; i++) {
-    if (_releaseHeadingOrder[i].contains(heading)) return i;
+const _releaseZhHeadings = <String>[
+  '## 新增',
+  '## 修复',
+  '## 优化',
+  '## 其他',
+  '## 升级注意',
+];
+
+List<String> _splitReleaseBlocks(String content) {
+  final blocks = <String>[];
+  final current = <String>[];
+  var inFence = false;
+  for (final line in content.split('\n')) {
+    if (line.trimLeft().startsWith('```')) {
+      inFence = !inFence;
+    }
+    if (!inFence && line.trim() == '---') {
+      blocks.add(current.join('\n').trim());
+      current.clear();
+      continue;
+    }
+    current.add(line);
   }
-  return -1;
+  final tail = current.join('\n').trim();
+  if (tail.isNotEmpty) {
+    blocks.add(tail);
+  }
+  return blocks;
 }
 
 List<RuleViolation> scanReleaseLog(String rawRel, String content) {
   final rel = _posix(rawRel);
   final violations = <RuleViolation>[];
-  final lines = content.split('\n');
   final base = p.posix.basename(rel);
   final expectedVersion = base.substring(1, base.length - 3);
   final headerPattern = RegExp(
-    '^# ${RegExp.escape(expectedVersion)} \\(\\d{4}-\\d{2}-\\d{2}\\): \\S',
+    '^# ${RegExp.escape(expectedVersion)} \\((\\d{4}-\\d{2}-\\d{2})\\): \\S',
   );
-  if (lines.isEmpty || !headerPattern.hasMatch(lines.first)) {
+  final blocks = _splitReleaseBlocks(content);
+  if (blocks.isEmpty || blocks.length > 2) {
     violations.add(
       RuleViolation(
         rel,
         1,
         'release-log-format',
-        'line 1 must match "# $expectedVersion (YYYY-MM-DD): <summary>"',
+        'release log must contain 1 block (legacy) or 2 blocks (English, ---, Chinese)',
+      ),
+    );
+    return violations;
+  }
+
+  List<int>? validateBlock(
+    String block,
+    List<String> allowedHeadings,
+    String label,
+  ) {
+    final lines = block.split('\n');
+    final headerMatch = lines.isEmpty ? null : headerPattern.firstMatch(lines.first);
+    if (headerMatch == null) {
+      violations.add(
+        RuleViolation(
+          rel,
+          1,
+          'release-log-format',
+          '$label block line 1 must match "# $expectedVersion (YYYY-MM-DD): <summary>"',
+        ),
+      );
+    }
+
+    var lastIdx = -1;
+    final seen = <int>{};
+    final order = <int>[];
+    for (var i = 0; i < lines.length; i++) {
+      final line = lines[i];
+      if (!line.startsWith('## ')) continue;
+      final trimmed = line.trim();
+      final idx = allowedHeadings.indexOf(trimmed);
+      if (idx < 0) {
+        violations.add(
+          RuleViolation(
+            rel,
+            i + 1,
+            'release-log-format',
+            'unknown $label release heading "$line"',
+          ),
+        );
+        continue;
+      }
+      if (!seen.add(idx) || idx < lastIdx) {
+        violations.add(
+          RuleViolation(
+            rel,
+            i + 1,
+            'release-log-format',
+            'release heading "$line" is duplicated or out of order',
+          ),
+        );
+      }
+      lastIdx = idx;
+      order.add(idx);
+    }
+    return order;
+  }
+
+  if (blocks.length == 1) {
+    final firstLine = blocks.first.split('\n').first;
+    final usesEn = blocks.first.split('\n').any(
+          (l) => _releaseEnHeadings.contains(l.trim()),
+        );
+    final allowed = usesEn ? _releaseEnHeadings : _releaseZhHeadings;
+    if (firstLine.trim().isEmpty) {
+      violations.add(
+        RuleViolation(
+          rel,
+          1,
+          'release-log-format',
+          'line 1 must match "# $expectedVersion (YYYY-MM-DD): <summary>"',
+        ),
+      );
+    } else {
+      validateBlock(blocks.first, allowed, usesEn ? 'English' : 'Chinese');
+    }
+    return violations;
+  }
+
+  final enOrder = validateBlock(blocks[0], _releaseEnHeadings, 'English');
+  final zhOrder = validateBlock(blocks[1], _releaseZhHeadings, 'Chinese');
+  final enDate = headerPattern.firstMatch(blocks[0].split('\n').first)?.group(1);
+  final zhDate = headerPattern.firstMatch(blocks[1].split('\n').first)?.group(1);
+  if (enDate != null && zhDate != null && enDate != zhDate) {
+    violations.add(
+      RuleViolation(
+        rel,
+        1,
+        'release-log-format',
+        'English block date "$enDate" does not match Chinese block date "$zhDate"',
       ),
     );
   }
-
-  var lastIdx = -1;
-  final seen = <int>{};
-  for (var i = 0; i < lines.length; i++) {
-    final line = lines[i];
-    if (!line.startsWith('## ')) continue;
-    final trimmed = line.trim();
-    final idx = _releaseHeadingIndex(trimmed);
-    if (idx < 0) {
-      violations.add(
-        RuleViolation(
-          rel,
-          i + 1,
-          'release-log-format',
-          'unknown release heading "$line"',
-        ),
-      );
-      continue;
-    }
-    if (!seen.add(idx) || idx < lastIdx) {
-      violations.add(
-        RuleViolation(
-          rel,
-          i + 1,
-          'release-log-format',
-          'release heading "$line" is duplicated or out of order',
-        ),
-      );
-    }
-    lastIdx = idx;
+  if (enOrder != null &&
+      zhOrder != null &&
+      enOrder.join(',') != zhOrder.join(',')) {
+    violations.add(
+      RuleViolation(
+        rel,
+        1,
+        'release-log-format',
+        'English and Chinese blocks must contain matching sections in the same order',
+      ),
+    );
   }
   return violations;
 }

@@ -213,7 +213,13 @@ function getCuratedReleaseNote(tag) {
 
   try {
     const raw = readFileSync(docPath, 'utf8');
-    const lines = raw.split(/\r?\n/);
+    const blocks = raw.split(/\r?\n---\r?\n/).map((b) => b.trim()).filter(Boolean);
+    const zhBlock =
+      blocks.length >= 2
+        ? blocks.find((b) => /^##\s+(?:新增|修复|优化|其他|升级注意|贡献者)\s*$/m.test(b)) ||
+          blocks[blocks.length - 1]
+        : raw;
+    const lines = zhBlock.split(/\r?\n/);
     let title = null;
     let date = null;
     const summaryLines = [];
@@ -231,7 +237,7 @@ function getCuratedReleaseNote(tag) {
 
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i].trim();
-      if (!line) continue;
+      if (!line || /^\*\*Full Changelog\*\*:/.test(line)) continue;
 
       if (!pastHeader && line.startsWith('# ')) {
         const m = line.match(
@@ -294,7 +300,7 @@ function formatCuratedReleaseSections(curated, rawCommitSections) {
 
   if (curated.sections.breaking && curated.sections.breaking.length > 0) {
     lines.push(
-      '### 升级注意 / Upgrade Notes',
+      '### 升级注意',
       '',
       ...curated.sections.breaking.map((it) => `* ${it}`),
       ''
@@ -302,7 +308,7 @@ function formatCuratedReleaseSections(curated, rawCommitSections) {
   }
   if (curated.sections.feat && curated.sections.feat.length > 0) {
     lines.push(
-      '### 新增 / Added',
+      '### 新增',
       '',
       ...curated.sections.feat.map((it) => `* ${it}`),
       ''
@@ -310,7 +316,7 @@ function formatCuratedReleaseSections(curated, rawCommitSections) {
   }
   if (curated.sections.fix && curated.sections.fix.length > 0) {
     lines.push(
-      '### 修复 / Fixed',
+      '### 修复',
       '',
       ...curated.sections.fix.map((it) => `* ${it}`),
       ''
@@ -318,7 +324,7 @@ function formatCuratedReleaseSections(curated, rawCommitSections) {
   }
   if (curated.sections.perf && curated.sections.perf.length > 0) {
     lines.push(
-      '### 优化 / Improved',
+      '### 优化',
       '',
       ...curated.sections.perf.map((it) => `* ${it}`),
       ''
@@ -326,7 +332,7 @@ function formatCuratedReleaseSections(curated, rawCommitSections) {
   }
   if (curated.sections.other && curated.sections.other.length > 0) {
     lines.push(
-      '### 其他 / Other',
+      '### 其他',
       '',
       ...curated.sections.other.map((it) => `* ${it}`),
       ''
@@ -335,7 +341,7 @@ function formatCuratedReleaseSections(curated, rawCommitSections) {
 
   if (curated.contributors && curated.contributors.length > 0) {
     lines.push(
-      '### 贡献者 / Contributors',
+      '### 贡献者',
       '',
       ...curated.contributors.map((c) => `* ${c}`),
       ''

@@ -185,38 +185,60 @@ void main() {
   );
 
   testWidgets(
-    'parseReleaseNotes and buildReleaseNotesSpan handle bilingual headings and summary',
+    'parseReleaseNotes and buildReleaseNotesSpan select block matching locale',
     (tester) async {
       const raw = '''
-# 0.2.0 (2026-12-25): 频道体验升级 / Channel Upgrade
-
-中文总述。
+# 0.2.0 (2026-12-25): Channel Upgrade
 
 English summary.
 
-## 新增 / Added
+## Added
 
-- 中文条目。
 - English item.
 
-## 升级注意 / Upgrade Notes
+## Upgrade Notes
 
-- 请重新授权限。
 - Please re-grant permission.
 
-## 贡献者 / Contributors
+## Contributors
 
 - @alice
+
+---
+
+# 0.2.0 (2026-12-25): 频道体验升级
+
+中文总述。
+
+## 新增
+
+- 中文条目。
+
+## 升级注意
+
+- 请重新授权限。
+
+## 贡献者
+
+- @alice
+
+**Full Changelog**: https://github.com/Dr1mH4X/FlSpeak/compare/v0.1.0...v0.2.0
 ''';
 
-      final parsed = parseReleaseNotes(raw);
-      expect(parsed.summary, '中文总述。\nEnglish summary.');
-      expect(parsed.sections.map((s) => s.title).toList(), [
-        '新增 / Added',
-        '升级注意 / Upgrade Notes',
+      final zhParsed = parseReleaseNotes(raw, preferChinese: true);
+      expect(zhParsed.summary, '中文总述。');
+      expect(zhParsed.sections.map((s) => s.title).toList(), ['新增', '升级注意']);
+      expect(zhParsed.sections.last.entries, ['请重新授权限。']);
+
+      final enParsed = parseReleaseNotes(raw, preferChinese: false);
+      expect(enParsed.summary, 'English summary.');
+      expect(enParsed.sections.map((s) => s.title).toList(), [
+        'Added',
+        'Upgrade Notes',
       ]);
 
-      late TextSpan span;
+      late TextSpan zhSpan;
+      late TextSpan enSpan;
       late ColorScheme scheme;
       await tester.pumpWidget(
         MaterialApp(
@@ -227,27 +249,50 @@ English summary.
           home: Builder(
             builder: (context) {
               scheme = context.scheme;
-              span = buildReleaseNotesSpan(
+              zhSpan = buildReleaseNotesSpan(
                 context,
                 version: '0.2.0',
                 releaseNotes: raw,
                 fallbackMessage: 'fallback',
               );
-              return const SizedBox.shrink();
+              return Localizations.override(
+                context: context,
+                locale: const Locale('en'),
+                child: Builder(
+                  builder: (enContext) {
+                    enSpan = buildReleaseNotesSpan(
+                      enContext,
+                      version: '0.2.0',
+                      releaseNotes: raw,
+                      fallbackMessage: 'fallback',
+                    );
+                    return const SizedBox.shrink();
+                  },
+                ),
+              );
             },
           ),
         ),
       );
 
-      final children = span.children!.whereType<TextSpan>().toList();
-      final addedHeading = children.firstWhere(
-        (s) => s.text == '\n新增 / Added\n',
+      final zhChildren = zhSpan.children!.whereType<TextSpan>().toList();
+      expect(
+        zhChildren.firstWhere((s) => s.text == '\n新增\n').style?.color,
+        scheme.primary,
       );
-      final upgradeHeading = children.firstWhere(
-        (s) => s.text == '\n升级注意 / Upgrade Notes\n',
+      expect(
+        zhChildren.firstWhere((s) => s.text == '\n升级注意\n').style?.color,
+        scheme.error,
       );
-      expect(addedHeading.style?.color, scheme.primary);
-      expect(upgradeHeading.style?.color, scheme.error);
+      final enChildren = enSpan.children!.whereType<TextSpan>().toList();
+      expect(
+        enChildren.firstWhere((s) => s.text == '\nAdded\n').style?.color,
+        scheme.primary,
+      );
+      expect(
+        enChildren.firstWhere((s) => s.text == '\nUpgrade Notes\n').style?.color,
+        scheme.error,
+      );
     },
   );
 }

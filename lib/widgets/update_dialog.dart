@@ -44,21 +44,56 @@ class ParsedReleaseNotes {
 final _h1HeadingPattern = RegExp(r'^#\s+');
 final _h2HeadingPattern = RegExp(r'^##\s+(.+)$');
 final _bulletPattern = RegExp(r'^[ \t]*[-*][ \t]+(.+)$');
-final _ignoredSections = {'贡献者', 'contributors', '贡献者 / contributors'};
+final _ignoredSections = {'贡献者', 'contributors'};
 final _breakingSections = {
   '升级注意',
   '破坏性变更',
   'breaking',
   'breaking changes',
-  '升级注意 / upgrade notes',
+  'upgrade notes',
 };
+final _fullChangelogPattern = RegExp(r'^\*\*Full Changelog\*\*:');
+final _zhHeadingPattern = RegExp(r'^##\s+(?:新增|修复|优化|其他|升级注意|贡献者)\s*$');
 
-/// 解析 `docs/release/<tag>.md` 风格或通用 Markdown Release 正文。
-ParsedReleaseNotes parseReleaseNotes(String? rawBody) {
+String _selectLanguageBlock(String normalized, {required bool preferChinese}) {
+  final blocks = <String>[];
+  final current = <String>[];
+  for (final line in normalized.split('\n')) {
+    if (line.trim() == '---') {
+      final chunk = current.join('\n').trim();
+      if (chunk.isNotEmpty) blocks.add(chunk);
+      current.clear();
+      continue;
+    }
+    current.add(line);
+  }
+  final tail = current.join('\n').trim();
+  if (tail.isNotEmpty) blocks.add(tail);
+  if (blocks.length < 2) return normalized;
+  final zhIdx = blocks.indexWhere(
+    (b) => b.split('\n').any((l) => _zhHeadingPattern.hasMatch(l.trim())),
+  );
+  if (preferChinese) {
+    return zhIdx >= 0 ? blocks[zhIdx] : blocks.last;
+  }
+  if (zhIdx == 0) return blocks[1];
+  return blocks.first;
+}
+
+/// 解析 `docs/release/<tag>.md` 风格（含英文 `---` 中文双语分块）或通用 Markdown Release 正文。
+ParsedReleaseNotes parseReleaseNotes(
+  String? rawBody, {
+  bool preferChinese = true,
+}) {
   if (rawBody == null) {
     return const ParsedReleaseNotes();
   }
-  final lines = rawBody.replaceAll('\r\n', '\n').split('\n');
+  final normalized = rawBody.replaceAll('\r\n', '\n');
+  final selected = _selectLanguageBlock(
+    normalized,
+    preferChinese: preferChinese,
+  );
+  final lines = selected.split('\n');
   final summaryBuffer = <String>[];
   final sections = <ReleaseNotesSection>[];
   final looseEntries = <String>[];
@@ -84,7 +119,7 @@ ParsedReleaseNotes parseReleaseNotes(String? rawBody) {
 
   for (final rawLine in lines) {
     final trimmed = rawLine.trim();
-    if (trimmed.isEmpty) {
+    if (trimmed.isEmpty || _fullChangelogPattern.hasMatch(trimmed)) {
       continue;
     }
     if (!sawH1 &&
@@ -141,7 +176,8 @@ TextSpan buildReleaseNotesSpan(
 }) {
   final scheme = context.scheme;
   final displayTag = version.startsWith('v') ? version : 'v$version';
-  final parsed = parseReleaseNotes(releaseNotes);
+  final preferChinese = Localizations.localeOf(context).languageCode == 'zh';
+  final parsed = parseReleaseNotes(releaseNotes, preferChinese: preferChinese);
   final bodyStyle = AppTextStyle.subheadline.of(context);
 
   final children = <InlineSpan>[];
