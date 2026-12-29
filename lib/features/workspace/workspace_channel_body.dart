@@ -50,10 +50,10 @@ class _CompactMemberChip extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = AppLocalizations.of(context);
     final locallyMuted = ref.watch(
       sessionViewProvider.select(
-        (view) =>
-            member.id != view.selfClientId && view.isLocallyMuted(member.uid),
+        (view) => view.isClientLocallyMutedVisible(member),
       ),
     );
     final speaking = ref.watch(
@@ -97,6 +97,17 @@ class _CompactMemberChip extends ConsumerWidget {
                   style: context.texts.labelMedium,
                 ),
               ),
+              if (member.isServerQuery) ...[
+                const SizedBox(width: 4),
+                Semantics(
+                  label: l10n.clientTypeServerQuery,
+                  child: Icon(
+                    Icons.terminal_rounded,
+                    size: 13,
+                    color: context.scheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
               MemberStatusFlags(
                 client: member,
                 sharingScreen: sharingScreen,

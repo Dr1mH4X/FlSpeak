@@ -1338,6 +1338,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get clientTypeFlSpeak => 'FlSpeak client';
 
   @override
+  String get clientTypeServerQuery => 'ServerQuery client';
+
+  @override
   String get memberClientSoftware => 'Client software';
 
   @override
@@ -1513,6 +1516,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsCloseToTray => 'Close to tray';
+
+  @override
+  String get settingsShowServerQueryClients => 'Show ServerQuery clients';
 
   @override
   String get trayShowWindow => 'Show FlSpeak';

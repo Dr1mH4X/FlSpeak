@@ -277,6 +277,7 @@ class SessionPreferences {
     this.noiseSuppression = true,
     this.autoCheckUpdate = true,
     this.closeToTray = true,
+    this.showServerQueryClients = false,
     this.logLevel = AppLogLevel.defaultForBuild,
   }) : _rawHotkeys = hotkeys,
        _rawPttHotkey = pttHotkey,
@@ -431,6 +432,7 @@ class SessionPreferences {
   final bool noiseSuppression;
   final bool autoCheckUpdate;
   final bool closeToTray;
+  final bool showServerQueryClients;
   final AppLogLevel logLevel;
 
   SessionPreferences copyWith({
@@ -461,6 +463,7 @@ class SessionPreferences {
     bool? noiseSuppression,
     bool? autoCheckUpdate,
     bool? closeToTray,
+    bool? showServerQueryClients,
     AppLogLevel? logLevel,
   }) {
     final (resolvedHotkeys, resolvedPttHotkey) = _resolveHotkeys(
@@ -506,6 +509,8 @@ class SessionPreferences {
       noiseSuppression: noiseSuppression ?? this.noiseSuppression,
       autoCheckUpdate: autoCheckUpdate ?? this.autoCheckUpdate,
       closeToTray: closeToTray ?? this.closeToTray,
+      showServerQueryClients:
+          showServerQueryClients ?? this.showServerQueryClients,
       logLevel: logLevel ?? this.logLevel,
     );
   }
@@ -615,6 +620,7 @@ class SessionPreferences {
     'noiseSuppression': noiseSuppression,
     'autoCheckUpdate': autoCheckUpdate,
     'closeToTray': closeToTray,
+    'showServerQueryClients': showServerQueryClients,
     'logLevel': logLevel.id,
   };
 
@@ -779,6 +785,7 @@ class SessionPreferences {
         : json['noiseSuppression'];
     final rawAutoCheckUpdate = ui['autoCheckUpdate'];
     final rawCloseToTray = ui['closeToTray'];
+    final rawShowServerQueryClients = ui['showServerQueryClients'];
     return SessionPreferences(
       nickname: nickname.isEmpty || nickname == _legacyFallbackNickname
           ? fallbackNickname
@@ -834,6 +841,9 @@ class SessionPreferences {
           : true,
       autoCheckUpdate: rawAutoCheckUpdate is bool ? rawAutoCheckUpdate : true,
       closeToTray: rawCloseToTray is bool ? rawCloseToTray : true,
+      showServerQueryClients: rawShowServerQueryClients is bool
+          ? rawShowServerQueryClients
+          : false,
       logLevel: AppLogLevel.fromId(ui['logLevel']),
     );
   }
@@ -1320,6 +1330,13 @@ class PreferencesController extends Notifier<SessionPreferences> {
       return;
     }
     _update(state.copyWith(closeToTray: enabled));
+  }
+
+  void setShowServerQueryClients(bool enabled) {
+    if (enabled == state.showServerQueryClients) {
+      return;
+    }
+    _update(state.copyWith(showServerQueryClients: enabled));
   }
 
   void setNoiseSuppression(bool enabled) {

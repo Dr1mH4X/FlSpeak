@@ -110,9 +110,9 @@ class _MemberDetailsPaneState extends ConsumerState<MemberDetailsPane> {
     final (:locallyMuted, :volumeOffsetPercent) = ref.watch(
       sessionViewProvider.select(
         (view) => (
-          locallyMuted:
-              member.id != view.selfClientId && view.isLocallyMuted(member.uid),
-          volumeOffsetPercent: member.id == view.selfClientId
+          locallyMuted: view.isClientLocallyMutedVisible(member),
+          volumeOffsetPercent:
+              member.isServerQuery || member.id == view.selfClientId
               ? 0
               : view.memberVolumeOffsetFor(member.uid),
         ),
@@ -204,27 +204,31 @@ class _MemberDetailsPaneState extends ConsumerState<MemberDetailsPane> {
                                   ],
                                 ],
                               ),
-                              if ((!isSelf && locallyMuted) ||
-                                  member.isPrioritySpeaker == true ||
-                                  member.hasInputHardware == false ||
-                                  member.inputMuted == true ||
-                                  member.hasOutputHardware == false ||
-                                  member.outputMuted == true ||
-                                  member.outputOnlyMuted == true ||
+                              if ((!member.isServerQuery &&
+                                      ((!isSelf && locallyMuted) ||
+                                          member.isPrioritySpeaker == true ||
+                                          member.hasInputHardware == false ||
+                                          member.inputMuted == true ||
+                                          member.hasOutputHardware == false ||
+                                          member.outputMuted == true ||
+                                          member.outputOnlyMuted == true)) ||
                                   member.away == true) ...[
                                 const SizedBox(height: 8),
                                 Wrap(
                                   spacing: 8,
                                   runSpacing: 6,
                                   children: [
-                                    if (!isSelf && locallyMuted)
+                                    if (!member.isServerQuery &&
+                                        !isSelf &&
+                                        locallyMuted)
                                       TonalChip(
                                         label: l10n.memberLocallyMuted,
                                         color: scheme.errorContainer,
                                         foregroundColor:
                                             scheme.onErrorContainer,
                                       ),
-                                    if (member.isPrioritySpeaker == true)
+                                    if (!member.isServerQuery &&
+                                        member.isPrioritySpeaker == true)
                                       TonalChip(
                                         label: l10n.memberStatusPrioritySpeaker,
                                         color: scheme.primaryContainer,
@@ -244,35 +248,40 @@ class _MemberDetailsPaneState extends ConsumerState<MemberDetailsPane> {
                                         foregroundColor:
                                             scheme.onTertiaryContainer,
                                       ),
-                                    if (member.hasInputHardware == false)
+                                    if (!member.isServerQuery &&
+                                        member.hasInputHardware == false)
                                       TonalChip(
                                         label: l10n.memberNoMicHardware,
                                         color: scheme.surfaceContainerHighest,
                                         foregroundColor:
                                             scheme.onSurfaceVariant,
                                       )
-                                    else if (member.inputMuted == true)
+                                    else if (!member.isServerQuery &&
+                                        member.inputMuted == true)
                                       TonalChip(
                                         label: l10n.memberMicMuted,
                                         color: scheme.errorContainer,
                                         foregroundColor:
                                             scheme.onErrorContainer,
                                       ),
-                                    if (member.hasOutputHardware == false)
+                                    if (!member.isServerQuery &&
+                                        member.hasOutputHardware == false)
                                       TonalChip(
                                         label: l10n.memberNoSpeakerHardware,
                                         color: scheme.surfaceContainerHighest,
                                         foregroundColor:
                                             scheme.onSurfaceVariant,
                                       )
-                                    else if (member.outputOnlyMuted == true)
+                                    else if (!member.isServerQuery &&
+                                        member.outputOnlyMuted == true)
                                       TonalChip(
                                         label: l10n.memberOutputOnlyMuted,
                                         color: scheme.errorContainer,
                                         foregroundColor:
                                             scheme.onErrorContainer,
                                       )
-                                    else if (member.outputMuted == true)
+                                    else if (!member.isServerQuery &&
+                                        member.outputMuted == true)
                                       TonalChip(
                                         label: l10n.memberSpeakerMuted,
                                         color: scheme.errorContainer,
@@ -354,7 +363,9 @@ class _MemberDetailsPaneState extends ConsumerState<MemberDetailsPane> {
                               ),
                             ),
                           ),
-                        if (!isSelf && member.uid.isNotEmpty)
+                        if (!isSelf &&
+                            !member.isServerQuery &&
+                            member.uid.isNotEmpty)
                           _AttributeRow(
                             label: l10n.memberLocalVolume,
                             content: Text(
@@ -366,17 +377,27 @@ class _MemberDetailsPaneState extends ConsumerState<MemberDetailsPane> {
                               ),
                             ),
                           ),
-                        if (member.clientType != ClientType.standard ||
+                        if (member.isServerQuery ||
+                            member.clientType != ClientType.standard ||
                             (member.appName != null &&
                                 member.appName!.isNotEmpty))
                           _AttributeRow(
+                            key: const ValueKey(
+                              'member-details-client-software',
+                            ),
                             label: l10n.memberClientSoftware,
                             content: SingleChildScrollView(
                               scrollDirection: Axis.horizontal,
                               child: Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  if (isAi)
+                                  if (member.isServerQuery)
+                                    Icon(
+                                      Icons.terminal_rounded,
+                                      size: IconSizes.small,
+                                      color: scheme.onSurfaceVariant,
+                                    )
+                                  else if (isAi)
                                     const AiClientBadge(size: IconSizes.small)
                                   else
                                     Icon(
@@ -391,7 +412,12 @@ class _MemberDetailsPaneState extends ConsumerState<MemberDetailsPane> {
                                   const SizedBox(width: 6),
                                   Text(
                                     [
-                                      member.appName ?? l10n.clientTypeBot,
+                                      if (member.isServerQuery &&
+                                          (member.appName == null ||
+                                              member.appName!.isEmpty))
+                                        l10n.clientTypeServerQuery
+                                      else
+                                        member.appName ?? l10n.clientTypeBot,
                                       if (member.appVersion != null &&
                                           member.appVersion!.isNotEmpty)
                                         'v${member.appVersion}',

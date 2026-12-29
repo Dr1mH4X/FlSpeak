@@ -673,17 +673,24 @@ class SessionView {
   bool isLocallyMuted(String uid) =>
       uid.isNotEmpty && (memberAudioByUid[uid]?.muted ?? false);
 
+  bool isClientLocallyMutedVisible(ClientView client) =>
+      client.isServerQuery || client.id == selfClientId
+      ? false
+      : isLocallyMuted(client.uid);
+
   int memberVolumeOffsetFor(String uid) =>
       memberAudioByUid[uid]?.volumeOffsetPercent ?? 0;
 
-  bool isClientSpeakingVisible(ClientView client) => client.id == selfClientId
+  bool isClientSpeakingVisible(ClientView client) => client.isServerQuery
+      ? false
+      : client.id == selfClientId
       ? selfSpeaking
       : (speaking.contains(client.id) && !isLocallyMuted(client.uid));
 
   /// 该成员当前是否应在界面上展示屏幕共享徽标：本频道以可观看流清单为准，
   /// 其他频道在尚未切换前以服务端回显的 `isStreaming` 补齐。
   bool isClientSharingScreen(ClientView client) {
-    if (!screenShareSupported) return false;
+    if (!screenShareSupported || client.isServerQuery) return false;
     if (streamForClient(client.id) != null) {
       return true;
     }

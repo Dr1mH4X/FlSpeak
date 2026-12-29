@@ -1244,7 +1244,11 @@ mod tests {
         actor.handle_client_chat_composing(13, "uid-13".into(), Instant::now());
         let _ = events.try_recv();
         actor
-            .handle_signal(SessionSignal::ClientLeft { epoch: 3, id: 13 })
+            .handle_signal(SessionSignal::ClientLeft {
+                epoch: 3,
+                id: 13,
+                previous_is_server_query: None,
+            })
             .await;
         let left_events: Vec<SessionEvent> =
             std::iter::from_fn(|| events.try_recv().ok()).collect();

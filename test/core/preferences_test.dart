@@ -1142,6 +1142,56 @@ void main() {
     final reopened = await PreferencesStore.load(path);
     expect(reopened.current.collapsedChannelsFor('srv-b:9999'), equals({3}));
   });
+
+  test('showServerQueryClients defaults false, serializes under showServerQueryClients, and persists', () async {
+    const defaults = SessionPreferences(nickname: 'QueryPrefUser');
+    expect(defaults.showServerQueryClients, isFalse);
+    expect(defaults.toJson()['showServerQueryClients'], isFalse);
+
+    expect(
+      SessionPreferences.fromJson(const <String, Object?>{
+        'nickname': 'LegacyUser',
+      }).showServerQueryClients,
+      isFalse,
+    );
+    expect(
+      SessionPreferences.fromJson(const <String, Object?>{
+        'ui': <String, Object?>{
+          'nickname': 'EnabledUser',
+          'showServerQueryClients': true,
+        },
+      }).showServerQueryClients,
+      isTrue,
+    );
+    expect(
+      SessionPreferences.fromJson(const <String, Object?>{
+        'ui': <String, Object?>{
+          'nickname': 'MalformedUser',
+          'showServerQueryClients': 'yes',
+        },
+      }).showServerQueryClients,
+      isFalse,
+    );
+
+    final directory = await Directory.systemTemp.createTemp('flspeak-show-sq-');
+    addTearDown(() => _deleteTempDir(directory));
+    final path = '${directory.path}/preferences.json';
+    final store = await PreferencesStore.load(path);
+    final container = ProviderContainer(
+      overrides: [preferencesStoreProvider.overrideWithValue(store)],
+    );
+    addTearDown(container.dispose);
+
+    expect(container.read(preferencesProvider).showServerQueryClients, isFalse);
+    container
+        .read(preferencesProvider.notifier)
+        .setShowServerQueryClients(true);
+    expect(container.read(preferencesProvider).showServerQueryClients, isTrue);
+
+    await store.flush();
+    final reopened = await PreferencesStore.load(path);
+    expect(reopened.current.showServerQueryClients, isTrue);
+  });
 }
 
 class _OutOfOrderPreferencesStore extends PreferencesStore {

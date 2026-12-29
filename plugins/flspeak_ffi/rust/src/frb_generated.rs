@@ -7023,6 +7023,7 @@ impl SseDecode for crate::api::session::ClientView {
         let mut var_serverGroups = <Vec<u64>>::sse_decode(deserializer);
         let mut var_country = <Option<String>>::sse_decode(deserializer);
         let mut var_isStreaming = <bool>::sse_decode(deserializer);
+        let mut var_isServerQuery = <bool>::sse_decode(deserializer);
         let mut var_clientType = <crate::api::session::ClientType>::sse_decode(deserializer);
         let mut var_appName = <Option<String>>::sse_decode(deserializer);
         let mut var_appVersion = <Option<String>>::sse_decode(deserializer);
@@ -7053,6 +7054,7 @@ impl SseDecode for crate::api::session::ClientView {
             server_groups: var_serverGroups,
             country: var_country,
             is_streaming: var_isStreaming,
+            is_server_query: var_isServerQuery,
             client_type: var_clientType,
             app_name: var_appName,
             app_version: var_appVersion,
@@ -9856,6 +9858,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::session::ClientView {
             self.server_groups.into_into_dart().into_dart(),
             self.country.into_into_dart().into_dart(),
             self.is_streaming.into_into_dart().into_dart(),
+            self.is_server_query.into_into_dart().into_dart(),
             self.client_type.into_into_dart().into_dart(),
             self.app_name.into_into_dart().into_dart(),
             self.app_version.into_into_dart().into_dart(),
@@ -11529,6 +11532,7 @@ impl SseEncode for crate::api::session::ClientView {
         <Vec<u64>>::sse_encode(self.server_groups, serializer);
         <Option<String>>::sse_encode(self.country, serializer);
         <bool>::sse_encode(self.is_streaming, serializer);
+        <bool>::sse_encode(self.is_server_query, serializer);
         <crate::api::session::ClientType>::sse_encode(self.client_type, serializer);
         <Option<String>>::sse_encode(self.app_name, serializer);
         <Option<String>>::sse_encode(self.app_version, serializer);

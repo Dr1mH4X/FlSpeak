@@ -17,6 +17,7 @@ impl Actor {
         let client = self.connected()?;
         let (mut rows, _) = self.read_clients(&client).await?;
         self.enrich_clients(&mut rows);
+        rows.retain(|row| self.is_client_visible(row));
         sort_clients(&mut rows);
         Ok(rows)
     }
@@ -255,6 +256,7 @@ impl Actor {
             is_streaming: info
                 .get("client_is_streaming")
                 .is_some_and(|value| value == "1"),
+            is_server_query: false,
             client_type: ClientType::FlSpeak,
             app_name: Some("FlSpeak".into()),
             app_version: Some(env!("CARGO_PKG_VERSION").into()),
@@ -995,6 +997,9 @@ impl Actor {
         self.open_protocol_sync_peers(&clients);
         self.sync_client_channels_from_snapshot(&clients);
         self.sync_channel_peers_from_snapshot(&clients);
+        let prev_snapshot = (!force && !self.show_server_query_clients)
+            .then(|| self.directory.snapshot_arcs())
+            .flatten();
         let commit = self
             .directory
             .commit_snapshot(channels, clients, force, self.self_client_id);
@@ -1003,7 +1008,17 @@ impl Actor {
         }
         match commit.emitted {
             Some(SnapshotDiff::Full(channels, clients)) => {
-                self.emit_ui_snapshot(channels, clients, force);
+                if let Some((prev_channels, prev_clients)) = prev_snapshot {
+                    if self.visible_clients_equal(&prev_clients, &clients) {
+                        if prev_channels.as_ref() != &channels {
+                            self.emit_ui_channels(channels, force);
+                        }
+                    } else {
+                        self.emit_ui_snapshot(channels, clients, force);
+                    }
+                } else {
+                    self.emit_ui_snapshot(channels, clients, force);
+                }
             }
             Some(SnapshotDiff::ChannelsOnly(channels)) => {
                 self.emit_ui_channels(channels, force);

@@ -2553,4 +2553,86 @@ void main() {
       expect(firstChannelRect.bottom, greaterThan(headerRect.top));
     },
   );
+
+  testWidgets(
+    'compact channel members strip shows ServerQuery badge and suppresses local mute and audio hardware flags',
+    (tester) async {
+      final l10n = lookupAppLocalizations(const Locale('zh'));
+      final container = await _mount(tester, size: const Size(390, 844));
+      final session = container.read(sessionViewProvider.notifier) as _Session;
+      const queryPeer = ClientView(
+        id: 30,
+        nickname: 'serveradmin',
+        uid: 'uid-query-30',
+        channelId: 1,
+        isServerQuery: true,
+        hasInputHardware: false,
+        hasOutputHardware: false,
+        inputMuted: true,
+        outputMuted: true,
+      );
+      session.publishView(
+        const SessionView(
+          state: CoreSessionState.connected(clientId: 1, channelId: 1),
+          activeServerId: 'srv-1',
+          connectionEpoch: 1,
+          channels: [
+            ChannelView(id: 1, parentId: 0, name: 'Lobby', description: ''),
+          ],
+          clients: [
+            ClientView(id: 1, nickname: 'Self', uid: 'uid-self', channelId: 1),
+            queryPeer,
+          ],
+          memberAudioByUid: {
+            'uid-query-30': CoreMemberAudioOverride(
+              uid: 'uid-query-30',
+              volumeOffsetPercent: -40,
+              muted: true,
+            ),
+          },
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final queryChip = find.byKey(const ValueKey(30));
+      expect(queryChip, findsOneWidget);
+      expect(
+        find.descendant(
+          of: queryChip,
+          matching: find.byIcon(Icons.terminal_rounded),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: queryChip,
+          matching: find.bySemanticsLabel(
+            RegExp(RegExp.escape(l10n.clientTypeServerQuery)),
+          ),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: queryChip,
+          matching: find.byIcon(Icons.voice_over_off_rounded),
+        ),
+        findsNothing,
+      );
+      expect(
+        find.descendant(
+          of: queryChip,
+          matching: find.byIcon(Icons.mic_external_off_rounded),
+        ),
+        findsNothing,
+      );
+      expect(
+        find.descendant(
+          of: queryChip,
+          matching: find.byIcon(Icons.volume_off_outlined),
+        ),
+        findsNothing,
+      );
+    },
+  );
 }

@@ -215,7 +215,7 @@ class ClientActionsButton extends ConsumerWidget {
           label: l10n.memberDetails,
           onPressed: onShowDetails,
         ),
-      if (stream != null)
+      if (!client.isServerQuery && stream != null)
         PopupMenuItem(
           glyph: isWatchingStream
               ? AppGlyphs.stopScreenShare
@@ -224,6 +224,7 @@ class ClientActionsButton extends ConsumerWidget {
               ? l10n.streamStopWatching
               : l10n.streamWatchScreen,
           onPressed: () {
+            if (!context.mounted) return;
             final controller = ref.read(sessionViewProvider.notifier);
             if (isWatchingStream) {
               controller.leaveStream(stream.id);
@@ -268,11 +269,15 @@ class ClientActionsButton extends ConsumerWidget {
           builder: (_) => _PokeForm(client: client),
         ),
       ),
-      PopupMenuItem(
-        glyph: AppGlyphs.volumeUp,
-        label: l10n.memberLocalAudio,
-        onPressed: () => showMemberLocalAudio(context, client),
-      ),
+      if (!client.isServerQuery)
+        PopupMenuItem(
+          glyph: AppGlyphs.volumeUp,
+          label: l10n.memberLocalAudio,
+          onPressed: () {
+            if (!context.mounted) return;
+            showMemberLocalAudio(context, client);
+          },
+        ),
       PopupMenuItem(
         glyph: AppGlyphs.permissions,
         label: l10n.memberPermissions,

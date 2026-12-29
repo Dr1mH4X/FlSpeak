@@ -932,6 +932,9 @@ class ClientView {
   /// 客户端国家/地区代码。
   final String? country;
   final bool isStreaming;
+
+  /// 是否为 TeamSpeak ServerQuery 客户端（`client_type == 1`）。
+  final bool isServerQuery;
   final ClientType clientType;
   final String? appName;
   final String? appVersion;
@@ -961,6 +964,7 @@ class ClientView {
     this.serverGroups = const [],
     this.country,
     this.isStreaming = false,
+    this.isServerQuery = false,
     this.clientType = ClientType.standard,
     this.appName,
     this.appVersion,
@@ -992,6 +996,7 @@ class ClientView {
       serverGroups.hashCode ^
       country.hashCode ^
       isStreaming.hashCode ^
+      isServerQuery.hashCode ^
       clientType.hashCode ^
       appName.hashCode ^
       appVersion.hashCode ^
@@ -1025,6 +1030,7 @@ class ClientView {
           serverGroups == other.serverGroups &&
           country == other.country &&
           isStreaming == other.isStreaming &&
+          isServerQuery == other.isServerQuery &&
           clientType == other.clientType &&
           appName == other.appName &&
           appVersion == other.appVersion &&

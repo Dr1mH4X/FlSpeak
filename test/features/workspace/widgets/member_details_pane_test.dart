@@ -58,6 +58,10 @@ class _Controller extends SessionController {
     state = state.copyWith(clients: clients);
   }
 
+  void updateMemberAudio(Map<String, CoreMemberAudioOverride> overrides) {
+    state = state.copyWith(memberAudioByUid: overrides);
+  }
+
   void updateSpeaking(Set<int> speaking) {
     state = state.copyWith(speaking: speaking);
   }
@@ -697,6 +701,176 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('web-panel-cancel')));
       await tester.pumpAndSettle();
       expect(openedUrls, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'ServerQuery client displays terminal badge in channel tree and members pane and shows type without local volume in details',
+    (tester) async {
+      const queryPeer = ClientView(
+        id: 30,
+        nickname: 'serveradmin',
+        uid: 'serveradmin',
+        channelId: 1,
+        isServerQuery: true,
+      );
+      final container = await _mountWorkspace(
+        tester,
+        sidePanel: const SizedBox(
+          width: 320,
+          child: Column(
+            children: [
+              Expanded(child: ChannelPanel()),
+              Expanded(child: MembersPane(channelId: 1)),
+            ],
+          ),
+        ),
+      );
+      (container.read(sessionViewProvider.notifier) as _Controller)
+          .updateClients([queryPeer]);
+      await tester.pumpAndSettle();
+
+      expect(
+        find.descendant(
+          of: find.byType(ChannelPanel),
+          matching: find.byIcon(Icons.terminal_rounded),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byType(ChannelPanel),
+          matching: find.bySemanticsLabel(
+            RegExp(RegExp.escape(_zh.clientTypeServerQuery)),
+          ),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byType(MembersPane),
+          matching: find.byIcon(Icons.terminal_rounded),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byType(MembersPane),
+          matching: find.text(_zh.clientTypeServerQuery),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byType(MembersPane),
+          matching: find.text(_zh.memberListening),
+        ),
+        findsNothing,
+      );
+
+      await tester.tap(
+        find.descendant(
+          of: find.byType(ChannelPanel),
+          matching: find.text('serveradmin'),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final softwareRow = find.byKey(
+        const ValueKey('member-details-client-software'),
+      );
+      expect(softwareRow, findsOneWidget);
+      expect(
+        find.descendant(
+          of: softwareRow,
+          matching: find.text(_zh.clientTypeServerQuery),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byType(MemberDetailsPane),
+          matching: find.text(_zh.memberLocalVolume),
+        ),
+        findsNothing,
+      );
+    },
+  );
+
+  testWidgets(
+    'ServerQuery details pane hides voice hardware, priority speaker, and local mute chips while keeping away chip',
+    (tester) async {
+      const queryPeer = ClientView(
+        id: 31,
+        nickname: 'query-probe',
+        uid: 'query-probe-uid',
+        channelId: 1,
+        isServerQuery: true,
+        hasInputHardware: false,
+        hasOutputHardware: false,
+        inputMuted: true,
+        outputMuted: true,
+        outputOnlyMuted: true,
+        isPrioritySpeaker: true,
+        away: true,
+        awayMessage: 'Bot',
+      );
+      final container = await _mountWorkspace(
+        tester,
+        sidePanel: const SizedBox(width: 320, child: ChannelPanel()),
+      );
+      final controller =
+          container.read(sessionViewProvider.notifier) as _Controller;
+      controller.updateMemberAudio({
+        queryPeer.uid: const CoreMemberAudioOverride(
+          uid: 'query-probe-uid',
+          volumeOffsetPercent: -50,
+          muted: true,
+        ),
+      });
+      controller.updateClients([queryPeer]);
+      await tester.pumpAndSettle();
+
+      await tester.tap(
+        find.descendant(
+          of: find.byType(ChannelPanel),
+          matching: find.text('query-probe'),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final details = find.byType(MemberDetailsPane);
+      expect(
+        find.descendant(
+          of: details,
+          matching: find.byKey(const ValueKey('member-details-away-chip')),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: details,
+          matching: find.byKey(
+            const ValueKey('member-details-client-software'),
+          ),
+        ),
+        findsOneWidget,
+      );
+      for (final forbiddenLabel in [
+        _zh.memberLocallyMuted,
+        _zh.memberStatusPrioritySpeaker,
+        _zh.memberNoMicHardware,
+        _zh.memberMicMuted,
+        _zh.memberNoSpeakerHardware,
+        _zh.memberOutputOnlyMuted,
+        _zh.memberSpeakerMuted,
+        _zh.memberLocalVolume,
+      ]) {
+        expect(
+          find.descendant(of: details, matching: find.text(forbiddenLabel)),
+          findsNothing,
+        );
+      }
     },
   );
 }

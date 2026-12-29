@@ -209,6 +209,9 @@ pub struct ClientView {
     pub country: Option<String>,
     #[frb(default = "false")]
     pub is_streaming: bool,
+    /// 是否为 TeamSpeak ServerQuery 客户端（`client_type == 1`）。
+    #[frb(default = "false")]
+    pub is_server_query: bool,
     #[frb(default = "ClientType.standard")]
     pub client_type: ClientType,
     pub app_name: Option<String>,
@@ -2517,6 +2520,7 @@ impl From<CoreClientView> for ClientView {
             server_groups: view.server_groups,
             country: view.country,
             is_streaming: view.is_streaming,
+            is_server_query: view.is_server_query,
             client_type: view.client_type.into(),
             app_name: view.app_name,
             app_version: view.app_version,
@@ -3212,6 +3216,7 @@ mod tests {
             channel_id: 5,
             talk_power: 75,
             is_streaming: true,
+            is_server_query: true,
             input_muted: Some(true),
             output_muted: Some(false),
             output_only_muted: Some(true),
@@ -3245,6 +3250,7 @@ mod tests {
                     && client.channel_id == 5
                     && client.talk_power == 75
                     && client.is_streaming
+                    && client.is_server_query
                     && client.input_muted == Some(true)
                     && client.output_only_muted == Some(true)
                     && client.has_input_hardware == Some(false)

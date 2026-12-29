@@ -874,8 +874,7 @@ class _MemberTile extends ConsumerWidget {
     );
     final locallyMuted = ref.watch(
       sessionViewProvider.select(
-        (view) =>
-            client.id != view.selfClientId && view.isLocallyMuted(client.uid),
+        (view) => view.isClientLocallyMutedVisible(client),
       ),
     );
     // 服务器不回显自己的声音，自己说话由 SelfSpeaking 事件单独表达。
@@ -903,7 +902,9 @@ class _MemberTile extends ConsumerWidget {
     final memberLabels = <String>[
       client.nickname,
       if (speaking) l10n.memberSpeaking,
-      if (isAi)
+      if (client.isServerQuery)
+        l10n.clientTypeServerQuery
+      else if (isAi)
         l10n.clientTypeAiAssistant
       else if (client.clientType == ClientType.bot)
         l10n.clientTypeBot
@@ -949,7 +950,19 @@ class _MemberTile extends ConsumerWidget {
                         ),
                       ),
                     ),
-                    if (isAi) ...[
+                    if (client.isServerQuery) ...[
+                      const SizedBox(width: 4),
+                      Semantics(
+                        label: l10n.clientTypeServerQuery,
+                        child: Icon(
+                          Icons.terminal_rounded,
+                          size: 13,
+                          color: selected
+                              ? scheme.onPrimaryContainer
+                              : scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ] else if (isAi) ...[
                       const SizedBox(width: 4),
                       Semantics(
                         label: l10n.clientTypeAiAssistant,

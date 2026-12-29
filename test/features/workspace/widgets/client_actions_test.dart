@@ -490,6 +490,89 @@ void main() {
       expect(openedUrls, ['https://panel.example.com/bot']);
     },
   );
+
+  testWidgets(
+    'ServerQuery client actions hide local audio and screen watch while keeping direct chat, poke, permissions, and kick',
+    (tester) async {
+      const queryClient = ClientView(
+        id: 30,
+        nickname: 'serveradmin',
+        uid: 'serveradmin',
+        channelId: 1,
+        isServerQuery: true,
+      );
+      final container = ProviderContainer(
+        overrides: [
+          sessionViewProvider.overrideWith(_QueryStreamController.new),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: buildAppTheme(Brightness.light),
+            locale: const Locale('zh'),
+            localizationsDelegates: appLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            builder: (context, child) =>
+                PrismRootScope(brightness: Brightness.light, child: child!),
+            home: const Scaffold(
+              body: ClientActionsButton(
+                client: queryClient,
+                child: SizedBox(
+                  width: 240,
+                  height: 40,
+                  child: Text('serveradmin'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('serveradmin'), buttons: kSecondaryButton);
+      await tester.pumpAndSettle();
+
+      final popupMenu = tester.widget<PopupMenu>(find.byType(PopupMenu));
+      final labels = popupMenu.items.map((item) => item.label).toList();
+      expect(labels, isNot(contains(_zh.memberLocalAudio)));
+      expect(labels, isNot(contains(_zh.streamWatchScreen)));
+      expect(labels, isNot(contains(_zh.streamStopWatching)));
+      expect(labels, [
+        _zh.chatDirectAction,
+        _zh.pokeAction,
+        _zh.memberPermissions,
+        _zh.kickChannel,
+        _zh.kickServer,
+      ]);
+    },
+  );
+}
+
+class _QueryStreamController extends SessionController {
+  @override
+  SessionView build() => const SessionView(
+    state: CoreSessionState.connected(
+      clientId: 1,
+      channelId: 1,
+      screenShareSupported: true,
+    ),
+    clients: [
+      ClientView(id: 1, nickname: 'Self', uid: 'self', channelId: 1),
+      ClientView(
+        id: 30,
+        nickname: 'serveradmin',
+        uid: 'serveradmin',
+        channelId: 1,
+        isServerQuery: true,
+      ),
+    ],
+    streams: [
+      StreamView(id: 'stream-30', clientId: 30, name: 'Ghost', hasAudio: false),
+    ],
+  );
 }
 
 class _BoundSelfController extends SessionController {

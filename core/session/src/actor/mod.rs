@@ -404,15 +404,9 @@ pub(crate) enum SessionSignal {
         channel_id: u64,
     },
     /// ViewStore 就绪或版本推进：触发 Actor 从 `Client::channels()` / `Client::clients()` 同步视图。
-    ViewUpdated {
-        epoch: u64,
-        revision: u64,
-    },
+    ViewUpdated { epoch: u64, revision: u64 },
     /// 服务端取消了某个频道的订阅（`notifychannelunsubscribed`）。
-    ChannelUnsubscribed {
-        epoch: u64,
-        channel_id: u64,
-    },
+    ChannelUnsubscribed { epoch: u64, channel_id: u64 },
     /// 服务端实时频道创建通知（`notifychannelcreated`）。
     ChannelCreated {
         epoch: u64,
@@ -434,15 +428,9 @@ pub(crate) enum SessionSignal {
         event: Box<tsclient_rs::ChannelDeletedEvent>,
     },
     /// 服务端频道描述变更通知（`notifychanneldescriptionchanged`）。
-    ChannelDescriptionChanged {
-        epoch: u64,
-        channel_id: u64,
-    },
+    ChannelDescriptionChanged { epoch: u64, channel_id: u64 },
     /// 服务端频道密码状态变更通知（`notifychannelpasswordchanged`）。
-    ChannelPasswordChanged {
-        epoch: u64,
-        channel_id: u64,
-    },
+    ChannelPasswordChanged { epoch: u64, channel_id: u64 },
     /// 私聊对端正在输入通知（`notifyclientchatcomposing`）。
     ClientChatComposing {
         epoch: u64,
@@ -450,10 +438,7 @@ pub(crate) enum SessionSignal {
         uid: String,
     },
     /// 私聊对端关闭私聊通知（`notifyclientchatclosed`）。
-    ClientChatClosed {
-        epoch: u64,
-        client_id: i32,
-    },
+    ClientChatClosed { epoch: u64, client_id: i32 },
     /// 成员属性差量或合并快照变更：经 Actor 统一处理头像三态补丁、自身权限组与语音标志。
     ClientUpdated {
         epoch: u64,
@@ -473,6 +458,7 @@ pub(crate) enum SessionSignal {
     ClientLeft {
         epoch: u64,
         id: i32,
+        previous_is_server_query: Option<bool>,
     },
     PluginCommand {
         epoch: u64,
@@ -542,10 +528,7 @@ pub(crate) enum SessionSignal {
         items: Vec<HashMap<String, String>>,
     },
     /// `initserver` / `notifyserveredited` / `notifyserverupdated` 带来的服务器图标变化。
-    ServerInfoUpdated {
-        epoch: u64,
-        icon_id: Option<u32>,
-    },
+    ServerInfoUpdated { epoch: u64, icon_id: Option<u32> },
     /// 当前连接的服务器自定义图标下载完成。
     ServerIconFetched {
         epoch: u64,
@@ -620,9 +603,7 @@ pub(crate) enum SessionSignal {
         abort: AbortSignal,
     },
     /// 单次 TCP 传输任务结束后，回交 Actor 清理服务端传输 ID 映射。
-    TransferFinishedCleanup {
-        id: u64,
-    },
+    TransferFinishedCleanup { id: u64 },
     /// 频道聊天图片磁盘缓存读取完成。
     ChannelImageDiskLoaded {
         epoch: u64,
@@ -640,10 +621,7 @@ pub(crate) enum SessionSignal {
         result: Result<Vec<u8>, SessionError>,
     },
     /// 开放协议延迟定时器触发（去抖尾随广播或失败单次重试）。
-    OpenProtocolTimer {
-        epoch: u64,
-        token: TimerToken,
-    },
+    OpenProtocolTimer { epoch: u64, token: TimerToken },
     /// 开放协议非阻塞发送结果回传，用于确认成功、防洪熔断或回滚限流状态。
     OpenProtocolSendResult {
         epoch: u64,
@@ -654,18 +632,11 @@ pub(crate) enum SessionSignal {
         error: Option<String>,
     },
     /// 节流/退避延迟后的自身语音状态上报。
-    ReportVoiceFlags {
-        epoch: u64,
-        seq: u64,
-    },
+    ReportVoiceFlags { epoch: u64, seq: u64 },
     /// 权限变更通知，经 actor 串行化以支持低占用休眠合并。
-    AccessChanged {
-        epoch: u64,
-    },
+    AccessChanged { epoch: u64 },
     /// 休眠期间跳过了周期目录轮询，唤醒前台后执行一次确定性权威快照同步。
-    WakeupDirectorySync {
-        epoch: u64,
-    },
+    WakeupDirectorySync { epoch: u64 },
     /// 来自音频线程的非上行控制事件（状态/说话人/错误）。
     AudioControl(AudioEvent),
 }
@@ -712,6 +683,7 @@ pub(crate) struct Actor {
     sound_cues: SoundCuesSettings,
     sound_cues_dirty: bool,
     sound_cue_store: crate::sound_cues::SoundCueStore,
+    show_server_query_clients: bool,
     channel_roster_channel_id: u64,
     channel_peers_snapshot: HashSet<i32>,
     #[cfg(test)]
@@ -817,10 +789,35 @@ impl Actor {
             .collect();
         let media =
             MediaTransferState::new_with_avatar_disk(&store_path, &active_server_ids, avatar_disk);
-        let mut initial_audio = if store_path.as_os_str().is_empty() {
-            AudioSettings::default()
+        let audio_sync_tx = commands.clone();
+        SettingsManager::subscribe_audio(move |audio| {
+            audio_sync_tx
+                .send(SessionCommand::SyncAudioSettings(audio.clone()))
+                .is_ok()
+        });
+        let query_sync_tx = commands.clone();
+        SettingsManager::subscribe_show_server_query_clients(move |enabled| {
+            query_sync_tx
+                .send(SessionCommand::ShowServerQueryClientsChanged(enabled))
+                .is_ok()
+        });
+        let (mut initial_audio, initial_show_server_query_clients) = if store_path
+            .as_os_str()
+            .is_empty()
+        {
+            (AudioSettings::default(), false)
         } else {
-            SettingsManager::with(|s| s.audio.clone()).unwrap_or_default()
+            match SettingsManager::with(|s| (s.audio.clone(), s.ui.show_server_query_clients)) {
+                Ok(snapshot) => snapshot,
+                Err(err) => {
+                    tracing::debug!(
+                        target: "session",
+                        error = %err,
+                        "settings manager unavailable during actor init; falling back to defaults"
+                    );
+                    (AudioSettings::default(), false)
+                }
+            }
         };
         initial_audio.normalize_mic_gains();
         initial_audio.normalize_member_audio();
@@ -841,12 +838,6 @@ impl Actor {
         );
         let _ = voice.set_noise_suppression(initial_audio.noise_suppression);
         let _ = voice.set_mic_gain_db(initial_mic_gain_db);
-        let audio_sync_tx = commands.clone();
-        SettingsManager::subscribe_audio(move |audio| {
-            audio_sync_tx
-                .send(SessionCommand::SyncAudioSettings(audio.clone()))
-                .is_ok()
-        });
         let initial_voice_state = VoiceStateView {
             mic_gain_db: initial_mic_gain_db,
             ..VoiceStateView::default()
@@ -884,6 +875,7 @@ impl Actor {
             sound_cues: initial_sound_cues,
             sound_cues_dirty: false,
             sound_cue_store: crate::sound_cues::SoundCueStore::new(),
+            show_server_query_clients: initial_show_server_query_clients,
             channel_roster_channel_id: 0,
             channel_peers_snapshot: HashSet::new(),
             #[cfg(test)]
@@ -1128,6 +1120,66 @@ impl Actor {
         self.hydration.replace(self.build_hydration_mirror_state());
     }
 
+    pub(in crate::actor) fn is_client_visible(&self, client: &ClientView) -> bool {
+        self.show_server_query_clients || !client.is_server_query
+    }
+
+    pub(in crate::actor) fn visible_clients(&self, clients: &[ClientView]) -> Vec<ClientView> {
+        if self.show_server_query_clients {
+            return clients.to_vec();
+        }
+        clients
+            .iter()
+            .filter(|client| self.is_client_visible(client))
+            .cloned()
+            .collect()
+    }
+
+    pub(in crate::actor) fn visible_client_arcs(
+        &self,
+        clients: &[Arc<ClientView>],
+    ) -> Vec<Arc<ClientView>> {
+        if self.show_server_query_clients {
+            return clients.to_vec();
+        }
+        clients
+            .iter()
+            .filter(|client| self.is_client_visible(client))
+            .cloned()
+            .collect()
+    }
+
+    pub(in crate::actor) fn visible_clients_equal(
+        &self,
+        prev: &[Arc<ClientView>],
+        next: &[ClientView],
+    ) -> bool {
+        prev.iter()
+            .map(Arc::as_ref)
+            .filter(|client| self.is_client_visible(client))
+            .eq(next.iter().filter(|client| self.is_client_visible(client)))
+    }
+
+    pub(in crate::actor) fn set_show_server_query_clients(&mut self, enabled: bool) {
+        if self.show_server_query_clients == enabled {
+            return;
+        }
+        self.show_server_query_clients = enabled;
+        tracing::info!(
+            target: "session",
+            enabled,
+            "updated show_server_query_clients"
+        );
+        if self.self_channel_id != 0 && self.channel_roster_channel_id == self.self_channel_id {
+            self.rebuild_channel_peers_silently(self.self_channel_id);
+        }
+        if matches!(self.state, SessionState::Connected { .. })
+            && let Some((channels, clients)) = self.directory.snapshot_clone()
+        {
+            self.emit_ui_snapshot(channels, clients, false);
+        }
+    }
+
     pub(super) fn sync_hydration_directory(&self) {
         if !matches!(self.state, SessionState::Connected { .. }) {
             self.hydration.update(|snap| {
@@ -1138,9 +1190,10 @@ impl Actor {
             return;
         }
         if let Some((channels, clients)) = self.directory.snapshot_arcs() {
+            let visible = self.visible_client_arcs(&clients);
             self.hydration.update(|snap| {
                 snap.channels = Some(channels);
-                snap.clients = clients;
+                snap.clients = visible;
             });
         }
     }
@@ -1172,14 +1225,22 @@ impl Actor {
         }
         match event {
             SessionEvent::ClientJoined(client) | SessionEvent::ClientMoved(client) => {
-                if let Some(shared) = self.directory.snapshot_client_arc(client.id) {
+                if !self.is_client_visible(client) {
+                    self.hydration.update(|snap| {
+                        snap.clients.retain(|existing| existing.id != client.id);
+                    });
+                } else if let Some(shared) = self.directory.snapshot_client_arc(client.id) {
                     self.hydration.update(|snap| {
                         snapshot::upsert_sorted_client_arc(&mut snap.clients, shared);
                     });
                 }
             }
             SessionEvent::ClientUpdated(client) => {
-                if let Some(shared) = self.directory.snapshot_client_arc(client.id) {
+                if !self.is_client_visible(client) {
+                    self.hydration.update(|snap| {
+                        snap.clients.retain(|existing| existing.id != client.id);
+                    });
+                } else if let Some(shared) = self.directory.snapshot_client_arc(client.id) {
                     let mut updated = false;
                     self.hydration.update(|snap| {
                         updated = snapshot::update_existing_sorted_client_arc(
@@ -1382,7 +1443,7 @@ impl Actor {
         let connected = matches!(self.state, SessionState::Connected { .. });
         let (channels, clients) = if connected {
             match self.directory.snapshot_arcs() {
-                Some((channels, clients)) => (Some(channels), clients),
+                Some((channels, clients)) => (Some(channels), self.visible_client_arcs(&clients)),
                 None => (None, Vec::new()),
             }
         } else {

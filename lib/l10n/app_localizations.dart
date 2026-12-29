@@ -2507,6 +2507,12 @@ abstract class AppLocalizations {
   /// **'FlSpeak client'**
   String get clientTypeFlSpeak;
 
+  /// No description provided for @clientTypeServerQuery.
+  ///
+  /// In en, this message translates to:
+  /// **'ServerQuery client'**
+  String get clientTypeServerQuery;
+
   /// No description provided for @memberClientSoftware.
   ///
   /// In en, this message translates to:
@@ -2848,6 +2854,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Close to tray'**
   String get settingsCloseToTray;
+
+  /// No description provided for @settingsShowServerQueryClients.
+  ///
+  /// In en, this message translates to:
+  /// **'Show ServerQuery clients'**
+  String get settingsShowServerQueryClients;
 
   /// No description provided for @trayShowWindow.
   ///

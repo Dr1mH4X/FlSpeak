@@ -495,6 +495,7 @@ impl Actor {
                 .filter(|client| {
                     client.channel_id == self.self_channel_id
                         && Some(client.id) != self.self_client_id
+                        && !client.is_server_query
                         && client.is_priority_speaker == Some(true)
                 })
                 .map(|client| client.id)

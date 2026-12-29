@@ -1290,6 +1290,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get clientTypeFlSpeak => 'FlSpeak 客户端';
 
   @override
+  String get clientTypeServerQuery => 'ServerQuery 客户端';
+
+  @override
   String get memberClientSoftware => '客户端';
 
   @override
@@ -1465,6 +1468,9 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get settingsCloseToTray => '关闭至托盘';
+
+  @override
+  String get settingsShowServerQueryClients => '显示 ServerQuery 客户端';
 
   @override
   String get trayShowWindow => '显示 FlSpeak';

@@ -57,7 +57,11 @@ impl Actor {
                 if epoch != self.connection_epoch {
                     return;
                 }
-                if let Some(prev) = self.directory.known_client_row(client.id) {
+                let prev = self.directory.known_client_row(client.id);
+                let was_visible = prev.as_ref().map(|p| self.is_client_visible(p));
+                if let Some(prev) = prev
+                    && prev.is_server_query == client.is_server_query
+                {
                     if client.nickname.is_empty() && !prev.nickname.is_empty() {
                         client.nickname = prev.nickname;
                     }
@@ -104,14 +108,26 @@ impl Actor {
                 }
                 let client_id = client.id;
                 let client_channel_id = client.channel_id;
-                self.open_protocol_peer_joined(client.id, &client.uid);
+                let visible = self.is_client_visible(&client);
+                if was_visible == Some(true) && !visible {
+                    self.channel_peers_snapshot.remove(&client_id);
+                    self.open_protocol_peer_left(client_id);
+                    self.on_stream_peer_left(client_id);
+                }
+                if !client.is_server_query {
+                    self.open_protocol_peer_joined(client.id, &client.uid);
+                }
                 self.enrich_client(&mut client);
                 self.directory.upsert_client(client.clone());
-                self.emit_ui_directory_event(SessionEvent::ClientJoined(client));
                 self.record_client_channel(client_id, client_channel_id);
                 self.sync_priority_speakers();
                 self.sync_member_audio_overrides();
-                self.on_peer_joined_channel(client_id, client_channel_id);
+                self.on_peer_joined_channel(&client);
+                if visible {
+                    self.emit_ui_directory_event(SessionEvent::ClientJoined(client));
+                } else if was_visible == Some(true) {
+                    self.emit_ui_directory_event(SessionEvent::ClientLeft { id: client_id });
+                }
                 self.sync_streams_view();
             }
             SessionSignal::ClientMoved {
@@ -128,17 +144,28 @@ impl Actor {
                     self.on_self_moved(channel_id).await
                 } else {
                     self.on_stream_peer_moved(id, channel_id);
-                    self.on_peer_moved_channel(id, channel_id);
+                    self.on_peer_moved_channel(&moved_client);
                     false
                 };
-                if !snapshot_emitted {
+                if !snapshot_emitted && self.is_client_visible(&moved_client) {
                     self.emit_ui_directory_event(SessionEvent::ClientMoved(moved_client));
                 }
                 self.sync_priority_speakers();
                 self.sync_member_audio_overrides();
             }
-            SessionSignal::ClientLeft { epoch, id } => {
+            SessionSignal::ClientLeft {
+                epoch,
+                id,
+                previous_is_server_query,
+            } => {
                 if epoch == self.connection_epoch {
+                    let was_visible = match self.directory.known_client_row(id) {
+                        Some(ref row) => self.is_client_visible(row),
+                        None => {
+                            self.show_server_query_clients
+                                || !previous_is_server_query.unwrap_or(false)
+                        }
+                    };
                     self.directory.remove_client(id);
                     self.clear_dm_typing_peer(id);
                     self.open_protocol_peer_left(id);
@@ -146,7 +173,9 @@ impl Actor {
                     self.on_peer_left_channel(id);
                     self.sync_priority_speakers();
                     self.sync_member_audio_overrides();
-                    self.emit_ui_directory_event(SessionEvent::ClientLeft { id });
+                    if was_visible {
+                        self.emit_ui_directory_event(SessionEvent::ClientLeft { id });
+                    }
                 }
             }
             SessionSignal::PluginCommand { epoch, event } => {
@@ -381,6 +410,7 @@ impl Actor {
                     }
                 }
                 let existing = self.directory.known_client_row(id);
+                let was_visible = existing.as_ref().map(|prev| self.is_client_visible(prev));
                 let mut row = match (event.current, existing) {
                     (Some(current), Some(prev)) => snapshot::merge_client_from_current(
                         ClientView::from(current),
@@ -449,10 +479,37 @@ impl Actor {
                     }
                 }
                 self.enrich_client(&mut row);
-                self.directory.update_existing_client(row.clone());
+                let now_visible = self.is_client_visible(&row);
+                if was_visible == Some(false) && now_visible {
+                    self.directory.upsert_client(row.clone());
+                } else {
+                    self.directory.update_existing_client(row.clone());
+                }
                 self.sync_priority_speakers();
                 self.sync_member_audio_overrides();
-                self.emit_ui_directory_event(SessionEvent::ClientUpdated(row));
+                match (was_visible, now_visible) {
+                    (Some(true), true) | (None, true) => {
+                        self.emit_ui_directory_event(SessionEvent::ClientUpdated(row));
+                    }
+                    (Some(true), false) => {
+                        self.channel_peers_snapshot.remove(&id);
+                        self.open_protocol_peer_left(id);
+                        self.on_stream_peer_left(id);
+                        self.emit_ui_directory_event(SessionEvent::ClientLeft { id });
+                    }
+                    (Some(false), true) => {
+                        if !row.is_server_query {
+                            self.open_protocol_peer_joined(row.id, &row.uid);
+                        }
+                        if self.self_channel_id != 0
+                            && self.channel_roster_channel_id == self.self_channel_id
+                        {
+                            self.rebuild_channel_peers_silently(self.self_channel_id);
+                        }
+                        self.emit_ui_directory_event(SessionEvent::ClientJoined(row));
+                    }
+                    (Some(false), false) | (None, false) => {}
+                }
             }
             SessionSignal::Disconnected {
                 epoch,

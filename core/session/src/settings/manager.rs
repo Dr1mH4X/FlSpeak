@@ -20,6 +20,9 @@ use crate::settings::secrets::{
 static SETTINGS_MANAGER: OnceLock<SettingsManager> = OnceLock::new();
 type AudioListener = Box<dyn Fn(&AudioSettings) -> bool + Send + Sync>;
 static AUDIO_LISTENERS: OnceLock<RwLock<Vec<AudioListener>>> = OnceLock::new();
+type ShowServerQueryClientsListener = Box<dyn Fn(bool) -> bool + Send + Sync>;
+static SHOW_SERVER_QUERY_CLIENTS_LISTENERS: OnceLock<RwLock<Vec<ShowServerQueryClientsListener>>> =
+    OnceLock::new();
 
 /// 跨 FFI 暴露给 Dart 的非敏感配置视图（显式剥离 `network`）。
 #[derive(Serialize)]
@@ -49,6 +52,26 @@ impl SettingsManager {
 
     fn notify_audio_listeners(audio: &AudioSettings) {
         Self::listeners().write().retain(|listener| listener(audio));
+    }
+
+    fn show_server_query_clients_listeners() -> &'static RwLock<Vec<ShowServerQueryClientsListener>>
+    {
+        SHOW_SERVER_QUERY_CLIENTS_LISTENERS.get_or_init(|| RwLock::new(Vec::new()))
+    }
+
+    /// 订阅「显示 ServerQuery 客户端」开关变更；返回 `false` 时自动注销监听器。
+    pub fn subscribe_show_server_query_clients(
+        listener: impl Fn(bool) -> bool + Send + Sync + 'static,
+    ) {
+        Self::show_server_query_clients_listeners()
+            .write()
+            .push(Box::new(listener));
+    }
+
+    fn notify_show_server_query_clients_listeners(enabled: bool) {
+        Self::show_server_query_clients_listeners()
+            .write()
+            .retain(|listener| listener(enabled));
     }
 
     fn paths_match(a: &Path, b: &Path) -> bool {
@@ -114,6 +137,7 @@ impl SettingsManager {
                 *guard = loaded.clone();
             }
             Self::notify_audio_listeners(&loaded.audio);
+            Self::notify_show_server_query_clients_listeners(loaded.ui.show_server_query_clients);
             return Ok(existing);
         }
 
@@ -125,6 +149,7 @@ impl SettingsManager {
 
         let _ = SETTINGS_MANAGER.set(manager);
         Self::notify_audio_listeners(&loaded.audio);
+        Self::notify_show_server_query_clients_listeners(loaded.ui.show_server_query_clients);
         SETTINGS_MANAGER
             .get()
             .ok_or_else(|| "failed to initialize the SettingsManager singleton".to_string())
@@ -312,7 +337,7 @@ impl SettingsManager {
         notify_audio: bool,
     ) -> Result<R, String> {
         let manager = Self::global()?;
-        let (result, changed_audio) = {
+        let (result, changed_audio, changed_show_server_query) = {
             let path_guard = manager.path.read();
             let mut guard = manager.inner.write();
 
@@ -323,10 +348,16 @@ impl SettingsManager {
             }
             let changed_audio =
                 (notify_audio && guard.audio != prev_settings.audio).then(|| guard.audio.clone());
-            (result, changed_audio)
+            let changed_show_server_query = (guard.ui.show_server_query_clients
+                != prev_settings.ui.show_server_query_clients)
+                .then_some(guard.ui.show_server_query_clients);
+            (result, changed_audio, changed_show_server_query)
         };
         if let Some(audio) = changed_audio {
             Self::notify_audio_listeners(&audio);
+        }
+        if let Some(enabled) = changed_show_server_query {
+            Self::notify_show_server_query_clients_listeners(enabled);
         }
         Ok(result)
     }
@@ -609,6 +640,12 @@ impl SettingsManager {
             }
             if let Some(val) = parsed.get("closeToTray").and_then(|v| v.as_bool()) {
                 migrated.ui.close_to_tray = val;
+            }
+            if let Some(val) = parsed
+                .get("showServerQueryClients")
+                .and_then(|v| v.as_bool())
+            {
+                migrated.ui.show_server_query_clients = val;
             }
             if let Some(audio) = parsed.get("audio")
                 && let Ok(audio_settings) = serde_json::from_value::<AudioSettings>(audio.clone())
@@ -1882,6 +1919,97 @@ mod tests {
         assert_eq!(parsed_dirty.ui.nickname, "PaddedUser");
         assert_eq!(parsed_dirty.audio.mic_gain_for("mic-1"), 20);
         assert!(dirty_needs_save);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn show_server_query_clients_listener_fires_only_on_change_and_prunes_dead_listeners() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let _guard = TEST_SETTINGS_LOCK.lock().await;
+        let dir = std::env::temp_dir().join(format!(
+            "flspeak-settings-sq-listener-{:x}",
+            rand::random::<u64>()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("preferences.json");
+        SettingsManager::init(path.clone()).unwrap();
+        assert!(!SettingsManager::get().unwrap().ui.show_server_query_clients);
+
+        let observed = Arc::new(parking_lot::Mutex::new(Vec::<bool>::new()));
+        let active = Arc::new(AtomicBool::new(true));
+        {
+            let observed_cb = Arc::clone(&observed);
+            let active_cb = Arc::clone(&active);
+            SettingsManager::subscribe_show_server_query_clients(move |enabled| {
+                if !active_cb.load(Ordering::Relaxed) {
+                    return false;
+                }
+                observed_cb.lock().push(enabled);
+                true
+            });
+        }
+
+        // Unrelated UI mutations must not fire the listener.
+        SettingsManager::update_ui(|ui| {
+            ui.nickname = "NoopQueryToggle".into();
+            ui.close_to_tray = false;
+        })
+        .unwrap();
+        assert!(observed.lock().is_empty());
+
+        // Enabling fires once; re-writing the same value is a no-op.
+        SettingsManager::update_preferences_from_json(
+            r#"{"nickname":"NoopQueryToggle","showServerQueryClients":true}"#,
+            None,
+        )
+        .unwrap();
+        assert_eq!(*observed.lock(), vec![true]);
+        SettingsManager::update_preferences_from_json(
+            r#"{"nickname":"NoopQueryToggle","showServerQueryClients":true}"#,
+            None,
+        )
+        .unwrap();
+        assert_eq!(*observed.lock(), vec![true]);
+
+        // Disabling fires once with false.
+        SettingsManager::update_preferences_from_json(
+            r#"{"nickname":"NoopQueryToggle","showServerQueryClients":false}"#,
+            None,
+        )
+        .unwrap();
+        assert_eq!(*observed.lock(), vec![true, false]);
+
+        // Returning false unregisters the listener.
+        active.store(false, Ordering::Relaxed);
+        SettingsManager::update_ui(|ui| ui.show_server_query_clients = true).unwrap();
+        assert_eq!(*observed.lock(), vec![true, false]);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_flat_json_migrates_show_server_query_clients() {
+        let dir = std::env::temp_dir().join(format!(
+            "flspeak-settings-legacy-sq-{:x}",
+            rand::random::<u64>()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("preferences.json");
+
+        std::fs::write(
+            &path,
+            r#"{"nickname":"LegacySq","showServerQueryClients":true}"#,
+        )
+        .unwrap();
+        let migrated = SettingsManager::load_and_migrate(&path).unwrap();
+        assert!(migrated.ui.show_server_query_clients);
+
+        std::fs::write(&path, r#"{"nickname":"LegacySqDefault"}"#).unwrap();
+        let migrated_default = SettingsManager::load_and_migrate(&path).unwrap();
+        assert!(!migrated_default.ui.show_server_query_clients);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

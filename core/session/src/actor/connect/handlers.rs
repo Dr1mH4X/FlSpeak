@@ -95,7 +95,15 @@ pub(super) fn register_handlers(
             return;
         }
         if let ProtocolEvent::ClientLeave(ev) = event {
-            let _ = left.send(SessionSignal::ClientLeft { epoch, id: ev.id });
+            let previous_is_server_query = ev
+                .previous
+                .as_ref()
+                .map(|prev| snapshot::is_server_query_type(prev.r#type));
+            let _ = left.send(SessionSignal::ClientLeft {
+                epoch,
+                id: ev.id,
+                previous_is_server_query,
+            });
         }
     }));
 

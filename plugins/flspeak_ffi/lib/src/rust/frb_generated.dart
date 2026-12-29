@@ -5813,8 +5813,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ClientView dco_decode_client_view(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 27)
-      throw Exception('unexpected arr length: expect 27 but see ${arr.length}');
+    if (arr.length != 28)
+      throw Exception('unexpected arr length: expect 28 but see ${arr.length}');
     return ClientView(
       id: dco_decode_i_32(arr[0]),
       nickname: dco_decode_String(arr[1]),
@@ -5835,14 +5835,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       serverGroups: dco_decode_list_CastedPrimitive_u_64(arr[16]),
       country: dco_decode_opt_String(arr[17]),
       isStreaming: dco_decode_bool(arr[18]),
-      clientType: dco_decode_client_type(arr[19]),
-      appName: dco_decode_opt_String(arr[20]),
-      appVersion: dco_decode_opt_String(arr[21]),
-      capabilities: dco_decode_list_String(arr[22]),
-      botCommands: dco_decode_list_bot_command_view(arr[23]),
-      botCommandsLoaded: dco_decode_bool(arr[24]),
-      botCommandPrefix: dco_decode_opt_String(arr[25]),
-      webPanel: dco_decode_opt_box_autoadd_web_panel_view(arr[26]),
+      isServerQuery: dco_decode_bool(arr[19]),
+      clientType: dco_decode_client_type(arr[20]),
+      appName: dco_decode_opt_String(arr[21]),
+      appVersion: dco_decode_opt_String(arr[22]),
+      capabilities: dco_decode_list_String(arr[23]),
+      botCommands: dco_decode_list_bot_command_view(arr[24]),
+      botCommandsLoaded: dco_decode_bool(arr[25]),
+      botCommandPrefix: dco_decode_opt_String(arr[26]),
+      webPanel: dco_decode_opt_box_autoadd_web_panel_view(arr[27]),
     );
   }
 
@@ -7524,6 +7525,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_serverGroups = sse_decode_list_CastedPrimitive_u_64(deserializer);
     var var_country = sse_decode_opt_String(deserializer);
     var var_isStreaming = sse_decode_bool(deserializer);
+    var var_isServerQuery = sse_decode_bool(deserializer);
     var var_clientType = sse_decode_client_type(deserializer);
     var var_appName = sse_decode_opt_String(deserializer);
     var var_appVersion = sse_decode_opt_String(deserializer);
@@ -7552,6 +7554,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       serverGroups: var_serverGroups,
       country: var_country,
       isStreaming: var_isStreaming,
+      isServerQuery: var_isServerQuery,
       clientType: var_clientType,
       appName: var_appName,
       appVersion: var_appVersion,
@@ -9642,6 +9645,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_list_CastedPrimitive_u_64(self.serverGroups, serializer);
     sse_encode_opt_String(self.country, serializer);
     sse_encode_bool(self.isStreaming, serializer);
+    sse_encode_bool(self.isServerQuery, serializer);
     sse_encode_client_type(self.clientType, serializer);
     sse_encode_opt_String(self.appName, serializer);
     sse_encode_opt_String(self.appVersion, serializer);

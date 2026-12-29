@@ -249,6 +249,10 @@ pub(super) fn update_existing_sorted_client_arc(
     }
 }
 
+pub(super) fn is_server_query_type(client_type: i32) -> bool {
+    tsclient_rs::ClientType::from_code(client_type) == Some(tsclient_rs::ClientType::Query)
+}
+
 pub(super) fn apply_changes_to_client_view(
     row: &mut ClientView,
     changes: &tsclient_rs::ClientChanges,
@@ -257,6 +261,9 @@ pub(super) fn apply_changes_to_client_view(
 
     if let Some(ref nickname) = changes.nickname {
         row.nickname = nickname.clone();
+    }
+    if let Some(client_type) = changes.r#type {
+        row.is_server_query = is_server_query_type(client_type);
     }
     match &changes.uid {
         Patch::Set(uid) => row.uid = uid.clone(),
@@ -358,6 +365,11 @@ pub(super) fn merge_client_from_current(
     if changes.is_streaming.is_unchanged() {
         row.is_streaming = row.is_streaming || prev.is_streaming;
     }
+    if let Some(client_type) = changes.r#type {
+        row.is_server_query = is_server_query_type(client_type);
+    } else {
+        row.is_server_query = row.is_server_query || prev.is_server_query;
+    }
     row
 }
 
@@ -377,6 +389,14 @@ pub(super) fn merge_clients(
     for mut client in incoming_clients {
         seen.insert(client.id);
         if let Some(prev) = prev_by_id.get(&client.id) {
+            let same_identity = (!client.uid.is_empty() && client.uid == prev.uid)
+                || (client.uid.is_empty()
+                    && prev.uid.is_empty()
+                    && !client.nickname.is_empty()
+                    && client.nickname == prev.nickname);
+            if same_identity && !client.is_server_query && prev.is_server_query {
+                client.is_server_query = true;
+            }
             if client.nickname.is_empty() && !prev.nickname.is_empty() {
                 client.nickname = prev.nickname.clone();
             }
@@ -487,6 +507,9 @@ pub(super) fn merged_clients(
             info.server_groups = info.server_groups.or(dir.server_groups);
             info.country = info.country.or(dir.country);
             info.is_streaming = dir.is_streaming.or(info.is_streaming);
+            if !is_server_query_type(info.r#type) && is_server_query_type(dir.r#type) {
+                info.r#type = dir.r#type;
+            }
         }
         rows.push(ClientView::from(info));
     }
@@ -542,6 +565,7 @@ impl From<ClientInfo> for ClientView {
             server_groups: info.server_groups.unwrap_or_default(),
             country: info.country,
             is_streaming: info.is_streaming.unwrap_or(false),
+            is_server_query: is_server_query_type(info.r#type),
             client_type: ClientType::Standard,
             app_name: None,
             app_version: None,
@@ -839,5 +863,214 @@ mod tests {
         assert_eq!(merged[0].max_clients, None);
         assert_eq!(merged[0].max_clients_limited, Some(false));
         assert_eq!(merged[0].password_protected, Some(false));
+    }
+
+    #[test]
+    fn server_query_flag_maps_from_client_info_and_survives_updates_and_merges() {
+        let query = ClientView::from(ClientInfo {
+            r#type: tsclient_rs::ClientType::Query as i32,
+            uid: Some("serveradmin".into()),
+            ..client_info(20, 5, "serveradmin")
+        });
+        assert!(query.is_server_query);
+        assert_eq!(query.client_type, ClientType::Standard);
+
+        let voice = ClientView::from(ClientInfo {
+            r#type: tsclient_rs::ClientType::Voice as i32,
+            uid: Some("voice-uid".into()),
+            ..client_info(21, 5, "Alice")
+        });
+        assert!(!voice.is_server_query);
+
+        // apply_changes_to_client_view updates only when changes.r#type is Some.
+        let mut updated = query.clone();
+        apply_changes_to_client_view(
+            &mut updated,
+            &tsclient_rs::ClientChanges {
+                nickname: Some("QueryRenamed".into()),
+                ..Default::default()
+            },
+        );
+        assert!(updated.is_server_query);
+        assert_eq!(updated.nickname, "QueryRenamed");
+
+        apply_changes_to_client_view(
+            &mut updated,
+            &tsclient_rs::ClientChanges {
+                r#type: Some(tsclient_rs::ClientType::Voice as i32),
+                ..Default::default()
+            },
+        );
+        assert!(!updated.is_server_query);
+
+        // merge_client_from_current preserves prev.is_server_query when changes.r#type is None,
+        // even if current.r#type defaulted to 0.
+        let merged_from_current = merge_client_from_current(
+            ClientView::from(ClientInfo {
+                r#type: 0,
+                uid: Some("serveradmin".into()),
+                ..client_info(20, 5, "serveradmin2")
+            }),
+            &query,
+            &tsclient_rs::ClientChanges {
+                nickname: Some("serveradmin2".into()),
+                r#type: None,
+                ..Default::default()
+            },
+            false,
+        );
+        assert!(merged_from_current.is_server_query);
+
+        // When changes.r#type is None and prev.is_server_query is false, current's Query flag is kept.
+        let current_query_preserved = merge_client_from_current(
+            ClientView::from(ClientInfo {
+                r#type: tsclient_rs::ClientType::Query as i32,
+                uid: Some("serveradmin".into()),
+                ..client_info(20, 5, "serveradmin")
+            }),
+            &ClientView {
+                id: 20,
+                nickname: "serveradmin".into(),
+                uid: "serveradmin".into(),
+                channel_id: 5,
+                is_server_query: false,
+                ..ClientView::default()
+            },
+            &tsclient_rs::ClientChanges {
+                nickname: Some("serveradmin".into()),
+                r#type: None,
+                ..Default::default()
+            },
+            false,
+        );
+        assert!(current_query_preserved.is_server_query);
+
+        // Explicit changes.r#type overrides prev.is_server_query.
+        let demoted = merge_client_from_current(
+            ClientView::from(ClientInfo {
+                r#type: 0,
+                uid: Some("serveradmin".into()),
+                ..client_info(20, 5, "serveradmin2")
+            }),
+            &query,
+            &tsclient_rs::ClientChanges {
+                r#type: Some(0),
+                ..Default::default()
+            },
+            false,
+        );
+        assert!(!demoted.is_server_query);
+
+        // merge_clients preserves is_server_query for same identity, but does not leak across UID reuse.
+        let same_uid_incoming = vec![ClientView {
+            id: 20,
+            nickname: "serveradmin".into(),
+            uid: "serveradmin".into(),
+            channel_id: 5,
+            is_server_query: false,
+            ..ClientView::default()
+        }];
+        let merged_same = merge_clients(same_uid_incoming, std::slice::from_ref(&query), true, 5);
+        assert!(merged_same[0].is_server_query);
+
+        let reused_clid_incoming = vec![ClientView {
+            id: 20,
+            nickname: "Bob".into(),
+            uid: "bob-uid".into(),
+            channel_id: 5,
+            is_server_query: false,
+            ..ClientView::default()
+        }];
+        let merged_reused =
+            merge_clients(reused_clid_incoming, std::slice::from_ref(&query), true, 5);
+        assert!(!merged_reused[0].is_server_query);
+
+        // Empty UID on either side must not contaminate a different voice client reusing the clid.
+        let query_without_uid = ClientView {
+            id: 20,
+            nickname: "serveradmin".into(),
+            uid: String::new(),
+            channel_id: 5,
+            is_server_query: true,
+            ..ClientView::default()
+        };
+        let voice_with_uid = vec![ClientView {
+            id: 20,
+            nickname: "Bob".into(),
+            uid: "bob-uid".into(),
+            channel_id: 5,
+            is_server_query: false,
+            ..ClientView::default()
+        }];
+        assert!(
+            !merge_clients(
+                voice_with_uid,
+                std::slice::from_ref(&query_without_uid),
+                true,
+                5
+            )[0]
+            .is_server_query
+        );
+
+        let voice_without_uid_different_nick = vec![ClientView {
+            id: 20,
+            nickname: "Bob".into(),
+            uid: String::new(),
+            channel_id: 5,
+            is_server_query: false,
+            ..ClientView::default()
+        }];
+        assert!(
+            !merge_clients(
+                voice_without_uid_different_nick.clone(),
+                std::slice::from_ref(&query),
+                true,
+                5
+            )[0]
+            .is_server_query
+        );
+        assert!(
+            !merge_clients(
+                voice_without_uid_different_nick,
+                std::slice::from_ref(&query_without_uid),
+                true,
+                5
+            )[0]
+            .is_server_query
+        );
+
+        // Both empty UIDs with identical non-empty nickname still preserve is_server_query.
+        let same_nick_empty_uid = vec![ClientView {
+            id: 20,
+            nickname: "serveradmin".into(),
+            uid: String::new(),
+            channel_id: 5,
+            is_server_query: false,
+            ..ClientView::default()
+        }];
+        assert!(
+            merge_clients(
+                same_nick_empty_uid,
+                std::slice::from_ref(&query_without_uid),
+                true,
+                5
+            )[0]
+            .is_server_query
+        );
+
+        // merged_clients retains Query type if either listed or directory reports Query.
+        let listed = vec![ClientInfo {
+            r#type: 0,
+            uid: Some("serveradmin".into()),
+            ..client_info(20, 5, "serveradmin")
+        }];
+        let directory = vec![ClientInfo {
+            r#type: tsclient_rs::ClientType::Query as i32,
+            uid: Some("serveradmin".into()),
+            ..client_info(20, 5, "serveradmin")
+        }];
+        let rows = merged_clients(listed, directory);
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].is_server_query);
     }
 }

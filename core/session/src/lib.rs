@@ -232,6 +232,8 @@ pub struct ClientView {
     pub country: Option<String>,
     /// 该成员当前是否在开播屏幕共享（服务端 `client_is_streaming`）。
     pub is_streaming: bool,
+    /// 是否为 TeamSpeak ServerQuery 客户端（`client_type == 1`）。
+    pub is_server_query: bool,
     pub client_type: ClientType,
     pub app_name: Option<String>,
     pub app_version: Option<String>,
@@ -966,6 +968,7 @@ pub enum SessionCommand {
         reply: oneshot::Sender<Result<(), SessionError>>,
     },
     SyncAudioSettings(AudioSettings),
+    ShowServerQueryClientsChanged(bool),
     Hydrate {
         reply: oneshot::Sender<SessionHydrationSnapshot>,
     },

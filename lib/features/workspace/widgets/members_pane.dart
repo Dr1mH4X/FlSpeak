@@ -121,12 +121,10 @@ class _MemberPaneRow extends ConsumerWidget {
       ),
     );
     final locallyMuted = view != null
-        ? (member.id != view.selfClientId && view.isLocallyMuted(member.uid))
+        ? view.isClientLocallyMutedVisible(member)
         : ref.watch(
             sessionViewProvider.select(
-              (state) =>
-                  member.id != state.selfClientId &&
-                  state.isLocallyMuted(member.uid),
+              (state) => state.isClientLocallyMutedVisible(member),
             ),
           );
     final speaking = view != null
@@ -162,17 +160,37 @@ class _MemberPaneRow extends ConsumerWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    member.nickname,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: context.texts.bodyMedium?.copyWith(
-                      fontWeight: FontWeight.w500,
-                      color: foreground,
-                    ),
+                  Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          member.nickname,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: context.texts.bodyMedium?.copyWith(
+                            fontWeight: FontWeight.w500,
+                            color: foreground,
+                          ),
+                        ),
+                      ),
+                      if (member.isServerQuery) ...[
+                        const SizedBox(width: 4),
+                        ExcludeSemantics(
+                          child: Icon(
+                            Icons.terminal_rounded,
+                            size: 13,
+                            color: isSelected
+                                ? scheme.onPrimaryContainer
+                                : scheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ],
                   ),
                   Text(
-                    speaking
+                    member.isServerQuery
+                        ? l10n.clientTypeServerQuery
+                        : speaking
                         ? l10n.memberSpeaking
                         : (member.away ?? false)
                         ? l10n.memberAway

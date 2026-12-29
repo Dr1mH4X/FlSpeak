@@ -461,6 +461,9 @@ pub struct UiSettings {
     /// 关闭主窗口时是否隐藏至系统托盘（仅桌面端生效）。
     #[serde(default = "default_true")]
     pub close_to_tray: bool,
+    /// 是否显示 ServerQuery 客户端（联动成员可见性与频道进出提示音）。
+    #[serde(default)]
+    pub show_server_query_clients: bool,
     /// 日志等级：debug / info / warning / error。
     pub log_level: String,
 }
@@ -723,6 +726,7 @@ impl Default for UiSettings {
             screen_share_degradation: "maintainFramerate".to_string(),
             auto_check_update: true,
             close_to_tray: true,
+            show_server_query_clients: false,
             log_level: Self::default_log_level().to_string(),
         }
     }
@@ -1198,5 +1202,19 @@ mod tests {
 
         let reloaded: UiSettings = serde_json::from_value(encoded).unwrap();
         assert_eq!(reloaded.collapsed_channels, parsed.collapsed_channels);
+    }
+
+    #[test]
+    fn ui_settings_show_server_query_clients_defaults_false_and_backfills_legacy_json() {
+        assert!(!UiSettings::default().show_server_query_clients);
+
+        let legacy: UiSettings = serde_json::from_str(r#"{"nickname":"Alice"}"#).unwrap();
+        assert!(!legacy.show_server_query_clients);
+
+        let enabled: UiSettings =
+            serde_json::from_str(r#"{"showServerQueryClients":true}"#).unwrap();
+        assert!(enabled.show_server_query_clients);
+        let encoded = serde_json::to_value(&enabled).unwrap();
+        assert_eq!(encoded["showServerQueryClients"], serde_json::json!(true));
     }
 }

@@ -840,6 +840,9 @@ impl Actor {
                 }
                 self.apply_audio_settings(&audio);
             }
+            SessionCommand::ShowServerQueryClientsChanged(enabled) => {
+                self.set_show_server_query_clients(enabled);
+            }
             SessionCommand::Hydrate { reply } => {
                 let _ = reply.send(self.build_hydration_snapshot());
             }

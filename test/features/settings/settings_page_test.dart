@@ -2527,4 +2527,85 @@ void main() {
       },
     );
   }
+
+  testWidgets(
+    'show ServerQuery clients switch defaults off, toggles preference, has no subtitle, and exposes semanticLabel',
+    (tester) async {
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(_Core()),
+          sessionViewProvider.overrideWith(_Session.new),
+          updateProvider.overrideWith(_Update.new),
+          appVersionProvider.overrideWithValue('0.1.0'),
+          storePathProvider.overrideWithValue(
+            '/tmp/flspeak-sq/preferences.json',
+          ),
+          preferencesStoreProvider.overrideWithValue(
+            PreferencesStore.inMemory(
+              preferences: const SessionPreferences(
+                nickname: 'Test',
+                locale: 'zh',
+              ),
+            ),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: buildAppTheme(Brightness.light),
+            locale: const Locale('zh'),
+            localizationsDelegates: appLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            builder: (context, child) =>
+                PrismRootScope(brightness: Brightness.light, child: child!),
+            home: const SettingsPage(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final tileFinder = find.byKey(
+        const ValueKey('settings-show-server-query-clients'),
+      );
+      await tester.ensureVisible(tileFinder);
+      expect(tileFinder, findsOneWidget);
+
+      final tile = tester.widget<SettingsTile>(tileFinder);
+      expect(tile.title, _zh.settingsShowServerQueryClients);
+      expect(tile.subtitle, isNull);
+
+      final switchFinder = find.descendant(
+        of: tileFinder,
+        matching: find.byType(Switch),
+      );
+      expect(switchFinder, findsOneWidget);
+      final toggle = tester.widget<Switch>(switchFinder);
+      expect(toggle.value, isFalse);
+      expect(toggle.semanticLabel, _zh.settingsShowServerQueryClients);
+      expect(
+        container.read(preferencesProvider).showServerQueryClients,
+        isFalse,
+      );
+
+      await tester.tap(tileFinder);
+      await tester.pumpAndSettle();
+      expect(
+        container.read(preferencesProvider).showServerQueryClients,
+        isTrue,
+      );
+      expect(tester.widget<Switch>(switchFinder).value, isTrue);
+
+      await tester.tap(switchFinder);
+      await tester.pumpAndSettle();
+      expect(
+        container.read(preferencesProvider).showServerQueryClients,
+        isFalse,
+      );
+      expect(tester.widget<Switch>(switchFinder).value, isFalse);
+    },
+  );
 }

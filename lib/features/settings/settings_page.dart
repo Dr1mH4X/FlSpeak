@@ -233,6 +233,28 @@ class _SettingsPageState extends _SettingsPageStateBase
                 );
               },
             ),
+          Consumer(
+            builder: (context, ref, _) {
+              final showServerQueryClients = ref.watch(
+                preferencesProvider.select((p) => p.showServerQueryClients),
+              );
+              return SettingsTile(
+                key: const ValueKey('settings-show-server-query-clients'),
+                icon: Icons.terminal_rounded,
+                title: l10n.settingsShowServerQueryClients,
+                trailing: Switch(
+                  semanticLabel: l10n.settingsShowServerQueryClients,
+                  value: showServerQueryClients,
+                  onChanged: ref
+                      .read(preferencesProvider.notifier)
+                      .setShowServerQueryClients,
+                ),
+                onTap: () => ref
+                    .read(preferencesProvider.notifier)
+                    .setShowServerQueryClients(!showServerQueryClients),
+              );
+            },
+          ),
         ],
       ),
       generateSection(

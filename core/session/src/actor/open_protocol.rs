@@ -83,6 +83,9 @@ impl Actor {
         let Some((_, mut clients)) = self.directory.snapshot_clone() else {
             return;
         };
+        let prev_clients = (!self.show_server_query_clients)
+            .then(|| self.directory.snapshot_arcs().map(|(_, clients)| clients))
+            .flatten();
         self.enrich_clients(&mut clients);
         let commit = self
             .directory
@@ -92,7 +95,12 @@ impl Actor {
         }
         match commit.emitted {
             Some(super::directory::SnapshotDiff::Full(channels, clients)) => {
-                self.emit_ui_snapshot(channels, clients, false);
+                if prev_clients
+                    .as_deref()
+                    .is_none_or(|prev| !self.visible_clients_equal(prev, &clients))
+                {
+                    self.emit_ui_snapshot(channels, clients, false);
+                }
             }
             Some(super::directory::SnapshotDiff::ChannelsOnly(channels)) => {
                 self.emit_ui_channels(channels, false);
@@ -255,10 +263,11 @@ impl Actor {
         let now = Instant::now();
         let peers: Vec<(i32, &str, u64)> = clients
             .iter()
+            .filter(|c| !c.is_server_query)
             .map(|c| (c.id, c.uid.as_str(), c.channel_id))
             .collect();
         let mut effects = self.open_protocol.sync_directory_peers(&peers, now);
-        for client in clients {
+        for client in clients.iter().filter(|c| !c.is_server_query) {
             self.maybe_enqueue_bot_commands_fetch(client.id, &client.uid, now, &mut effects);
         }
         self.apply_open_protocol_effects(effects);

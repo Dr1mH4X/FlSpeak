@@ -842,7 +842,11 @@ async fn resolve_self_flags_and_client_events_maintain_authoritative_state() {
     ));
 
     actor
-        .handle_signal(SessionSignal::ClientLeft { epoch: 4, id: 9 })
+        .handle_signal(SessionSignal::ClientLeft {
+            epoch: 4,
+            id: 9,
+            previous_is_server_query: None,
+        })
         .await;
     assert!(matches!(
         events.try_recv().unwrap(),

@@ -289,6 +289,7 @@ impl Actor {
             if wakeup.directory_dirty
                 && let Some((channels, clients)) = self.directory.snapshot_clone()
             {
+                let clients = self.visible_clients(&clients);
                 self.power.record_emitted_channels(&channels);
                 self.emit(SessionEvent::Snapshot { channels, clients });
             }
@@ -362,6 +363,7 @@ impl Actor {
         clients: Vec<ClientView>,
         force: bool,
     ) {
+        let clients = self.visible_clients(&clients);
         if force || !self.power.is_deep_sleep() {
             self.power.record_emitted_channels(&channels);
             self.power.clear_directory_dirty();
@@ -461,6 +463,7 @@ impl Actor {
         if let Some((channels, clients)) = self.directory.snapshot_clone()
             && channels.iter().any(|channel| channel.id == channel_id)
         {
+            let clients = self.visible_clients(&clients);
             self.power.record_emitted_channels(&channels);
             self.power.clear_directory_dirty();
             self.emit(SessionEvent::Snapshot { channels, clients });
