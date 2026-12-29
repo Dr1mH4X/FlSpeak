@@ -3,13 +3,16 @@ import 'dart:ui' show CheckedState, Tristate;
 import 'package:flutter/foundation.dart'
     show TargetPlatform, debugDefaultTargetPlatformOverride;
 import 'package:flutter/semantics.dart';
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart'
     hide
         ButtonStyle,
         FilledButton,
         IconButton,
+        InputDecorationTheme,
         OutlinedButton,
+        PopupMenuItem,
         Slider,
         Switch,
         TextButton,
@@ -523,6 +526,152 @@ void main() {
         tester.semantics.tap(find.semantics.byLabel(RegExp('Language')));
         await tester.pumpAndSettle();
         expect(pressed, 1);
+      } finally {
+        semantics.dispose();
+      }
+    },
+  );
+
+  testWidgets(
+    'FormSelectField shares InputDecorationTheme geometry, exposes single-layer button semantics, and supports keyboard open',
+    (tester) async {
+      final semantics = tester.ensureSemantics();
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      try {
+        var selected = 'Alpha';
+        late Color expectedFill;
+        late EdgeInsets expectedPadding;
+
+        await tester.pumpWidget(
+          _wrapApp(
+            StatefulBuilder(
+              builder: (context, setState) {
+                final inputTheme = InputDecorationTheme.of(context);
+                expectedFill = inputTheme.fillColor!;
+                expectedPadding = inputTheme.contentPadding!.resolve(
+                  TextDirection.ltr,
+                );
+                return Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      const TextField(key: ValueKey('sibling-field')),
+                      const SizedBox(height: 12),
+                      FormSelectField(
+                        key: const ValueKey('select-field'),
+                        value: selected,
+                        semanticLabel: 'Mode',
+                        items: [
+                          PopupMenuItem(
+                            label: 'Alpha',
+                            checked: selected == 'Alpha',
+                            onPressed: () => setState(() => selected = 'Alpha'),
+                          ),
+                          PopupMenuItem(
+                            label: 'Beta',
+                            checked: selected == 'Beta',
+                            onPressed: () => setState(() => selected = 'Beta'),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final selectFinder = find.byKey(const ValueKey('select-field'));
+        final surface = tester.widget<PressSurface>(
+          find.descendant(
+            of: selectFinder,
+            matching: find.byType(PressSurface),
+          ),
+        );
+        expect(surface.fill, expectedFill);
+        expect(surface.side, BorderSide.none);
+        expect(surface.padding, expectedPadding);
+        expect(surface.shape, AppShape.md);
+        expect(
+          find.descendant(
+            of: selectFinder,
+            matching: find.byWidgetPredicate(
+              (w) => w is GlyphIcon && w.glyph == Glyphs.picker,
+            ),
+          ),
+          findsOneWidget,
+        );
+
+        final fieldHeight = tester
+            .getSize(find.byKey(const ValueKey('sibling-field')))
+            .height;
+        final selectHeight = tester.getSize(selectFinder).height;
+        expect(selectHeight, closeTo(fieldHeight, 1.0));
+
+        final node = tester.getSemantics(
+          find.descendant(
+            of: selectFinder,
+            matching: find.byType(PressSurface),
+          ),
+        );
+        final data = node.getSemanticsData();
+        expect(data.flagsCollection.isButton, isTrue);
+        expect(data.label, contains('Mode'));
+        expect(data.label, contains('Alpha'));
+        expect(
+          _descendantsOf(node)
+              .where((n) => n.getSemanticsData().flagsCollection.isButton),
+          isEmpty,
+        );
+
+        // Keyboard Tab focus renders the focused border and Enter activation opens the popup menu.
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pumpAndSettle();
+        final focusedSurface = tester.widget<PressSurface>(
+          find.descendant(
+            of: selectFinder,
+            matching: find.byType(PressSurface),
+          ),
+        );
+        final focusedExpected = InputDecorationTheme.of(
+          tester.element(selectFinder),
+        ).focusedBorder!.borderSide;
+        expect(focusedSurface.side, focusedExpected);
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pumpAndSettle();
+        expect(find.byType(PopupMenu), findsOneWidget);
+
+        await tester.tap(find.text('Beta'));
+        await tester.pumpAndSettle();
+        expect(selected, 'Beta');
+
+        // Disabled FormSelectField uses readOnly on macOS to prevent AXUnknown.
+        debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+        await tester.pumpWidget(
+          _wrapApp(
+            const FormSelectField(
+              key: ValueKey('disabled-select'),
+              value: 'Locked',
+              semanticLabel: 'Mode',
+              enabled: false,
+              items: [PopupMenuItem(label: 'Locked', onPressed: null)],
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final disabledNode = tester.getSemantics(
+          find.byKey(const ValueKey('disabled-select')),
+        );
+        final disabledFlags = disabledNode.getSemanticsData().flagsCollection;
+        expect(disabledFlags.isButton, isTrue);
+        expect(disabledFlags.isReadOnly, isTrue);
+        expect(_isDisabledNode(disabledNode), isFalse);
       } finally {
         semantics.dispose();
       }

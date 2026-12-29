@@ -5,6 +5,9 @@ import 'package:flutter/foundation.dart'
 import 'package:flutter/rendering.dart' show PipelineOwner, RenderProxyBox;
 import 'package:flutter/services.dart' show LengthLimitingTextInputFormatter;
 import 'package:material_ui/material_ui.dart'
+    as material
+    show InputBorder, OutlineInputBorder;
+import 'package:material_ui/material_ui.dart'
     hide
         AlertDialog,
         ButtonStyle,
@@ -345,26 +348,24 @@ class PrismRootScope extends StatelessWidget {
     final size = baseMediaQuery.size;
     final prismScheme = prismTheme.colorScheme;
     const inputShape = prism.AppShape.input;
+    final idleInputBorder = inputShape.copyWith(borderSide: BorderSide.none);
     Widget content = prism.InputDecorationTheme(
       data: prism.InputDecorationThemeData(
         filled: true,
-        fillColor: prismScheme.surfaceContainer,
+        fillColor: inputFieldFillColor(prismScheme),
         hoverColor: prismScheme.onSurface.withValues(alpha: 0.04),
         contentPadding: const EdgeInsets.symmetric(
           horizontal: 16,
           vertical: 16,
         ),
-        border: inputShape.copyWith(
-          borderSide: BorderSide(color: prismScheme.outline),
-        ),
-        enabledBorder: inputShape.copyWith(
-          borderSide: BorderSide(color: prismScheme.outline),
-        ),
+        border: idleInputBorder,
+        enabledBorder: idleInputBorder,
+        disabledBorder: idleInputBorder,
         focusedBorder: inputShape.copyWith(
           borderSide: BorderSide(color: prismScheme.primary, width: 2),
         ),
         errorBorder: inputShape.copyWith(
-          borderSide: BorderSide(color: prismScheme.error),
+          borderSide: BorderSide(color: prismScheme.error, width: 1.5),
         ),
         focusedErrorBorder: inputShape.copyWith(
           borderSide: BorderSide(color: prismScheme.error, width: 2),
@@ -1232,6 +1233,171 @@ class OptionsValueButton extends StatelessWidget {
         tapTargetSize: prism.TapTargetSize.shrinkWrap,
       ),
       child: content,
+    );
+  }
+}
+
+/// 与表单 `TextField` 共享 `InputDecorationTheme` 的下拉选择触发控件。
+class FormSelectField extends StatefulWidget {
+  const FormSelectField({
+    super.key,
+    required this.value,
+    required this.items,
+    this.semanticLabel,
+    this.enabled = true,
+    this.placement = prism.PopupPlacement.overAnchorEnd,
+  });
+
+  final String value;
+  final List<prism.PopupMenuItem> items;
+  final String? semanticLabel;
+  final bool enabled;
+  final prism.PopupPlacement placement;
+
+  @override
+  State<FormSelectField> createState() => _FormSelectFieldState();
+}
+
+class _FormSelectFieldState extends State<FormSelectField> {
+  bool _focused = false;
+
+  void _handleFocusChange(bool focused) {
+    if (focused != _focused) {
+      setState(() => _focused = focused);
+    }
+  }
+
+  @override
+  void didUpdateWidget(FormSelectField oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if ((!widget.enabled || widget.items.isEmpty) && _focused) {
+      _focused = false;
+    }
+  }
+
+  static BorderRadius _radiusOf(
+    prism.InputBorder? prismBorder,
+    material.InputBorder? materialBorder,
+  ) {
+    if (prismBorder is prism.AppInputBorder) {
+      return prismBorder.borderRadius;
+    }
+    if (materialBorder is AppInputBorder) {
+      return materialBorder.borderRadius;
+    }
+    if (materialBorder is material.OutlineInputBorder) {
+      return materialBorder.borderRadius;
+    }
+    return prism.AppRadius.md;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final prismScheme = prism.Theme.of(context).colorScheme;
+    final prismInput = context
+        .dependOnInheritedWidgetOfExactType<prism.InputDecorationTheme>()
+        ?.data;
+    final materialInput = Theme.of(context).inputDecorationTheme;
+    final direction = Directionality.of(context);
+    final canOpen = widget.enabled && widget.items.isNotEmpty;
+
+    final fillColor =
+        prismInput?.fillColor ??
+        materialInput.fillColor ??
+        inputFieldFillColor(prismScheme);
+    final contentPadding =
+        (prismInput?.contentPadding ??
+                materialInput.contentPadding ??
+                const EdgeInsets.symmetric(horizontal: 16, vertical: 16))
+            .resolve(direction);
+    final idlePrismBorder = canOpen
+        ? (prismInput?.enabledBorder ?? prismInput?.border)
+        : (prismInput?.disabledBorder ?? prismInput?.border);
+    final idleMaterialBorder = canOpen
+        ? (materialInput.enabledBorder ?? materialInput.border)
+        : (materialInput.disabledBorder ?? materialInput.border);
+    final shape = prism.AppShape.of(
+      _radiusOf(idlePrismBorder, idleMaterialBorder),
+    );
+    final idleSide =
+        idlePrismBorder?.borderSide ??
+        idleMaterialBorder?.borderSide ??
+        BorderSide.none;
+    final focusedSide =
+        prismInput?.focusedBorder?.borderSide ??
+        materialInput.focusedBorder?.borderSide ??
+        BorderSide(color: prismScheme.primary, width: 2);
+    final textColor = canOpen
+        ? prismScheme.onSurface
+        : prismScheme.onSurface.withValues(alpha: 0.38);
+    final iconColor = canOpen
+        ? prismScheme.onSurfaceVariant
+        : prismScheme.onSurface.withValues(alpha: 0.38);
+
+    Widget buildTrigger(prism.PopupOpen? open) {
+      final content = Row(
+        children: [
+          Expanded(
+            child: Text(
+              widget.value,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: prism.AppTextStyle.body
+                  .of(context)
+                  .copyWith(color: textColor),
+            ),
+          ),
+          const SizedBox(width: 8),
+          ExcludeSemantics(
+            child: GlyphIcon(
+              Glyphs.picker,
+              size: IconSizes.medium,
+              color: iconColor,
+            ),
+          ),
+        ],
+      );
+      final label = widget.semanticLabel;
+      final surface = prism.PressSurface(
+        fill: fillColor,
+        shape: shape,
+        side: open != null && _focused ? focusedSide : idleSide,
+        ringColor: focusedSide.color,
+        look: prism.PressLook.tint,
+        padding: contentPadding,
+        minimum: const BoxConstraints(minHeight: Sizes.touch),
+        onPressed: open,
+        child: label == null
+            ? content
+            : Semantics(label: label, child: content),
+      );
+      if (open == null) {
+        final combinedLabel = label == null
+            ? widget.value
+            : '$label, ${widget.value}';
+        return _wrapDisabledButtonForMacOS(
+          button: surface,
+          content: content,
+          semanticLabel: combinedLabel,
+        );
+      }
+      return Focus(
+        canRequestFocus: false,
+        skipTraversal: true,
+        includeSemantics: false,
+        onFocusChange: _handleFocusChange,
+        child: surface,
+      );
+    }
+
+    if (!canOpen) {
+      return buildTrigger(null);
+    }
+
+    return prism.PopupAnchor(
+      placement: widget.placement,
+      targetBuilder: buildTrigger,
+      popupBuilder: (_) => prism.PopupMenu(items: widget.items),
     );
   }
 }

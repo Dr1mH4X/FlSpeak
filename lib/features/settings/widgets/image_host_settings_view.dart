@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart'
         FilledButton,
         IconButton,
         InputDecoration,
+        InputDecorationTheme,
         LinearProgressIndicator,
         TextButton,
         TextField;
@@ -853,21 +854,23 @@ class _ImageHostSettingsViewState extends ConsumerState<ImageHostSettingsView> {
                   listenable: _cloudCdkFocus,
                   builder: (context, _) {
                     final prismScheme = PrismTheme.of(context).colorScheme;
+                    final inputTheme = InputDecorationTheme.of(context);
                     final focused = _cloudCdkFocus.hasFocus && !_busy;
                     final hasError = _error != null;
-                    final borderColor = hasError
-                        ? prismScheme.error
-                        : focused
-                        ? prismScheme.primary
-                        : prismScheme.outline;
+                    final activeBorder = hasError
+                        ? (focused
+                              ? inputTheme.focusedErrorBorder
+                              : inputTheme.errorBorder)
+                        : (focused
+                              ? inputTheme.focusedBorder
+                              : inputTheme.enabledBorder ?? inputTheme.border);
                     return DecoratedBox(
                       decoration: ShapeDecoration(
-                        color: prismScheme.surfaceContainer,
+                        color:
+                            inputTheme.fillColor ??
+                            inputFieldFillColor(prismScheme),
                         shape: AppShape.md.copyWith(
-                          side: BorderSide(
-                            color: borderColor,
-                            width: focused ? 2 : 1,
-                          ),
+                          side: activeBorder?.borderSide ?? BorderSide.none,
                         ),
                       ),
                       child: Row(

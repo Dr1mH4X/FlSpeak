@@ -519,6 +519,10 @@ const List<String> _cjkFontFallback = [
 Color surfaceColorFor(prism.SurfaceLevel level, prism.ColorScheme scheme) =>
     level.colorOf(scheme);
 
+/// 输入框与表单选择框统一采用的填充面阶：在浅色、深色与纯黑模式的浮层弹窗、底部抽屉与卡片表面上均保持独立明度差。
+Color inputFieldFillColor(prism.ColorScheme scheme) =>
+    surfaceColorFor(prism.SurfaceLevel.inset, scheme);
+
 prism.SurfaceLevel floatingSurfaceLevelFor(prism.ColorScheme scheme) =>
     prism.SurfaceLevel.floatingOf(scheme);
 
@@ -662,20 +666,23 @@ ThemeData buildAppTheme(
         prefixIconColor: scheme.onSurfaceVariant,
         suffixIconColor: scheme.onSurfaceVariant,
         filled: true,
-        // M3 filled field 的容器色；暗色下避免更低面阶在面板上沉积成死黑。
-        fillColor: scheme.surfaceContainer,
+        fillColor: inputFieldFillColor(prismScheme),
         hoverColor: scheme.onSurface.withValues(alpha: 0.04),
         contentPadding: const EdgeInsets.symmetric(
           horizontal: 16,
           vertical: 16,
         ),
-        border: AppInputBorder(
+        border: const AppInputBorder(
           borderRadius: prism.AppRadius.md,
-          borderSide: BorderSide(color: scheme.outline),
+          borderSide: BorderSide.none,
         ),
-        enabledBorder: AppInputBorder(
+        enabledBorder: const AppInputBorder(
           borderRadius: prism.AppRadius.md,
-          borderSide: BorderSide(color: scheme.outline),
+          borderSide: BorderSide.none,
+        ),
+        disabledBorder: const AppInputBorder(
+          borderRadius: prism.AppRadius.md,
+          borderSide: BorderSide.none,
         ),
         focusedBorder: AppInputBorder(
           borderRadius: prism.AppRadius.md,
@@ -683,7 +690,7 @@ ThemeData buildAppTheme(
         ),
         errorBorder: AppInputBorder(
           borderRadius: prism.AppRadius.md,
-          borderSide: BorderSide(color: scheme.error),
+          borderSide: BorderSide(color: scheme.error, width: 1.5),
         ),
         focusedErrorBorder: AppInputBorder(
           borderRadius: prism.AppRadius.md,
@@ -979,9 +986,7 @@ extension AppShapeThemeExt on ThemeData {
     ),
     inputDecorationTheme: inputDecorationTheme.copyWith(
       border: AppInputBorder(
-        borderSide:
-            inputDecorationTheme.border?.borderSide ??
-            BorderSide(color: colorScheme.outline),
+        borderSide: inputDecorationTheme.border?.borderSide ?? BorderSide.none,
       ),
     ),
     floatingActionButtonTheme: floatingActionButtonTheme.copyWith(

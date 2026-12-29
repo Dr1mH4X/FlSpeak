@@ -5,14 +5,14 @@
 ## 组件选型与 Prism 优先
 
 - **上游组件优先与单向主题链路**：依赖升级或新增交互时优先经 [lib/widgets/prism.dart](../lib/widgets/prism.dart) 采用 `prism_ui` 原生布局、浮层与样式原语（缺口先在桥接层补导出；同时引入 `package:material_ui/material_ui.dart` 时 `hide` 同名冲突控件）；主题与配色转换保持严格单向，统一由主设计系统向下映射。禁止在本地桥接层复制已废弃的组件副本，禁止靠手算差值公式兜底上游内部间距，禁止编写反向转换兼容层或用占位值填充主题语义字段，禁止在包装组件上保留声明却不生效的死参数。
-- 表单字段标题以独立标签置于输入框上方，横排紧凑槽位直接用 `hintText`。
+- 表单字段与下拉选择框均以独立标签置于控件上方（通过 `FormSelectField` 共享 `InputDecorationTheme`），横排紧凑槽位直接用 `hintText`。
 - `lib/widgets/` 与 `lib/features/` 仅承接业务插槽装配、桌面窗口宿主交互或 `prism_ui` 未覆盖的专项组件。
 
 ## 表面层级、颜色与形状意图
 
 - **明度台阶优先、无多余描边**：通过 `SurfaceScope`（`page` → `card` → `block` → `inset`）与深色提升层 `ElevatedSurfaceTheme` 区分层级，浮层取 `SurfaceLevel.floatingOf(colorScheme)`；普通卡片与列表行外围不加描边。
 - **分组间距单一来源**：设置与分组列表统一由 `SectionColumn` + `ListHeader` 承载固有 `listSectionGap` 与 `listHeaderGap`；不在分组外层叠加 `bottom` 间距，也不在 `ListHeader` 上下再加 `SizedBox` 或额外垂直内边距。同组内复合控件间距统一按 `infoSectionContentGap`（`8`）。
-- **克制用色**：色彩仅标识选中、激活、错误与核心动作；禁止用 `primaryContainer` / `secondaryContainer` / `tertiaryContainer` 给普通卡片、列表行、图标底框或导航上底色；正文不用 `outline`；分隔线统一取 `dividerColorOf(context)`（禁用 `outlineVariant`），仅桌面侧栏/顶栏边界、输入框轮廓与键盘聚焦环保留线条。
+- **克制用色**：色彩仅标识选中、激活、错误与核心动作；禁止用 `primaryContainer` / `secondaryContainer` / `tertiaryContainer` 给普通卡片、列表行、图标底框或导航上底色；正文不用 `outline`；分隔线统一取 `dividerColorOf(context)`（禁用 `outlineVariant`），仅桌面侧栏/顶栏边界、键盘聚焦环与输入框聚焦/错误态保留线条；输入框常态无描边、靠填充面阶区分，表单下拉选择器通过共享 `InputDecorationTheme` 原语并采用上置标题与输入框保持同源。
 - **同心圆角与复合输入聚焦**：所有圆角使用 `AppShape` / 超椭圆原语，嵌套容器保持同心关系 `r_inner = r_outer - padding`，复合输入控件由外层容器统一承载聚焦描边、内层输入无边框（桌面原生窗口控制按钮保留系统方形几何）。禁止在大圆角或胶囊容器内部嵌套小圆角方形聚焦边框。
 - **非破坏性媒体裁切**：不规则装饰框仅用于无图时的默认矢量占位，用户或外部上传的位图与 Logo 一律采用标准正圆或轻圆角矩形展示。禁止把不规则几何遮罩直接套在第三方 Logo 或不透明方图上导致图形缺口或露角。
 - **图标与字阶**：业务图标使用 `Glyphs`/`AppGlyphs` 经 `GlyphIcon`/`AnimatedGlyph` 渲染；排版统一走 `AppTextStyle`。
