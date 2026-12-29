@@ -142,6 +142,40 @@ void main() {
   );
 
   testWidgets(
+    'entering and blurring inline rename keeps single-identity container size unchanged',
+    (tester) async {
+      await tester.pumpWidget(
+        buildTestWidget(nickname: 'FlSpeakUser', onRename: (_) {}),
+      );
+      await tester.tap(find.byKey(const ValueKey('open-identity-dialog')));
+      await tester.pumpAndSettle();
+
+      final boxFinder = find
+          .ancestor(
+            of: find.byKey(const ValueKey('identity-row')),
+            matching: find.byType(DecoratedBox),
+          )
+          .first;
+      final idleSize = tester.getSize(boxFinder);
+
+      await tester.tap(find.byKey(const ValueKey('identity-edit')));
+      await tester.pumpAndSettle();
+
+      final editingBoxFinder = find
+          .ancestor(
+            of: find.byKey(const ValueKey('identity-editor')),
+            matching: find.byType(DecoratedBox),
+          )
+          .first;
+      expect(tester.getSize(editingBoxFinder), equals(idleSize));
+
+      FocusManager.instance.primaryFocus?.unfocus();
+      await tester.pumpAndSettle();
+      expect(tester.getSize(editingBoxFinder), equals(idleSize));
+    },
+  );
+
+  testWidgets(
     'empty initial nickname and committing blank nickname fall back to fallbackNickname for display',
     (tester) async {
       String? updated;
@@ -1725,7 +1759,17 @@ void main() {
           expect(detailsDecoration.color, isNotNull);
           expect(detailsDecoration.color, isNot(cardColor));
 
-          // 2. Inline rename input slot contrasts cleanly with parent SurfaceCard and matches InputDecorationTheme.
+          // 2. Inline rename input slot contrasts cleanly with parent SurfaceCard, matches InputDecorationTheme, and preserves row/card/avatar geometry across focus transitions.
+          final mainRowFinder = find.byKey(
+            const ValueKey('identity-item-id-main'),
+          );
+          final mainAvatarFinder = find.byKey(
+            const ValueKey('identity-avatar-id-main'),
+          );
+          final idleCardSize = tester.getSize(cardFinder);
+          final idleRowSize = tester.getSize(mainRowFinder);
+          final idleAvatarTopLeft = tester.getTopLeft(mainAvatarFinder);
+
           await tester.tap(
             find.byKey(const ValueKey('identity-actions-id-main')),
           );
@@ -1736,16 +1780,30 @@ void main() {
           final renameRowFinder = find.byKey(
             const ValueKey('identity-item-id-main'),
           );
-          final renameContainer = tester.widget<Container>(
-            find
-                .descendant(
-                  of: renameRowFinder,
-                  matching: find.byType(Container),
-                )
-                .first,
+          expect(tester.getSize(renameRowFinder), equals(idleRowSize));
+          expect(tester.getSize(cardFinder), equals(idleCardSize));
+          expect(
+            tester.getTopLeft(mainAvatarFinder),
+            equals(idleAvatarTopLeft),
           );
+
+          FocusManager.instance.primaryFocus?.unfocus();
+          await tester.pumpAndSettle();
+          expect(tester.getSize(renameRowFinder), equals(idleRowSize));
+          expect(tester.getSize(cardFinder), equals(idleCardSize));
+
           final renameDecoration =
-              renameContainer.decoration! as ShapeDecoration;
+              tester
+                      .widget<DecoratedBox>(
+                        find
+                            .descendant(
+                              of: renameRowFinder,
+                              matching: find.byType(DecoratedBox),
+                            )
+                            .first,
+                      )
+                      .decoration
+                  as ShapeDecoration;
           final expectedInputFill = InputDecorationTheme.of(
             tester.element(renameRowFinder),
           ).fillColor;

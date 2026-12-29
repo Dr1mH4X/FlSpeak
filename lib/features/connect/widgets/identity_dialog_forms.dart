@@ -595,8 +595,7 @@ class _IdentityDialogContentState
           builder: (context, child) {
             final scheme = context.scheme;
             final showFocusedBorder = _editing && _nicknameFocus.hasFocus;
-            return Container(
-              padding: const EdgeInsets.all(8),
+            return DecoratedBox(
               decoration: ShapeDecoration(
                 color: surfaceColorFor(
                   context.raisedSurfaceLevel,
@@ -608,7 +607,7 @@ class _IdentityDialogContentState
                       : BorderSide.none,
                 ),
               ),
-              child: child,
+              child: Padding(padding: const EdgeInsets.all(8), child: child),
             );
           },
           child: AnimatedSwitcher(

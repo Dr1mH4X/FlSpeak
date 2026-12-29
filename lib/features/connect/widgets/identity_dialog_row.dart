@@ -1,6 +1,6 @@
 part of 'identity_dialog.dart';
 
-const double _renameOuterInset = 8.0;
+const double _renameOuterInset = 6.0;
 const double _rowSelectHorizontalInset = 12.0;
 const double _detailsOuterInset = 12.0;
 const double _detailsInnerPadding = 8.0;
@@ -54,8 +54,7 @@ extension _IdentityDialogRowBuilders on _MultiIdentityDialogContentState {
         padding: const EdgeInsets.all(_renameOuterInset),
         child: ListenableBuilder(
           listenable: _renameFocus,
-          builder: (context, child) => Container(
-            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+          builder: (context, child) => DecoratedBox(
             decoration: ShapeDecoration(
               color:
                   InputDecorationTheme.of(context).fillColor ??
@@ -66,7 +65,10 @@ extension _IdentityDialogRowBuilders on _MultiIdentityDialogContentState {
                     : BorderSide.none,
               ),
             ),
-            child: child,
+            child: Padding(
+              padding: const EdgeInsetsDirectional.only(start: 6),
+              child: child,
+            ),
           ),
           child: _InlineNicknameEditorRow(
             avatar: avatar,
@@ -355,6 +357,7 @@ class _InlineNicknameEditorRow extends StatelessWidget {
               autofocus: true,
               enabled: !busy,
               autocorrect: false,
+              textAlignVertical: TextAlignVertical.center,
               textInputAction: TextInputAction.done,
               onTapOutside: (_) =>
                   FocusManager.instance.primaryFocus?.unfocus(),
@@ -366,8 +369,8 @@ class _InlineNicknameEditorRow extends StatelessWidget {
                 filled: false,
                 hoverColor: Colors.transparent,
                 contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 8,
-                  vertical: 8,
+                  horizontal: 6,
+                  vertical: 6,
                 ),
                 border: const NoInputBorder(),
                 enabledBorder: const NoInputBorder(),
