@@ -248,4 +248,44 @@ void main() {
     expect(barRect.width, greaterThan(300));
     expect(barRect.height, 48);
   });
+
+  testWidgets(
+    'compact showAppModal keeps SheetDragHandle centered at 28px instead of stretching across the sheet',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(
+        harness(
+          brightness: Brightness.dark,
+          size: const Size(390, 844),
+          child: Builder(
+            builder: (context) => TextButton(
+              onPressed: () => showAppModal<void>(
+                context,
+                title: 'Edit',
+                builder: (_) => const SizedBox(height: 80),
+              ),
+              child: const Text('Open'),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle();
+
+      final handlePill = find.descendant(
+        of: find.byType(SheetDragHandle),
+        matching: find.byType(Container),
+      );
+      expect(handlePill, findsOneWidget);
+      expect(tester.getSize(handlePill), const Size(28, 4));
+      final pillRect = tester.getRect(handlePill);
+      expect(pillRect.width, lessThanOrEqualTo(28));
+      expect(pillRect.center.dx, closeTo(195, 1));
+    },
+  );
 }

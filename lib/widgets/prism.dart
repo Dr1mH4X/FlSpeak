@@ -130,7 +130,6 @@ export 'package:prism_ui/prism_ui.dart'
         SelectionArea,
         SelectionBadge,
         SelectionCheck,
-        SheetDragHandle,
         SheetProps,
         SheetProvider,
         SheetType,
@@ -555,6 +554,22 @@ class AnimatedInkWell extends StatelessWidget {
       onPressed: onTap,
       childFills: true,
       child: body,
+    );
+  }
+}
+
+/// 防止上游 `prism_ui` `SheetDragHandle` 在 `CrossAxisAlignment.stretch` 等紧约束列中被横拉成通栏横条。
+class SheetDragHandle extends StatelessWidget {
+  const SheetDragHandle({super.key});
+
+  static const double height = prism.SheetDragHandle.height;
+
+  @override
+  Widget build(BuildContext context) {
+    return const Center(
+      widthFactor: 1,
+      heightFactor: 1,
+      child: prism.SheetDragHandle(),
     );
   }
 }
