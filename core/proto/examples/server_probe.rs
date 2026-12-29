@@ -589,6 +589,7 @@ fn build_profile(config: &ProbeConfig) -> Result<ServerProfile, String> {
     let mut registry = ServerRegistry::new();
     let options = ServerProfileOptions {
         default_channel: config.default_channel.clone(),
+        identity_id: None,
         server_password: config
             .server_password
             .clone()

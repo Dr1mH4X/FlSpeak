@@ -14,10 +14,7 @@ import '../../../theme/app_theme.dart';
 import '../../../widgets/monogram.dart';
 import '../../../widgets/prism.dart';
 
-/// 桌面端身份卡：连接页左侧的「你是谁」。
-///
-/// 后端目前只有单一身份，所以卡片只展示当前昵称并给一个管理入口；
-/// 身份数量仍然透传，等后端支持多身份时这里直接长出列表。
+/// 桌面端身份卡：连接页左侧展示当前激活身份与管理入口。
 class IdentityCard extends StatelessWidget {
   const IdentityCard({
     required this.nickname,
@@ -69,6 +66,8 @@ class IdentityCard extends StatelessWidget {
             const SizedBox(height: 20),
             Text(
               l10n.identityCurrent,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
               style: context.texts.labelMedium?.copyWith(
                 color: scheme.onSurfaceVariant,
               ),
@@ -101,7 +100,6 @@ class IdentityCard extends StatelessWidget {
 class IdentityStrip extends StatelessWidget {
   const IdentityStrip({
     required this.nickname,
-    required this.serverCount,
     required this.onManage,
     this.avatarBytes,
     this.onAvatarTap,
@@ -109,7 +107,6 @@ class IdentityStrip extends StatelessWidget {
   });
 
   final String nickname;
-  final int serverCount;
   final VoidCallback onManage;
   final Uint8List? avatarBytes;
   final VoidCallback? onAvatarTap;
@@ -144,15 +141,15 @@ class IdentityStrip extends StatelessWidget {
               child: AnimatedInkWell(
                 key: const ValueKey('identity-manage'),
                 onTap: onManage,
-                customBorder: AppShape.md,
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
+                customBorder: AppShape.all(Radii.inner(AppCorner.xl, 12)),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: 40),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
                             nickname,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
@@ -161,25 +158,15 @@ class IdentityStrip extends StatelessWidget {
                               fontWeight: FontWeight.w600,
                             ),
                           ),
-                          const SizedBox(height: 2),
-                          Text(
-                            l10n.serversUsedBy(serverCount),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: context.texts.bodySmall?.copyWith(
-                              fontSize: 12,
-                              color: scheme.onSurfaceVariant,
-                            ),
-                          ),
-                        ],
-                      ),
+                        ),
+                        GlyphIcon(
+                          Glyphs.chevronForward,
+                          size: IconSizes.medium,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ],
                     ),
-                    Icon(
-                      Icons.chevron_right_rounded,
-                      size: IconSizes.medium,
-                      color: scheme.onSurfaceVariant,
-                    ),
-                  ],
+                  ),
                 ),
               ),
             ),

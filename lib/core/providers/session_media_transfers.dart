@@ -114,24 +114,39 @@ mixin _SessionMediaTransfersMixin on _SessionControllerBase {
 
   /// 上传当前服务器上的自己的头像；错误由 `_run` 统一转成 NoticeCenter 文案。
   Future<bool> uploadAvatar(Uint8List bytes) async {
+    final targetIdentityId =
+        state.connectedIdentityId ?? state.activeIdentityId;
     final saved = await _run(
       () => ref.read(coreSessionProvider).uploadAvatar(bytes: bytes),
     );
     if (saved && ref.mounted) {
-      await ref.read(identityAvatarPreviewProvider.notifier).refresh();
+      _bumpSelfAvatarSnapshotRevision(targetIdentityId);
     }
     return saved;
   }
 
   /// 删除当前服务器上的自己的头像。
   Future<bool> deleteAvatar() async {
+    final targetIdentityId =
+        state.connectedIdentityId ?? state.activeIdentityId;
     final deleted = await _run(
       () => ref.read(coreSessionProvider).deleteAvatar(),
     );
     if (deleted && ref.mounted) {
-      await ref.read(identityAvatarPreviewProvider.notifier).refresh();
+      _bumpSelfAvatarSnapshotRevision(targetIdentityId);
     }
     return deleted;
+  }
+
+  void _bumpSelfAvatarSnapshotRevision(String? targetIdentityId) {
+    final resolvedId =
+        targetIdentityId ?? state.connectedIdentityId ?? state.activeIdentityId;
+    final key = resolvedId ?? '';
+    final nextRevisions = Map<String, int>.unmodifiable({
+      ...state.selfAvatarSnapshotRevisions,
+      key: (state.selfAvatarSnapshotRevisions[key] ?? 0) + 1,
+    });
+    state = state.copyWith(selfAvatarSnapshotRevisions: nextRevisions);
   }
 
   Future<bool> _ensureImageHostConfigured(AppLocalizations l10n) async {

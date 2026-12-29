@@ -925,12 +925,20 @@ mod tests {
         let server_icons = dir.join("server-icons");
         let logs = dir.join("logs");
         let history = dir.join("history");
-        let self_avatar = dir.join("self-avatar.bin");
+        let identities_dir = dir.join("identities");
+        let identities_index = identities_dir.join("index.json");
+        let default_key = identities_dir.join("default.key");
+        let identity_avatars = dir.join("identity-avatars");
+        let default_avatar = identity_avatars.join("default.bin");
         std::fs::create_dir_all(&server_icons).unwrap();
         std::fs::create_dir_all(&logs).unwrap();
         std::fs::create_dir_all(&history).unwrap();
+        std::fs::create_dir_all(&identities_dir).unwrap();
+        std::fs::create_dir_all(&identity_avatars).unwrap();
         std::fs::write(&prefs, b"{}").unwrap();
-        std::fs::write(&self_avatar, b"avatar").unwrap();
+        std::fs::write(&identities_index, b"{}").unwrap();
+        std::fs::write(&default_key, b"key").unwrap();
+        std::fs::write(&default_avatar, b"avatar").unwrap();
 
         clear_all(&store_path, TEST_SPEC).unwrap();
         assert!(!dir.join(TEST_SPEC.dir_name).exists());
@@ -947,7 +955,9 @@ mod tests {
         assert!(server_icons.exists());
         assert!(logs.exists());
         assert!(history.exists());
-        assert!(self_avatar.exists());
+        assert!(identities_index.exists());
+        assert!(default_key.exists());
+        assert!(default_avatar.exists());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -165,6 +165,12 @@ void main() {
       await File(p.join(logDir.path, 'rust.2026-12-20.log'))
           .writeAsString('ok');
       await File(p.join(logDir.path, 'identity.json')).writeAsString('nope');
+      final identitiesDir = await Directory(p.join(logDir.path, 'identities'))
+          .create(recursive: true);
+      await File(p.join(identitiesDir.path, 'index.json'))
+          .writeAsString('{"activeIdentityId":"default"}');
+      await File(p.join(identitiesDir.path, 'default.key'))
+          .writeAsString('secret-private-key');
 
       final outsideSecret = File(p.join(rootDir.path, 'outside.log'));
       await outsideSecret.writeAsString('must-not-escape');

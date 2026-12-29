@@ -52,6 +52,10 @@ class _FakeCoreSession extends Fake implements CoreSession {
   Future<List<ServerIconView>> listServerIcons() async => const [];
 
   @override
+  Future<IdentityListView> listIdentities() async =>
+      const IdentityListView(activeIdentityId: '', identities: []);
+
+  @override
   Future<void> disconnect() async {
     callLog?.add('core.disconnect');
   }

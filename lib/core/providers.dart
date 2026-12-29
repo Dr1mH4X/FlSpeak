@@ -276,6 +276,7 @@ abstract class _SessionControllerBase extends Notifier<SessionView> {
   VoiceLevels _latestLevels = VoiceLevels.silent;
   int _pendingActions = 0;
   int _serversRevision = 0;
+  int _identitiesRevision = 0;
   int _serverIconsRevision = 0;
   String? _connectingServerId;
   bool _awaitingDisconnect = false;
@@ -416,6 +417,7 @@ abstract class _SessionControllerBase extends Notifier<SessionView> {
     Map<(int, int), List<int>> current,
     int transferId,
   );
+  void _syncMirroredNicknameFrom(IdentityListView list);
 }
 
 class SessionController extends _SessionControllerBase
@@ -505,6 +507,7 @@ class SessionController extends _SessionControllerBase
     _latestLevels = VoiceLevels.silent;
     _pendingActions = 0;
     _serversRevision = 0;
+    _identitiesRevision = 0;
     _serverIconsRevision = 0;
     _connectingServerId = null;
     _awaitingDisconnect = false;
@@ -616,6 +619,9 @@ class SessionController extends _SessionControllerBase
       for (final event in bootstrap.takeBufferedEvents()) {
         initialView = _applyEvent(initialView, event, allowSideEffects: false);
       }
+      if (initialView.activeIdentity != null) {
+        unawaited(_syncMirroredNicknameAfterBuild());
+      }
       if (bootstrap.hydratedPowerMode != initialPowerMode.toCorePowerMode()) {
         final hydratedAppMode = switch (bootstrap.hydratedPowerMode) {
           CorePowerMode.foreground => AppPowerMode.foreground,
@@ -631,9 +637,10 @@ class SessionController extends _SessionControllerBase
       _handlePowerModeChanged(AppPowerMode.foreground, initialPowerMode);
     }
 
-    // 初始档案在 spawn 时就广播过一次，广播通道不补发给订阅者；订阅后主动拉一遍，
-    // 否则打开应用时已保存的服务器列表要等下一次增删才会出现。
+    // 初始档案与身份在 spawn 时就广播过一次，广播通道不补发给订阅者；订阅后主动拉一遍，
+    // 否则打开应用时已保存的服务器与身份列表要等下一次增删才会出现。
     unawaited(_loadServers(session));
+    unawaited(_loadIdentities(session));
     unawaited(_loadServerIcons(session));
     return const SessionView();
   }
@@ -690,6 +697,7 @@ class SessionController extends _SessionControllerBase
       }
       buffered.clear();
       state = next;
+      _syncMirroredNicknameFromView(next);
     } catch (_) {
       if (!ref.mounted || !identical(_eventSubscription, currentSubscription)) {
         return;

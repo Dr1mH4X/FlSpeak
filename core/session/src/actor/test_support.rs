@@ -23,6 +23,7 @@ pub(super) fn audio_actor() -> Actor {
         channel_id: 5,
         screen_share_supported: true,
     };
+    actor.active_connection_identity_id = Some("default".into());
     actor.self_channel_id = 5;
     actor.capture_active = true;
     actor.sync_voice_gate();

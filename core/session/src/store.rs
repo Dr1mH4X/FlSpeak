@@ -5,12 +5,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt;
-use tsclient_rs::{Identity, generateIdentity, identityFromString};
 
 use crate::{HISTORY_MAX_SHARDS_PER_SERVER, HISTORY_SHARD_SIZE, TextMessageView};
-
-/// 生成身份时的安全等级，与 TeamSpeak 客户端默认量级一致。
-const IDENTITY_SECURITY_LEVEL: i32 = 8;
 
 /// 每条记录行索引占用的低位宽度（20 位支持单分片百万行，同时保证游标远小于 JS/Dart 安全整数上限）。
 const HISTORY_CURSOR_LINE_BITS: u32 = 20;
@@ -509,37 +505,6 @@ pub async fn clear_history(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-pub async fn load_identity(path: &Path) -> Result<Identity, String> {
-    match tokio::fs::read_to_string(path).await {
-        Ok(raw) => identityFromString(raw.trim()).map_err(|error| error.to_string()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            let identity = generateIdentity(IDENTITY_SECURITY_LEVEL);
-            if let Err(err) = save_identity_atomic(path, &identity).await {
-                tracing::warn!(
-                    target: "session",
-                    error = %err,
-                    "failed to persist newly generated identity"
-                );
-                return Err(err);
-            }
-            tracing::info!(
-                target: "session",
-                level = IDENTITY_SECURITY_LEVEL,
-                "generated new identity"
-            );
-            Ok(identity)
-        }
-        Err(error) => Err(error.to_string()),
-    }
-}
-
-/// 原子写身份文件：临时文件 + fsync + rename。
-///
-/// 身份文件承载用户在服务器上的全部权限，挖矿中途被杀也不能留下半个文件。
-pub async fn save_identity_atomic(path: &Path, identity: &Identity) -> Result<(), String> {
-    write_atomic(path, identity.export().as_bytes()).await
-}
-
 async fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     crate::atomic_fs::write_atomic_async(
         path.to_path_buf(),
@@ -553,25 +518,6 @@ async fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[tokio::test]
-    async fn invalid_identity_is_not_replaced_with_a_new_key() {
-        let dir = std::env::temp_dir().join(format!(
-            "flspeak-invalid-identity-{:x}",
-            rand::random::<u64>()
-        ));
-        tokio::fs::create_dir_all(&dir).await.unwrap();
-        let path = dir.join("identity.json");
-        tokio::fs::write(&path, b"invalid identity - preserve for recovery")
-            .await
-            .unwrap();
-        assert!(load_identity(&path).await.is_err());
-        assert_eq!(
-            tokio::fs::read(&path).await.unwrap(),
-            b"invalid identity - preserve for recovery"
-        );
-        tokio::fs::remove_dir_all(&dir).await.unwrap();
-    }
 
     #[tokio::test]
     async fn atomic_replacement_failure_preserves_destination_and_cleans_staging() {
@@ -637,20 +583,6 @@ mod tests {
         tokio::fs::remove_dir_all(&dir).await.unwrap();
     }
 
-    #[tokio::test]
-    async fn identity_is_generated_once_and_reloaded() {
-        let dir = std::env::temp_dir().join("flspeak-session-identity-test");
-        let path = identity_path(&dir.join("preferences.json"));
-        let _ = tokio::fs::remove_dir_all(&dir).await;
-
-        let first = load_identity(&path).await.unwrap();
-        let second = load_identity(&path).await.unwrap();
-        assert_eq!(first.export(), second.export());
-        assert_eq!(first.public_key_base64(), second.public_key_base64());
-
-        let _ = tokio::fs::remove_dir_all(&dir).await;
-    }
-
     fn message(at: u64, text: &str) -> TextMessageView {
         TextMessageView {
             seq: 0,
@@ -665,26 +597,6 @@ mod tests {
             from_self: false,
             at,
         }
-    }
-
-    #[tokio::test]
-    async fn identity_write_is_atomic_and_leaves_no_temp_file() {
-        let dir = std::env::temp_dir().join("flspeak-session-atomic-identity-test");
-        let path = identity_path(&dir.join("preferences.json"));
-        let _ = tokio::fs::remove_dir_all(&dir).await;
-
-        let identity = load_identity(&path).await.unwrap();
-        save_identity_atomic(&path, &identity).await.unwrap();
-
-        let raw = tokio::fs::read_to_string(&path).await.unwrap();
-        assert_eq!(raw, identity.export());
-        assert!(
-            !tokio::fs::try_exists(path.with_file_name("identity.json.tmp"))
-                .await
-                .unwrap()
-        );
-
-        let _ = tokio::fs::remove_dir_all(&dir).await;
     }
 
     #[tokio::test]

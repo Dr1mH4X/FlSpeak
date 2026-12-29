@@ -196,6 +196,14 @@ HydratedBootstrapData buildHydratedBootstrapData(
   final initialView = SessionView(
     state: hydration.state,
     servers: List<ServerProfileView>.unmodifiable(hydration.servers),
+    identities: List<IdentityView>.unmodifiable(
+      hydration.identities.identities,
+    ),
+    activeIdentityId: hydration.identities.activeIdentityId.isNotEmpty
+        ? hydration.identities.activeIdentityId
+        : null,
+    connectedIdentityId: hasSession ? hydration.connectedIdentityId : null,
+    identityStoreLocked: hydration.identities.locked,
     serverIconBytes: Map<String, Uint8List>.unmodifiable({
       for (final icon in hydration.serverIcons) icon.serverId: icon.bytes,
     }),
@@ -235,6 +243,7 @@ HydratedBootstrapData buildHydratedBootstrapData(
     }),
     soundCues: hydration.soundCues,
     identityUpgradeTarget: hydration.identityUpgradeTarget,
+    identityUpgradeIdentityId: hydration.identityUpgradeIdentityId,
     hydratedActiveTransferCount: hydration.activeTransferCount,
     streams: hasSession
         ? List<StreamView>.unmodifiable(hydration.streams)

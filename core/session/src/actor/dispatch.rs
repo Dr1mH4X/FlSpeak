@@ -35,22 +35,89 @@ impl Actor {
             SessionCommand::ListServerIcons { reply } => {
                 let _ = reply.send(self.media.list_server_icons());
             }
-            SessionCommand::LoadSelfAvatarSnapshot { reply } => {
+            SessionCommand::LoadSelfAvatarSnapshot { identity_id, reply } => {
+                let resolved_id = match identity_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+                {
+                    Some(id) => id.to_string(),
+                    None => self.identities.active_identity_id().to_string(),
+                };
+                if !crate::identity::is_safe_identity_id(&resolved_id) {
+                    let _ = reply.send(Ok(None));
+                    return true;
+                }
                 let (tx, rx) = oneshot::channel();
-                self.media
-                    .load_self_avatar_snapshot(self.store_path.clone(), move |bytes| {
+                self.media.load_self_avatar_snapshot(
+                    self.store_path.clone(),
+                    resolved_id,
+                    move |bytes| {
                         let _ = tx.send(bytes);
-                    });
+                    },
+                );
                 tokio::task::spawn_local(async move {
                     match rx.await {
                         Ok(bytes) => {
                             let _ = reply.send(Ok(bytes));
                         }
                         Err(_) => {
-                            let _ = reply.send(Err(SessionError::Closed));
+                            let err = SessionError::Closed;
+                            log_command_rejected("load_self_avatar_snapshot", &err);
+                            let _ = reply.send(Err(err));
                         }
                     }
                 });
+            }
+            SessionCommand::ListIdentities { reply } => {
+                let _ = reply.send(self.identities.view());
+            }
+            SessionCommand::CreateIdentity {
+                nickname,
+                set_active,
+                reply,
+            } => {
+                reply_logged(
+                    "create_identity",
+                    reply,
+                    self.create_identity(nickname, set_active),
+                );
+            }
+            SessionCommand::RenameIdentity {
+                id,
+                nickname,
+                reply,
+            } => {
+                reply_logged(
+                    "rename_identity",
+                    reply,
+                    self.rename_identity(id, nickname).await,
+                );
+            }
+            SessionCommand::SetActiveIdentity { id, reply } => {
+                reply_logged("set_active_identity", reply, self.set_active_identity(id));
+            }
+            SessionCommand::DeleteIdentity { id, reply } => {
+                reply_logged("delete_identity", reply, self.delete_identity(id));
+            }
+            SessionCommand::PreviewTs3IdentityImport { path, reply } => {
+                reply_logged(
+                    "preview_ts3_identity_import",
+                    reply,
+                    self.preview_ts3_identity_import(path).await,
+                );
+            }
+            SessionCommand::ImportTs3Identity {
+                path,
+                nickname,
+                set_active,
+                reply,
+            } => {
+                reply_logged(
+                    "import_ts3_identity",
+                    reply,
+                    self.import_ts3_identity(path, nickname, set_active).await,
+                );
             }
             SessionCommand::State { reply } => {
                 let _ = reply.send(self.state.clone());
@@ -66,7 +133,7 @@ impl Actor {
                     self.reconnect.begin_manual_connect(&id);
                 }
                 let _ = reply.send(
-                    self.connect(&id, &nickname, options, false, abort_generation)
+                    self.connect(&id, &nickname, options, false, None, abort_generation)
                         .await,
                 );
             }
@@ -82,7 +149,14 @@ impl Actor {
                 {
                     let auth = target.to_reconnect_auth();
                     let _ = self
-                        .connect(&target.id, &target.nickname, auth, true, abort_generation)
+                        .connect(
+                            &target.id,
+                            &target.nickname,
+                            auth,
+                            true,
+                            Some(target.identity_id.clone()),
+                            abort_generation,
+                        )
                         .await;
                 }
             }
@@ -365,10 +439,12 @@ impl Actor {
                 self.reconnect.cancel_identity_upgrade();
                 self.hydration.update(|snap| {
                     snap.identity_upgrade_target = None;
+                    snap.identity_upgrade_identity_id = None;
                 });
                 if matches!(self.state, SessionState::Reconnecting { .. }) {
                     self.reconnect.disable_auto_reconnect();
                     self.active_server_id = None;
+                    self.active_connection_identity_id = None;
                     self.clear_recent_messages();
                     self.set_state(SessionState::Disconnected);
                 }
@@ -376,21 +452,29 @@ impl Actor {
             }
             SessionCommand::IdentityUpgradeFinished {
                 generation,
-                level,
+                identity_id,
+                upgraded,
                 error,
             } => match self
                 .reconnect
-                .finish_identity_upgrade(generation, level.is_some())
+                .finish_identity_upgrade(generation, upgraded.is_some())
             {
                 IdentityUpgradeFinish::StaleGeneration => return true,
                 IdentityUpgradeFinish::Cancelled => {
                     self.hydration.update(|snap| {
                         snap.identity_upgrade_target = None;
+                        snap.identity_upgrade_identity_id = None;
                     });
-                    tracing::info!(target: "session", generation, "identity upgrade cancelled");
+                    tracing::info!(
+                        target: "session",
+                        generation,
+                        identity_id = %identity_id,
+                        "identity upgrade cancelled"
+                    );
                     if matches!(self.state, SessionState::Reconnecting { .. }) {
                         self.reconnect.disable_auto_reconnect();
                         self.active_server_id = None;
+                        self.active_connection_identity_id = None;
                         self.clear_recent_messages();
                         self.set_state(SessionState::Disconnected);
                     }
@@ -398,18 +482,55 @@ impl Actor {
                 IdentityUpgradeFinish::Succeeded => {
                     self.hydration.update(|snap| {
                         snap.identity_upgrade_target = None;
+                        snap.identity_upgrade_identity_id = None;
                     });
-                    if let Some(level) = level {
-                        self.emit(SessionEvent::IdentityUpgraded { level });
+                    if let Some(upgraded_identity) = upgraded {
+                        match self
+                            .identities
+                            .commit_upgraded_identity(&identity_id, upgraded_identity)
+                        {
+                            Ok(level) => {
+                                tracing::info!(
+                                    target: "session",
+                                    identity_id = %identity_id,
+                                    level,
+                                    "identity upgrade persisted"
+                                );
+                                self.emit(SessionEvent::IdentityUpgraded { identity_id, level });
+                                self.emit(SessionEvent::Identities(self.identities.view()));
+                                self.schedule_reconnect();
+                            }
+                            Err(err) => {
+                                tracing::warn!(
+                                    target: "session",
+                                    identity_id = %identity_id,
+                                    code = command_error_code(&err),
+                                    error = %err,
+                                    "failed to persist upgraded identity"
+                                );
+                                self.emit(SessionEvent::Failed {
+                                    message: crate::notices::SESSION_IDENTITY_UPGRADE_FAILED.into(),
+                                });
+                                if matches!(self.state, SessionState::Reconnecting { .. }) {
+                                    self.abandon_reconnect_to_disconnected();
+                                }
+                            }
+                        }
+                    } else if matches!(self.state, SessionState::Reconnecting { .. }) {
+                        self.abandon_reconnect_to_disconnected();
                     }
-                    self.schedule_reconnect();
                 }
                 IdentityUpgradeFinish::Failed { retry } => {
                     self.hydration.update(|snap| {
                         snap.identity_upgrade_target = None;
+                        snap.identity_upgrade_identity_id = None;
                     });
                     let detail = error.unwrap_or_else(|| "identity upgrade failed".into());
-                    crate::log_warn!(error = detail; "identity upgrade failed");
+                    crate::log_warn!(
+                        identity_id = identity_id.as_str(),
+                        error = detail;
+                        "identity upgrade failed"
+                    );
                     self.emit(SessionEvent::Failed {
                         message: crate::notices::SESSION_IDENTITY_UPGRADE_FAILED.into(),
                     });

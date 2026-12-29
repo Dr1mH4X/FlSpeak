@@ -30,6 +30,9 @@ final _zh = lookupAppLocalizations(const Locale('zh'));
 class _FakeCore extends Fake implements CoreSession {
   @override
   Future<Uint8List?> fetchAvatar({required String uid}) async => null;
+
+  @override
+  Future<Uint8List?> loadSelfAvatarSnapshot({String? identityId}) async => null;
 }
 
 class _Controller extends SessionController {
@@ -362,6 +365,67 @@ void main() {
   });
 
   testWidgets(
+    'right-clicking self in multi-identity mode opens rename directly on connectedIdentityId',
+    (tester) async {
+      final controller = _BoundSelfController();
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(_FakeCore()),
+          sessionViewProvider.overrideWith(() => controller),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: buildAppTheme(Brightness.light),
+            locale: const Locale('zh'),
+            localizationsDelegates: appLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            builder: (context, child) =>
+                PrismRootScope(brightness: Brightness.light, child: child!),
+            home: const Scaffold(
+              body: ClientActionsButton(
+                client: ClientView(
+                  id: 1,
+                  nickname: 'BoundNick',
+                  uid: 'uid-bound',
+                  channelId: 1,
+                ),
+                child: SizedBox(
+                  width: 240,
+                  height: 40,
+                  child: Text('BoundNick'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('BoundNick'), buttons: kSecondaryButton);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(_zh.identityRename));
+      await tester.pumpAndSettle();
+
+      final field = find.byKey(const ValueKey('identity-nickname-field'));
+      expect(field, findsOneWidget);
+      expect(tester.widget<TextField>(field).controller!.text, 'BoundNick');
+
+      await tester.enterText(field, 'BoundUpdated');
+      await tester.tap(find.byKey(const ValueKey('identity-dialog-done')));
+      await tester.pumpAndSettle();
+
+      expect(controller.renameIdentityCalls, [
+        (id: 'id-bound', nickname: 'BoundUpdated'),
+      ]);
+      expect(find.text(_zh.identityTitle), findsNothing);
+    },
+  );
+
+  testWidgets(
     'bot with ui:web_panel adds single Open panel entry to member menu and opens confirm dialog',
     (tester) async {
       const bot = ClientView(
@@ -401,7 +465,11 @@ void main() {
             home: const Scaffold(
               body: ClientActionsButton(
                 client: bot,
-                child: SizedBox(width: 240, height: 40, child: Text('MusicBot')),
+                child: SizedBox(
+                  width: 240,
+                  height: 40,
+                  child: Text('MusicBot'),
+                ),
               ),
             ),
           ),
@@ -422,4 +490,45 @@ void main() {
       expect(openedUrls, ['https://panel.example.com/bot']);
     },
   );
+}
+
+class _BoundSelfController extends SessionController {
+  final renameIdentityCalls = <({String id, String nickname})>[];
+
+  @override
+  SessionView build() => const SessionView(
+    state: CoreSessionState.connected(clientId: 1, channelId: 1),
+    activeIdentityId: 'id-active',
+    connectedIdentityId: 'id-bound',
+    identities: <IdentityView>[
+      IdentityView(
+        id: 'id-active',
+        nickname: 'ActiveNick',
+        sha1Uid: 'sha1-active',
+        sha256Uid: 'sha256-active',
+        securityLevel: 8,
+        createdAt: 1000,
+      ),
+      IdentityView(
+        id: 'id-bound',
+        nickname: 'BoundNick',
+        sha1Uid: 'sha1-bound',
+        sha256Uid: 'sha256-bound',
+        securityLevel: 12,
+        createdAt: 2000,
+      ),
+    ],
+    clients: <ClientView>[
+      ClientView(id: 1, nickname: 'BoundNick', uid: 'uid-bound', channelId: 1),
+    ],
+  );
+
+  @override
+  Future<bool> renameIdentity({
+    required String id,
+    required String nickname,
+  }) async {
+    renameIdentityCalls.add((id: id, nickname: nickname));
+    return true;
+  }
 }

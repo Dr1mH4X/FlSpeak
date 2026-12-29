@@ -122,17 +122,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get serversTitle => 'Servers';
 
   @override
-  String serversUsedBy(int count) {
-    String _temp0 = intl.Intl.pluralLogic(
-      count,
-      locale: localeName,
-      other: 'Used by $count servers',
-      one: 'Used by 1 server',
-    );
-    return '$_temp0';
-  }
-
-  @override
   String get sessionConnected => 'Connected';
 
   @override
@@ -179,9 +168,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get identitySave => 'Save';
-
-  @override
-  String get identityNicknameEmpty => 'Nickname cannot be empty.';
 
   @override
   String get identityCancel => 'Cancel';
@@ -2211,6 +2197,148 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsCacheCleared => 'Cache cleared';
+
+  @override
+  String get errorIdentityStoreLocked =>
+      'Could not read identity data; restore it before editing';
+
+  @override
+  String get errorIdentityNotFound => 'Identity not found';
+
+  @override
+  String get errorIdentityCorrupted => 'This identity is corrupted';
+
+  @override
+  String get errorIdentityAlreadyExists =>
+      'This identity already exists locally';
+
+  @override
+  String get errorIdentityInUse =>
+      'Cannot delete an identity while it is connected or reconnecting';
+
+  @override
+  String get errorIdentityIsLast => 'At least one identity must be kept';
+
+  @override
+  String get errorIdentityUpgrading =>
+      'Cannot delete an identity while its security level is upgrading';
+
+  @override
+  String errorIdentityImportTooLarge(String limit) {
+    return 'The identity file exceeds the $limit limit';
+  }
+
+  @override
+  String get errorIdentityImportInvalid =>
+      'Invalid or corrupted TeamSpeak 3 identity file';
+
+  @override
+  String get errorIdentityImportReadFailed =>
+      'Could not read the selected identity file';
+
+  @override
+  String get noticeIdentityStoreLocked =>
+      'Could not read identity data; editing is locked';
+
+  @override
+  String get identityStoreLockedBanner => 'Could not read identity data';
+
+  @override
+  String get identityStoreLockedHint =>
+      'Editing is paused until identity data is restored';
+
+  @override
+  String identityActions(String nickname) {
+    return 'Actions for $nickname';
+  }
+
+  @override
+  String get identityCreate => 'New identity';
+
+  @override
+  String get identityCreateAction => 'Create';
+
+  @override
+  String get identitySetAsActive => 'Set as active identity';
+
+  @override
+  String get identityImportTs3 => 'Import TS3';
+
+  @override
+  String get identityImportTitle => 'Import TS3 identity';
+
+  @override
+  String get identityImportAction => 'Import';
+
+  @override
+  String identityImportDuplicate(String nickname) {
+    return 'Already exists as “$nickname”';
+  }
+
+  @override
+  String get identityImportSwitchExisting => 'Switch to existing';
+
+  @override
+  String get identityImportPickFailed => 'Could not select the identity file';
+
+  @override
+  String get identityDetailsShow => 'Show details';
+
+  @override
+  String get identityDetailsHide => 'Hide details';
+
+  @override
+  String get identitySecurityLevel => 'Security level';
+
+  @override
+  String get identityTs3Uid => 'TS3 UID';
+
+  @override
+  String get identityTs6Uid => 'TS6 UID';
+
+  @override
+  String get identityDelete => 'Delete identity';
+
+  @override
+  String identityDeleteTitle(String nickname) {
+    return 'Delete “$nickname”?';
+  }
+
+  @override
+  String get identityDeleteBody => 'This cannot be undone.';
+
+  @override
+  String identityDeleteBodyWithServers(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other:
+          'This cannot be undone, and $count bound servers will switch to the active identity.',
+      one: 'This cannot be undone, and 1 bound server will switch to the active identity.',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get identityDeleteConfirm => 'Delete';
+
+  @override
+  String get identityDeleted => 'Identity deleted';
+
+  @override
+  String get identityCreated => 'Identity created';
+
+  @override
+  String get identityImported => 'Identity imported';
+
+  @override
+  String get serverIdentityLabel => 'Identity';
+
+  @override
+  String get serverIdentityFollowActive => 'Follow active identity';
+
+  @override
+  String get serverIdentityUnavailable => 'Bound identity unavailable';
 
   @override
   String get memberWebPanel => 'Web panel';

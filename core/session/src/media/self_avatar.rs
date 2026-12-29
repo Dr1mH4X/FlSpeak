@@ -1,24 +1,48 @@
-//! 本机自头像快照：单文件存储，读写与清理都由 `AvatarDiskQueue` 串行执行。
+//! 本机自头像快照：按身份 ID 分槽存储于 `<data_dir>/identity-avatars/<id>.bin`，
+//! 读写与清理都由 `AvatarDiskQueue` 单一 FIFO 阻塞线程串行执行。
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use super::avatars::{MAX_AVATAR_BYTES, is_supported_image};
 use super::cache;
+use crate::identity::is_safe_identity_id;
 
-const FILE_NAME: &str = "identity-avatar.bin";
+const DIR_NAME: &str = "identity-avatars";
+const LEGACY_FILE_NAME: &str = "identity-avatar.bin";
 
-fn path(store_path: &Path) -> PathBuf {
-    store_path.with_file_name(FILE_NAME)
+pub(crate) fn legacy_path(store_path: &Path) -> PathBuf {
+    store_path.with_file_name(LEGACY_FILE_NAME)
 }
 
-/// 读取并校验快照；缺失、损坏或超限时只记录警告并返回 `None`。
-pub(crate) fn load(store_path: &Path) -> Option<Vec<u8>> {
+pub(crate) fn dir_path(store_path: &Path) -> PathBuf {
+    store_path.with_file_name(DIR_NAME)
+}
+
+pub(crate) fn path_for(store_path: &Path, identity_id: &str) -> Option<PathBuf> {
+    if store_path.as_os_str().is_empty() || !is_safe_identity_id(identity_id) {
+        return None;
+    }
+    Some(dir_path(store_path).join(format!("{identity_id}.bin")))
+}
+
+/// 读取并校验指定身份的自头像快照；非法 ID、缺失、损坏或超限时只记录警告并返回 `None`。
+pub(crate) fn load(store_path: &Path, identity_id: &str) -> Option<Vec<u8>> {
     if store_path.as_os_str().is_empty() {
         return None;
     }
-    let path = path(store_path);
-    let metadata = match std::fs::metadata(&path) {
+    let Some(path) = path_for(store_path, identity_id) else {
+        tracing::warn!(
+            target: "session",
+            "ignoring self avatar snapshot load with an invalid identity id"
+        );
+        return None;
+    };
+    load_from_file(&path)
+}
+
+fn load_from_file(path: &Path) -> Option<Vec<u8>> {
+    let metadata = match std::fs::metadata(path) {
         Ok(metadata) => metadata,
         Err(_) => return None,
     };
@@ -31,7 +55,7 @@ pub(crate) fn load(store_path: &Path) -> Option<Vec<u8>> {
         );
         return None;
     }
-    let bytes = match std::fs::read(&path) {
+    let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) => {
             tracing::warn!(
@@ -55,26 +79,78 @@ pub(crate) fn load(store_path: &Path) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
-pub(crate) fn save(store_path: &Path, bytes: &[u8]) -> Result<(), String> {
+pub(crate) fn save(store_path: &Path, identity_id: &str, bytes: &[u8]) -> Result<(), String> {
     if store_path.as_os_str().is_empty() {
         return Err("self avatar snapshot store path is empty".to_string());
     }
+    let Some(path) = path_for(store_path, identity_id) else {
+        return Err("invalid identity id for self avatar snapshot".to_string());
+    };
     if bytes.is_empty() || bytes.len() > MAX_AVATAR_BYTES || !is_supported_image(bytes) {
         return Err("invalid self avatar snapshot".to_string());
     }
-    cache::write_atomic(&path(store_path), bytes, false, "self avatar snapshot")
+    cache::write_atomic(&path, bytes, false, "self avatar snapshot")
 }
 
-pub(super) fn clear(store_path: &Path) -> Result<(), String> {
+pub(super) fn clear(store_path: &Path, identity_id: &str) -> Result<(), String> {
     if store_path.as_os_str().is_empty() {
         return Ok(());
     }
-    match std::fs::remove_file(path(store_path)) {
+    let Some(path) = path_for(store_path, identity_id) else {
+        return Err("invalid identity id for self avatar snapshot".to_string());
+    };
+    match std::fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
         Err(error) => Err(format!(
             "failed to remove the self avatar snapshot: {error}"
         )),
+    }
+}
+
+/// 幂等迁移旧单槽 `<data_dir>/identity-avatar.bin` 至 `<data_dir>/identity-avatars/<target_identity_id>.bin`。
+///
+/// 目标槽位已存在时绝不覆盖；任一 IO 失败只记警告，不中断主身份迁移流程。
+pub(crate) fn migrate_legacy(store_path: &Path, target_identity_id: &str) {
+    if store_path.as_os_str().is_empty() {
+        return;
+    }
+    let legacy = legacy_path(store_path);
+    if !legacy.exists() {
+        return;
+    }
+    let Some(target) = path_for(store_path, target_identity_id) else {
+        return;
+    };
+    if target.exists() {
+        return;
+    }
+    let Some(bytes) = load_from_file(&legacy) else {
+        return;
+    };
+    if let Err(err) = cache::write_atomic(&target, &bytes, false, "self avatar snapshot") {
+        tracing::warn!(
+            target: "session",
+            identity_id = %target_identity_id,
+            error = %err,
+            "failed to migrate legacy self avatar snapshot"
+        );
+        return;
+    }
+    if let Err(err) = std::fs::remove_file(&legacy)
+        && err.kind() != ErrorKind::NotFound
+    {
+        tracing::warn!(
+            target: "session",
+            error = %err,
+            "migrated self avatar snapshot but failed to remove legacy identity-avatar.bin"
+        );
+    } else {
+        tracing::info!(
+            target: "session",
+            identity_id = %target_identity_id,
+            "migrated legacy identity-avatar.bin into identity-avatars/"
+        );
     }
 }
 
@@ -85,6 +161,10 @@ mod tests {
     const PNG_HEADER: [u8; 16] = [
         0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
         0x52,
+    ];
+    const PNG_OTHER: [u8; 16] = [
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x53,
     ];
 
     fn temp_store_path(label: &str) -> (PathBuf, PathBuf) {
@@ -97,31 +177,46 @@ mod tests {
     }
 
     #[test]
-    fn saves_loads_and_clears_the_snapshot() {
+    fn saves_loads_isolates_and_clears_snapshots_per_identity() {
         let (dir, store_path) = temp_store_path("roundtrip");
-        assert_eq!(load(&store_path), None);
+        assert_eq!(load(&store_path, "default"), None);
 
-        save(&store_path, &PNG_HEADER).unwrap();
-        assert_eq!(load(&store_path), Some(PNG_HEADER.to_vec()));
+        save(&store_path, "default", &PNG_HEADER).unwrap();
+        save(&store_path, "work_1", &PNG_OTHER).unwrap();
+        assert_eq!(load(&store_path, "default"), Some(PNG_HEADER.to_vec()));
+        assert_eq!(load(&store_path, "work_1"), Some(PNG_OTHER.to_vec()));
 
-        clear(&store_path).unwrap();
-        assert_eq!(load(&store_path), None);
-        clear(&store_path).unwrap();
+        clear(&store_path, "default").unwrap();
+        assert_eq!(load(&store_path, "default"), None);
+        assert_eq!(load(&store_path, "work_1"), Some(PNG_OTHER.to_vec()));
+        clear(&store_path, "default").unwrap();
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rejects_unsafe_identity_ids() {
+        let (dir, store_path) = temp_store_path("unsafe-id");
+        for bad in ["", ".", "..", "../escape", "a/b", "a\\b", "bad.id"] {
+            assert_eq!(load(&store_path, bad), None);
+            assert!(save(&store_path, bad, &PNG_HEADER).is_err());
+            assert!(clear(&store_path, bad).is_err());
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn rejected_or_oversized_files_load_as_none_without_deleting_them() {
         let (dir, store_path) = temp_store_path("invalid");
-        let path = path(&store_path);
+        let path = path_for(&store_path, "default").unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
 
         std::fs::write(&path, b"not an image").unwrap();
-        assert_eq!(load(&store_path), None);
+        assert_eq!(load(&store_path, "default"), None);
         assert!(path.exists());
 
         std::fs::write(&path, vec![0u8; MAX_AVATAR_BYTES + 1]).unwrap();
-        assert_eq!(load(&store_path), None);
+        assert_eq!(load(&store_path, "default"), None);
         assert!(path.exists());
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -130,13 +225,13 @@ mod tests {
     #[test]
     fn save_is_atomic_and_rejects_invalid_payloads() {
         let (dir, store_path) = temp_store_path("atomic");
-        let path = path(&store_path);
+        let path = path_for(&store_path, "default").unwrap();
 
-        assert!(save(&store_path, b"not an image").is_err());
+        assert!(save(&store_path, "default", b"not an image").is_err());
         assert!(!path.exists());
 
-        save(&store_path, &PNG_HEADER).unwrap();
-        let leftovers = std::fs::read_dir(&dir)
+        save(&store_path, "default", &PNG_HEADER).unwrap();
+        let leftovers = std::fs::read_dir(path.parent().unwrap())
             .unwrap()
             .flatten()
             .filter(|entry| entry.path().extension().and_then(|ext| ext.to_str()) == Some("tmp"))
@@ -149,8 +244,8 @@ mod tests {
     #[test]
     fn empty_store_path_is_a_safe_noop() {
         let empty = PathBuf::new();
-        assert_eq!(load(&empty), None);
-        assert!(save(&empty, &PNG_HEADER).is_err());
-        clear(&empty).unwrap();
+        assert_eq!(load(&empty, "default"), None);
+        assert!(save(&empty, "default", &PNG_HEADER).is_err());
+        clear(&empty, "default").unwrap();
     }
 }

@@ -1,5 +1,10 @@
-import 'dart:typed_data';
+import 'dart:async';
 
+import 'package:flspeak_ffi/flspeak_ffi.dart';
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform;
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart'
     hide
         ButtonStyle,
@@ -7,14 +12,16 @@ import 'package:material_ui/material_ui.dart'
         IconButton,
         InputBorder,
         InputDecoration,
+        InputDecorationTheme,
         OutlinedButton,
+        PopupMenuItem,
         Switch,
         TextButton,
         TextField;
-import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/identity/avatars.dart';
 import '../../../core/identity/identity.dart';
+import '../../../core/models.dart';
 import '../../../core/notices.dart';
 import '../../../core/preferences.dart';
 import '../../../core/providers.dart';
@@ -24,20 +31,92 @@ import '../../../theme/app_theme.dart';
 import '../../../widgets/avatar_dialog.dart';
 import '../../../widgets/common.dart';
 import '../../../widgets/monogram.dart';
-import '../../../widgets/prism.dart';
+import '../../../widgets/prism.dart' hide Divider;
 
-/// 使用当前会话与偏好打开身份对话框，并联动已连接服务器实时改名。
+part 'identity_dialog_row.dart';
+part 'identity_dialog_forms.dart';
+
+/// 本地身份库锁定时展示的只读警告横幅：提示身份文件不可读、已保留原文件以防数据丢失。
+class IdentityStoreLockedBanner extends StatelessWidget {
+  const IdentityStoreLockedBanner({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
+    final scheme = context.scheme;
+    return Surface(
+      color: scheme.errorContainer,
+      shape: AppShape.all(12),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        child: Row(
+          children: [
+            ExcludeSemantics(
+              child: Icon(
+                Icons.lock_outline_rounded,
+                size: IconSizes.medium,
+                color: scheme.onErrorContainer,
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    l10n.identityStoreLockedBanner,
+                    style: context.texts.bodyMedium?.copyWith(
+                      fontWeight: FontWeight.w600,
+                      color: scheme.onErrorContainer,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    l10n.identityStoreLockedHint,
+                    style: context.texts.bodySmall?.copyWith(
+                      color: scheme.onErrorContainer,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// 使用当前会话与偏好打开身份管理弹窗：
+/// - 多身份列表已加载（或身份库锁定）时进入完整多身份管理视图；
+/// - 无多身份数据时保留旧单身份兼容路径。
 Future<void> showCurrentIdentityDialog(
   BuildContext context,
   WidgetRef ref, {
   bool startEditing = false,
+  String? initialEditIdentityId,
 }) {
   final view = ref.read(sessionViewProvider);
+  if (view.identities.isNotEmpty || view.identityStoreLocked) {
+    final editTargetId =
+        initialEditIdentityId ??
+        (startEditing
+            ? (view.connected
+                  ? (view.connectedIdentityId ?? view.activeIdentityId)
+                  : view.activeIdentityId)
+            : null);
+    return showAppModal<void>(
+      context,
+      title: AppLocalizations.of(context).identityTitle,
+      builder: (_) =>
+          _MultiIdentityDialogContent(initialEditIdentityId: editTargetId),
+    );
+  }
   final self = view.selfClient;
   return showIdentityDialog(
     context,
     nickname: ref.read(activeIdentityProvider).nickname,
-    serverCount: view.servers.length,
     onCommitRename: (value) =>
         ref.read(sessionViewProvider.notifier).updateNickname(value),
     startEditing: startEditing,
@@ -48,12 +127,10 @@ Future<void> showCurrentIdentityDialog(
   );
 }
 
-/// 管理身份。后端只有单一身份，所以这一步的实际内容就是改昵称：
-/// 点铅笔就地编辑，回车或勾保存，避免再套一层「编辑」对话框。
+/// 单身份兼容入口：点铅笔就地编辑，回车或勾保存，避免再套一层对话框。
 Future<void> showIdentityDialog(
   BuildContext context, {
   required String nickname,
-  required int serverCount,
   ValueChanged<String>? onRename,
   Future<bool> Function(String)? onCommitRename,
   bool startEditing = false,
@@ -69,7 +146,6 @@ Future<void> showIdentityDialog(
     title: AppLocalizations.of(context).identityTitle,
     builder: (context) => _IdentityDialogContent(
       nickname: nickname,
-      serverCount: serverCount,
       onRename: onRename,
       onCommitRename: onCommitRename,
       startEditing: startEditing,
@@ -79,253 +155,506 @@ Future<void> showIdentityDialog(
   );
 }
 
-class _IdentityDialogContent extends ConsumerStatefulWidget {
-  const _IdentityDialogContent({
-    required this.nickname,
-    required this.serverCount,
-    this.onRename,
-    this.onCommitRename,
-    this.startEditing = false,
-    this.avatarUid,
-    this.avatarBytes,
-  });
+String? _validateOptionalNickname(String raw, AppLocalizations l10n) {
+  final trimmed = raw.trim();
+  if (trimmed.isNotEmpty && !isValidClientNicknameLength(trimmed)) {
+    return l10n.nicknameInvalidLength(
+      clientNicknameMinChars,
+      clientNicknameMaxChars,
+    );
+  }
+  return null;
+}
 
-  final String nickname;
-  final int serverCount;
-  final ValueChanged<String>? onRename;
-  final Future<bool> Function(String)? onCommitRename;
-  final bool startEditing;
-  final String? avatarUid;
-  final Uint8List? avatarBytes;
+typedef _IdentityDialogViewData = ({
+  List<IdentityView> identities,
+  String? activeIdentityId,
+  String? connectedIdentityId,
+  bool identityStoreLocked,
+  bool connected,
+  bool connecting,
+  bool reconnecting,
+  int? identityUpgradeTarget,
+  String? identityUpgradeIdentityId,
+  List<ServerProfileView> servers,
+  String selfUid,
+});
+
+extension _IdentityDialogViewDataX on _IdentityDialogViewData {
+  IdentityView? identityById(String? id) =>
+      SessionView.findIdentityById(identities, id);
+
+  IdentityView? get activeIdentity =>
+      SessionView.resolveActiveIdentity(identities, activeIdentityId);
+
+  int boundServerCountForIdentity(String identityId) =>
+      SessionView.countBoundServersForIdentity(servers, identityId);
+}
+
+enum _IdentityDialogMode { list, create, importPreview, deleteConfirm, avatar }
+
+class _MultiIdentityDialogContent extends ConsumerStatefulWidget {
+  const _MultiIdentityDialogContent({this.initialEditIdentityId});
+
+  final String? initialEditIdentityId;
 
   @override
-  ConsumerState<_IdentityDialogContent> createState() =>
-      _IdentityDialogContentState();
+  ConsumerState<_MultiIdentityDialogContent> createState() =>
+      _MultiIdentityDialogContentState();
 }
 
-String _displayNickname(String raw) {
-  final trimmed = raw.trim();
-  return trimmed.isEmpty ? SessionPreferences.fallbackNickname : trimmed;
-}
+class _MultiIdentityDialogContentState
+    extends ConsumerState<_MultiIdentityDialogContent> {
+  final _renameController = TextEditingController();
+  final _renameFocus = FocusNode();
+  final _createController = TextEditingController();
+  final _createFocus = FocusNode();
+  final _importController = TextEditingController();
+  final _importFocus = FocusNode();
 
-class _IdentityDialogContentState
-    extends ConsumerState<_IdentityDialogContent> {
-  late final TextEditingController _draft = TextEditingController();
-  late final FocusNode _nicknameFocus = FocusNode();
-  late String _nickname = _displayNickname(widget.nickname);
-  bool _editing = false;
-  bool _editingAvatar = false;
+  _IdentityDialogMode _mode = _IdentityDialogMode.list;
+  String? _editingIdentityId;
+  final Set<String> _expandedIdentityIds = <String>{};
   bool _busy = false;
+
+  bool _createSetActive = false;
+  String? _createError;
+
+  String? _pendingImportPath;
+  Ts3IdentityImportPreviewView? _importPreview;
+  bool _importSetActive = false;
+  String? _importError;
+
+  IdentityView? _deleteTarget;
+
+  String? _avatarUid;
+  String? _avatarNickname;
 
   @override
   void initState() {
     super.initState();
-    if (widget.startEditing) {
-      _editing = true;
-      _draft.text = _nickname;
-      _draft.selection = TextSelection(
-        baseOffset: 0,
-        extentOffset: _draft.text.length,
-      );
-    }
-  }
-
-  @override
-  void didUpdateWidget(covariant _IdentityDialogContent oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.nickname != widget.nickname && !_editing) {
-      _nickname = _displayNickname(widget.nickname);
+    final editId = widget.initialEditIdentityId;
+    if (editId != null && editId.isNotEmpty) {
+      final view = ref.read(sessionViewProvider);
+      final target = view.identityById(editId);
+      if (target != null && !view.identityStoreLocked) {
+        _editingIdentityId = target.id;
+        _renameController.text = normalizeDisplayNickname(target.nickname);
+        _renameController.selection = TextSelection(
+          baseOffset: 0,
+          extentOffset: _renameController.text.length,
+        );
+      }
     }
   }
 
   @override
   void dispose() {
-    _draft.dispose();
-    _nicknameFocus.dispose();
+    _clearPendingImportFile();
+    _renameController.dispose();
+    _renameFocus.dispose();
+    _createController.dispose();
+    _createFocus.dispose();
+    _importController.dispose();
+    _importFocus.dispose();
     super.dispose();
   }
 
-  void _startEditing() {
+  void _clearPendingImportFile() {
+    final path = _pendingImportPath;
+    _pendingImportPath = null;
+    if (path != null) {
+      unawaited(cleanupPickedImportTempFile(path));
+    }
+  }
+
+  void _returnToList({bool clearImport = false}) {
+    if (clearImport) {
+      _clearPendingImportFile();
+      _importPreview = null;
+      _importError = null;
+      _importSetActive = false;
+      _importController.clear();
+    }
+    _deleteTarget = null;
+    _avatarUid = null;
+    _avatarNickname = null;
+    setState(() => _mode = _IdentityDialogMode.list);
+  }
+
+  void _startRename(IdentityView identity) {
+    if (!mounted || _busy) return;
+    final currentName = normalizeDisplayNickname(identity.nickname);
     setState(() {
-      _editing = true;
-      _draft.text = _nickname;
-      _draft.selection = TextSelection(
+      _editingIdentityId = identity.id;
+      _renameController.text = currentName;
+      _renameController.selection = TextSelection(
         baseOffset: 0,
-        extentOffset: _draft.text.length,
+        extentOffset: currentName.length,
       );
     });
   }
 
-  void _cancelEditing() {
+  void _cancelRename() {
     if (_busy) return;
-    setState(() {
-      _editing = false;
-    });
+    setState(() => _editingIdentityId = null);
   }
 
-  Future<bool> commitIfEditing() async {
-    if (_editing) {
-      return _commit();
-    }
-    return true;
-  }
-
-  Future<bool> _commit() async {
+  Future<bool> _commitRename() async {
+    final id = _editingIdentityId;
+    if (id == null) return true;
     if (_busy) return false;
-    final value = _draft.text;
-    final trimmed = value.trim();
-    if (trimmed.isNotEmpty && !isValidClientNicknameLength(trimmed)) {
-      ref
-          .read(noticeCenterProvider.notifier)
-          .show(
-            AppLocalizations.of(context).nicknameInvalidLength(
-              clientNicknameMinChars,
-              clientNicknameMaxChars,
-            ),
-          );
+    final value = _renameController.text;
+    final error = _validateOptionalNickname(
+      value,
+      AppLocalizations.of(context),
+    );
+    if (error != null) {
+      ref.read(noticeCenterProvider.notifier).show(error);
       return false;
     }
-    final onCommit = widget.onCommitRename;
-    if (onCommit != null) {
-      setState(() => _busy = true);
-      final ok = await onCommit(value);
-      if (!mounted) return ok;
-      setState(() {
-        _busy = false;
-        if (ok) {
-          _nickname = _displayNickname(value);
-          _editing = false;
-        }
-      });
-      return ok;
-    }
-    widget.onRename!(value);
+    setState(() => _busy = true);
+    final ok = await ref
+        .read(sessionViewProvider.notifier)
+        .renameIdentity(id: id, nickname: value);
+    if (!mounted) return ok;
     setState(() {
-      _nickname = _displayNickname(value);
-      _editing = false;
+      _busy = false;
+      if (ok) {
+        _editingIdentityId = null;
+      }
     });
-    return true;
+    return ok;
   }
 
-  Widget _avatar({
-    required AppLocalizations l10n,
-    required String labelNickname,
-    required String dialogNickname,
-  }) {
-    final uid = widget.avatarUid;
-    if (uid == null) {
-      return Consumer(
-        builder: (context, ref, _) => AnimatedInkWell(
-          key: const ValueKey('identity-avatar'),
-          customBorder: AppShape.circle,
-          onTap: () => ref
-              .read(noticeCenterProvider.notifier)
-              .show(l10n.avatarRequiresConnection, tone: NoticeTone.info),
-          child: Semantics(
-            label: l10n.avatarManage,
-            child: IdentityAvatar(
-              nickname: labelNickname,
-              size: 36,
-              image: widget.avatarBytes,
-            ),
-          ),
-        ),
-      );
+  Future<void> _selectActiveIdentity(IdentityView identity) async {
+    if (_busy || identity.corrupted) return;
+    if (_editingIdentityId != null) {
+      final committed = await _commitRename();
+      if (!committed || !mounted) return;
     }
-    return Consumer(
-      builder: (context, ref, _) {
-        final avatar = ref.watch(memberAvatarProvider(uid));
-        final bytes = avatar is AsyncData<Uint8List?>
-            ? avatar.value
-            : widget.avatarBytes;
-        return AnimatedInkWell(
-          key: const ValueKey('identity-avatar'),
-          customBorder: AppShape.circle,
-          onTap: () => setState(() => _editingAvatar = true),
-          child: Semantics(
-            label: l10n.avatarManage,
-            child: IdentityAvatar(
-              nickname: labelNickname,
-              size: 36,
-              image: bytes,
-            ),
-          ),
+    setState(() => _busy = true);
+    await ref.read(sessionViewProvider.notifier).setActiveIdentity(identity.id);
+    if (mounted) {
+      setState(() => _busy = false);
+    }
+  }
+
+  void _toggleDetails(String id) {
+    if (!mounted) return;
+    setState(() {
+      if (!_expandedIdentityIds.remove(id)) {
+        _expandedIdentityIds.add(id);
+      }
+    });
+  }
+
+  Future<void> _copyUid(String value) async {
+    if (value.isEmpty) return;
+    await Clipboard.setData(ClipboardData(text: value));
+    if (!mounted) return;
+    ref
+        .read(noticeCenterProvider.notifier)
+        .show(AppLocalizations.of(context).commonCopied, tone: NoticeTone.info);
+  }
+
+  void _openCreate() {
+    if (_busy) return;
+    setState(() {
+      _editingIdentityId = null;
+      _createController.clear();
+      _createError = null;
+      _createSetActive = false;
+      _mode = _IdentityDialogMode.create;
+    });
+  }
+
+  Future<void> _submitCreate() async {
+    if (_busy) return;
+    final l10n = AppLocalizations.of(context);
+    final raw = _createController.text;
+    final error = _validateOptionalNickname(raw, l10n);
+    if (error != null) {
+      setState(() => _createError = error);
+      _createFocus.requestFocus();
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _createError = null;
+    });
+    final created = await ref
+        .read(sessionViewProvider.notifier)
+        .createIdentity(nickname: raw, setActive: _createSetActive);
+    if (!mounted) return;
+    setState(() => _busy = false);
+    if (created != null) {
+      _returnToList();
+    }
+  }
+
+  Future<void> _pickAndPreviewImport() async {
+    if (_busy) return;
+    final l10n = AppLocalizations.of(context);
+    final String? path;
+    try {
+      path = await ref.read(ts3IdentityFilePickerProvider)();
+    } on Object {
+      if (mounted) {
+        ref
+            .read(noticeCenterProvider.notifier)
+            .show(l10n.identityImportPickFailed);
+      }
+      return;
+    }
+    if (path == null || path.isEmpty) {
+      return;
+    }
+    if (!mounted) {
+      unawaited(cleanupPickedImportTempFile(path));
+      return;
+    }
+
+    _clearPendingImportFile();
+    _pendingImportPath = path;
+    setState(() {
+      _busy = true;
+      _editingIdentityId = null;
+    });
+
+    final preview = await ref
+        .read(sessionViewProvider.notifier)
+        .previewTs3IdentityImport(path);
+    if (!mounted) {
+      _clearPendingImportFile();
+      return;
+    }
+    if (preview == null) {
+      _clearPendingImportFile();
+      setState(() => _busy = false);
+      return;
+    }
+    setState(() {
+      _busy = false;
+      _importPreview = preview;
+      _importController.text = preview.suggestedNickname?.trim() ?? '';
+      _importError = null;
+      _importSetActive = false;
+      _mode = _IdentityDialogMode.importPreview;
+    });
+  }
+
+  Future<void> _submitImport() async {
+    final path = _pendingImportPath;
+    if (_busy || path == null) return;
+    final l10n = AppLocalizations.of(context);
+    final trimmed = _importController.text.trim();
+    final error = _validateOptionalNickname(trimmed, l10n);
+    if (error != null) {
+      setState(() => _importError = error);
+      _importFocus.requestFocus();
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _importError = null;
+    });
+    // 清空输入框时传入空串 `''`（而非 `null`），显式告知 Rust 回退默认昵称。
+    final imported = await ref
+        .read(sessionViewProvider.notifier)
+        .importTs3Identity(
+          path: path,
+          nickname: trimmed,
+          setActive: _importSetActive,
         );
-      },
-    );
+    if (!mounted) return;
+    setState(() => _busy = false);
+    if (imported != null) {
+      _returnToList(clearImport: true);
+    }
+  }
+
+  Future<void> _switchToExistingDuplicate(String existingId) async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    final ok = await ref
+        .read(sessionViewProvider.notifier)
+        .setActiveIdentity(existingId);
+    if (!mounted) return;
+    setState(() => _busy = false);
+    if (ok) {
+      _returnToList(clearImport: true);
+    }
+  }
+
+  void _openDeleteConfirm(IdentityView target) {
+    if (!mounted || _busy) return;
+    setState(() {
+      _editingIdentityId = null;
+      _deleteTarget = target;
+      _mode = _IdentityDialogMode.deleteConfirm;
+    });
+  }
+
+  void _notifyCannotDelete(String message) {
+    if (!mounted || _busy) return;
+    ref
+        .read(noticeCenterProvider.notifier)
+        .show(message, tone: NoticeTone.info);
+  }
+
+  Future<void> _confirmDelete() async {
+    final target = _deleteTarget;
+    if (_busy || target == null) return;
+    setState(() => _busy = true);
+    final ok = await ref
+        .read(sessionViewProvider.notifier)
+        .deleteIdentity(target.id);
+    if (!mounted) return;
+    setState(() => _busy = false);
+    if (ok) {
+      _expandedIdentityIds.remove(target.id);
+      _returnToList();
+    }
+  }
+
+  void _updateState(VoidCallback fn) {
+    setState(fn);
+  }
+
+  void _openAvatarEditor(String uid, String nickname) {
+    setState(() {
+      _avatarUid = uid;
+      _avatarNickname = nickname;
+      _mode = _IdentityDialogMode.avatar;
+    });
   }
 
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
-    final avatarUid = widget.avatarUid;
-    if (_editingAvatar && avatarUid != null) {
-      final avatarNickname = _editing && _draft.text.trim().isNotEmpty
-          ? _draft.text.trim()
-          : _nickname;
-      return Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Padding(
-            padding: const EdgeInsets.only(bottom: 12),
-            child: Semantics(
-              header: true,
-              child: Text(l10n.avatarTitle, style: context.texts.titleMedium),
-            ),
-          ),
-          AvatarEditor(
-            uid: avatarUid,
-            nickname: avatarNickname,
-            onDone: () {
-              if (mounted) {
-                setState(() => _editingAvatar = false);
-              }
-            },
-          ),
-        ],
-      );
-    }
+    final dialogState = ref.watch(
+      sessionViewProvider.select<_IdentityDialogViewData>(
+        (view) => (
+          identities: view.identities,
+          activeIdentityId: view.activeIdentityId,
+          connectedIdentityId: view.connectedIdentityId,
+          identityStoreLocked: view.identityStoreLocked,
+          connected: view.connected,
+          connecting: view.connecting,
+          reconnecting: view.reconnecting,
+          identityUpgradeTarget: view.identityUpgradeTarget,
+          identityUpgradeIdentityId: view.identityUpgradeIdentityId,
+          servers: view.servers,
+          selfUid: view.selfClient?.uid ?? '',
+        ),
+      ),
+    );
+
+    return switch (_mode) {
+      _IdentityDialogMode.list => _buildListView(context, l10n, dialogState),
+      _IdentityDialogMode.create => _buildCreateView(context, l10n),
+      _IdentityDialogMode.importPreview => _buildImportPreviewView(
+        context,
+        l10n,
+        dialogState,
+      ),
+      _IdentityDialogMode.deleteConfirm => _buildDeleteConfirmView(
+        context,
+        l10n,
+        dialogState,
+      ),
+      _IdentityDialogMode.avatar => _buildAvatarView(
+        context,
+        l10n,
+        dialogState,
+      ),
+    };
+  }
+
+  Widget _buildListView(
+    BuildContext context,
+    AppLocalizations l10n,
+    _IdentityDialogViewData view,
+  ) {
+    final identities = view.identities;
+    final locked = view.identityStoreLocked;
 
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        ListenableBuilder(
-          listenable: _nicknameFocus,
-          builder: (context, child) {
-            final scheme = context.scheme;
-            final showFocusedBorder = _editing && _nicknameFocus.hasFocus;
-            return Container(
-              padding: const EdgeInsets.all(8),
-              decoration: ShapeDecoration(
-                color: surfaceColorFor(
-                  context.raisedSurfaceLevel,
-                  context.prismScheme,
+        if (locked) ...[
+          const IdentityStoreLockedBanner(
+            key: ValueKey('identity-store-locked-banner'),
+          ),
+          const SizedBox(height: 12),
+        ],
+        if (identities.isNotEmpty) ...[
+          SurfaceCard(
+            shape: AppShape.all(AppCorner.listGroup),
+            clip: true,
+            child: Builder(
+              builder: (cardContext) => Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  for (var index = 0; index < identities.length; index++) ...[
+                    if (index > 0)
+                      Divider(
+                        height: 1,
+                        indent: 16,
+                        endIndent: 16,
+                        color: dividerColorOf(cardContext),
+                      ),
+                    _buildIdentityRow(
+                      cardContext,
+                      l10n,
+                      view,
+                      identities[index],
+                      singleIdentity: identities.length == 1,
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+        ],
+        Row(
+          spacing: 8,
+          children: [
+            Expanded(
+              child: OutlinedButton.icon(
+                key: const ValueKey('identity-create-open'),
+                onPressed: (!locked && !_busy) ? _openCreate : null,
+                style: ButtonStyle.from(
+                  minimumSize: const Size.fromHeight(Sizes.touch),
                 ),
-                shape: AppShape.xl.copyWith(
-                  side: showFocusedBorder
-                      ? BorderSide(color: scheme.primary, width: 2)
-                      : BorderSide.none,
+                icon: const GlyphIcon(AppGlyphs.add, size: IconSizes.medium),
+                label: Text(
+                  l10n.identityCreate,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                 ),
               ),
-              child: child,
-            );
-          },
-          child: AnimatedSwitcher(
-            duration: Motion.effectsFast,
-            switchInCurve: Motion.effectsFastCurve,
-            switchOutCurve: Motion.effectsFastCurve.flipped,
-            child: _editing
-                ? KeyedSubtree(
-                    key: const ValueKey('identity-editor'),
-                    child: _buildEditor(context, l10n),
-                  )
-                : KeyedSubtree(
-                    key: const ValueKey('identity-row'),
-                    child: _buildRow(context, l10n),
-                  ),
-          ),
+            ),
+            Expanded(
+              child: OutlinedButton.icon(
+                key: const ValueKey('identity-import-open'),
+                onPressed: (!locked && !_busy) ? _pickAndPreviewImport : null,
+                style: ButtonStyle.from(
+                  minimumSize: const Size.fromHeight(Sizes.touch),
+                ),
+                icon: const GlyphIcon(AppGlyphs.upload, size: IconSizes.medium),
+                label: Text(
+                  l10n.identityImportTs3,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ),
+          ],
         ),
         const SizedBox(height: 20),
         ModalActionBar(
@@ -334,146 +663,16 @@ class _IdentityDialogContentState
               key: const ValueKey('identity-dialog-done'),
               label: l10n.commonDone,
               tone: ModalActionTone.primary,
-              onPressed: () async {
-                final ok = await commitIfEditing();
-                if (ok && context.mounted) {
-                  Navigator.of(context).pop();
-                }
-              },
+              onPressed: _busy
+                  ? null
+                  : () async {
+                      final ok = await _commitRename();
+                      if (ok && context.mounted) {
+                        Navigator.of(context).pop();
+                      }
+                    },
             ),
           ],
-        ),
-      ],
-    );
-  }
-
-  Widget _buildRow(BuildContext context, AppLocalizations l10n) {
-    final scheme = context.scheme;
-    return Row(
-      children: [
-        _avatar(
-          l10n: l10n,
-          labelNickname: _nickname,
-          dialogNickname: _nickname,
-        ),
-        const SizedBox(width: 12),
-        Expanded(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                _nickname,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: context.texts.bodyLarge?.copyWith(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w500,
-                ),
-              ),
-              const SizedBox(height: 2),
-              Text(
-                l10n.serversUsedBy(widget.serverCount),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: context.texts.bodySmall?.copyWith(
-                  fontSize: 12,
-                  color: scheme.onSurfaceVariant,
-                ),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(width: 8),
-        const SelectionBadge(size: 20),
-        const SizedBox(width: 4),
-        IconButton(
-          key: const ValueKey('identity-edit'),
-          onPressed: _startEditing,
-          iconSize: IconSizes.small,
-          style: ButtonStyle.from(
-            foregroundColor: scheme.onSurfaceVariant,
-            minimumSize: const Size(Sizes.touch, Sizes.touch),
-            maximumSize: const Size(Sizes.touch, Sizes.touch),
-            padding: EdgeInsets.zero,
-          ),
-          icon: Icon(Icons.edit_rounded, semanticLabel: l10n.identityRename),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildEditor(BuildContext context, AppLocalizations l10n) {
-    final scheme = context.scheme;
-    return Row(
-      children: [
-        _avatar(
-          l10n: l10n,
-          labelNickname: _draft.text.trim().isEmpty
-              ? _nickname
-              : _draft.text.trim(),
-          dialogNickname: _draft.text.trim().isEmpty
-              ? _nickname
-              : _draft.text.trim(),
-        ),
-        const SizedBox(width: 8),
-        Expanded(
-          child: Semantics(
-            label: l10n.connectNicknameLabel,
-            child: TextField(
-              key: const ValueKey('identity-nickname-field'),
-              controller: _draft,
-              focusNode: _nicknameFocus,
-              autofocus: true,
-              enabled: !_busy,
-              autocorrect: false,
-              textInputAction: TextInputAction.done,
-              onTapOutside: (_) =>
-                  FocusManager.instance.primaryFocus?.unfocus(),
-              style: context.texts.bodyLarge?.copyWith(fontSize: 14),
-              onChanged: (_) => setState(() {}),
-              onSubmitted: (_) => _commit(),
-              decoration: InputDecoration(
-                hintText: l10n.connectNicknameLabel,
-                filled: false,
-                hoverColor: Colors.transparent,
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 8,
-                  vertical: 8,
-                ),
-                border: const NoInputBorder(),
-                enabledBorder: const NoInputBorder(),
-                focusedBorder: const NoInputBorder(),
-                disabledBorder: const NoInputBorder(),
-                errorBorder: const NoInputBorder(),
-                focusedErrorBorder: const NoInputBorder(),
-              ),
-            ),
-          ),
-        ),
-        IconButton(
-          key: const ValueKey('identity-save'),
-          onPressed: _busy ? null : _commit,
-          iconSize: IconSizes.small,
-          style: ButtonStyle.from(
-            foregroundColor: scheme.primary,
-            minimumSize: const Size(Sizes.touch, Sizes.touch),
-            maximumSize: const Size(Sizes.touch, Sizes.touch),
-            padding: EdgeInsets.zero,
-          ),
-          icon: Icon(Icons.check_rounded, semanticLabel: l10n.identitySave),
-        ),
-        IconButton(
-          key: const ValueKey('identity-cancel'),
-          onPressed: _busy ? null : _cancelEditing,
-          iconSize: IconSizes.small,
-          style: ButtonStyle.from(
-            foregroundColor: scheme.onSurfaceVariant,
-            minimumSize: const Size(Sizes.touch, Sizes.touch),
-            maximumSize: const Size(Sizes.touch, Sizes.touch),
-            padding: EdgeInsets.zero,
-          ),
-          icon: Icon(Icons.close_rounded, semanticLabel: l10n.identityCancel),
         ),
       ],
     );

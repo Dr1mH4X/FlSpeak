@@ -36,6 +36,9 @@ class _FakeCore extends Fake implements CoreSession {
 
   @override
   Future<Uint8List?> fetchAvatar({required String uid}) async => null;
+
+  @override
+  Future<Uint8List?> loadSelfAvatarSnapshot({String? identityId}) async => null;
 }
 
 class _TestSessionController extends SessionController {
@@ -132,6 +135,9 @@ class _SwitchingCore extends _FakeCore {
   Future<List<ServerProfileView>> listServers() async => _switchServers;
   @override
   Future<List<ServerIconView>> listServerIcons() async => const [];
+  @override
+  Future<IdentityListView> listIdentities() async =>
+      const IdentityListView(activeIdentityId: '', identities: []);
   @override
   Future<void> disconnect() {
     calls.add('disconnect');
@@ -546,6 +552,34 @@ void main() {
     final stripTop = tester.getTopLeft(stripFinder).dy;
 
     expect(stripTop, greaterThan(titleBottom));
+    expect(
+      find.descendant(of: stripFinder, matching: find.textContaining('台服务器')),
+      findsNothing,
+    );
+    final manageInkWell = tester.widget<AnimatedInkWell>(
+      find.descendant(
+        of: stripFinder,
+        matching: find.byKey(const ValueKey('identity-manage')),
+      ),
+    );
+    expect(
+      manageInkWell.customBorder,
+      AppShape.all(Radii.inner(AppCorner.xl, 12)),
+    );
+    final avatarCenterY = tester
+        .getCenter(
+          find.descendant(
+            of: stripFinder,
+            matching: find.byKey(const ValueKey('identity-avatar')),
+          ),
+        )
+        .dy;
+    final nameCenterY = tester
+        .getCenter(
+          find.descendant(of: stripFinder, matching: find.text('FlSpeakUser')),
+        )
+        .dy;
+    expect(nameCenterY, closeTo(avatarCenterY, 2.0));
   });
 
   testWidgets('managing identity updates the nickname on the connect page', (
@@ -1590,6 +1624,161 @@ void main() {
       expect(find.text(_zh.privilegeKeyMenu), findsNothing);
     },
   );
+
+  testWidgets(
+    'connect page connects with bound identity nickname and blocks active avatar edit when connected with another identity',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final controller = _BoundIdentityConnectController();
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(_FakeCore()),
+          sessionViewProvider.overrideWith(() => controller),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: buildAppTheme(Brightness.light),
+            locale: const Locale('zh'),
+            localizationsDelegates: appLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            builder: (context, child) =>
+                PrismRootScope(brightness: Brightness.light, child: child!),
+            home: const ConnectPage(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('ActiveNick'), findsOneWidget);
+
+      // Connected using id-bound while active identity is id-active -> tapping active avatar notifies avatarRequiresConnection.
+      await tester.tap(find.byKey(const ValueKey('identity-avatar')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('avatar-choose')), findsNothing);
+      expect(
+        container.read(noticeCenterProvider).first.message,
+        _zh.avatarRequiresConnection,
+      );
+
+      // Tapping bound server row connects using the bound identity's nickname (not active identity's nickname).
+      await tester.tap(find.byKey(const ValueKey('server-row-bound-srv')));
+      await tester.pumpAndSettle();
+      expect(controller.connectCalls, [
+        (id: 'bound-srv', nickname: 'BoundNick'),
+      ]);
+    },
+  );
+
+  for (final size in [const Size(1200, 900), const Size(600, 800)]) {
+    testWidgets(
+      'connect page surfaces locked identity store banner on cold start at ${size.width.toInt()}px',
+      (tester) async {
+        tester.view.physicalSize = size;
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              coreSessionProvider.overrideWithValue(_FakeCore()),
+              sessionViewProvider.overrideWith(
+                _LockedIdentityStoreController.new,
+              ),
+            ],
+            child: MaterialApp(
+              theme: buildAppTheme(Brightness.light),
+              locale: const Locale('zh'),
+              localizationsDelegates: appLocalizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              builder: (context, child) =>
+                  PrismRootScope(brightness: Brightness.light, child: child!),
+              home: const ConnectPage(),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey('connect-identity-store-locked-banner')),
+          findsOneWidget,
+        );
+        expect(find.text(_zh.identityStoreLockedBanner), findsOneWidget);
+        expect(find.text(_zh.identityStoreLockedHint), findsOneWidget);
+      },
+    );
+  }
+}
+
+class _LockedIdentityStoreController extends SessionController {
+  @override
+  SessionView build() => const SessionView(
+    state: CoreSessionState.disconnected(),
+    identityStoreLocked: true,
+    servers: _switchServers,
+  );
+}
+
+class _BoundIdentityConnectController extends SessionController {
+  final connectCalls = <({String id, String nickname})>[];
+
+  @override
+  SessionView build() => const SessionView(
+    state: CoreSessionState.connected(clientId: 1, channelId: 5),
+    activeServerId: 'other-srv',
+    activeIdentityId: 'id-active',
+    connectedIdentityId: 'id-bound',
+    identities: <IdentityView>[
+      IdentityView(
+        id: 'id-active',
+        nickname: 'ActiveNick',
+        sha1Uid: 'sha1-active',
+        sha256Uid: 'sha256-active',
+        securityLevel: 8,
+        createdAt: 1000,
+      ),
+      IdentityView(
+        id: 'id-bound',
+        nickname: 'BoundNick',
+        sha1Uid: 'sha1-bound',
+        sha256Uid: 'sha256-bound',
+        securityLevel: 12,
+        createdAt: 2000,
+      ),
+    ],
+    clients: <ClientView>[
+      ClientView(id: 1, nickname: 'BoundNick', uid: 'uid-bound', channelId: 5),
+    ],
+    servers: <ServerProfileView>[
+      ServerProfileView(
+        id: 'bound-srv',
+        label: 'Bound Server',
+        host: 'bound.example.com',
+        port: 9987,
+        identityId: 'id-bound',
+      ),
+    ],
+  );
+
+  @override
+  Future<bool> connect({
+    required String id,
+    required String nickname,
+    ConnectAuthOptionsView? options,
+    bool passwordPrompt = false,
+  }) async {
+    connectCalls.add((id: id, nickname: nickname));
+    return false;
+  }
 }
 
 class _PasswordRejectingSessionController extends SessionController {

@@ -613,6 +613,7 @@ fn apply_event_to_headless(event: SessionEvent) -> bool {
         SessionEvent::State {
             state,
             connection_epoch,
+            ..
         } => {
             let mut guard = write_headless();
             if connection_epoch < guard.connection_epoch {

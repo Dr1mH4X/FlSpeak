@@ -119,6 +119,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   int dco_decode_box_autoadd_i_32(dynamic raw);
 
   @protected
+  IdentityListView dco_decode_box_autoadd_identity_list_view(dynamic raw);
+
+  @protected
   NetworkTelemetry dco_decode_box_autoadd_network_telemetry(dynamic raw);
 
   @protected
@@ -245,6 +248,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   int dco_decode_i_32(dynamic raw);
 
   @protected
+  IdentityListView dco_decode_identity_list_view(dynamic raw);
+
+  @protected
+  IdentityView dco_decode_identity_view(dynamic raw);
+
+  @protected
   KickTarget dco_decode_kick_target(dynamic raw);
 
   @protected
@@ -288,6 +297,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<CoreSoundCueCustomFile> dco_decode_list_core_sound_cue_custom_file(
     dynamic raw,
   );
+
+  @protected
+  List<IdentityView> dco_decode_list_identity_view(dynamic raw);
 
   @protected
   List<MemberGroupView> dco_decode_list_member_group_view(dynamic raw);
@@ -403,6 +415,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   StreamView dco_decode_stream_view(dynamic raw);
+
+  @protected
+  Ts3IdentityImportPreviewView dco_decode_ts_3_identity_import_preview_view(
+    dynamic raw,
+  );
 
   @protected
   TypingPeerView dco_decode_typing_peer_view(dynamic raw);
@@ -536,6 +553,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   int sse_decode_box_autoadd_i_32(SseDeserializer deserializer);
+
+  @protected
+  IdentityListView sse_decode_box_autoadd_identity_list_view(
+    SseDeserializer deserializer,
+  );
 
   @protected
   NetworkTelemetry sse_decode_box_autoadd_network_telemetry(
@@ -704,6 +726,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   int sse_decode_i_32(SseDeserializer deserializer);
 
   @protected
+  IdentityListView sse_decode_identity_list_view(SseDeserializer deserializer);
+
+  @protected
+  IdentityView sse_decode_identity_view(SseDeserializer deserializer);
+
+  @protected
   KickTarget sse_decode_kick_target(SseDeserializer deserializer);
 
   @protected
@@ -753,6 +781,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<CoreSoundCueCustomFile> sse_decode_list_core_sound_cue_custom_file(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<IdentityView> sse_decode_list_identity_view(
     SseDeserializer deserializer,
   );
 
@@ -894,6 +927,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   StreamView sse_decode_stream_view(SseDeserializer deserializer);
+
+  @protected
+  Ts3IdentityImportPreviewView sse_decode_ts_3_identity_import_preview_view(
+    SseDeserializer deserializer,
+  );
 
   @protected
   TypingPeerView sse_decode_typing_peer_view(SseDeserializer deserializer);
@@ -1058,6 +1096,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_box_autoadd_i_32(int self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_box_autoadd_identity_list_view(
+    IdentityListView self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_box_autoadd_network_telemetry(
@@ -1261,6 +1305,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_i_32(int self, SseSerializer serializer);
 
   @protected
+  void sse_encode_identity_list_view(
+    IdentityListView self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_identity_view(IdentityView self, SseSerializer serializer);
+
+  @protected
   void sse_encode_kick_target(KickTarget self, SseSerializer serializer);
 
   @protected
@@ -1329,6 +1382,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_core_sound_cue_custom_file(
     List<CoreSoundCueCustomFile> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_identity_view(
+    List<IdentityView> self,
     SseSerializer serializer,
   );
 
@@ -1514,6 +1573,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_stream_view(StreamView self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_ts_3_identity_import_preview_view(
+    Ts3IdentityImportPreviewView self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_typing_peer_view(

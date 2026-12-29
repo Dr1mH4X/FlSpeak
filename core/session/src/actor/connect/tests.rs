@@ -145,15 +145,17 @@ fn reconnect_state_timeout_threshold_and_identity_upgrade_lifecycle() {
     assert!(!state.on_connect_timeout("srv1"));
     assert!(state.on_connect_timeout("srv1"));
 
-    let (signal, gen1) = state.begin_identity_upgrade(13, None, true);
+    let (signal, gen1) = state.begin_identity_upgrade("default".into(), 13, None, true);
     assert!(state.is_identity_upgrading());
     assert_eq!(state.identity_upgrade_target(), Some(13));
+    assert_eq!(state.identity_upgrade_identity_id(), Some("default"));
     assert!(!state.can_schedule_reconnect(true));
     assert_eq!(state.plan_reconnect(), ReconnectPlan::Skip);
 
     state.cancel_identity_upgrade();
     assert!(signal.is_aborted());
     assert_eq!(state.identity_upgrade_target(), None);
+    assert_eq!(state.identity_upgrade_identity_id(), None);
 
     assert_eq!(
         state.finish_identity_upgrade(gen1 + 1, true),
@@ -163,7 +165,7 @@ fn reconnect_state_timeout_threshold_and_identity_upgrade_lifecycle() {
     assert_eq!(state.identity_upgrade_target(), None);
     assert_eq!(state.consecutive_timeouts, IDENTITY_TIMEOUTS_BEFORE_UPGRADE);
 
-    let (_signal2, gen2) = state.begin_identity_upgrade(18, None, true);
+    let (_signal2, gen2) = state.begin_identity_upgrade("default".into(), 18, None, true);
     assert_eq!(state.identity_upgrade_target(), Some(18));
     assert_eq!(
         state.finish_identity_upgrade(gen2, false),
@@ -172,7 +174,7 @@ fn reconnect_state_timeout_threshold_and_identity_upgrade_lifecycle() {
     assert_eq!(state.identity_upgrade_target(), None);
     assert_eq!(state.consecutive_timeouts, IDENTITY_TIMEOUTS_BEFORE_UPGRADE);
 
-    let (_signal3, gen3) = state.begin_identity_upgrade(23, None, true);
+    let (_signal3, gen3) = state.begin_identity_upgrade("default".into(), 23, None, true);
     assert_eq!(state.identity_upgrade_target(), Some(23));
     state.reconnect_attempt = 3;
     assert_eq!(
@@ -190,13 +192,14 @@ fn reconnect_state_reset_manual_connect_and_auto_reconnect() {
     state.on_connected("srv1", "Bob");
     state.on_connect_timeout("srv1");
     state.reconnect_attempt = 2;
-    let (signal, old_gen) = state.begin_identity_upgrade(13, None, true);
+    let (signal, old_gen) = state.begin_identity_upgrade("default".into(), 13, None, true);
 
     state.reset_on_disconnect();
     assert!(signal.is_aborted());
     assert!(!state.auto_reconnect);
     assert!(!state.is_identity_upgrading());
     assert_eq!(state.identity_upgrade_target(), None);
+    assert_eq!(state.identity_upgrade_identity_id(), None);
     assert_eq!(state.reconnect_attempt, 0);
     assert_eq!(state.consecutive_timeouts, 0);
     assert!(state.last_nickname().is_none());
@@ -204,7 +207,7 @@ fn reconnect_state_reset_manual_connect_and_auto_reconnect() {
     assert_ne!(state.generation, old_gen);
     assert!(!state.can_schedule_reconnect(true));
 
-    let (manual_signal, _) = state.begin_identity_upgrade(18, None, false);
+    let (manual_signal, _) = state.begin_identity_upgrade("default".into(), 18, None, false);
     state.reconnect_attempt = 4;
     state.on_connect_timeout("srv1");
     state.begin_manual_connect("srv1");
@@ -382,7 +385,8 @@ fn manual_connect_consecutive_timeouts_trigger_upgrade_and_promote_retry_target(
     assert!(state.on_connect_timeout("srv1:9987"));
 
     let target = ConnectTarget::simple("srv1:9987", "Alice");
-    let (_signal, upgrade_gen) = state.begin_identity_upgrade(13, Some(target), false);
+    let (_signal, upgrade_gen) =
+        state.begin_identity_upgrade("default".into(), 13, Some(target), false);
     assert_eq!(
         state.finish_identity_upgrade(upgrade_gen, true),
         IdentityUpgradeFinish::Succeeded
@@ -420,6 +424,7 @@ fn manual_connect_consecutive_timeouts_trigger_upgrade_and_promote_retry_target(
         assert_eq!(cancel_state.on_connect_timeout("srv4:9987"), expected);
     }
     let (signal, gen_cancel) = cancel_state.begin_identity_upgrade(
+        "default".into(),
         13,
         Some(ConnectTarget::simple("srv4:9987", "Bob")),
         false,
@@ -442,6 +447,7 @@ async fn schedule_reconnect_restores_active_server_id_after_manual_upgrade() {
         assert_eq!(actor.reconnect.on_connect_timeout("srv1:9987"), expected);
     }
     let (_signal, upgrade_gen) = actor.reconnect.begin_identity_upgrade(
+        "default".into(),
         13,
         Some(ConnectTarget::simple("srv1:9987", "Alice")),
         false,
@@ -946,6 +952,7 @@ async fn reconnect_missing_profile_invalid_address_and_identity_read_failure_exi
                 "Alice",
                 crate::ConnectAuthOptions::default(),
                 true,
+                Some("default".into()),
                 abort_gen,
             )
             .await
@@ -963,15 +970,21 @@ async fn reconnect_missing_profile_invalid_address_and_identity_read_failure_exi
     }
     assert!(saw_denied);
 
-    // 2. Unreadable identity during reconnect emits Failed(SESSION_IDENTITY_READ_FAILED) and exits Reconnecting.
+    // 2. Corrupted identity during reconnect emits Failed(SESSION_IDENTITY_READ_FAILED) and exits Reconnecting.
     let root =
         std::env::temp_dir().join(format!("flspeak-reconn-bad-id-{:x}", rand::random::<u64>()));
+    tokio::fs::create_dir_all(&root).await.unwrap();
     let store_path = root.join("preferences.json");
-    tokio::fs::create_dir_all(identity_path(&store_path))
-        .await
-        .unwrap();
+    tokio::fs::write(
+        crate::store::identity_path(&store_path),
+        b"corrupt-identity",
+    )
+    .await
+    .unwrap();
     let mut bad_id = audio_actor();
-    bad_id.store_path = store_path;
+    bad_id.store_path = store_path.clone();
+    bad_id.identities = crate::identity::IdentityStore::open(&store_path, "Alice");
+    assert!(bad_id.identities.is_locked());
     let prof = bad_id
         .registry
         .register("Home", "ts.example.com:9987")
@@ -991,6 +1004,7 @@ async fn reconnect_missing_profile_invalid_address_and_identity_read_failure_exi
                 "Alice",
                 crate::ConnectAuthOptions::default(),
                 true,
+                Some("default".into()),
                 abort_gen,
             )
             .await
@@ -1017,15 +1031,14 @@ async fn code_519_starts_upgrade_and_silent_cancel_or_denies_at_max_level() {
     let store_path = root.join("preferences.json");
 
     // 1. Identity below cap receiving 519 triggers automatic upgrade and returns IdentityUpgradeStarted.
-    let id_low = tsclient_rs::generateIdentity(8);
+    let identities = crate::identity::IdentityStore::open(&store_path, "Alice");
+    let id_low = identities.get_identity("default").unwrap();
     let initial_level = id_low.security_level();
     let expected_target = (initial_level + IDENTITY_STEP).min(IDENTITY_MAX_LEVEL);
-    store::save_identity_atomic(&identity_path(&store_path), &id_low)
-        .await
-        .unwrap();
 
     let mut actor = audio_actor();
     actor.store_path = store_path.clone();
+    actor.identities = identities;
     let prof = actor
         .registry
         .register("HighSec", "highsec.example.com:9987")
@@ -1040,6 +1053,7 @@ async fn code_519_starts_upgrade_and_silent_cancel_or_denies_at_max_level() {
         .handle_connect_failure(
             ConnectAttemptContext {
                 id: &prof.id,
+                identity_id: "default",
                 nickname: "Alice",
                 options: &default_auth,
                 effective_profile: &prof,
@@ -1061,6 +1075,10 @@ async fn code_519_starts_upgrade_and_silent_cancel_or_denies_at_max_level() {
         actor.reconnect.identity_upgrade_target(),
         Some(expected_target)
     );
+    assert_eq!(
+        actor.reconnect.identity_upgrade_identity_id(),
+        Some("default")
+    );
 
     let mut saw_disconnected = false;
     let mut saw_upgrade = false;
@@ -1077,9 +1095,11 @@ async fn code_519_starts_upgrade_and_silent_cancel_or_denies_at_max_level() {
                 );
                 saw_disconnected = true;
             }
-            SessionEvent::IdentityUpgrade { from, to }
-                if from == initial_level && to == expected_target =>
-            {
+            SessionEvent::IdentityUpgrade {
+                identity_id,
+                from,
+                to,
+            } if identity_id == "default" && from == initial_level && to == expected_target => {
                 saw_upgrade = true;
             }
             SessionEvent::Log { message, .. } if message.contains("203.0.113.5") => {
@@ -1103,7 +1123,8 @@ async fn code_519_starts_upgrade_and_silent_cancel_or_denies_at_max_level() {
     actor
         .handle(SessionCommand::IdentityUpgradeFinished {
             generation: upgrade_gen,
-            level: None,
+            identity_id: "default".into(),
+            upgraded: None,
             error: Some("aborted".into()),
         })
         .await;
@@ -1117,7 +1138,8 @@ async fn code_519_starts_upgrade_and_silent_cancel_or_denies_at_max_level() {
 
     // 2. Identity already at max level receiving 519 stops retrying, emits Denied, and returns ConnectRejected.
     let mut actor_max = audio_actor();
-    actor_max.store_path = store_path;
+    actor_max.store_path = store_path.clone();
+    actor_max.identities = crate::identity::IdentityStore::open(&store_path, "Alice");
     actor_max.reconnect.identity_max_level_override = Some(initial_level);
     actor_max.reconnect.on_connected(&prof.id, "Alice");
     actor_max.state = SessionState::Reconnecting {
@@ -1129,6 +1151,7 @@ async fn code_519_starts_upgrade_and_silent_cancel_or_denies_at_max_level() {
         .handle_connect_failure(
             ConnectAttemptContext {
                 id: &prof.id,
+                identity_id: "default",
                 nickname: "Alice",
                 options: &default_auth,
                 effective_profile: &prof,
@@ -1169,17 +1192,16 @@ async fn reconnect_code_519_invalidates_pending_retries_and_stops_loop_on_upgrad
     tokio::fs::create_dir_all(&root).await.unwrap();
     let store_path = root.join("preferences.json");
 
-    let id_low = tsclient_rs::generateIdentity(8);
+    let initial_store = crate::identity::IdentityStore::open(&store_path, "Alice");
+    let id_low = initial_store.get_identity("default").unwrap();
     let initial_level = id_low.security_level();
     let expected_target = (initial_level + IDENTITY_STEP).min(IDENTITY_MAX_LEVEL);
-    store::save_identity_atomic(&identity_path(&store_path), &id_low)
-        .await
-        .unwrap();
 
     // 1. Reconnect-phase 519 invalidates earlier RetryConnect generation, blocks concurrent retries,
     //    and exits Reconnecting cleanly if the upgrade itself fails.
     let mut actor = audio_actor();
     actor.store_path = store_path.clone();
+    actor.identities = initial_store;
     let prof = actor
         .registry
         .register("HighSec", "highsec.example.com:9987")
@@ -1207,6 +1229,7 @@ async fn reconnect_code_519_invalidates_pending_retries_and_stops_loop_on_upgrad
         .handle_connect_failure(
             ConnectAttemptContext {
                 id: &prof.id,
+                identity_id: "default",
                 nickname: "Alice",
                 options: &default_auth,
                 effective_profile: &prof,
@@ -1266,7 +1289,8 @@ async fn reconnect_code_519_invalidates_pending_retries_and_stops_loop_on_upgrad
     actor
         .handle(SessionCommand::IdentityUpgradeFinished {
             generation: upgrade_gen,
-            level: None,
+            identity_id: "default".into(),
+            upgraded: None,
             error: Some("disk full".into()),
         })
         .await;
@@ -1283,9 +1307,17 @@ async fn reconnect_code_519_invalidates_pending_retries_and_stops_loop_on_upgrad
     }
     assert!(saw_upgrade_failed);
 
-    // 2. When reconnect-phase 519 upgrade succeeds, it schedules one clean reconnect at attempt 1.
+    // 2. When reconnect-phase 519 upgrade succeeds, it persists the upgraded key via Actor and schedules one clean reconnect at attempt 1.
     let mut actor_ok = audio_actor();
-    actor_ok.store_path = store_path;
+    actor_ok.store_path = store_path.clone();
+    actor_ok.identities = crate::identity::IdentityStore::open(&store_path, "Alice");
+    let mut upgraded_id = actor_ok.identities.get_identity("default").unwrap();
+    upgraded_id
+        .upgrade_to_level(expected_target, None)
+        .await
+        .unwrap();
+    let upgraded_level = upgraded_id.security_level();
+
     let prof_ok = actor_ok
         .registry
         .register("HighSec", "highsec.example.com:9987")
@@ -1300,6 +1332,7 @@ async fn reconnect_code_519_invalidates_pending_retries_and_stops_loop_on_upgrad
         .handle_connect_failure(
             ConnectAttemptContext {
                 id: &prof_ok.id,
+                identity_id: "default",
                 nickname: "Alice",
                 options: &default_auth,
                 effective_profile: &prof_ok,
@@ -1324,7 +1357,8 @@ async fn reconnect_code_519_invalidates_pending_retries_and_stops_loop_on_upgrad
     actor_ok
         .handle(SessionCommand::IdentityUpgradeFinished {
             generation: ok_gen,
-            level: Some(expected_target),
+            identity_id: "default".into(),
+            upgraded: Some(upgraded_id.clone()),
             error: None,
         })
         .await;
@@ -1340,12 +1374,29 @@ async fn reconnect_code_519_invalidates_pending_retries_and_stops_loop_on_upgrad
             .is_some()
     );
     let mut saw_upgraded = false;
+    let mut saw_identities = false;
     while let Ok(evt) = ok_events.try_recv() {
-        if matches!(evt, SessionEvent::IdentityUpgraded { level } if level == expected_target) {
-            saw_upgraded = true;
+        match evt {
+            SessionEvent::IdentityUpgraded { identity_id, level }
+                if identity_id == "default" && level == upgraded_level =>
+            {
+                saw_upgraded = true;
+            }
+            SessionEvent::Identities(list)
+                if list.identities[0].security_level == upgraded_level =>
+            {
+                saw_identities = true;
+            }
+            _ => {}
         }
     }
-    assert!(saw_upgraded);
+    assert!(saw_upgraded && saw_identities);
+    // Verify upgraded offset persisted to disk.
+    let reloaded = crate::identity::IdentityStore::open(&store_path, "Alice");
+    assert_eq!(
+        reloaded.get_identity("default").unwrap().offset(),
+        upgraded_id.offset()
+    );
 
     let _ = tokio::fs::remove_dir_all(&root).await;
 }
@@ -1367,6 +1418,7 @@ async fn cold_connect_removed_banned_modal_quit_cancel_and_timeout_contracts() {
         .handle_connect_failure(
             ConnectAttemptContext {
                 id: &prof.id,
+                identity_id: "default",
                 nickname: "Alice",
                 options: &default_auth,
                 effective_profile: &prof,
@@ -1414,6 +1466,7 @@ async fn cold_connect_removed_banned_modal_quit_cancel_and_timeout_contracts() {
         .handle_connect_failure(
             ConnectAttemptContext {
                 id: &prof.id,
+                identity_id: "default",
                 nickname: "Alice",
                 options: &default_auth,
                 effective_profile: &prof,
@@ -1450,6 +1503,7 @@ async fn cold_connect_removed_banned_modal_quit_cancel_and_timeout_contracts() {
         .handle_connect_failure(
             ConnectAttemptContext {
                 id: &prof.id,
+                identity_id: "default",
                 nickname: "Alice",
                 options: &default_auth,
                 effective_profile: &prof,
@@ -1485,6 +1539,7 @@ async fn cold_connect_removed_banned_modal_quit_cancel_and_timeout_contracts() {
     let timeout_err = actor
         .handle_connect_timeout(ConnectAttemptContext {
             id: &prof.id,
+            identity_id: "default",
             nickname: "Alice",
             options: &default_auth,
             effective_profile: &prof,
@@ -1535,7 +1590,14 @@ async fn code_1541_and_3329_flood_vs_manual_ban_contracts() {
     let two_cjk = "\u{6d4b}\u{8bd5}";
     assert!(matches!(
         actor
-            .connect(&prof.id, two_cjk, default_auth.clone(), true, abort_gen)
+            .connect(
+                &prof.id,
+                two_cjk,
+                default_auth.clone(),
+                true,
+                Some("default".into()),
+                abort_gen
+            )
             .await,
         Err(SessionError::InvalidParameterSize)
     ));
@@ -1560,6 +1622,7 @@ async fn code_1541_and_3329_flood_vs_manual_ban_contracts() {
         .handle_connect_failure(
             ConnectAttemptContext {
                 id: &prof.id,
+                identity_id: "default",
                 nickname: "Alice",
                 options: &default_auth,
                 effective_profile: &prof,
@@ -1594,6 +1657,7 @@ async fn code_1541_and_3329_flood_vs_manual_ban_contracts() {
         .handle_connect_failure(
             ConnectAttemptContext {
                 id: &prof.id,
+                identity_id: "default",
                 nickname: "Alice",
                 options: &default_auth,
                 effective_profile: &prof,
@@ -1637,6 +1701,7 @@ async fn code_1541_and_3329_flood_vs_manual_ban_contracts() {
         .handle_connect_failure(
             ConnectAttemptContext {
                 id: &prof.id,
+                identity_id: "default",
                 nickname: "Alice",
                 options: &default_auth,
                 effective_profile: &prof,
@@ -1678,6 +1743,7 @@ async fn code_1541_and_3329_flood_vs_manual_ban_contracts() {
         .handle_connect_failure(
             ConnectAttemptContext {
                 id: &prof.id,
+                identity_id: "default",
                 nickname: "Alice",
                 options: &default_auth,
                 effective_profile: &prof,
@@ -1708,4 +1774,849 @@ async fn code_1541_and_3329_flood_vs_manual_ban_contracts() {
         }
     }
     assert!(saw_3331_flood);
+}
+
+#[tokio::test]
+async fn actor_identity_delete_gates_unbinds_servers_even_when_secrets_locked_and_clears_avatar() {
+    let _guard = crate::settings::manager::TEST_SETTINGS_LOCK.lock().await;
+    let dir = std::env::temp_dir().join(format!(
+        "flspeak-actor-identity-gates-{:x}",
+        rand::random::<u64>()
+    ));
+    tokio::fs::create_dir_all(&dir).await.unwrap();
+    let store_path = dir.join("preferences.json");
+
+    // Pre-populate corrupt secrets.json so SecretStore opens in Locked mode across all platforms.
+    std::fs::write(dir.join("secrets.json"), b"{corrupt-secrets-json").unwrap();
+    SettingsManager::init_with_driver(
+        store_path.clone(),
+        crate::settings::secrets::SecretDriver::LocalFile0600,
+    )
+    .unwrap();
+    assert!(SettingsManager::is_secrets_locked());
+
+    let mut actor = audio_actor();
+    actor.store_path = store_path.clone();
+    actor.state = SessionState::Disconnected;
+    actor.active_connection_identity_id = None;
+    actor.identities = crate::identity::IdentityStore::open(&store_path, "MainNick");
+
+    // Gate 2: cannot delete the last remaining identity.
+    assert!(matches!(
+        actor.delete_identity("default".into()),
+        Err(SessionError::IdentityIsLast)
+    ));
+
+    // Create a second identity and bind a server profile to it (secret_mutated = false).
+    let work = actor.create_identity("WorkNick".into(), false).unwrap();
+    let bound_server = actor
+        .register(
+            "WorkServer".into(),
+            "work.example.com".into(),
+            server::ServerProfileOptions {
+                identity_id: Some(work.id.clone()),
+                ..server::ServerProfileOptions::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(bound_server.identity_id.as_deref(), Some(work.id.as_str()));
+    let bound_json = serde_json::to_string(&bound_server).unwrap();
+    assert!(bound_json.contains("\"identity_id\""));
+    let unbound_json = serde_json::to_string(&ServerProfile::default()).unwrap();
+    assert!(!unbound_json.contains("identity_id"));
+
+    // Save distinct self-avatar snapshots for default and work identities.
+    const PNG_A: [u8; 16] = [
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52,
+    ];
+    const PNG_B: [u8; 16] = [
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x53,
+    ];
+    crate::media::save_self_avatar_snapshot(&store_path, "default", &PNG_A).unwrap();
+    crate::media::save_self_avatar_snapshot(&store_path, &work.id, &PNG_B).unwrap();
+
+    // Gate 3: in-use by active/connecting/reconnecting session blocks deletion.
+    actor.active_connection_identity_id = Some(work.id.clone());
+    assert!(matches!(
+        actor.delete_identity(work.id.clone()),
+        Err(SessionError::IdentityInUse)
+    ));
+    actor.active_connection_identity_id = None;
+
+    // Gate 3 (precedes in-use): upgrading identity with real upgrade_retry_target returns IdentityUpgrading.
+    let (_sig, upg_gen) = actor.reconnect.begin_identity_upgrade(
+        work.id.clone(),
+        13,
+        Some(ConnectTarget::simple_with_identity(
+            &bound_server.id,
+            &work.id,
+            "WorkNick",
+        )),
+        false,
+    );
+    assert!(matches!(
+        actor.delete_identity(work.id.clone()),
+        Err(SessionError::IdentityUpgrading)
+    ));
+    actor.reconnect.finish_identity_upgrade(upg_gen, false);
+
+    // Gate 1: missing identity returns IdentityNotFound.
+    assert!(matches!(
+        actor.delete_identity("missing-id".into()),
+        Err(SessionError::IdentityNotFound(_))
+    ));
+
+    // Deleting unbound-free work identity succeeds EVEN WITH SecretStore LOCKED,
+    // clears server profile binding, removes work's avatar snapshot, and keeps default's avatar.
+    let mut events = actor.events.subscribe();
+    actor.delete_identity(work.id.clone()).unwrap();
+    actor.media.flush_avatar_disk().await;
+
+    assert_eq!(
+        actor
+            .registry
+            .require(&bound_server.id)
+            .unwrap()
+            .identity_id,
+        None
+    );
+    let persisted_servers = SettingsManager::with(|s| s.network.servers.clone()).unwrap();
+    assert_eq!(persisted_servers[0].identity_id, None);
+    assert_eq!(
+        crate::media::load_self_avatar_snapshot(&store_path, &work.id),
+        None
+    );
+    assert_eq!(
+        crate::media::load_self_avatar_snapshot(&store_path, "default"),
+        Some(PNG_A.to_vec())
+    );
+
+    let mut saw_servers = false;
+    let mut saw_identities = false;
+    while let Ok(evt) = events.try_recv() {
+        match evt {
+            SessionEvent::Servers(list) if list[0].identity_id.is_none() => saw_servers = true,
+            SessionEvent::Identities(list) if list.identities.len() == 1 => saw_identities = true,
+            _ => {}
+        }
+    }
+    assert!(saw_servers && saw_identities);
+
+    let _ = tokio::fs::remove_dir_all(&dir).await;
+}
+
+#[tokio::test]
+async fn actor_online_and_offline_rename_and_active_switch_mirror_preferences() {
+    let _guard = crate::settings::manager::TEST_SETTINGS_LOCK.lock().await;
+    let dir = std::env::temp_dir().join(format!(
+        "flspeak-actor-identity-rename-{:x}",
+        rand::random::<u64>()
+    ));
+    tokio::fs::create_dir_all(&dir).await.unwrap();
+    let store_path = dir.join("preferences.json");
+    SettingsManager::init(store_path.clone()).unwrap();
+
+    let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let error_id = Arc::new(std::sync::Mutex::new("0"));
+    struct RenameMiddleware {
+        seen: Arc<std::sync::Mutex<Vec<String>>>,
+        error_id: Arc<std::sync::Mutex<&'static str>>,
+    }
+    impl tsclient_rs::LineMiddleware for RenameMiddleware {
+        fn wrap(&self, _: tsclient_rs::LineSender) -> tsclient_rs::LineSender {
+            let seen = Arc::clone(&self.seen);
+            let error_id = Arc::clone(&self.error_id);
+            Arc::new(
+                move |line: tsclient_rs::CommandLine, _opts: tsclient_rs::LineOptions| {
+                    seen.lock().unwrap().push(line.text);
+                    let id = *error_id.lock().unwrap();
+                    Box::pin(async move {
+                        if id == "0" {
+                            return Ok(Vec::new());
+                        }
+                        Err(tsclient_rs::Error::ServerError {
+                            id: id.into(),
+                            server_message: "rejected".into(),
+                            extra_message: None,
+                            failed_permission_id: None,
+                            failed_permission: None,
+                        })
+                    })
+                },
+            )
+        }
+    }
+
+    let mut actor = audio_actor();
+    actor.store_path = store_path.clone();
+    actor.identities = crate::identity::IdentityStore::open(&store_path, "MainNick");
+    let alt = actor.create_identity("AltNick".into(), false).unwrap();
+
+    // Connect using "default" identity.
+    let client = tsclient_rs::Client::new(
+        actor.identities.get_identity("default").unwrap(),
+        "127.0.0.1:9987".into(),
+        "MainNick".into(),
+        tsclient_rs::ClientOptions {
+            line_middleware: vec![Box::new(RenameMiddleware {
+                seen: Arc::clone(&seen),
+                error_id: Arc::clone(&error_id),
+            })],
+            ..Default::default()
+        },
+    );
+    actor.client = Some(Arc::new(client));
+    actor.self_client_id = Some(1);
+    actor.active_connection_identity_id = Some("default".into());
+    actor.reconnect.on_connected("srv1:9987", "MainNick");
+
+    // 1. Online rename of currently connected identity fails if clientupdate is rejected, without persisting!
+    *error_id.lock().unwrap() = "2568";
+    assert!(matches!(
+        actor
+            .rename_identity("default".into(), "BlockedNick".into())
+            .await,
+        Err(SessionError::Protocol(_))
+    ));
+    assert_eq!(actor.identities.active_nickname(), Some("MainNick"));
+
+    // 2. Online rename succeeds -> sends clientupdate, persists, mirrors UiSettings.nickname.
+    *error_id.lock().unwrap() = "0";
+    let renamed = actor
+        .rename_identity("default".into(), "UpdatedMain".into())
+        .await
+        .unwrap();
+    assert_eq!(renamed.nickname, "UpdatedMain");
+    assert_eq!(
+        SettingsManager::with(|s| s.ui.nickname.clone()).unwrap(),
+        "UpdatedMain"
+    );
+    assert!(
+        seen.lock()
+            .unwrap()
+            .iter()
+            .any(|c| c.starts_with("clientupdate client_nickname=UpdatedMain"))
+    );
+
+    // 3. Offline rename of non-connected identity persists directly without sending clientupdate.
+    let count_before = seen.lock().unwrap().len();
+    let renamed_alt = actor
+        .rename_identity(alt.id.clone(), "AltRenamed".into())
+        .await
+        .unwrap();
+    assert_eq!(renamed_alt.nickname, "AltRenamed");
+    assert_eq!(seen.lock().unwrap().len(), count_before);
+    // Active identity is still "default", so UiSettings.nickname stays "UpdatedMain".
+    assert_eq!(
+        SettingsManager::with(|s| s.ui.nickname.clone()).unwrap(),
+        "UpdatedMain"
+    );
+
+    // 4. Switching active identity mirrors UiSettings.nickname without changing active_connection_identity_id!
+    actor.set_active_identity(alt.id.clone()).unwrap();
+    assert_eq!(
+        SettingsManager::with(|s| s.ui.nickname.clone()).unwrap(),
+        "AltRenamed"
+    );
+    assert_eq!(
+        actor.active_connection_identity_id.as_deref(),
+        Some("default")
+    );
+    assert_eq!(actor.reconnect.last_target_identity_id(), Some("default"));
+
+    let _ = tokio::fs::remove_dir_all(&dir).await;
+}
+
+#[tokio::test]
+async fn actor_connect_resolves_bound_identity_rejects_corrupted_and_imports_ts3_ini() {
+    let _guard = crate::settings::manager::TEST_SETTINGS_LOCK.lock().await;
+    let dir = std::env::temp_dir().join(format!(
+        "flspeak-actor-identity-bind-{:x}",
+        rand::random::<u64>()
+    ));
+    tokio::fs::create_dir_all(&dir).await.unwrap();
+    let store_path = dir.join("preferences.json");
+    SettingsManager::init(store_path.clone()).unwrap();
+
+    let mut actor = audio_actor();
+    actor.store_path = store_path.clone();
+    actor.state = SessionState::Disconnected;
+    actor.active_connection_identity_id = None;
+    actor.identities = crate::identity::IdentityStore::open(&store_path, "MainNick");
+
+    // Preview & import a TS3 .ini file through Actor commands.
+    let external = tsclient_rs::generate_identity(0);
+    let ini_path = dir.join("export.ini");
+    let ini_content = crate::identity::ts3_ini::encode_ts3_ini(&external, Some("ClanOfficer"), 0);
+    std::fs::write(&ini_path, ini_content).unwrap();
+
+    let preview = actor
+        .preview_ts3_identity_import(ini_path.to_string_lossy().into_owned())
+        .await
+        .unwrap();
+    assert_eq!(preview.duplicate_identity_id, None);
+    assert_eq!(preview.suggested_nickname.as_deref(), Some("ClanOfficer"));
+
+    let imported = actor
+        .import_ts3_identity(ini_path.to_string_lossy().into_owned(), None, false)
+        .await
+        .unwrap();
+    assert_eq!(imported.nickname, "ClanOfficer");
+    assert_eq!(
+        actor
+            .preview_ts3_identity_import(ini_path.to_string_lossy().into_owned())
+            .await
+            .unwrap()
+            .duplicate_identity_id
+            .as_deref(),
+        Some(imported.id.as_str())
+    );
+    assert!(matches!(
+        actor
+            .import_ts3_identity(ini_path.to_string_lossy().into_owned(), None, false)
+            .await,
+        Err(SessionError::IdentityAlreadyExists { .. })
+    ));
+
+    // Corrupt imported key slot on disk and reload -> connecting to a server bound to it returns IdentityCorrupted.
+    let bad_key = dir.join("identities").join(format!("{}.key", imported.id));
+    std::fs::write(&bad_key, b"broken-key").unwrap();
+    actor.identities = crate::identity::IdentityStore::open(&store_path, "MainNick");
+
+    let bound_srv = actor
+        .register(
+            "BoundSrv".into(),
+            "127.0.0.1:9987".into(),
+            server::ServerProfileOptions {
+                identity_id: Some(imported.id.clone()),
+                ..server::ServerProfileOptions::default()
+            },
+        )
+        .await
+        .unwrap();
+    let abort_gen = actor.connect_abort.current_generation();
+    assert!(matches!(
+        actor
+            .connect(
+                &bound_srv.id,
+                "ClanOfficer",
+                crate::ConnectAuthOptions::default(),
+                false,
+                None,
+                abort_gen,
+            )
+            .await,
+        Err(SessionError::IdentityCorrupted(ref id)) if id == &imported.id
+    ));
+
+    let _ = tokio::fs::remove_dir_all(&dir).await;
+}
+
+#[tokio::test]
+async fn actor_connect_missing_binding_falls_back_to_active_and_retry_pins_identity() {
+    let _guard = crate::settings::manager::TEST_SETTINGS_LOCK.lock().await;
+    let dir = std::env::temp_dir().join(format!(
+        "flspeak-actor-identity-pin-{:x}",
+        rand::random::<u64>()
+    ));
+    tokio::fs::create_dir_all(&dir).await.unwrap();
+    let store_path = dir.join("preferences.json");
+    SettingsManager::init(store_path.clone()).unwrap();
+
+    let silent_udp = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let port = silent_udp.local_addr().unwrap().port();
+
+    let mut actor = audio_actor();
+    actor.store_path = store_path.clone();
+    actor.state = SessionState::Disconnected;
+    actor.active_connection_identity_id = None;
+    actor.identities = crate::identity::IdentityStore::open(&store_path, "MainNick");
+
+    let work = actor.create_identity("WorkNick".into(), true).unwrap();
+    let other = actor.create_identity("OtherNick".into(), false).unwrap();
+    assert_eq!(actor.identities.active_identity_id(), work.id);
+
+    // 1. Missing bound identity warns and falls back to the currently active identity (`work`),
+    //    not `"default"`.
+    let missing_bound_srv = actor
+        .register(
+            "GhostBind".into(),
+            format!("127.0.0.1:{port}"),
+            server::ServerProfileOptions {
+                identity_id: Some("id-nonexistent".into()),
+                ..server::ServerProfileOptions::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    let local = tokio::task::LocalSet::new();
+    let observed_connecting_identity = local
+        .run_until(async {
+            let mut events = actor.events.subscribe();
+            let abort_ctl = Arc::clone(&actor.connect_abort);
+            let abort_gen = abort_ctl.begin_connect_request("test missing binding fallback");
+            let watcher = tokio::task::spawn_local(async move {
+                loop {
+                    match events.recv().await {
+                        Ok(SessionEvent::State {
+                            state: SessionState::Connecting,
+                            connected_identity_id,
+                            ..
+                        }) => {
+                            abort_ctl.abort_all("observed connecting identity");
+                            break connected_identity_id;
+                        }
+                        Ok(_) => {}
+                        Err(_) => break None,
+                    }
+                }
+            });
+            let res = actor
+                .connect(
+                    &missing_bound_srv.id,
+                    "WorkNick",
+                    crate::ConnectAuthOptions::default(),
+                    false,
+                    None,
+                    abort_gen,
+                )
+                .await;
+            assert!(matches!(res, Err(SessionError::ConnectCancelled)));
+            watcher.await.unwrap()
+        })
+        .await;
+    assert_eq!(
+        observed_connecting_identity.as_deref(),
+        Some(work.id.as_str())
+    );
+
+    // 2. RetryConnect stays pinned to original `work.id` even after switching active identity
+    //    to `"default"` AND rebinding the server profile to `other.id`.
+    let srv = actor
+        .register(
+            "PinnedSrv".into(),
+            format!("127.0.0.1:{}", port.saturating_add(1)),
+            server::ServerProfileOptions {
+                identity_id: Some(work.id.clone()),
+                ..server::ServerProfileOptions::default()
+            },
+        )
+        .await
+        .unwrap();
+    actor.reconnect.on_connected_with_auth(
+        &srv.id,
+        &work.id,
+        "WorkNick",
+        &crate::ConnectAuthOptions::default(),
+    );
+    let reconn_gen = match actor.reconnect.plan_reconnect() {
+        ReconnectPlan::Schedule { generation, .. } => generation,
+        other_plan => panic!("expected scheduled reconnect, got {other_plan:?}"),
+    };
+    actor.active_server_id = Some(srv.id.clone());
+    actor.active_connection_identity_id = Some(work.id.clone());
+    actor.state = SessionState::Reconnecting {
+        attempt: 1,
+        delay_ms: 1000,
+    };
+
+    // Mutate BOTH active identity and server profile binding before RetryConnect fires.
+    actor.set_active_identity("default".into()).unwrap();
+    actor
+        .update_server(
+            srv.id.clone(),
+            "PinnedSrv".into(),
+            format!("127.0.0.1:{}", port.saturating_add(1)),
+            server::ServerProfileOptions {
+                identity_id: Some(other.id.clone()),
+                ..server::ServerProfileOptions::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(actor.identities.active_identity_id(), "default");
+    assert_eq!(
+        actor
+            .registry
+            .require(&srv.id)
+            .unwrap()
+            .identity_id
+            .as_deref(),
+        Some(other.id.as_str())
+    );
+    assert_eq!(
+        actor
+            .reconnect
+            .retry_target_for_generation(reconn_gen)
+            .unwrap()
+            .identity_id,
+        work.id
+    );
+
+    // Corrupt ONLY `work.key` while both `"default"` and `other` remain healthy:
+    // RetryConnect must still attempt `work.id` and fail with IdentityCorrupted -> Disconnected.
+    std::fs::write(
+        dir.join("identities").join(format!("{}.key", work.id)),
+        b"corrupt-pinned-key",
+    )
+    .unwrap();
+    actor.identities = crate::identity::IdentityStore::open(&store_path, "MainNick");
+    let mut events = actor.events.subscribe();
+    let abort_gen = actor.connect_abort.current_generation();
+    actor
+        .handle(SessionCommand::RetryConnect {
+            generation: reconn_gen,
+            abort_generation: abort_gen,
+        })
+        .await;
+    assert!(matches!(actor.state, SessionState::Disconnected));
+    let mut saw_read_failed = false;
+    while let Ok(evt) = events.try_recv() {
+        if matches!(evt, SessionEvent::Failed { ref message } if message == crate::notices::SESSION_IDENTITY_READ_FAILED)
+        {
+            saw_read_failed = true;
+        }
+    }
+    assert!(
+        saw_read_failed,
+        "RetryConnect must fail on corrupted pinned work identity instead of switching to default/other"
+    );
+
+    drop(silent_udp);
+    let _ = tokio::fs::remove_dir_all(&dir).await;
+}
+
+#[tokio::test]
+async fn actor_real_upgrade_blocks_delete_with_upgrading_and_updates_only_target_key() {
+    let dir = std::env::temp_dir().join(format!(
+        "flspeak-actor-nondefault-upgrade-{:x}",
+        rand::random::<u64>()
+    ));
+    tokio::fs::create_dir_all(&dir).await.unwrap();
+    let store_path = dir.join("preferences.json");
+
+    let mut actor = audio_actor();
+    actor.store_path = store_path.clone();
+    actor.state = SessionState::Disconnected;
+    actor.active_connection_identity_id = None;
+    actor.identities = crate::identity::IdentityStore::open(&store_path, "MainNick");
+
+    let work = actor.create_identity("WorkNick".into(), false).unwrap();
+    let default_key_path = dir.join("identities").join("default.key");
+    let work_key_path = dir.join("identities").join(format!("{}.key", work.id));
+    let default_key_before = std::fs::read(&default_key_path).unwrap();
+    let default_offset_before = actor.identities.get_identity("default").unwrap().offset();
+
+    let prof = actor
+        .registry
+        .register("HighSecWork", "work-highsec.example.com:9987")
+        .unwrap();
+    actor.reconnect.begin_manual_connect(&prof.id);
+    actor.active_server_id = Some(prof.id.clone());
+    actor.active_connection_identity_id = Some(work.id.clone());
+    actor.state = SessionState::Connecting;
+
+    let default_auth = crate::ConnectAuthOptions::default();
+    let err = actor
+        .handle_connect_failure(
+            ConnectAttemptContext {
+                id: &prof.id,
+                identity_id: &work.id,
+                nickname: "WorkNick",
+                options: &default_auth,
+                effective_profile: &prof,
+                reconnecting: false,
+                remote_host: Some("203.0.113.55".into()),
+            },
+            tsclient_rs::Error::ServerError {
+                id: "519".into(),
+                server_message: "could not validate client identity".into(),
+                extra_message: None,
+                failed_permission_id: None,
+                failed_permission: None,
+            },
+        )
+        .await;
+    assert!(matches!(err, SessionError::IdentityUpgradeStarted));
+    assert!(actor.reconnect.upgrade_retry_uses_identity(&work.id));
+
+    // Real upgrade flow sets upgrade_retry_target; delete_identity MUST still report IdentityUpgrading.
+    assert!(matches!(
+        actor.delete_identity(work.id.clone()),
+        Err(SessionError::IdentityUpgrading)
+    ));
+
+    // Stop the background PoW worker and deterministically commit an upgraded non-default key.
+    if let Some(sig) = actor.reconnect.identity_upgrade.as_ref() {
+        sig.abort();
+    }
+    let upgrade_gen = actor.reconnect.generation;
+    let mut upgraded_work = actor.identities.get_identity(&work.id).unwrap();
+    let target_level = (upgraded_work.security_level() + 2).min(12);
+    upgraded_work
+        .upgrade_to_level(target_level, None)
+        .await
+        .unwrap();
+    let new_level = upgraded_work.security_level();
+
+    let mut events = actor.events.subscribe();
+    actor
+        .handle(SessionCommand::IdentityUpgradeFinished {
+            generation: upgrade_gen,
+            identity_id: work.id.clone(),
+            upgraded: Some(upgraded_work.clone()),
+            error: None,
+        })
+        .await;
+
+    let mut saw_upgraded = false;
+    let mut saw_identities = false;
+    while let Ok(evt) = events.try_recv() {
+        match evt {
+            SessionEvent::IdentityUpgraded { identity_id, level }
+                if identity_id == work.id && level == new_level =>
+            {
+                saw_upgraded = true;
+            }
+            SessionEvent::Identities(list)
+                if list
+                    .identities
+                    .iter()
+                    .any(|item| item.id == work.id && item.security_level == new_level) =>
+            {
+                saw_identities = true;
+            }
+            _ => {}
+        }
+    }
+    assert!(saw_upgraded && saw_identities);
+
+    // Target <id>.key updated on disk; default.key untouched byte-for-byte.
+    let default_key_after = std::fs::read(&default_key_path).unwrap();
+    assert_eq!(default_key_before, default_key_after);
+    assert_eq!(
+        std::fs::read_to_string(&work_key_path).unwrap(),
+        upgraded_work.export()
+    );
+    let reloaded = crate::identity::IdentityStore::open(&store_path, "MainNick");
+    assert_eq!(
+        reloaded.get_identity(&work.id).unwrap().offset(),
+        upgraded_work.offset()
+    );
+    assert_eq!(
+        reloaded.get_identity("default").unwrap().offset(),
+        default_offset_before
+    );
+
+    let _ = tokio::fs::remove_dir_all(&dir).await;
+}
+
+#[tokio::test]
+async fn actor_delete_identity_write_order_preserves_bindings_on_index_error_and_warns_on_server_save_error()
+ {
+    let _guard = crate::settings::manager::TEST_SETTINGS_LOCK.lock().await;
+    let dir = std::env::temp_dir().join(format!(
+        "flspeak-actor-delete-order-{:x}",
+        rand::random::<u64>()
+    ));
+    tokio::fs::create_dir_all(&dir).await.unwrap();
+    let store_path = dir.join("preferences.json");
+    SettingsManager::init(store_path.clone()).unwrap();
+
+    let mut actor = audio_actor();
+    actor.store_path = store_path.clone();
+    actor.state = SessionState::Disconnected;
+    actor.active_connection_identity_id = None;
+    actor.identities = crate::identity::IdentityStore::open(&store_path, "MainNick");
+
+    let work = actor.create_identity("WorkNick".into(), false).unwrap();
+    let bound_srv = actor
+        .register(
+            "WorkServer".into(),
+            "work.example.com".into(),
+            server::ServerProfileOptions {
+                identity_id: Some(work.id.clone()),
+                ..server::ServerProfileOptions::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    // 1. Force identities/index.json write failure by replacing it with a non-empty directory.
+    let idx_path = dir.join("identities").join("index.json");
+    let idx_backup = std::fs::read(&idx_path).unwrap();
+    std::fs::remove_file(&idx_path).unwrap();
+    std::fs::create_dir_all(&idx_path).unwrap();
+    std::fs::write(idx_path.join("block"), b"1").unwrap();
+
+    let mut events = actor.events.subscribe();
+    assert!(matches!(
+        actor.delete_identity(work.id.clone()),
+        Err(SessionError::Storage(_))
+    ));
+    // Identity and server bindings (in memory and persisted settings) must all stay intact.
+    assert!(actor.identities.contains(&work.id));
+    assert_eq!(
+        actor
+            .registry
+            .require(&bound_srv.id)
+            .unwrap()
+            .identity_id
+            .as_deref(),
+        Some(work.id.as_str())
+    );
+    assert_eq!(
+        SettingsManager::with(|s| s.network.servers[0].identity_id.clone()).unwrap(),
+        Some(work.id.clone())
+    );
+    assert!(events.try_recv().is_err());
+
+    // Restore valid index.json, then force preferences.json write failure after identity commits.
+    std::fs::remove_dir_all(&idx_path).unwrap();
+    std::fs::write(&idx_path, idx_backup).unwrap();
+    std::fs::remove_file(&store_path).unwrap();
+    std::fs::create_dir_all(&store_path).unwrap();
+    std::fs::write(store_path.join("block"), b"1").unwrap();
+
+    // 2. Identity deletion commits first; save_servers failure logs WARN without failing the command.
+    actor.delete_identity(work.id.clone()).unwrap();
+    assert!(!actor.identities.contains(&work.id));
+    let mut saw_identities = false;
+    let mut saw_servers = false;
+    while let Ok(evt) = events.try_recv() {
+        match evt {
+            SessionEvent::Identities(list) if list.identities.len() == 1 => saw_identities = true,
+            SessionEvent::Servers(_) => saw_servers = true,
+            _ => {}
+        }
+    }
+    assert!(saw_identities);
+    assert!(!saw_servers);
+
+    let _ = tokio::fs::remove_dir_all(&dir).await;
+}
+
+#[tokio::test]
+async fn actor_create_import_atomic_set_active_and_blank_nickname_contracts() {
+    let _guard = crate::settings::manager::TEST_SETTINGS_LOCK.lock().await;
+    let dir = std::env::temp_dir().join(format!(
+        "flspeak-actor-atomic-active-{:x}",
+        rand::random::<u64>()
+    ));
+    tokio::fs::create_dir_all(&dir).await.unwrap();
+    let store_path = dir.join("preferences.json");
+    SettingsManager::init(store_path.clone()).unwrap();
+
+    let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    struct CaptureNickMiddleware(Arc<std::sync::Mutex<Vec<String>>>);
+    impl tsclient_rs::LineMiddleware for CaptureNickMiddleware {
+        fn wrap(&self, _: tsclient_rs::LineSender) -> tsclient_rs::LineSender {
+            let seen = Arc::clone(&self.0);
+            Arc::new(
+                move |line: tsclient_rs::CommandLine, _opts: tsclient_rs::LineOptions| {
+                    seen.lock().unwrap().push(line.text);
+                    Box::pin(async { Ok(Vec::new()) })
+                },
+            )
+        }
+    }
+
+    let mut actor = audio_actor();
+    actor.store_path = store_path.clone();
+    actor.state = SessionState::Disconnected;
+    actor.active_connection_identity_id = None;
+    actor.identities = crate::identity::IdentityStore::open(&store_path, "MainNick");
+
+    // 1. create_identity(..., true) atomically creates, activates, persists, and mirrors UiSettings.nickname.
+    let created_active = actor.create_identity("RaidLead".into(), true).unwrap();
+    assert_eq!(actor.identities.active_identity_id(), created_active.id);
+    assert_eq!(
+        SettingsManager::with(|s| s.ui.nickname.clone()).unwrap(),
+        "RaidLead"
+    );
+    let reloaded = crate::identity::IdentityStore::open(&store_path, "Ignored");
+    assert_eq!(reloaded.active_identity_id(), created_active.id);
+
+    // 2. import_ts3_identity(..., Some(""), true) respects explicit clear to FlSpeakUser
+    //    instead of falling back to suggested_nickname, and atomically activates + mirrors.
+    let external = tsclient_rs::generate_identity(0);
+    let ini_path = dir.join("cleared.ini");
+    let ini_content = crate::identity::ts3_ini::encode_ts3_ini(&external, Some("IniSuggested"), 0);
+    std::fs::write(&ini_path, ini_content).unwrap();
+
+    let imported = actor
+        .import_ts3_identity(
+            ini_path.to_string_lossy().into_owned(),
+            Some("".into()),
+            true,
+        )
+        .await
+        .unwrap();
+    assert_eq!(imported.nickname, crate::UiSettings::DEFAULT_NICKNAME);
+    assert_eq!(actor.identities.active_identity_id(), imported.id);
+    assert_eq!(
+        SettingsManager::with(|s| s.ui.nickname.clone()).unwrap(),
+        crate::UiSettings::DEFAULT_NICKNAME
+    );
+
+    // 3. rename_identity with blank string falls back to FlSpeakUser both offline and online.
+    let renamed_offline = actor
+        .rename_identity(created_active.id.clone(), "   ".into())
+        .await
+        .unwrap();
+    assert_eq!(
+        renamed_offline.nickname,
+        crate::UiSettings::DEFAULT_NICKNAME
+    );
+
+    let client = tsclient_rs::Client::new(
+        actor.identities.get_identity(&imported.id).unwrap(),
+        "127.0.0.1:9987".into(),
+        "OnlineOld".into(),
+        tsclient_rs::ClientOptions {
+            line_middleware: vec![Box::new(CaptureNickMiddleware(Arc::clone(&seen)))],
+            ..Default::default()
+        },
+    );
+    actor.client = Some(Arc::new(client));
+    actor.self_client_id = Some(1);
+    actor.active_connection_identity_id = Some(imported.id.clone());
+    actor.reconnect.on_connected_with_auth(
+        "srv:9987",
+        &imported.id,
+        "OnlineOld",
+        &crate::ConnectAuthOptions::default(),
+    );
+    actor
+        .rename_identity(imported.id.clone(), "OnlineOld".into())
+        .await
+        .unwrap();
+
+    let renamed_online = actor
+        .rename_identity(imported.id.clone(), "".into())
+        .await
+        .unwrap();
+    assert_eq!(renamed_online.nickname, crate::UiSettings::DEFAULT_NICKNAME);
+    assert_eq!(
+        SettingsManager::with(|s| s.ui.nickname.clone()).unwrap(),
+        crate::UiSettings::DEFAULT_NICKNAME
+    );
+    assert!(seen.lock().unwrap().iter().any(|cmd| {
+        cmd.starts_with(&format!(
+            "clientupdate client_nickname={}",
+            crate::UiSettings::DEFAULT_NICKNAME
+        ))
+    }));
+    // Non-empty short nickname is still rejected with InvalidParameterSize.
+    assert!(matches!(
+        actor
+            .rename_identity(imported.id.clone(), "ab".into())
+            .await,
+        Err(SessionError::InvalidParameterSize)
+    ));
+
+    let _ = tokio::fs::remove_dir_all(&dir).await;
 }

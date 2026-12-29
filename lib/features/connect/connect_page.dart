@@ -104,7 +104,7 @@ class _ConnectPageState extends ConsumerState<ConnectPage> {
         context: context,
         ref: ref,
         profile: profile,
-        nickname: ref.read(activeIdentityProvider).nickname,
+        nickname: resolveNicknameForServer(ref, profile),
       );
     } catch (_) {
       _setPendingServerId(null);
@@ -145,7 +145,10 @@ class _ConnectPageState extends ConsumerState<ConnectPage> {
   Future<void> _openAvatar() async {
     final view = ref.read(sessionViewProvider);
     final self = view.selfClient;
-    if (!view.connected || self == null || self.uid.isEmpty) {
+    if (!view.connected ||
+        view.connectedIdentityId != view.activeIdentityId ||
+        self == null ||
+        self.uid.isEmpty) {
       ref
           .read(noticeCenterProvider.notifier)
           .show(
@@ -175,6 +178,7 @@ class _ConnectPageState extends ConsumerState<ConnectPage> {
       :activeServerId,
       :sessionBusy,
       :secretsLocked,
+      :identityStoreLocked,
       :identityUpgradeTarget,
     ) = ref.watch(
       sessionViewProvider.select(
@@ -186,6 +190,7 @@ class _ConnectPageState extends ConsumerState<ConnectPage> {
           activeServerId: view.activeServerId,
           sessionBusy: view.busy,
           secretsLocked: view.secretsLocked,
+          identityStoreLocked: view.identityStoreLocked,
           identityUpgradeTarget: view.identityUpgradeTarget,
         ),
       ),
@@ -302,7 +307,6 @@ class _ConnectPageState extends ConsumerState<ConnectPage> {
           )
         : IdentityStrip(
             nickname: nickname,
-            serverCount: servers.length,
             onManage: _openIdentity,
             avatarBytes: avatarBytes,
             onAvatarTap: _openAvatar,
@@ -351,6 +355,14 @@ class _ConnectPageState extends ConsumerState<ConnectPage> {
                                       .cancelIdentityUpgrade,
                                 ),
                               ],
+                              if (identityStoreLocked) ...[
+                                const SizedBox(height: 20),
+                                const IdentityStoreLockedBanner(
+                                  key: ValueKey(
+                                    'connect-identity-store-locked-banner',
+                                  ),
+                                ),
+                              ],
                               if (secretsLocked) ...[
                                 const SizedBox(height: 20),
                                 const SecretsLockedBanner(),
@@ -379,6 +391,14 @@ class _ConnectPageState extends ConsumerState<ConnectPage> {
                             onCancel: ref
                                 .read(sessionViewProvider.notifier)
                                 .cancelIdentityUpgrade,
+                          ),
+                        ],
+                        if (identityStoreLocked) ...[
+                          const SizedBox(height: 16),
+                          const IdentityStoreLockedBanner(
+                            key: ValueKey(
+                              'connect-identity-store-locked-banner',
+                            ),
                           ),
                         ],
                         if (secretsLocked) ...[

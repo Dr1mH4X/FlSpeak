@@ -792,13 +792,29 @@ impl MediaTransferState {
     pub(super) fn load_self_avatar_snapshot(
         &self,
         store_path: PathBuf,
+        identity_id: String,
         callback: impl FnOnce(Option<Vec<u8>>) + Send + 'static,
     ) {
-        self.avatar_disk.load_self_snapshot(store_path, callback);
+        self.avatar_disk
+            .load_self_snapshot(store_path, identity_id, callback);
+    }
+
+    pub(in crate::actor) fn clear_self_avatar_snapshot(
+        &self,
+        store_path: PathBuf,
+        identity_id: String,
+    ) {
+        self.avatar_disk
+            .clear_self_snapshot(store_path, identity_id);
+    }
+
+    #[cfg(test)]
+    pub(in crate::actor) async fn flush_avatar_disk(&self) {
+        self.avatar_disk.flush().await;
     }
 
     /// 清理可重建的媒体缓存（头像、频道图标、频道图片与第三方图片）及负缓存/冷却表，
-    /// 不触碰 `server-icons/`、`self-avatar.bin`、日志或聊天历史。
+    /// 不触碰 `server-icons/`、`identities/`、`identity-avatars/`、日志或聊天历史。
     pub(super) async fn clear_media_cache(
         &mut self,
         store_path: &std::path::Path,

@@ -853,14 +853,14 @@ async fn self_avatar_upload_saves_snapshot_and_delete_clears_it() {
             );
             actor.media.avatar_disk.flush().await;
             assert_eq!(
-                crate::media::load_self_avatar_snapshot(&actor.store_path),
+                crate::media::load_self_avatar_snapshot(&actor.store_path, "default"),
                 Some(SELF_AVATAR_PNG.to_vec())
             );
 
             actor.apply_avatar_delete(uid);
             actor.media.avatar_disk.flush().await;
             assert_eq!(
-                crate::media::load_self_avatar_snapshot(&actor.store_path),
+                crate::media::load_self_avatar_snapshot(&actor.store_path, "default"),
                 None
             );
 
@@ -907,14 +907,14 @@ async fn fetched_self_avatar_updates_snapshot_and_disconnect_keeps_it() {
             actor.media.avatar_disk.flush().await;
             assert_eq!(rx.await.unwrap().unwrap(), Some(SELF_AVATAR_PNG.to_vec()));
             assert_eq!(
-                crate::media::load_self_avatar_snapshot(&actor.store_path),
+                crate::media::load_self_avatar_snapshot(&actor.store_path, "default"),
                 Some(SELF_AVATAR_PNG.to_vec())
             );
 
             actor.media.reset_avatar_session_state();
             actor.media.avatar_disk.flush().await;
             assert_eq!(
-                crate::media::load_self_avatar_snapshot(&actor.store_path),
+                crate::media::load_self_avatar_snapshot(&actor.store_path, "default"),
                 Some(SELF_AVATAR_PNG.to_vec())
             );
 
@@ -960,7 +960,7 @@ async fn self_avatar_disk_hit_writes_snapshot_and_missing_fetch_keeps_it() {
             actor.media.avatar_disk.flush().await;
             assert_eq!(rx.await.unwrap().unwrap(), Some(SELF_AVATAR_PNG.to_vec()));
             assert_eq!(
-                crate::media::load_self_avatar_snapshot(&actor.store_path),
+                crate::media::load_self_avatar_snapshot(&actor.store_path, "default"),
                 Some(SELF_AVATAR_PNG.to_vec())
             );
 
@@ -987,7 +987,138 @@ async fn self_avatar_disk_hit_writes_snapshot_and_missing_fetch_keeps_it() {
             actor.media.avatar_disk.flush().await;
             assert!(rx.await.unwrap().unwrap().is_none());
             assert_eq!(
-                crate::media::load_self_avatar_snapshot(&actor.store_path),
+                crate::media::load_self_avatar_snapshot(&actor.store_path, "default"),
+                Some(SELF_AVATAR_PNG.to_vec())
+            );
+
+            let _ = std::fs::remove_dir_all(&temp);
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn non_default_connected_identity_self_avatar_is_isolated_from_default_slot() {
+    const WORK_PNG_UPLOAD: [u8; 16] = [
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x53,
+    ];
+    const WORK_PNG_FETCH: [u8; 16] = [
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x54,
+    ];
+    const WORK_PNG_DISK_HIT: [u8; 16] = [
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x55,
+    ];
+
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let temp = std::env::temp_dir().join(format!(
+                "flspeak-actor-self-avatar-slot-iso-{:x}",
+                rand::random::<u64>()
+            ));
+            let _ = std::fs::create_dir_all(&temp);
+            let store_path = temp.join("preferences.json");
+            crate::media::save_self_avatar_snapshot(&store_path, "default", &SELF_AVATAR_PNG)
+                .unwrap();
+
+            let mut actor = audio_actor();
+            actor.store_path = store_path.clone();
+            actor.active_server_id = Some("work.example:9987".into());
+            actor.active_connection_identity_id = Some("id-work".into());
+            let uid = base64::engine::general_purpose::STANDARD.encode([9u8; 20]);
+            install_self_client(&mut actor, &uid);
+
+            // 1. Upload writes only to id-work slot; default slot stays intact.
+            actor.apply_avatar_upload(
+                &uid,
+                "11111111111111111111111111111111".into(),
+                WORK_PNG_UPLOAD.to_vec(),
+            );
+            actor.media.avatar_disk.flush().await;
+            assert_eq!(
+                crate::media::load_self_avatar_snapshot(&store_path, "id-work"),
+                Some(WORK_PNG_UPLOAD.to_vec())
+            );
+            assert_eq!(
+                crate::media::load_self_avatar_snapshot(&store_path, "default"),
+                Some(SELF_AVATAR_PNG.to_vec())
+            );
+
+            // 2. Remote fetch writes only to id-work slot.
+            let rev = actor.media.avatar_revision(&uid);
+            let (reply, rx) = oneshot::channel();
+            actor.media.in_flight_avatars.insert(
+                (
+                    actor.connection_epoch,
+                    "work.example:9987".into(),
+                    uid.clone(),
+                    rev,
+                ),
+                vec![reply],
+            );
+            actor.handle_avatar_fetched(AvatarFetchOutcome {
+                epoch: actor.connection_epoch,
+                server_id: "work.example:9987".into(),
+                uid: uid.clone(),
+                revision: rev,
+                avatar_hash: Some("h2".into()),
+                remote_path: "/avatar_work".into(),
+                attempt: 0,
+                result: Ok(WORK_PNG_FETCH.to_vec()),
+            });
+            actor.media.avatar_disk.flush().await;
+            assert_eq!(rx.await.unwrap().unwrap(), Some(WORK_PNG_FETCH.to_vec()));
+            assert_eq!(
+                crate::media::load_self_avatar_snapshot(&store_path, "id-work"),
+                Some(WORK_PNG_FETCH.to_vec())
+            );
+            assert_eq!(
+                crate::media::load_self_avatar_snapshot(&store_path, "default"),
+                Some(SELF_AVATAR_PNG.to_vec())
+            );
+
+            // 3. Disk hit writes only to id-work slot.
+            let rev = actor.media.avatar_revision(&uid);
+            let (reply, rx) = oneshot::channel();
+            actor.media.in_flight_avatars.insert(
+                (
+                    actor.connection_epoch,
+                    "work.example:9987".into(),
+                    uid.clone(),
+                    rev,
+                ),
+                vec![reply],
+            );
+            actor.handle_avatar_disk_loaded(AvatarDiskLoad {
+                epoch: actor.connection_epoch,
+                server_id: "work.example:9987".into(),
+                uid: uid.clone(),
+                revision: rev,
+                avatar_hash: Some("h3".into()),
+                remote_path: "/avatar_work".into(),
+                bytes: Some(WORK_PNG_DISK_HIT.to_vec()),
+            });
+            actor.media.avatar_disk.flush().await;
+            assert_eq!(rx.await.unwrap().unwrap(), Some(WORK_PNG_DISK_HIT.to_vec()));
+            assert_eq!(
+                crate::media::load_self_avatar_snapshot(&store_path, "id-work"),
+                Some(WORK_PNG_DISK_HIT.to_vec())
+            );
+            assert_eq!(
+                crate::media::load_self_avatar_snapshot(&store_path, "default"),
+                Some(SELF_AVATAR_PNG.to_vec())
+            );
+
+            // 4. Delete clears only id-work slot; default slot remains untouched.
+            actor.apply_avatar_delete(&uid);
+            actor.media.avatar_disk.flush().await;
+            assert_eq!(
+                crate::media::load_self_avatar_snapshot(&store_path, "id-work"),
+                None
+            );
+            assert_eq!(
+                crate::media::load_self_avatar_snapshot(&store_path, "default"),
                 Some(SELF_AVATAR_PNG.to_vec())
             );
 

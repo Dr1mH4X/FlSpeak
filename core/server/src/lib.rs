@@ -112,6 +112,8 @@ impl fmt::Debug for SecretUpdate {
 pub struct ServerProfileOptions {
     /// 建连后进入的默认频道名称、路径或 ID；空白字符串视为清除。
     pub default_channel: Option<String>,
+    /// 该服务器绑定的身份 ID；`None` 或空白字符串表示跟随当前激活身份。
+    pub identity_id: Option<String>,
     pub server_password: SecretUpdate,
     pub default_channel_password: SecretUpdate,
     pub privilege_key: SecretUpdate,
@@ -128,6 +130,9 @@ pub struct ServerProfile {
     /// 用户录入地址时是否显式指定了端口；显式端口跳过 SRV 发现以免被覆盖。
     #[serde(default, skip_serializing_if = "is_false")]
     pub explicit_port: bool,
+    /// 建连时优先使用的身份 ID；`None` 表示跟随当前激活身份。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_password: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -159,6 +164,7 @@ impl fmt::Debug for ServerProfile {
             .field("host", &self.host)
             .field("port", &self.port)
             .field("explicit_port", &self.explicit_port)
+            .field("identity_id", &self.identity_id)
             .field("server_password", &redact(&self.server_password))
             .field("default_channel", &self.default_channel)
             .field(
@@ -177,7 +183,7 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
-fn normalize_optional_channel(value: Option<String>) -> Option<String> {
+fn normalize_optional_trimmed(value: Option<String>) -> Option<String> {
     value.and_then(|raw| {
         let trimmed = raw.trim();
         (!trimmed.is_empty()).then(|| trimmed.to_string())
@@ -277,7 +283,8 @@ impl ServerRegistry {
             host: target.host,
             port: target.port,
             explicit_port,
-            default_channel: normalize_optional_channel(options.default_channel),
+            identity_id: normalize_optional_trimmed(options.identity_id),
+            default_channel: normalize_optional_trimmed(options.default_channel),
             ..ServerProfile::default()
         };
         options
@@ -310,13 +317,16 @@ impl ServerRegistry {
         label: &str,
         address: &str,
     ) -> Result<ServerProfile, ServerError> {
-        let existing_channel = self.require(id)?.default_channel.clone();
+        let existing = self.require(id)?;
+        let existing_channel = existing.default_channel.clone();
+        let existing_identity_id = existing.identity_id.clone();
         self.update_with_options(
             id,
             label,
             address,
             ServerProfileOptions {
                 default_channel: existing_channel,
+                identity_id: existing_identity_id,
                 ..ServerProfileOptions::default()
             },
         )
@@ -340,7 +350,8 @@ impl ServerRegistry {
         profile.host = target.host;
         profile.port = target.port;
         profile.explicit_port = explicit_port;
-        profile.default_channel = normalize_optional_channel(options.default_channel);
+        profile.identity_id = normalize_optional_trimmed(options.identity_id);
+        profile.default_channel = normalize_optional_trimmed(options.default_channel);
         options
             .server_password
             .apply_to(&mut profile.server_password, false);
@@ -389,6 +400,18 @@ impl ServerRegistry {
         }
         profile.label = trimmed.to_string();
         true
+    }
+
+    /// 将所有绑定了指定身份 ID 的服务器档案解绑为跟随激活身份；有变更时返回 `true`。
+    pub fn clear_identity_binding(&mut self, identity_id: &str) -> bool {
+        let mut changed = false;
+        for profile in &mut self.profiles {
+            if profile.identity_id.as_deref() == Some(identity_id) {
+                profile.identity_id = None;
+                changed = true;
+            }
+        }
+        changed
     }
 
     pub fn remove(&mut self, id: &str) -> bool {
@@ -676,6 +699,7 @@ mod tests {
                 "clan.example.com",
                 ServerProfileOptions {
                     default_channel: Some("  Lobby/Room 1  ".into()),
+                    identity_id: Some("  work-id  ".into()),
                     server_password: SecretUpdate::Set("  lead and trail  ".into()),
                     default_channel_password: SecretUpdate::Set("ch-pass".into()),
                     privilege_key: SecretUpdate::Set("  TOKEN-XYZ  ".into()),
@@ -683,6 +707,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(created.default_channel.as_deref(), Some("Lobby/Room 1"));
+        assert_eq!(created.identity_id.as_deref(), Some("work-id"));
         assert_eq!(
             created.server_password.as_deref(),
             Some("  lead and trail  ")
@@ -698,12 +723,14 @@ mod tests {
         assert!(!debug.contains("lead and trail"));
         assert!(!debug.contains("ch-pass"));
         assert!(!debug.contains("TOKEN-XYZ"));
+        assert!(debug.contains("work-id"));
         assert!(debug.contains("[redacted]"));
         assert!(format!("{:?}", SecretUpdate::Set("top-secret".into())).contains("[redacted]"));
 
         let stripped = created.stripped_secrets();
         assert!(!stripped.has_any_secret());
         assert_eq!(stripped.default_channel.as_deref(), Some("Lobby/Room 1"));
+        assert_eq!(stripped.identity_id.as_deref(), Some("work-id"));
 
         let updated = registry
             .update_with_options(
@@ -712,6 +739,7 @@ mod tests {
                 "clan.example.com",
                 ServerProfileOptions {
                     default_channel: Some("   ".into()),
+                    identity_id: Some("   ".into()),
                     server_password: SecretUpdate::Unchanged,
                     default_channel_password: SecretUpdate::Clear,
                     privilege_key: SecretUpdate::Set("NEW-KEY".into()),
@@ -719,6 +747,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(updated.default_channel, None);
+        assert_eq!(updated.identity_id, None);
         assert_eq!(
             updated.server_password.as_deref(),
             Some("  lead and trail  ")
@@ -796,6 +825,65 @@ mod tests {
         assert_eq!(
             validate_client_nickname(&thirty_emoji).unwrap(),
             thirty_emoji
+        );
+    }
+
+    #[test]
+    fn identity_binding_preserves_across_update_and_clears_matching_profiles() {
+        let mut registry = ServerRegistry::new();
+        let bound_a = registry
+            .register_with_options(
+                "Alpha",
+                "a.example.com",
+                ServerProfileOptions {
+                    identity_id: Some("  id-alpha  ".into()),
+                    ..ServerProfileOptions::default()
+                },
+            )
+            .unwrap();
+        let bound_b = registry
+            .register_with_options(
+                "Beta",
+                "b.example.com",
+                ServerProfileOptions {
+                    identity_id: Some("id-beta".into()),
+                    ..ServerProfileOptions::default()
+                },
+            )
+            .unwrap();
+        let unbound = registry
+            .register_with_options(
+                "Gamma",
+                "c.example.com",
+                ServerProfileOptions {
+                    identity_id: Some("   ".into()),
+                    ..ServerProfileOptions::default()
+                },
+            )
+            .unwrap();
+
+        assert_eq!(bound_a.identity_id.as_deref(), Some("id-alpha"));
+        assert_eq!(bound_b.identity_id.as_deref(), Some("id-beta"));
+        assert_eq!(unbound.identity_id, None);
+
+        // Plain update() must preserve identity_id.
+        let renamed_a = registry
+            .update(&bound_a.id, "Alpha Renamed", "a2.example.com")
+            .unwrap();
+        assert_eq!(renamed_a.identity_id.as_deref(), Some("id-alpha"));
+
+        // clear_identity_binding clears only matching profiles.
+        assert!(!registry.clear_identity_binding("id-missing"));
+        assert!(registry.clear_identity_binding("id-alpha"));
+        assert!(!registry.clear_identity_binding("id-alpha"));
+        assert_eq!(registry.require(&renamed_a.id).unwrap().identity_id, None);
+        assert_eq!(
+            registry
+                .require(&bound_b.id)
+                .unwrap()
+                .identity_id
+                .as_deref(),
+            Some("id-beta")
         );
     }
 }

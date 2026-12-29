@@ -17,6 +17,7 @@ pub const SESSION_CONNECT_DENIED: &str = "session.connect_denied";
 pub const SESSION_INVALID_PARAMETER_SIZE: &str = "session.invalid_parameter_size";
 pub const SESSION_RECONNECT_EXHAUSTED: &str = "session.reconnect_exhausted";
 pub const SESSION_IDENTITY_READ_FAILED: &str = "session.identity_read_failed";
+pub const SESSION_IDENTITY_STORE_LOCKED: &str = "session.identity_store_locked";
 pub const SESSION_IDENTITY_UPGRADE_FAILED: &str = "session.identity_upgrade_failed";
 pub const SESSION_IDENTITY_THREAD_FAILED: &str = "session.identity_thread_failed";
 pub const SESSION_HISTORY_WRITE_FAILED: &str = "session.history_write_failed";

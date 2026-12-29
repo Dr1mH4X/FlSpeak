@@ -185,6 +185,9 @@ class _Core extends Fake implements CoreSession {
   @override
   Future<List<ServerIconView>> listServerIcons() async => const [];
   @override
+  Future<IdentityListView> listIdentities() async =>
+      const IdentityListView(activeIdentityId: '', identities: []);
+  @override
   Future<void> sendText({
     required int targetMode,
     required int targetId,
@@ -400,12 +403,16 @@ void main() {
     });
     final en = lookupAppLocalizations(const Locale('en'));
     container.read(sessionViewProvider);
-    events.add(const CoreEvent.identityUpgrade(from: 8, to: 13));
+    events.add(
+      const CoreEvent.identityUpgrade(identityId: 'default', from: 8, to: 13),
+    );
     expect(
       container.read(noticeCenterProvider).first.message,
       en.identityUpgrading(13),
     );
-    events.add(const CoreEvent.identityUpgraded(level: 13));
+    events.add(
+      const CoreEvent.identityUpgraded(identityId: 'default', level: 13),
+    );
     expect(
       container.read(noticeCenterProvider).first.message,
       en.identityUpgraded(13),
@@ -2860,7 +2867,9 @@ void main() {
     notices.clear();
     core.onConnect = () async {
       events.add(const CoreEvent.state(state: CoreSessionState.disconnected()));
-      events.add(const CoreEvent.identityUpgrade(from: 8, to: 13));
+      events.add(
+        const CoreEvent.identityUpgrade(identityId: 'default', from: 8, to: 13),
+      );
       throw const CoreError.identityUpgradeStarted();
     };
     expect(
@@ -2958,6 +2967,367 @@ void main() {
     expect(notices.length, 1);
     expect(notices.single.message, l10n.noticeInvalidParameterSize);
   });
+
+  test('describeCoreError maps all identity CoreError variants and notice code session.identity_store_locked', () {
+    final en = lookupAppLocalizations(const Locale('en'));
+    expect(
+      describeCoreError(
+        const CoreError.identityStoreLocked(message: 'locked'),
+        en,
+      ),
+      en.errorIdentityStoreLocked,
+    );
+    expect(
+      describeCoreError(const CoreError.identityNotFound(), en),
+      en.errorIdentityNotFound,
+    );
+    expect(
+      describeCoreError(const CoreError.identityCorrupted(), en),
+      en.errorIdentityCorrupted,
+    );
+    expect(
+      describeCoreError(
+        const CoreError.identityAlreadyExists(existingId: 'id-1'),
+        en,
+      ),
+      en.errorIdentityAlreadyExists,
+    );
+    expect(
+      describeCoreError(const CoreError.identityInUse(), en),
+      en.errorIdentityInUse,
+    );
+    expect(
+      describeCoreError(const CoreError.identityIsLast(), en),
+      en.errorIdentityIsLast,
+    );
+    expect(
+      describeCoreError(const CoreError.identityUpgrading(), en),
+      en.errorIdentityUpgrading,
+    );
+    expect(
+      describeCoreError(
+        const CoreError.identityImportTooLarge(maxBytes: 65536),
+        en,
+      ),
+      en.errorIdentityImportTooLarge(formatByteSize(65536)),
+    );
+    expect(
+      describeCoreError(const CoreError.identityImportInvalid(), en),
+      en.errorIdentityImportInvalid,
+    );
+    expect(
+      describeCoreError(const CoreError.identityImportReadFailed(), en),
+      en.errorIdentityImportReadFailed,
+    );
+    expect(
+      describeBackendNotice('session.identity_store_locked', en),
+      en.noticeIdentityStoreLocked,
+    );
+  });
+
+  test('SessionView derives effective identity, server counts, and SessionController orchestrates multi-identity commands', () async {
+    final events = StreamController<CoreEvent>.broadcast(sync: true);
+    final core = _MultiIdentityCore(events);
+    var diskSaves = 0;
+    final store = PreferencesStore.inMemory(
+      preferences: const SessionPreferences(nickname: 'Initial', locale: 'en'),
+      ffiSaver: ({required String uiJson, bool? noiseSuppression}) async {
+        diskSaves++;
+        return uiJson;
+      },
+    );
+    final container = ProviderContainer(
+      overrides: [
+        coreSessionProvider.overrideWithValue(core),
+        preferencesStoreProvider.overrideWithValue(store),
+      ],
+    );
+    addTearDown(() async {
+      container.dispose();
+      await events.close();
+    });
+
+    final controller = container.read(sessionViewProvider.notifier);
+    await Future<void>.delayed(Duration.zero);
+
+    // Initial listIdentities populates SessionView and mirrors nickname without disk write.
+    expect(container.read(sessionViewProvider).identities, hasLength(3));
+    expect(container.read(sessionViewProvider).activeIdentityId, 'id-main');
+    expect(container.read(preferencesProvider).nickname, 'MainNick');
+    expect(diskSaves, 0);
+
+    // Effective identity & server counts (bound corrupted identity stays bound, only missing IDs fall back).
+    events.add(
+      const CoreEvent.servers(
+        profiles: <ServerProfileView>[
+          ServerProfileView(
+            id: 's1',
+            label: 'S1',
+            host: 's1.example.com',
+            port: 9987,
+          ),
+          ServerProfileView(
+            id: 's2',
+            label: 'S2',
+            host: 's2.example.com',
+            port: 9987,
+            identityId: 'id-alt',
+          ),
+          ServerProfileView(
+            id: 's3',
+            label: 'S3',
+            host: 's3.example.com',
+            port: 9987,
+            identityId: 'id-missing',
+          ),
+          ServerProfileView(
+            id: 's4',
+            label: 'S4',
+            host: 's4.example.com',
+            port: 9987,
+            identityId: 'id-broken',
+          ),
+        ],
+      ),
+    );
+    final view = container.read(sessionViewProvider);
+    expect(view.effectiveIdentityForServer(view.servers[0])?.id, 'id-main');
+    expect(view.effectiveIdentityForServer(view.servers[1])?.id, 'id-alt');
+    expect(view.effectiveIdentityForServer(view.servers[2])?.id, 'id-main');
+    expect(view.effectiveIdentityForServer(view.servers[3])?.id, 'id-broken');
+    expect(view.serverCountForIdentity('id-main'), 2);
+    expect(view.serverCountForIdentity('id-alt'), 1);
+    expect(view.serverCountForIdentity('id-broken'), 1);
+    expect(view.boundServerCountForIdentity('id-main'), 0);
+    expect(view.boundServerCountForIdentity('id-alt'), 1);
+    expect(view.boundServerCountForIdentity('id-broken'), 1);
+
+    // createIdentity passes setActive atomically in a single FFI call.
+    final created = await controller.createIdentity(
+      nickname: 'CreatedNick',
+      setActive: true,
+    );
+    expect(created?.id, 'id-created');
+    expect(core.calls, ['create:CreatedNick:active=true']);
+    expect(container.read(preferencesProvider).nickname, 'CreatedNick');
+    expect(diskSaves, 0);
+
+    // importTs3Identity passes setActive atomically and preserves '' vs null nickname contract.
+    final preview = await controller.previewTs3IdentityImport('/tmp/id.ini');
+    expect(preview?.securityLevel, 16);
+    final imported = await controller.importTs3Identity(
+      path: '/tmp/id.ini',
+      nickname: 'ImportedNick',
+      setActive: true,
+    );
+    expect(imported?.id, 'id-imported');
+    expect(core.calls.sublist(1), [
+      'preview:/tmp/id.ini',
+      'import:/tmp/id.ini:ImportedNick:active=true',
+    ]);
+
+    final importedCleared = await controller.importTs3Identity(
+      path: '/tmp/cleared.ini',
+      nickname: '   ',
+      setActive: false,
+    );
+    expect(importedCleared?.nickname, SessionPreferences.fallbackNickname);
+    expect(core.calls.last, 'import:/tmp/cleared.ini::active=false');
+
+    final importedSuggested = await controller.importTs3Identity(
+      path: '/tmp/suggested.ini',
+      nickname: null,
+      setActive: false,
+    );
+    expect(importedSuggested?.nickname, 'Ts3Nick');
+    expect(core.calls.last, 'import:/tmp/suggested.ini:null:active=false');
+
+    // updateNickname while connected with bound identity routes to connectedIdentityId.
+    events.add(
+      const CoreEvent.state(
+        state: CoreSessionState.connected(clientId: 1, channelId: 5),
+        connectedIdentityId: 'id-alt',
+      ),
+    );
+    expect(container.read(sessionViewProvider).connectedIdentityId, 'id-alt');
+    expect(await controller.updateNickname('BoundRenamed'), isTrue);
+    expect(core.calls.last, 'rename:id-alt:BoundRenamed');
+
+    // updateNickname while disconnected routes to activeIdentityId.
+    events.add(const CoreEvent.state(state: CoreSessionState.disconnected()));
+    expect(container.read(sessionViewProvider).connectedIdentityId, isNull);
+    expect(await controller.updateNickname('ActiveRenamed'), isTrue);
+    expect(core.calls.last, 'rename:id-imported:ActiveRenamed');
+
+    // identityUpgrade tracks identityUpgradeIdentityId and clears on upgraded.
+    events.add(
+      const CoreEvent.identityUpgrade(identityId: 'id-alt', from: 8, to: 14),
+    );
+    expect(
+      container.read(sessionViewProvider).identityUpgradeIdentityId,
+      'id-alt',
+    );
+    events.add(
+      const CoreEvent.identityUpgraded(identityId: 'id-alt', level: 14),
+    );
+    expect(
+      container.read(sessionViewProvider).identityUpgradeIdentityId,
+      isNull,
+    );
+
+    // deleteIdentity calls FFI and clears snapshot revision.
+    expect(await controller.deleteIdentity('id-created'), isTrue);
+    expect(core.calls.last, 'delete:id-created');
+  });
+}
+
+class _MultiIdentityCore extends _Core {
+  _MultiIdentityCore(super.eventsController);
+
+  final calls = <String>[];
+  String _activeId = 'id-main';
+  final List<IdentityView> _identities = <IdentityView>[
+    const IdentityView(
+      id: 'id-main',
+      nickname: 'MainNick',
+      sha1Uid: 'sha1-main',
+      sha256Uid: 'sha256-main',
+      securityLevel: 8,
+      createdAt: 1000,
+    ),
+    const IdentityView(
+      id: 'id-alt',
+      nickname: 'AltNick',
+      sha1Uid: 'sha1-alt',
+      sha256Uid: 'sha256-alt',
+      securityLevel: 10,
+      createdAt: 2000,
+    ),
+    const IdentityView(
+      id: 'id-broken',
+      nickname: 'BrokenNick',
+      sha1Uid: '',
+      sha256Uid: '',
+      securityLevel: 0,
+      createdAt: 2500,
+      corrupted: true,
+    ),
+  ];
+
+  void _emitIdentities() {
+    eventsController.add(
+      CoreEvent.identities(
+        list: IdentityListView(
+          activeIdentityId: _activeId,
+          identities: List<IdentityView>.unmodifiable(_identities),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Future<IdentityListView> listIdentities() async => IdentityListView(
+    activeIdentityId: _activeId,
+    identities: List<IdentityView>.unmodifiable(_identities),
+  );
+
+  @override
+  Future<IdentityView> createIdentity({
+    required String nickname,
+    required bool setActive,
+  }) async {
+    calls.add('create:$nickname:active=$setActive');
+    final created = IdentityView(
+      id: 'id-created',
+      nickname: nickname,
+      sha1Uid: 'sha1-created',
+      sha256Uid: 'sha256-created',
+      securityLevel: 8,
+      createdAt: 3000,
+    );
+    _identities.add(created);
+    if (setActive) {
+      _activeId = created.id;
+    }
+    _emitIdentities();
+    return created;
+  }
+
+  @override
+  Future<void> setActiveIdentity({required String id}) async {
+    calls.add('setActive:$id');
+    _activeId = id;
+    _emitIdentities();
+  }
+
+  @override
+  Future<IdentityView> renameIdentity({
+    required String id,
+    required String nickname,
+  }) async {
+    calls.add('rename:$id:$nickname');
+    final index = _identities.indexWhere((e) => e.id == id);
+    final old = _identities[index];
+    final updated = IdentityView(
+      id: old.id,
+      nickname: nickname,
+      sha1Uid: old.sha1Uid,
+      sha256Uid: old.sha256Uid,
+      securityLevel: old.securityLevel,
+      createdAt: old.createdAt,
+    );
+    _identities[index] = updated;
+    _emitIdentities();
+    return updated;
+  }
+
+  @override
+  Future<void> deleteIdentity({required String id}) async {
+    calls.add('delete:$id');
+    _identities.removeWhere((e) => e.id == id);
+    _emitIdentities();
+  }
+
+  @override
+  Future<Ts3IdentityImportPreviewView> previewTs3IdentityImport({
+    required String path,
+  }) async {
+    calls.add('preview:$path');
+    return const Ts3IdentityImportPreviewView(
+      sha1Uid: 'sha1-imported',
+      sha256Uid: 'sha256-imported',
+      securityLevel: 16,
+      suggestedNickname: 'Ts3Nick',
+    );
+  }
+
+  @override
+  Future<IdentityView> importTs3Identity({
+    required String path,
+    String? nickname,
+    required bool setActive,
+  }) async {
+    calls.add('import:$path:${nickname ?? 'null'}:active=$setActive');
+    final resolvedNickname = nickname == null
+        ? 'Ts3Nick'
+        : (nickname.trim().isEmpty
+              ? SessionPreferences.fallbackNickname
+              : nickname.trim());
+    final imported = IdentityView(
+      id: 'id-imported',
+      nickname: resolvedNickname,
+      sha1Uid: 'sha1-imported',
+      sha256Uid: 'sha256-imported',
+      securityLevel: 16,
+      createdAt: 4000,
+    );
+    _identities.add(imported);
+    if (setActive) {
+      _activeId = imported.id;
+    }
+    _emitIdentities();
+    return imported;
+  }
 }
 
 class _AudioCueCore extends _Core {

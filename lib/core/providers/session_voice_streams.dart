@@ -299,8 +299,13 @@ mixin _SessionVoiceStreamsMixin on _SessionControllerBase {
   Future<void> cancelIdentityUpgrade() async {
     try {
       await ref.read(coreSessionProvider).cancelIdentityUpgrade();
-      if (ref.mounted && state.identityUpgradeTarget != null) {
-        state = state.copyWith(identityUpgradeTarget: null);
+      if (ref.mounted &&
+          (state.identityUpgradeTarget != null ||
+              state.identityUpgradeIdentityId != null)) {
+        state = state.copyWith(
+          identityUpgradeTarget: null,
+          identityUpgradeIdentityId: null,
+        );
       }
     } on CoreError catch (error) {
       _notifyCoreError(error);

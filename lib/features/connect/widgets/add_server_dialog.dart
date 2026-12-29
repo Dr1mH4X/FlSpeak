@@ -7,12 +7,14 @@ import 'package:material_ui/material_ui.dart'
         IconButton,
         InputDecoration,
         OutlinedButton,
+        PopupMenuItem,
         Switch,
         TextButton,
         TextField;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flspeak_ffi/flspeak_ffi.dart';
 
+import '../../../core/identity/identity.dart' show normalizeDisplayNickname;
 import '../../../core/models.dart';
 import '../../../core/preferences.dart';
 import '../../../core/providers.dart';
@@ -134,6 +136,7 @@ class _AddServerFormState extends ConsumerState<_AddServerForm> {
   final _addressFocus = FocusNode();
 
   bool _optionsExpanded = false;
+  String? _identityId;
   bool _hadServerPassword = false;
   bool _hadDefaultChannelPassword = false;
   bool _clearServerPassword = false;
@@ -158,10 +161,14 @@ class _AddServerFormState extends ConsumerState<_AddServerForm> {
           : hostText;
       _label.text = server.label;
       _defaultChannel.text = server.defaultChannel ?? '';
+      _identityId = (server.identityId?.trim().isNotEmpty ?? false)
+          ? server.identityId!.trim()
+          : null;
       _hadServerPassword = server.hasServerPassword;
       _hadDefaultChannelPassword = server.hasDefaultChannelPassword;
       _optionsExpanded =
           (server.defaultChannel?.isNotEmpty ?? false) ||
+          _identityId != null ||
           _hadServerPassword ||
           _hadDefaultChannelPassword;
       _icon =
@@ -228,6 +235,7 @@ class _AddServerFormState extends ConsumerState<_AddServerForm> {
     final defaultChannel = _defaultChannel.text.trim();
     final options = ServerProfileOptionsView(
       defaultChannel: defaultChannel.isEmpty ? null : defaultChannel,
+      identityId: _identityId,
       serverPassword: _buildSecretUpdate(
         edited: _serverPasswordEdited,
         cleared: _clearServerPassword,
@@ -294,6 +302,9 @@ class _AddServerFormState extends ConsumerState<_AddServerForm> {
       fontSize: 13,
       fontWeight: FontWeight.w500,
     );
+    final availableIdentities = view.identities
+        .where((identity) => !identity.corrupted)
+        .toList(growable: false);
 
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -368,6 +379,15 @@ class _AddServerFormState extends ConsumerState<_AddServerForm> {
           const SizedBox(height: 12),
           if (view.secretsLocked) ...[
             const SecretsLockedBanner(),
+            const SizedBox(height: 12),
+          ],
+          if (availableIdentities.length > 1 || _identityId != null) ...[
+            _buildIdentitySelector(
+              context,
+              l10n,
+              labelStyle,
+              availableIdentities,
+            ),
             const SizedBox(height: 12),
           ],
           _SecretInputSection(
@@ -510,6 +530,86 @@ class _AddServerFormState extends ConsumerState<_AddServerForm> {
           ),
         ],
         const SizedBox(height: 8),
+      ],
+    );
+  }
+
+  Widget _buildIdentitySelector(
+    BuildContext context,
+    AppLocalizations l10n,
+    TextStyle? labelStyle,
+    List<IdentityView> available,
+  ) {
+    final nameCounts = <String, int>{};
+    for (final identity in available) {
+      final key = normalizeDisplayNickname(identity.nickname).toLowerCase();
+      nameCounts[key] = (nameCounts[key] ?? 0) + 1;
+    }
+    String? duplicateSuffixOf(IdentityView identity) {
+      final name = normalizeDisplayNickname(identity.nickname);
+      if ((nameCounts[name.toLowerCase()] ?? 0) <= 1) {
+        return null;
+      }
+      final uidSource = identity.sha1Uid.isNotEmpty
+          ? identity.sha1Uid
+          : identity.id;
+      return uidSource.length > 6 ? uidSource.substring(0, 6) : uidSource;
+    }
+
+    String selectedLabelFor(IdentityView identity) {
+      final name = normalizeDisplayNickname(identity.nickname);
+      final suffix = duplicateSuffixOf(identity);
+      return suffix == null ? name : '$name ($suffix)';
+    }
+
+    String currentLabel;
+    if (_identityId == null) {
+      currentLabel = l10n.serverIdentityFollowActive;
+    } else {
+      IdentityView? match;
+      for (final identity in available) {
+        if (identity.id == _identityId) {
+          match = identity;
+          break;
+        }
+      }
+      currentLabel = match != null
+          ? selectedLabelFor(match)
+          : l10n.serverIdentityUnavailable;
+    }
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(l10n.serverIdentityLabel, style: labelStyle),
+        const SizedBox(height: 6),
+        FormSelectField(
+          key: const ValueKey('server-identity-selector'),
+          value: currentLabel,
+          semanticLabel: l10n.serverIdentityLabel,
+          enabled: !_submitting,
+          items: [
+            PopupMenuItem(
+              label: l10n.serverIdentityFollowActive,
+              checked: _identityId == null,
+              onPressed: () {
+                if (!mounted || _submitting) return;
+                setState(() => _identityId = null);
+              },
+            ),
+            for (final identity in available)
+              PopupMenuItem(
+                label: normalizeDisplayNickname(identity.nickname),
+                detail: duplicateSuffixOf(identity),
+                checked: _identityId == identity.id,
+                onPressed: () {
+                  if (!mounted || _submitting) return;
+                  setState(() => _identityId = identity.id);
+                },
+              ),
+          ],
+        ),
       ],
     );
   }

@@ -39,6 +39,16 @@ String _describeImageHostError(
   CoreError_PrivilegeKeyInvalid() => l10n.privilegeKeyInvalid,
   CoreError_PrivilegeKeyPermissionDenied() => l10n.privilegeKeyPermissionDenied,
   CoreError_SecretsLocked() => l10n.secretsLockedHint,
+  CoreError_IdentityStoreLocked() ||
+  CoreError_IdentityNotFound() ||
+  CoreError_IdentityCorrupted() ||
+  CoreError_IdentityAlreadyExists() ||
+  CoreError_IdentityInUse() ||
+  CoreError_IdentityIsLast() ||
+  CoreError_IdentityUpgrading() ||
+  CoreError_IdentityImportTooLarge() ||
+  CoreError_IdentityImportInvalid() ||
+  CoreError_IdentityImportReadFailed() ||
   CoreError_AvatarTooLarge() ||
   CoreError_AvatarPermissionDenied() ||
   CoreError_AvatarUnsupportedFormat() ||

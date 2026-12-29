@@ -2,7 +2,7 @@
 
 use super::super::*;
 
-fn map_secret_store_error(err: crate::settings::SecretStoreError) -> SessionError {
+pub(super) fn map_secret_store_error(err: crate::settings::SecretStoreError) -> SessionError {
     match err {
         crate::settings::SecretStoreError::Locked(reason) => SessionError::SecretsLocked(reason),
         other => SessionError::Storage(other.to_string()),

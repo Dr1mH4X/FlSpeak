@@ -48,7 +48,7 @@ async fn load_self_avatar_snapshot_command_reads_the_store() {
             ));
             let _ = std::fs::create_dir_all(&temp);
             let store_path = temp.join("preferences.json");
-            crate::media::save_self_avatar_snapshot(&store_path, &PNG).unwrap();
+            crate::media::save_self_avatar_snapshot(&store_path, "default", &PNG).unwrap();
 
             let mut actor = audio_actor();
             actor.store_path = store_path;
@@ -59,7 +59,10 @@ async fn load_self_avatar_snapshot_command_reads_the_store() {
 
             let (reply, result) = oneshot::channel();
             commands
-                .send(SessionCommand::LoadSelfAvatarSnapshot { reply })
+                .send(SessionCommand::LoadSelfAvatarSnapshot {
+                    identity_id: None,
+                    reply,
+                })
                 .unwrap();
             assert_eq!(result.await.unwrap().unwrap(), Some(PNG.to_vec()));
 
@@ -189,7 +192,8 @@ fn invalidate_handlers_resets_open_protocol_caches_and_cooldowns() {
     });
     actor.handle_open_protocol_command(PluginCommandEvent {
         name: tsclient_rs::open_protocol::PANEL_PLUGIN.into(),
-        data: r#"{"v":1,"action":"get_ack","url":"https://panel.example.com","title":"Bot Panel"}"#.into(),
+        data: r#"{"v":1,"action":"get_ack","url":"https://panel.example.com","title":"Bot Panel"}"#
+            .into(),
         invoker_id: 12,
         invoker_name: "Bot".into(),
         invoker_uid: "bot-uid".into(),
@@ -939,15 +943,23 @@ async fn actor_clear_media_cache_removes_rebuildable_dirs_and_preserves_persiste
             .await
             .unwrap();
     }
-    for persist_dir in ["server-icons", "logs", "history"] {
+    for persist_dir in [
+        "server-icons",
+        "logs",
+        "history",
+        "identities",
+        "identity-avatars",
+    ] {
         let path = data_root.join(persist_dir);
         tokio::fs::create_dir_all(&path).await.unwrap();
         tokio::fs::write(path.join("keep.txt"), b"keep")
             .await
             .unwrap();
     }
-    let self_avatar = data_root.join("self-avatar.bin");
-    tokio::fs::write(&self_avatar, b"self").await.unwrap();
+    let default_avatar = data_root.join("identity-avatars").join("default.bin");
+    tokio::fs::write(&default_avatar, b"self").await.unwrap();
+    let default_key = data_root.join("identities").join("default.key");
+    tokio::fs::write(&default_key, b"key").await.unwrap();
 
     let mut actor = audio_actor();
     actor.store_path = store_path.clone();
@@ -961,11 +973,18 @@ async fn actor_clear_media_cache_removes_rebuildable_dirs_and_preserves_persiste
     ] {
         assert!(!cache_root.join(cache_dir).exists());
     }
-    for persist_dir in ["server-icons", "logs", "history"] {
+    for persist_dir in [
+        "server-icons",
+        "logs",
+        "history",
+        "identities",
+        "identity-avatars",
+    ] {
         assert!(data_root.join(persist_dir).join("keep.txt").exists());
     }
     assert!(store_path.exists());
-    assert!(self_avatar.exists());
+    assert!(default_avatar.exists());
+    assert!(default_key.exists());
 
     let _ = tokio::fs::remove_dir_all(&dir).await;
 }

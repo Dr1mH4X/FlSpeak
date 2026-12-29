@@ -40,7 +40,7 @@ use tsclient_rs::{
     PluginCommandEvent,
 };
 
-use crate::store::{self, identity_path};
+use crate::store;
 use crate::streams::{StreamEndReason, StreamView};
 use crate::{
     AudioDeviceView, AudioDevicesView, AudioSettings, BotCommandView, ChannelView, ClientType,
@@ -65,6 +65,8 @@ pub(crate) struct HydrationMirrorState {
     pub(crate) connection_epoch: u64,
     pub(crate) active_server_id: Option<String>,
     pub(crate) servers: Vec<ServerProfile>,
+    pub(crate) identities: crate::IdentityListView,
+    pub(crate) connected_identity_id: Option<String>,
     pub(crate) server_icons: Vec<(String, Arc<[u8]>)>,
     pub(crate) channels: Option<Arc<Vec<ChannelView>>>,
     pub(crate) clients: Vec<Arc<ClientView>>,
@@ -80,6 +82,7 @@ pub(crate) struct HydrationMirrorState {
     pub(crate) watching_stream_id: Option<String>,
     pub(crate) network: Option<crate::NetworkTelemetry>,
     pub(crate) identity_upgrade_target: Option<i32>,
+    pub(crate) identity_upgrade_identity_id: Option<String>,
     pub(crate) power_mode: PowerMode,
     pub(crate) member_audio: Vec<MemberAudioOverride>,
     pub(crate) sound_cues: SoundCuesSettings,
@@ -93,6 +96,8 @@ impl HydrationMirrorState {
             active_server_id: self.active_server_id.clone(),
             servers: self.servers.clone(),
             secrets_locked: SettingsManager::is_secrets_locked(),
+            identities: self.identities.clone(),
+            connected_identity_id: self.connected_identity_id.clone(),
             server_icons: self
                 .server_icons
                 .iter()
@@ -115,6 +120,7 @@ impl HydrationMirrorState {
             watching_stream_id: self.watching_stream_id.clone(),
             network: self.network.clone(),
             identity_upgrade_target: self.identity_upgrade_target,
+            identity_upgrade_identity_id: self.identity_upgrade_identity_id.clone(),
             power_mode: self.power_mode,
             active_transfer_count,
             member_audio: self.member_audio.clone(),
@@ -202,6 +208,12 @@ impl HydrationMirror {
         Some(state.to_headless_tray_snapshot())
     }
 
+    fn read_active_identity_id_live(&self) -> Option<String> {
+        let guard = self.snapshot.read();
+        let state = guard.as_ref()?;
+        Some(state.identities.active_identity_id.clone())
+    }
+
     async fn read_or_wait_with<T>(
         &self,
         commands: &mpsc::UnboundedSender<SessionCommand>,
@@ -249,6 +261,14 @@ impl HydrationMirror {
         commands: &mpsc::UnboundedSender<SessionCommand>,
     ) -> Result<crate::HeadlessTraySnapshot, SessionError> {
         self.read_or_wait_with(commands, Self::read_tray_live).await
+    }
+
+    pub(crate) async fn read_active_identity_id_or_wait(
+        &self,
+        commands: &mpsc::UnboundedSender<SessionCommand>,
+    ) -> Result<String, SessionError> {
+        self.read_or_wait_with(commands, Self::read_active_identity_id_live)
+            .await
     }
 }
 
@@ -659,6 +679,7 @@ pub(crate) struct SessionAudio {
 
 pub(crate) struct Actor {
     registry: ServerRegistry,
+    identities: crate::identity::IdentityStore,
     store_path: PathBuf,
     events: broadcast::Sender<SessionEvent>,
     commands: mpsc::UnboundedSender<SessionCommand>,
@@ -674,6 +695,7 @@ pub(crate) struct Actor {
     self_uid: Option<String>,
     self_channel_id: u64,
     active_server_id: Option<String>,
+    active_connection_identity_id: Option<String>,
     transfer_target: Option<ServerTarget>,
     reconnect: ReconnectState,
     voice_state: VoiceStateView,
@@ -755,6 +777,7 @@ impl Actor {
         Self::new_with_shared(
             store_path,
             registry,
+            crate::identity::IdentityStore::in_memory_ephemeral(),
             events,
             commands,
             audio,
@@ -768,6 +791,7 @@ impl Actor {
     pub(crate) fn new_with_shared(
         store_path: PathBuf,
         registry: ServerRegistry,
+        identities: crate::identity::IdentityStore,
         events: broadcast::Sender<SessionEvent>,
         commands: mpsc::UnboundedSender<SessionCommand>,
         audio: SessionAudio,
@@ -829,6 +853,7 @@ impl Actor {
         };
         let actor = Self {
             registry,
+            identities,
             store_path,
             events,
             commands,
@@ -844,6 +869,7 @@ impl Actor {
             self_uid: None,
             self_channel_id: 0,
             active_server_id: None,
+            active_connection_identity_id: None,
             transfer_target: None,
             reconnect: ReconnectState::default(),
             voice_state: initial_voice_state,
@@ -1081,6 +1107,7 @@ impl Actor {
         self.emit(SessionEvent::State {
             state,
             connection_epoch: self.connection_epoch,
+            connected_identity_id: self.active_connection_identity_id.clone(),
         });
         // 测试麦克风期间连上或断开服务器时，对外有效的离开状态随之切换。
         if self.refresh_effective_away() {
@@ -1190,6 +1217,12 @@ impl Actor {
                 self.hydration.update(|snap| {
                     snap.servers = servers;
                     snap.server_icons = server_icons;
+                });
+            }
+            SessionEvent::Identities(identities) => {
+                let identities = identities.clone();
+                self.hydration.update(|snap| {
+                    snap.identities = identities;
                 });
             }
             SessionEvent::ServerIconUpdated { .. } => {
@@ -1310,8 +1343,13 @@ impl Actor {
             }
             SessionEvent::IdentityUpgrade { .. } | SessionEvent::IdentityUpgraded { .. } => {
                 let target = self.reconnect.identity_upgrade_target();
+                let identity_id = self
+                    .reconnect
+                    .identity_upgrade_identity_id()
+                    .map(str::to_string);
                 self.hydration.update(|snap| {
                     snap.identity_upgrade_target = target;
+                    snap.identity_upgrade_identity_id = identity_id;
                 });
             }
             SessionEvent::SecretsStoreState { .. }
@@ -1360,6 +1398,8 @@ impl Actor {
             connection_epoch: self.connection_epoch,
             active_server_id: self.active_server_id.clone(),
             servers: self.registry.profiles().to_vec(),
+            identities: self.identities.view(),
+            connected_identity_id: self.active_connection_identity_id.clone(),
             server_icons: self.media.list_server_icon_arcs(),
             channels,
             clients,
@@ -1389,6 +1429,10 @@ impl Actor {
                 None
             },
             identity_upgrade_target: self.reconnect.identity_upgrade_target(),
+            identity_upgrade_identity_id: self
+                .reconnect
+                .identity_upgrade_identity_id()
+                .map(str::to_string),
             power_mode: self.power.mode(),
             member_audio: self.member_audio.clone(),
             sound_cues: self.sound_cues.clone(),
@@ -1471,7 +1515,7 @@ pub(super) fn tsclient_error_code(err: &tsclient_rs::Error) -> String {
 
 /// `SessionError` 的稳定日志错误码：已归一化的变体映射回服务器错误号，
 /// `Protocol` 文本中带有 `(id=NNNN)` 时提取服务器错误号。
-pub(super) fn command_error_code(err: &SessionError) -> String {
+pub(crate) fn command_error_code(err: &SessionError) -> String {
     match err {
         SessionError::ChannelPasswordRequired => "781".into(),
         SessionError::ServerPasswordRequired => "1028".into(),
@@ -1481,6 +1525,16 @@ pub(super) fn command_error_code(err: &SessionError) -> String {
         SessionError::ConnectCancelled => "cancelled".into(),
         SessionError::ConnectRejected => "rejected".into(),
         SessionError::IdentityUpgradeStarted => "identity_upgrade_started".into(),
+        SessionError::IdentityStoreLocked(_) => "identity_store_locked".into(),
+        SessionError::IdentityNotFound(_) => "identity_not_found".into(),
+        SessionError::IdentityCorrupted(_) => "identity_corrupted".into(),
+        SessionError::IdentityAlreadyExists { .. } => "identity_already_exists".into(),
+        SessionError::IdentityInUse => "identity_in_use".into(),
+        SessionError::IdentityIsLast => "identity_is_last".into(),
+        SessionError::IdentityUpgrading => "identity_upgrading".into(),
+        SessionError::IdentityImportTooLarge { .. } => "identity_import_too_large".into(),
+        SessionError::IdentityImportInvalid => "identity_import_invalid".into(),
+        SessionError::IdentityImportReadFailed => "identity_import_read_failed".into(),
         SessionError::InvalidParameterSize => "1541".into(),
         SessionError::NotConnected => "not_connected".into(),
         SessionError::Closed => "closed".into(),

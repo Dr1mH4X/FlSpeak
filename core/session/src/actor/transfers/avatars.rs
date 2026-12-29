@@ -171,10 +171,14 @@ impl Actor {
         }
         if let Some(bytes) = bytes {
             self.media.avatar_cooldowns.remove(&uid);
-            if self.self_uid_from_snapshot().as_deref() == Some(uid.as_str()) {
-                self.media
-                    .avatar_disk
-                    .save_self_snapshot(self.store_path.clone(), bytes.clone());
+            if self.self_uid_from_snapshot().as_deref() == Some(uid.as_str())
+                && let Some(identity_id) = self.active_connection_identity_id.clone()
+            {
+                self.media.avatar_disk.save_self_snapshot(
+                    self.store_path.clone(),
+                    identity_id,
+                    bytes.clone(),
+                );
             }
             if let Some(waiters) = self.media.take_in_flight_avatar(&key) {
                 for reply in waiters {
@@ -293,10 +297,14 @@ impl Actor {
         match result {
             Ok(bytes) => {
                 self.media.avatar_cooldowns.remove(&uid);
-                if self.self_uid_from_snapshot().as_deref() == Some(uid.as_str()) {
-                    self.media
-                        .avatar_disk
-                        .save_self_snapshot(self.store_path.clone(), bytes.clone());
+                if self.self_uid_from_snapshot().as_deref() == Some(uid.as_str())
+                    && let Some(identity_id) = self.active_connection_identity_id.clone()
+                {
+                    self.media.avatar_disk.save_self_snapshot(
+                        self.store_path.clone(),
+                        identity_id,
+                        bytes.clone(),
+                    );
                 }
                 self.media.avatar_disk.save(
                     self.store_path.clone(),
@@ -575,9 +583,13 @@ impl Actor {
             // 磁盘队列顺序为 remove -> save，后续 load_hit 能命中新图。
             self.record_avatar_hash(uid, Some(md5.clone()), true);
         }
-        self.media
-            .avatar_disk
-            .save_self_snapshot(self.store_path.clone(), bytes.clone());
+        if let Some(identity_id) = self.active_connection_identity_id.clone() {
+            self.media.avatar_disk.save_self_snapshot(
+                self.store_path.clone(),
+                identity_id,
+                bytes.clone(),
+            );
+        }
         if let Some(server_id) = self.active_server_id.clone() {
             self.media.avatar_disk.save(
                 self.store_path.clone(),
@@ -592,9 +604,11 @@ impl Actor {
     pub(super) fn apply_avatar_delete(&mut self, uid: &str) {
         // 删除结果已由服务器确认，负缓存与冷却不应再阻止后续读取。
         self.media.clear_avatar_failure_state(uid);
-        self.media
-            .avatar_disk
-            .clear_self_snapshot(self.store_path.clone());
+        if let Some(identity_id) = self.active_connection_identity_id.clone() {
+            self.media
+                .avatar_disk
+                .clear_self_snapshot(self.store_path.clone(), identity_id);
+        }
         self.record_avatar_hash(uid, None, true);
     }
 }

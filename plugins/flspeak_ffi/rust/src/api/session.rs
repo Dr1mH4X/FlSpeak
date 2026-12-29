@@ -12,6 +12,7 @@ use session::{
     AudioDeviceView as CoreAudioDeviceView, BotCommandView as CoreBotCommandView,
     ChannelView as CoreChannelView, ClientType as CoreClientType, ClientView as CoreClientView,
     ConnectAuthOptions as CoreConnectAuthOptions, ConnectPasswordKind as CoreConnectPasswordKind,
+    IdentityListView as CoreIdentityListView, IdentityView as CoreIdentityView,
     KickKind as CoreSessionKickKind, MemberAudioOverride as CoreMemberAudioOverrideModel,
     NetworkTelemetry as CoreNetworkTelemetry, PowerMode as CoreSessionPowerMode,
     PublisherSignal as CorePublisherSignal, SecretUpdate as CoreSecretUpdate,
@@ -20,9 +21,42 @@ use session::{
     SessionState as SessionStateCore, SoundCueEventToggles as CoreSoundCueEventTogglesModel,
     SoundCuesSettings as CoreSoundCuesSettingsModel, StreamEndReason as CoreStreamEndReason,
     StreamView as CoreStreamView, TextMessageView as CoreTextMessage,
-    TransferDirection as SessionTransferDirection, TypingPeerView as CoreTypingPeerView,
+    TransferDirection as SessionTransferDirection,
+    Ts3IdentityImportPreview as CoreTs3IdentityImportPreview, TypingPeerView as CoreTypingPeerView,
     WebPanelView as CoreWebPanelView,
 };
+
+#[frb]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IdentityView {
+    pub id: String,
+    pub nickname: String,
+    pub sha1_uid: String,
+    pub sha256_uid: String,
+    pub security_level: i32,
+    pub created_at: u64,
+    #[frb(default = "false")]
+    pub corrupted: bool,
+}
+
+#[frb]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IdentityListView {
+    pub active_identity_id: String,
+    pub identities: Vec<IdentityView>,
+    #[frb(default = "false")]
+    pub locked: bool,
+}
+
+#[frb]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ts3IdentityImportPreviewView {
+    pub sha1_uid: String,
+    pub sha256_uid: String,
+    pub security_level: i32,
+    pub suggested_nickname: Option<String>,
+    pub duplicate_identity_id: Option<String>,
+}
 
 use crate::frb_generated::StreamSink;
 
@@ -35,6 +69,7 @@ pub struct ServerProfileView {
     pub port: u16,
     #[frb(default = "false")]
     pub explicit_port: bool,
+    pub identity_id: Option<String>,
     pub default_channel: Option<String>,
     #[frb(default = "false")]
     pub has_server_password: bool,
@@ -55,6 +90,7 @@ pub enum SecretUpdateView {
 #[derive(Debug, Clone)]
 pub struct ServerProfileOptionsView {
     pub default_channel: Option<String>,
+    pub identity_id: Option<String>,
     pub server_password: Option<SecretUpdateView>,
     pub default_channel_password: Option<SecretUpdateView>,
     pub privilege_key: Option<SecretUpdateView>,
@@ -372,9 +408,14 @@ pub enum CoreEvent {
     AccessChanged,
     State {
         state: CoreSessionState,
+        connected_identity_id: Option<String>,
     },
     Servers {
         profiles: Vec<ServerProfileView>,
+    },
+    /// 本地多身份列表快照更新（切换、新建、导入、改名、删除、升级或锁定）。
+    Identities {
+        list: IdentityListView,
     },
     /// 本地凭据库锁定状态（密钥不可用或解密失败时为 `true`，阻断凭据写入直到用户重置）。
     SecretsStoreState {
@@ -483,10 +524,12 @@ pub enum CoreEvent {
         received: f64,
     },
     IdentityUpgrade {
+        identity_id: String,
         from: i32,
         to: i32,
     },
     IdentityUpgraded {
+        identity_id: String,
         level: i32,
     },
     TransferStarted {
@@ -600,6 +643,32 @@ pub enum CoreError {
     SecretsLocked {
         message: String,
     },
+    /// 本地身份目录或旧版身份文件损坏，已锁定写入并保留原文件供恢复。
+    IdentityStoreLocked {
+        message: String,
+    },
+    /// 指定的本地身份不存在。
+    IdentityNotFound,
+    /// 指定的本地身份密钥文件缺失或损坏。
+    IdentityCorrupted,
+    /// 导入的 TS3 身份公钥已存在于本地，拒绝覆盖。
+    IdentityAlreadyExists {
+        existing_id: String,
+    },
+    /// 该身份正在被当前连接或重连会话使用，无法删除。
+    IdentityInUse,
+    /// 至少保留一份本地身份，无法删除唯一身份。
+    IdentityIsLast,
+    /// 该身份正在提升安全等级，无法删除。
+    IdentityUpgrading,
+    /// 待导入的 TS3 `.ini` 文件超过单文件字节上限。
+    IdentityImportTooLarge {
+        max_bytes: u64,
+    },
+    /// 待导入的 TS3 `.ini` 文件格式无效、密钥损坏或公钥校验不通过。
+    IdentityImportInvalid,
+    /// 待导入的 TS3 `.ini` 文件无法读取或不是常规文件。
+    IdentityImportReadFailed,
     /// 头像超过客户端或服务器上限。
     AvatarTooLarge {
         max_bytes: Option<u64>,
@@ -809,6 +878,8 @@ pub struct SessionHydrationView {
     pub servers: Vec<ServerProfileView>,
     #[frb(default = "false")]
     pub secrets_locked: bool,
+    pub identities: IdentityListView,
+    pub connected_identity_id: Option<String>,
     pub server_icons: Vec<ServerIconView>,
     pub channels: Vec<ChannelView>,
     pub clients: Vec<ClientView>,
@@ -826,6 +897,7 @@ pub struct SessionHydrationView {
     pub watching_stream_id: Option<String>,
     pub network: Option<NetworkTelemetry>,
     pub identity_upgrade_target: Option<i32>,
+    pub identity_upgrade_identity_id: Option<String>,
     pub power_mode: CorePowerMode,
     pub active_transfer_count: u32,
     pub ui_context: Option<UiTransientContextView>,
@@ -1313,8 +1385,63 @@ impl CoreSession {
         Ok(self.handle.fetch_avatar(uid).await?)
     }
 
-    pub async fn load_self_avatar_snapshot(&self) -> Result<Option<Vec<u8>>, CoreError> {
-        Ok(self.handle.load_self_avatar_snapshot().await?)
+    pub async fn load_self_avatar_snapshot(
+        &self,
+        identity_id: Option<String>,
+    ) -> Result<Option<Vec<u8>>, CoreError> {
+        Ok(self.handle.load_self_avatar_snapshot(identity_id).await?)
+    }
+
+    pub async fn list_identities(&self) -> Result<IdentityListView, CoreError> {
+        Ok(self.handle.list_identities().await?.into())
+    }
+
+    pub async fn create_identity(
+        &self,
+        nickname: String,
+        set_active: bool,
+    ) -> Result<IdentityView, CoreError> {
+        Ok(self
+            .handle
+            .create_identity(nickname, set_active)
+            .await?
+            .into())
+    }
+
+    pub async fn rename_identity(
+        &self,
+        id: String,
+        nickname: String,
+    ) -> Result<IdentityView, CoreError> {
+        Ok(self.handle.rename_identity(id, nickname).await?.into())
+    }
+
+    pub async fn set_active_identity(&self, id: String) -> Result<(), CoreError> {
+        Ok(self.handle.set_active_identity(id).await?)
+    }
+
+    pub async fn delete_identity(&self, id: String) -> Result<(), CoreError> {
+        Ok(self.handle.delete_identity(id).await?)
+    }
+
+    pub async fn preview_ts3_identity_import(
+        &self,
+        path: String,
+    ) -> Result<Ts3IdentityImportPreviewView, CoreError> {
+        Ok(self.handle.preview_ts3_identity_import(path).await?.into())
+    }
+
+    pub async fn import_ts3_identity(
+        &self,
+        path: String,
+        nickname: Option<String>,
+        set_active: bool,
+    ) -> Result<IdentityView, CoreError> {
+        Ok(self
+            .handle
+            .import_ts3_identity(path, nickname, set_active)
+            .await?
+            .into())
     }
 
     pub async fn upload_avatar(&self, bytes: Vec<u8>) -> Result<(), CoreError> {
@@ -1709,10 +1836,7 @@ impl CoreSession {
         target_clid: i32,
         target_uid: String,
     ) -> Result<(), CoreError> {
-        Ok(self
-            .handle
-            .fetch_web_panel(target_clid, target_uid)
-            .await?)
+        Ok(self.handle.fetch_web_panel(target_clid, target_uid).await?)
     }
 
     pub async fn set_power_mode(&self, mode: CorePowerMode) -> Result<(), CoreError> {
@@ -2137,6 +2261,8 @@ impl SessionHydrationView {
                 .map(ServerProfileView::from)
                 .collect(),
             secrets_locked: snapshot.secrets_locked,
+            identities: snapshot.identities.into(),
+            connected_identity_id: snapshot.connected_identity_id,
             server_icons: snapshot
                 .server_icons
                 .into_iter()
@@ -2168,6 +2294,7 @@ impl SessionHydrationView {
             watching_stream_id: snapshot.watching_stream_id,
             network: snapshot.network.map(NetworkTelemetry::from),
             identity_upgrade_target: snapshot.identity_upgrade_target,
+            identity_upgrade_identity_id: snapshot.identity_upgrade_identity_id,
             power_mode: snapshot.power_mode.into(),
             active_transfer_count: snapshot.active_transfer_count,
             ui_context,
@@ -2177,6 +2304,46 @@ impl SessionHydrationView {
                 .map(CoreMemberAudioOverride::from)
                 .collect(),
             sound_cues: snapshot.sound_cues.into(),
+        }
+    }
+}
+
+impl From<CoreIdentityView> for IdentityView {
+    fn from(view: CoreIdentityView) -> Self {
+        Self {
+            id: view.id,
+            nickname: view.nickname,
+            sha1_uid: view.sha1_uid,
+            sha256_uid: view.sha256_uid,
+            security_level: view.security_level,
+            created_at: view.created_at,
+            corrupted: view.corrupted,
+        }
+    }
+}
+
+impl From<CoreIdentityListView> for IdentityListView {
+    fn from(list: CoreIdentityListView) -> Self {
+        Self {
+            active_identity_id: list.active_identity_id,
+            identities: list
+                .identities
+                .into_iter()
+                .map(IdentityView::from)
+                .collect(),
+            locked: list.locked,
+        }
+    }
+}
+
+impl From<CoreTs3IdentityImportPreview> for Ts3IdentityImportPreviewView {
+    fn from(preview: CoreTs3IdentityImportPreview) -> Self {
+        Self {
+            sha1_uid: preview.sha1_uid,
+            sha256_uid: preview.sha256_uid,
+            security_level: preview.security_level,
+            suggested_nickname: preview.suggested_nickname,
+            duplicate_identity_id: preview.duplicate_identity_id,
         }
     }
 }
@@ -2192,6 +2359,7 @@ impl From<ServerProfileCore> for ServerProfileView {
             host: profile.host,
             port: profile.port,
             explicit_port: profile.explicit_port,
+            identity_id: profile.identity_id,
             default_channel: profile.default_channel,
             has_server_password,
             has_default_channel_password,
@@ -2214,6 +2382,7 @@ impl From<ServerProfileOptionsView> for CoreServerProfileOptions {
     fn from(options: ServerProfileOptionsView) -> Self {
         Self {
             default_channel: options.default_channel,
+            identity_id: options.identity_id,
             server_password: options
                 .server_password
                 .map(CoreSecretUpdate::from)
@@ -2562,12 +2731,18 @@ impl From<SessionEvent> for CoreEvent {
                 telemetry: telemetry.into(),
             },
             SessionEvent::AccessChanged => CoreEvent::AccessChanged,
-            SessionEvent::State { state, .. } => CoreEvent::State {
+            SessionEvent::State {
+                state,
+                connected_identity_id,
+                ..
+            } => CoreEvent::State {
                 state: state.into(),
+                connected_identity_id,
             },
             SessionEvent::Servers(profiles) => CoreEvent::Servers {
                 profiles: profiles.into_iter().map(ServerProfileView::from).collect(),
             },
+            SessionEvent::Identities(list) => CoreEvent::Identities { list: list.into() },
             SessionEvent::SecretsStoreState { locked } => CoreEvent::SecretsStoreState { locked },
             SessionEvent::ConnectPasswordRequired { server_id, kind } => {
                 CoreEvent::ConnectPasswordRequired {
@@ -2657,8 +2832,18 @@ impl From<SessionEvent> for CoreEvent {
                 mic: mic as f64,
                 received: received as f64,
             },
-            SessionEvent::IdentityUpgrade { from, to } => CoreEvent::IdentityUpgrade { from, to },
-            SessionEvent::IdentityUpgraded { level } => CoreEvent::IdentityUpgraded { level },
+            SessionEvent::IdentityUpgrade {
+                identity_id,
+                from,
+                to,
+            } => CoreEvent::IdentityUpgrade {
+                identity_id,
+                from,
+                to,
+            },
+            SessionEvent::IdentityUpgraded { identity_id, level } => {
+                CoreEvent::IdentityUpgraded { identity_id, level }
+            }
             SessionEvent::TransferStarted {
                 id,
                 direction,
@@ -2787,6 +2972,22 @@ impl From<SessionError> for CoreError {
                 message: err.to_string(),
             },
             SessionError::SecretsLocked(message) => CoreError::SecretsLocked { message },
+            SessionError::IdentityStoreLocked(message) => {
+                CoreError::IdentityStoreLocked { message }
+            }
+            SessionError::IdentityNotFound(_) => CoreError::IdentityNotFound,
+            SessionError::IdentityCorrupted(_) => CoreError::IdentityCorrupted,
+            SessionError::IdentityAlreadyExists { existing_id } => {
+                CoreError::IdentityAlreadyExists { existing_id }
+            }
+            SessionError::IdentityInUse => CoreError::IdentityInUse,
+            SessionError::IdentityIsLast => CoreError::IdentityIsLast,
+            SessionError::IdentityUpgrading => CoreError::IdentityUpgrading,
+            SessionError::IdentityImportTooLarge { max_bytes } => {
+                CoreError::IdentityImportTooLarge { max_bytes }
+            }
+            SessionError::IdentityImportInvalid => CoreError::IdentityImportInvalid,
+            SessionError::IdentityImportReadFailed => CoreError::IdentityImportReadFailed,
             SessionError::AvatarTooLarge { max_bytes } => CoreError::AvatarTooLarge { max_bytes },
             SessionError::AvatarPermissionDenied => CoreError::AvatarPermissionDenied,
             SessionError::AvatarUnsupportedFormat => CoreError::AvatarUnsupportedFormat,
@@ -2966,6 +3167,12 @@ pub fn stream_offer_fits_command(sdp: String) -> bool {
 #[frb(sync)]
 pub fn max_avatar_bytes() -> u64 {
     session::MAX_AVATAR_BYTES as u64
+}
+
+/// 待导入的 TS3 `.ini` 身份文件大小上限（字节）。
+#[frb(sync)]
+pub fn max_ts3_identity_import_bytes() -> u64 {
+    session::MAX_TS3_INI_BYTES as u64
 }
 
 /// 聊天图片大小安全上限（字节）。
@@ -3606,6 +3813,140 @@ mod tests {
                 }],
             }),
             CoreEvent::Typing { peers } if peers.len() == 1 && peers[0].client_id == 9
+        ));
+    }
+
+    #[test]
+    fn identity_dtos_events_errors_and_constants_map_cleanly() {
+        assert_eq!(max_ts3_identity_import_bytes(), 65_536);
+
+        let profile = ServerProfileCore {
+            id: "s1".into(),
+            label: "Work".into(),
+            host: "work.example.com".into(),
+            port: 9987,
+            identity_id: Some("id-work".into()),
+            ..ServerProfileCore::default()
+        };
+        let profile_view = ServerProfileView::from(profile);
+        assert_eq!(profile_view.identity_id.as_deref(), Some("id-work"));
+
+        let core_opts = CoreServerProfileOptions::from(ServerProfileOptionsView {
+            default_channel: Some("Ops".into()),
+            identity_id: Some("id-work".into()),
+            server_password: None,
+            default_channel_password: None,
+            privilege_key: None,
+        });
+        assert_eq!(core_opts.identity_id.as_deref(), Some("id-work"));
+
+        let list = CoreIdentityListView {
+            active_identity_id: "default".into(),
+            identities: vec![CoreIdentityView {
+                id: "default".into(),
+                nickname: "MainUser".into(),
+                sha1_uid: "sha1==".into(),
+                sha256_uid: "sha256==".into(),
+                security_level: 16,
+                created_at: 123_456,
+                corrupted: false,
+            }],
+            locked: false,
+        };
+        assert!(matches!(
+            CoreEvent::from(SessionEvent::Identities(list.clone())),
+            CoreEvent::Identities { list: mapped }
+                if mapped.active_identity_id == "default"
+                    && mapped.identities.len() == 1
+                    && mapped.identities[0].security_level == 16
+                    && !mapped.locked
+        ));
+        assert!(matches!(
+            CoreEvent::from(SessionEvent::State {
+                state: SessionStateCore::Connecting,
+                connection_epoch: 3,
+                connected_identity_id: Some("id-work".into()),
+            }),
+            CoreEvent::State {
+                state: CoreSessionState::Connecting,
+                connected_identity_id: Some(id),
+            } if id == "id-work"
+        ));
+        assert!(matches!(
+            CoreEvent::from(SessionEvent::IdentityUpgrade {
+                identity_id: "id-work".into(),
+                from: 8,
+                to: 13,
+            }),
+            CoreEvent::IdentityUpgrade {
+                identity_id,
+                from: 8,
+                to: 13,
+            } if identity_id == "id-work"
+        ));
+        assert!(matches!(
+            CoreEvent::from(SessionEvent::IdentityUpgraded {
+                identity_id: "id-work".into(),
+                level: 13,
+            }),
+            CoreEvent::IdentityUpgraded {
+                identity_id,
+                level: 13,
+            } if identity_id == "id-work"
+        ));
+
+        let preview = Ts3IdentityImportPreviewView::from(CoreTs3IdentityImportPreview {
+            sha1_uid: "s1==".into(),
+            sha256_uid: "s256==".into(),
+            security_level: 22,
+            suggested_nickname: Some("Veteran".into()),
+            duplicate_identity_id: Some("default".into()),
+        });
+        assert_eq!(preview.security_level, 22);
+        assert_eq!(preview.suggested_nickname.as_deref(), Some("Veteran"));
+        assert_eq!(preview.duplicate_identity_id.as_deref(), Some("default"));
+
+        assert!(matches!(
+            CoreError::from(SessionError::IdentityStoreLocked("corrupt".into())),
+            CoreError::IdentityStoreLocked { message } if message == "corrupt"
+        ));
+        assert!(matches!(
+            CoreError::from(SessionError::IdentityNotFound("x".into())),
+            CoreError::IdentityNotFound
+        ));
+        assert!(matches!(
+            CoreError::from(SessionError::IdentityCorrupted("x".into())),
+            CoreError::IdentityCorrupted
+        ));
+        assert!(matches!(
+            CoreError::from(SessionError::IdentityAlreadyExists {
+                existing_id: "default".into()
+            }),
+            CoreError::IdentityAlreadyExists { existing_id } if existing_id == "default"
+        ));
+        assert!(matches!(
+            CoreError::from(SessionError::IdentityInUse),
+            CoreError::IdentityInUse
+        ));
+        assert!(matches!(
+            CoreError::from(SessionError::IdentityIsLast),
+            CoreError::IdentityIsLast
+        ));
+        assert!(matches!(
+            CoreError::from(SessionError::IdentityUpgrading),
+            CoreError::IdentityUpgrading
+        ));
+        assert!(matches!(
+            CoreError::from(SessionError::IdentityImportTooLarge { max_bytes: 65_536 }),
+            CoreError::IdentityImportTooLarge { max_bytes: 65_536 }
+        ));
+        assert!(matches!(
+            CoreError::from(SessionError::IdentityImportInvalid),
+            CoreError::IdentityImportInvalid
+        ));
+        assert!(matches!(
+            CoreError::from(SessionError::IdentityImportReadFailed),
+            CoreError::IdentityImportReadFailed
         ));
     }
 }

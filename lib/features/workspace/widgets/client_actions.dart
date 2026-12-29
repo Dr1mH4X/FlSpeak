@@ -138,9 +138,19 @@ class ClientActionsButton extends ConsumerWidget {
           glyph: AppGlyphs.edit,
           label: l10n.identityRename,
           onPressed: menuEnabled
-              ? () => unawaited(
-                  showCurrentIdentityDialog(context, ref, startEditing: true),
-                )
+              ? () {
+                  final view = ref.read(sessionViewProvider);
+                  final targetId =
+                      view.connectedIdentityId ?? view.activeIdentityId;
+                  unawaited(
+                    showCurrentIdentityDialog(
+                      context,
+                      ref,
+                      startEditing: true,
+                      initialEditIdentityId: targetId,
+                    ),
+                  );
+                }
               : null,
         ),
         PopupMenuItem(

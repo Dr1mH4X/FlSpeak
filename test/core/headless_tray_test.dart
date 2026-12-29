@@ -162,6 +162,10 @@ class _FakeCoreSession extends Fake implements CoreSession {
   Future<List<ServerIconView>> listServerIcons() async => const [];
 
   @override
+  Future<IdentityListView> listIdentities() async =>
+      const IdentityListView(activeIdentityId: '', identities: []);
+
+  @override
   void saveUiContext({required UiTransientContextView context}) {
     savedContexts.add(context);
     onSaveUiContext?.call(context);
@@ -207,6 +211,10 @@ class _ResubscribingCoreSession extends Fake implements CoreSession {
 
   @override
   Future<List<ServerIconView>> listServerIcons() async => const [];
+
+  @override
+  Future<IdentityListView> listIdentities() async =>
+      const IdentityListView(activeIdentityId: '', identities: []);
 
   @override
   void saveUiContext({required UiTransientContextView context}) {
