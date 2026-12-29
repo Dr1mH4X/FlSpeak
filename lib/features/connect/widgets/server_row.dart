@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart'
     hide
         ButtonStyle,
@@ -21,6 +23,7 @@ import '../../../widgets/common.dart';
 import '../../../widgets/monogram.dart';
 import '../../../widgets/prism.dart';
 import '../../../widgets/server_icon_picker.dart';
+import '../../workspace/widgets/privilege_key_dialog.dart';
 import 'add_server_dialog.dart';
 import 'relative_time.dart';
 
@@ -116,6 +119,13 @@ class _ServerRowState extends ConsumerState<ServerRow> {
                   }
                 },
               ),
+              if (connected)
+                PopupMenuItem(
+                  glyph: AppGlyphs.key,
+                  label: l10n.privilegeKeyMenu,
+                  onPressed: () =>
+                      unawaited(showPrivilegeKeyDialog(context, ref)),
+                ),
               PopupMenuItem(
                 glyph: AppGlyphs.delete,
                 label: l10n.serverRemoveFromList,

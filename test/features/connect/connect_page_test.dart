@@ -1517,6 +1517,79 @@ void main() {
       expect(find.byType(ServerRow), findsOneWidget);
     },
   );
+
+  testWidgets(
+    'connected ServerRow menu exposes privilege key in order while disconnected ServerRow omits it',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            coreSessionProvider.overrideWithValue(_FakeCore()),
+            sessionViewProvider.overrideWith(
+              _ConnectedFirstServerController.new,
+            ),
+            preferencesStoreProvider.overrideWithValue(
+              PreferencesStore.inMemory(),
+            ),
+          ],
+          child: MaterialApp(
+            theme: buildAppTheme(Brightness.light),
+            locale: const Locale('zh'),
+            localizationsDelegates: appLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            builder: (context, child) =>
+                PrismRootScope(brightness: Brightness.light, child: child!),
+            home: const ConnectPage(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final rows = find.byType(ServerRow);
+      expect(rows, findsNWidgets(2));
+
+      // Connected row menu exposes edit -> icon -> privilege key -> remove.
+      await tester.tap(rows.first, buttons: kSecondaryButton);
+      await tester.pumpAndSettle();
+
+      final editFinder = find.text(_zh.serverEdit);
+      final iconFinder = find.text(_zh.serverIconChange);
+      final keyFinder = find.text(_zh.privilegeKeyMenu);
+      final removeFinder = find.text(_zh.serverRemoveFromList);
+      expect(editFinder, findsOneWidget);
+      expect(iconFinder, findsOneWidget);
+      expect(keyFinder, findsOneWidget);
+      expect(removeFinder, findsOneWidget);
+      expect(
+        tester.getTopLeft(editFinder).dy,
+        lessThan(tester.getTopLeft(iconFinder).dy),
+      );
+      expect(
+        tester.getTopLeft(iconFinder).dy,
+        lessThan(tester.getTopLeft(keyFinder).dy),
+      );
+      expect(
+        tester.getTopLeft(keyFinder).dy,
+        lessThan(tester.getTopLeft(removeFinder).dy),
+      );
+
+      await tester.tap(keyFinder);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('privilege-key-field')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('privilege-key-cancel')));
+      await tester.pumpAndSettle();
+
+      // Disconnected row omits privilege key.
+      await tester.tap(rows.last, buttons: kSecondaryButton);
+      await tester.pumpAndSettle();
+      expect(find.text(_zh.privilegeKeyMenu), findsNothing);
+    },
+  );
 }
 
 class _PasswordRejectingSessionController extends SessionController {
@@ -1586,4 +1659,13 @@ class _UpgradingIdentityController extends SessionController {
     cancelCalls++;
     state = state.copyWith(identityUpgradeTarget: null);
   }
+}
+
+class _ConnectedFirstServerController extends SessionController {
+  @override
+  SessionView build() => SessionView(
+    state: const CoreSessionState.connected(clientId: 1, channelId: 1),
+    activeServerId: _switchServers.first.id,
+    servers: _switchServers,
+  );
 }

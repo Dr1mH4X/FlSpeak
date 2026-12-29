@@ -93,9 +93,14 @@ class NetworkStatus extends StatelessWidget {
 }
 
 class NetworkTelemetryPanel extends ConsumerStatefulWidget {
-  const NetworkTelemetryPanel({required this.onClose, super.key});
+  const NetworkTelemetryPanel({
+    required this.onClose,
+    this.showPinButton = true,
+    super.key,
+  });
 
   final VoidCallback onClose;
+  final bool showPinButton;
 
   @override
   ConsumerState<NetworkTelemetryPanel> createState() =>
@@ -304,30 +309,33 @@ class _NetworkTelemetryPanelState extends ConsumerState<NetworkTelemetryPanel> {
                             ),
                           ),
                         ),
-                        IconButton(
-                          onPressed: () => ref
-                              .read(sessionViewProvider.notifier)
-                              .setNetworkPanelPinned(!pinned),
-                          isSelected: pinned,
-                          icon: Icon(
-                            Icons.push_pin_outlined,
-                            size: IconSizes.toolbar,
-                            semanticLabel: l10n.windowPin,
+                        if (widget.showPinButton)
+                          IconButton(
+                            onPressed: () => ref
+                                .read(sessionViewProvider.notifier)
+                                .setNetworkPanelPinned(!pinned),
+                            isSelected: pinned,
+                            icon: Icon(
+                              Icons.push_pin_outlined,
+                              size: IconSizes.toolbar,
+                              semanticLabel: l10n.windowPin,
+                            ),
+                            selectedIcon: Icon(
+                              Icons.push_pin_rounded,
+                              size: IconSizes.toolbar,
+                              semanticLabel: l10n.windowUnpin,
+                            ),
+                            style: ButtonStyle.from(
+                              foregroundColor: pinned
+                                  ? scheme.primary
+                                  : scheme.onSurfaceVariant,
+                              backgroundColor: pinned
+                                  ? scheme.primaryContainer.withValues(
+                                      alpha: 0.4,
+                                    )
+                                  : Colors.transparent,
+                            ),
                           ),
-                          selectedIcon: Icon(
-                            Icons.push_pin_rounded,
-                            size: IconSizes.toolbar,
-                            semanticLabel: l10n.windowUnpin,
-                          ),
-                          style: ButtonStyle.from(
-                            foregroundColor: pinned
-                                ? scheme.primary
-                                : scheme.onSurfaceVariant,
-                            backgroundColor: pinned
-                                ? scheme.primaryContainer.withValues(alpha: 0.4)
-                                : Colors.transparent,
-                          ),
-                        ),
                         IconButton(
                           onPressed: widget.onClose,
                           style: ButtonStyle.from(
