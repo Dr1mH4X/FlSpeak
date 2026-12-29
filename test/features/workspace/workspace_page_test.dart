@@ -2475,4 +2475,82 @@ void main() {
       },
     );
   }
+
+  testWidgets(
+    'desktop ChannelPanel scrolls PrismListView under FloatingHeader while clearing header initially',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 600);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final session = _Session();
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(_Core()),
+          sessionViewProvider.overrideWith(() => session),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: buildAppTheme(Brightness.light),
+            locale: const Locale('zh'),
+            localizationsDelegates: appLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            builder: (context, child) =>
+                PrismRootScope(brightness: Brightness.light, child: child!),
+            home: const Scaffold(
+              body: SizedBox(width: 288, height: 600, child: ChannelPanel()),
+            ),
+          ),
+        ),
+      );
+      session.publishView(
+        SessionView(
+          state: const CoreSessionState.connected(clientId: 1, channelId: 1),
+          activeServerId: 'srv-1',
+          connectionEpoch: 1,
+          channels: [
+            for (var i = 1; i <= 24; i++)
+              ChannelView(
+                id: i,
+                parentId: 0,
+                name: '频道 $i',
+                description: '',
+                order: i,
+              ),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final headerFinder = find.byType(FloatingHeader);
+      final listFinder = find.byType(PrismListView);
+      expect(headerFinder, findsOneWidget);
+      expect(listFinder, findsOneWidget);
+
+      final headerRect = tester.getRect(headerFinder);
+      final listRect = tester.getRect(listFinder);
+      expect(listRect.top, headerRect.top);
+      final firstChannelFinder = find.descendant(
+        of: listFinder,
+        matching: find.text('频道 1'),
+      );
+      expect(
+        tester.getRect(firstChannelFinder).top,
+        greaterThanOrEqualTo(headerRect.bottom),
+      );
+
+      await tester.drag(listFinder, const Offset(0, -80));
+      await tester.pumpAndSettle();
+
+      final firstChannelRect = tester.getRect(firstChannelFinder);
+      expect(firstChannelRect.top, lessThan(headerRect.bottom));
+      expect(firstChannelRect.bottom, greaterThan(headerRect.top));
+    },
+  );
 }

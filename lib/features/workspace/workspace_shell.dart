@@ -237,10 +237,15 @@ class _WorkspaceShellState extends ConsumerState<WorkspaceShell> {
           body: Builder(
             builder: (context) => Material(
               type: MaterialType.transparency,
-              child: Padding(
-                padding: EdgeInsets.only(top: context.appBarInset),
-                child: Column(
+              child: ChannelPanel(
+                showHeader: false,
+                showUserFooter: false,
+                topInset: context.appBarInset,
+                bottomInset:
+                    bottomDockInset + MediaQuery.paddingOf(context).bottom,
+                header: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
+                  mainAxisSize: MainAxisSize.min,
                   children: [
                     if (identityUpgradeTarget != null)
                       WorkspaceIdentityBanner(
@@ -250,28 +255,17 @@ class _WorkspaceShellState extends ConsumerState<WorkspaceShell> {
                             .cancelIdentityUpgrade,
                       ),
                     const WorkspaceVoiceAlerts(),
-                    Expanded(
-                      child: ChannelPanel(
-                        showHeader: false,
-                        showUserFooter: false,
-                        bottomInset:
-                            bottomDockInset +
-                            MediaQuery.paddingOf(context).bottom,
-                        onChannelSelected: _openChannelPage,
-                        onCompactDirectChat: _openChannelPage,
-                        onCompactWatchStream: (_) => _openChannelPage(),
-                        onShowChannelDetails: (channel) => unawaited(
-                          showChannelDetailsSheet(context, channel),
-                        ),
-                        onShowChannelFiles: (channel) => unawaited(
-                          showChannelFilesSheet(context, channel.id),
-                        ),
-                        onShowMemberDetails: (client) =>
-                            unawaited(showMemberDetailsSheet(context, client)),
-                      ),
-                    ),
                   ],
                 ),
+                onChannelSelected: _openChannelPage,
+                onCompactDirectChat: _openChannelPage,
+                onCompactWatchStream: (_) => _openChannelPage(),
+                onShowChannelDetails: (channel) =>
+                    unawaited(showChannelDetailsSheet(context, channel)),
+                onShowChannelFiles: (channel) =>
+                    unawaited(showChannelFilesSheet(context, channel.id)),
+                onShowMemberDetails: (client) =>
+                    unawaited(showMemberDetailsSheet(context, client)),
               ),
             ),
           ),

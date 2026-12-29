@@ -890,4 +890,65 @@ void main() {
       expect(session.sampleNetworkCalls, samplesAfterClose);
     },
   );
+
+  testWidgets(
+    'compact workspace channel tree scrolls under FloatingHeader while clearing header initially',
+    (tester) async {
+      final container = await _mountCompactApp(
+        tester,
+        size: const Size(390, 640),
+        sessionView: SessionView(
+          state: const CoreSessionState.connected(clientId: 1, channelId: 1),
+          activeServerId: 'srv-1',
+          voiceInputReady: false,
+          servers: const [
+            ServerProfileView(
+              id: 'srv-1',
+              label: '测试语音服务器',
+              host: '127.0.0.1',
+              port: 9987,
+            ),
+          ],
+          channels: [
+            for (var i = 1; i <= 24; i++)
+              ChannelView(id: i, parentId: 0, name: '频道 $i', description: ''),
+          ],
+          clients: const [
+            ClientView(id: 1, nickname: 'Tester', uid: 'tester', channelId: 1),
+          ],
+        ),
+      );
+
+      container.read(routerProvider).go(AppRoutes.workspace);
+      await tester.pumpAndSettle();
+
+      final headerFinder = find.byType(FloatingHeader);
+      final scrollFinder = find.descendant(
+        of: find.byType(ChannelPanel),
+        matching: find.byType(CustomScrollView),
+      );
+      expect(headerFinder, findsOneWidget);
+      expect(scrollFinder, findsOneWidget);
+
+      final barRect = tester.getRect(find.byType(ScaffoldBar));
+      final scrollRect = tester.getRect(scrollFinder);
+      final micChipFinder = find.text(_zh.voiceMicUnavailable);
+      expect(scrollRect.top, 0);
+      expect(
+        tester.getRect(micChipFinder).top,
+        greaterThanOrEqualTo(barRect.bottom),
+      );
+
+      await tester.drag(scrollFinder, const Offset(0, -110));
+      await tester.pumpAndSettle();
+
+      final scrollable = tester.state<ScrollableState>(
+        find.descendant(of: scrollFinder, matching: find.byType(Scrollable)),
+      );
+      expect(scrollable.position.pixels, greaterThan(0));
+      final firstChannelRect = tester.getRect(find.text('频道 1'));
+      expect(firstChannelRect.top, lessThan(barRect.bottom));
+      expect(firstChannelRect.bottom, greaterThan(0));
+    },
+  );
 }
