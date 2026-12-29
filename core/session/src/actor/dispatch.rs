@@ -687,6 +687,13 @@ impl Actor {
             } => {
                 let _ = reply.send(self.fetch_bot_commands(target_clid, &target_uid));
             }
+            SessionCommand::FetchWebPanel {
+                target_clid,
+                target_uid,
+                reply,
+            } => {
+                let _ = reply.send(self.fetch_web_panel(target_clid, &target_uid));
+            }
             SessionCommand::SetPowerMode { mode, reply } => {
                 self.set_power_mode(mode);
                 let _ = reply.send(Ok(()));

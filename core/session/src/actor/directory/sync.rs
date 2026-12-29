@@ -262,6 +262,7 @@ impl Actor {
             bot_commands: Vec::new(),
             bot_commands_loaded: false,
             bot_command_prefix: None,
+            web_panel: None,
         };
         match rows.iter_mut().find(|row| row.id == self_id) {
             Some(row) => *row = view,

@@ -152,6 +152,7 @@ class _Core extends Fake implements CoreSession {
 
   final queriedPeers = <int>[];
   final fetchedBotCommands = <({int targetClid, String targetUid})>[];
+  final fetchedWebPanels = <({int targetClid, String targetUid})>[];
 
   @override
   Future<void> queryPeerIdentity({required int targetClid}) async {
@@ -166,6 +167,15 @@ class _Core extends Fake implements CoreSession {
   }) async {
     if (fail) throw const CoreError.connection(message: 'commands rejected');
     fetchedBotCommands.add((targetClid: targetClid, targetUid: targetUid));
+  }
+
+  @override
+  Future<void> fetchWebPanel({
+    required int targetClid,
+    required String targetUid,
+  }) async {
+    if (fail) throw const CoreError.connection(message: 'panel rejected');
+    fetchedWebPanels.add((targetClid: targetClid, targetUid: targetUid));
   }
 
   @override
@@ -1475,6 +1485,9 @@ void main() {
             .botCommandsLoaded,
         isTrue,
       );
+
+      await controller.fetchWebPanel(9, 'bot-uid');
+      expect(core.fetchedWebPanels, [(targetClid: 9, targetUid: 'bot-uid')]);
     },
   );
 

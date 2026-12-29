@@ -549,6 +549,7 @@ impl From<ClientInfo> for ClientView {
             bot_commands: Vec::new(),
             bot_commands_loaded: false,
             bot_command_prefix: None,
+            web_panel: None,
         }
     }
 }

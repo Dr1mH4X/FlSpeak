@@ -175,7 +175,7 @@ fn invalidate_handlers_resets_open_protocol_caches_and_cooldowns() {
     actor.open_protocol.on_connected(7, 5, now);
     actor.handle_open_protocol_command(PluginCommandEvent {
         name: tsclient_rs::open_protocol::IDENTITY_PLUGIN.into(),
-        data: r#"{"v":1,"action":"announce_ack","client_type":"bot","app_name":"Bot","app_version":"1.0","capabilities":["chat:slash_commands"]}"#.into(),
+        data: r#"{"v":1,"action":"announce_ack","client_type":"bot","app_name":"Bot","app_version":"1.0","capabilities":["chat:slash_commands","ui:web_panel"]}"#.into(),
         invoker_id: 12,
         invoker_name: "Bot".into(),
         invoker_uid: "bot-uid".into(),
@@ -187,14 +187,23 @@ fn invalidate_handlers_resets_open_protocol_caches_and_cooldowns() {
         invoker_name: "Bot".into(),
         invoker_uid: "bot-uid".into(),
     });
+    actor.handle_open_protocol_command(PluginCommandEvent {
+        name: tsclient_rs::open_protocol::PANEL_PLUGIN.into(),
+        data: r#"{"v":1,"action":"get_ack","url":"https://panel.example.com","title":"Bot Panel"}"#.into(),
+        invoker_id: 12,
+        invoker_name: "Bot".into(),
+        invoker_uid: "bot-uid".into(),
+    });
     assert!(actor.open_protocol.peer_identity("bot-uid").is_some());
     assert!(actor.open_protocol.peer_commands("bot-uid").is_some());
+    assert!(actor.open_protocol.peer_web_panel("bot-uid").is_some());
 
     let prev_epoch = actor.connection_epoch;
     actor.invalidate_handlers();
 
     assert!(actor.open_protocol.peer_identity("bot-uid").is_none());
     assert!(actor.open_protocol.peer_commands("bot-uid").is_none());
+    assert!(actor.open_protocol.peer_web_panel("bot-uid").is_none());
     assert!(actor.open_protocol.self_client_id().is_none());
     assert_eq!(actor.open_protocol.self_channel_id(), 0);
     assert_eq!(actor.connection_epoch, prev_epoch + 1);

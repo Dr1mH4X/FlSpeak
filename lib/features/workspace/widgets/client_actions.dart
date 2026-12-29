@@ -15,6 +15,7 @@ import 'package:material_ui/material_ui.dart'
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/providers.dart';
+import '../../../core/web_panel.dart';
 import '../../../l10n/app_localizations.dart';
 import '../../../router.dart';
 import '../../../theme/app_theme.dart';
@@ -26,6 +27,7 @@ import '../workspace_state.dart';
 import 'member_audio_dialog.dart';
 import 'member_permissions_dialog.dart';
 import 'kick_client_dialog.dart';
+import 'web_panel_dialog.dart';
 
 class ClientActionsButton extends ConsumerWidget {
   const ClientActionsButton({
@@ -224,6 +226,14 @@ class ClientActionsButton extends ConsumerWidget {
               ref.read(routerProvider).go(AppRoutes.workspace);
             }
           },
+        ),
+      if (clientSupportsWebPanel(client))
+        PopupMenuItem(
+          glyph: AppGlyphs.globe,
+          label: l10n.webPanelOpenAction,
+          onPressed: connected && !busy
+              ? () => unawaited(openMemberWebPanel(context, ref, client))
+              : null,
         ),
       PopupMenuItem(
         glyph: AppGlyphs.chat,

@@ -16,6 +16,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:flspeak/core/models.dart';
 import 'package:flspeak/core/notices.dart';
 import 'package:flspeak/core/providers.dart';
+import 'package:flspeak/core/web_panel.dart';
 import 'package:flspeak/features/workspace/widgets/channel_pane.dart';
 import 'package:flspeak/features/workspace/widgets/member_details_pane.dart';
 import 'package:flspeak/features/workspace/widgets/channel_details_pane.dart';
@@ -646,6 +647,56 @@ void main() {
       } finally {
         semantics.dispose();
       }
+    },
+  );
+
+  testWidgets(
+    'member details pane shows web panel row for ui:web_panel bot, keeps single divider, and confirms before launch',
+    (tester) async {
+      const bot = ClientView(
+        id: 10,
+        nickname: 'MusicBot',
+        uid: 'bot-uid',
+        channelId: 1,
+        clientType: ClientType.bot,
+        appName: 'NeteaseTSBot',
+        appVersion: '1.4.7',
+        capabilities: [kWebPanelCapability],
+        webPanel: WebPanelView(
+          url: 'https://panel.example.com/tsbot',
+          title: 'TSBot Music',
+        ),
+      );
+      final openedUrls = <String>[];
+      final container = await _mountWorkspace(
+        tester,
+        sidePanel: const SizedBox(width: 320, child: ChannelPanel()),
+      );
+      (container.read(sessionViewProvider.notifier) as _Controller)
+          .updateClients([bot]);
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('MusicBot'));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.descendant(
+          of: find.byType(MemberDetailsPane),
+          matching: find.byType(Divider),
+        ),
+        findsOneWidget,
+      );
+      final panelRow = find.byKey(const ValueKey('member-details-web-panel'));
+      expect(panelRow, findsOneWidget);
+      expect(find.text('TSBot Music'), findsOneWidget);
+
+      await tester.tap(panelRow);
+      await tester.pumpAndSettle();
+      expect(find.text(_zh.webPanelConfirmTitle), findsOneWidget);
+      expect(find.text('https://panel.example.com/tsbot'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('web-panel-cancel')));
+      await tester.pumpAndSettle();
+      expect(openedUrls, isEmpty);
     },
   );
 }

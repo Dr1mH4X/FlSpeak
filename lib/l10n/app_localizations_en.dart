@@ -2211,4 +2211,22 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsCacheCleared => 'Cache cleared';
+
+  @override
+  String get memberWebPanel => 'Web panel';
+
+  @override
+  String get webPanelOpenAction => 'Open panel';
+
+  @override
+  String get webPanelConfirmTitle => 'Open external panel';
+
+  @override
+  String get webPanelConfirmOpen => 'Open';
+
+  @override
+  String get webPanelUnavailable => 'Panel link is unavailable';
+
+  @override
+  String get webPanelOpenFailed => 'Could not open the external panel';
 }

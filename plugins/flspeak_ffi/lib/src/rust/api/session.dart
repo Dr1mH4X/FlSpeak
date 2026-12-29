@@ -9,7 +9,7 @@ import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 part 'session.freezed.dart';
 
 // These functions are ignored because they are not marked as `pub`: `cancel_events`, `from_snapshot`, `image_progress_callback`, `map_avatar_error`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
 
 /// 仅从本地磁盘缓存读取第三方图片字节，未命中或无效时返回 `None`，不发起任何网络请求。
 Future<Uint8List?> loadCachedImage({required String url}) =>
@@ -267,6 +267,11 @@ abstract class CoreSession implements RustOpaqueInterface {
   });
 
   Future<Uint8List> fetchIcon({required int iconId});
+
+  Future<void> fetchWebPanel({
+    required int targetClid,
+    required String targetUid,
+  });
 
   /// 单次往返拉取完整会话快照并消费暂存的 UI 瞬态上下文。
   Future<SessionHydrationView> hydrate();
@@ -904,6 +909,7 @@ class ClientView {
   final List<BotCommandView> botCommands;
   final bool botCommandsLoaded;
   final String? botCommandPrefix;
+  final WebPanelView? webPanel;
 
   const ClientView({
     required this.id,
@@ -932,6 +938,7 @@ class ClientView {
     this.botCommands = const [],
     this.botCommandsLoaded = false,
     this.botCommandPrefix,
+    this.webPanel,
   });
 
   @override
@@ -961,7 +968,8 @@ class ClientView {
       capabilities.hashCode ^
       botCommands.hashCode ^
       botCommandsLoaded.hashCode ^
-      botCommandPrefix.hashCode;
+      botCommandPrefix.hashCode ^
+      webPanel.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -993,7 +1001,8 @@ class ClientView {
           capabilities == other.capabilities &&
           botCommands == other.botCommands &&
           botCommandsLoaded == other.botCommandsLoaded &&
-          botCommandPrefix == other.botCommandPrefix;
+          botCommandPrefix == other.botCommandPrefix &&
+          webPanel == other.webPanel;
 }
 
 class CloudImageQuotaView {
@@ -2332,4 +2341,22 @@ class UiTransientContextView {
           lastSeenMessageSeq == other.lastSeenMessageSeq &&
           textDrafts == other.textDrafts &&
           networkPanelPinned == other.networkPanelPinned;
+}
+
+class WebPanelView {
+  final String url;
+  final String? title;
+
+  const WebPanelView({required this.url, this.title});
+
+  @override
+  int get hashCode => url.hashCode ^ title.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is WebPanelView &&
+          runtimeType == other.runtimeType &&
+          url == other.url &&
+          title == other.title;
 }

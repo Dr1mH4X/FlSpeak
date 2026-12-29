@@ -24,6 +24,7 @@ async-trait.workspace = true
 hickory-resolver.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tsclient-rs = { workspace = true, features = ["open-protocol"] }
 
 [[example]]
 name = "server_probe"

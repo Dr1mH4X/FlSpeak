@@ -1120,5 +1120,11 @@
   "settingsExportLogsFailed": "Failed to export logs",
   "settingsStorageCleanup": "Cleanup",
   "settingsClearCache": "Clear cache",
-  "settingsCacheCleared": "Cache cleared"
+  "settingsCacheCleared": "Cache cleared",
+  "memberWebPanel": "Web panel",
+  "webPanelOpenAction": "Open panel",
+  "webPanelConfirmTitle": "Open external panel",
+  "webPanelConfirmOpen": "Open",
+  "webPanelUnavailable": "Panel link is unavailable",
+  "webPanelOpenFailed": "Could not open the external panel"
 }

@@ -3,7 +3,8 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flspeak_ffi/flspeak_ffi.dart';
-import 'package:material_ui/material_ui.dart' hide IconButton, TextButton;
+import 'package:material_ui/material_ui.dart'
+    hide FilledButton, IconButton, TextButton;
 import 'package:flutter/services.dart' show MethodCall, SystemChannels;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -18,7 +19,7 @@ import 'package:flspeak/features/workspace/widgets/message_content.dart';
 import 'package:flspeak/l10n/app_localizations.dart';
 import 'package:flspeak/localization.dart';
 import 'package:flspeak/widgets/prism.dart'
-    show IconButton, PrismRootScope, TextButton;
+    show FilledButton, IconButton, PrismRootScope, TextButton;
 import 'package:flspeak/widgets/progress_ring.dart';
 import 'package:flspeak/widgets/remote_image.dart';
 
@@ -524,31 +525,27 @@ void main() {
       expect(find.textContaining('secret-123'), findsNothing);
       expect(api.calls.single.allowUntrusted, isFalse);
 
-      // Tap opens dialog showing full URL with cancel / copy link / load actions.
+      // Tap opens dialog showing full URL (click-to-copy) with cancel / load actions.
       await tester.tap(placeholder);
       await tester.pumpAndSettle();
       expect(find.text(_zh.chatExternalImageConfirmTitle), findsOneWidget);
       expect(find.text(url), findsOneWidget);
+      final urlBox = find.byKey(const ValueKey('external-image-url'));
       final cancelButton = find.byKey(const ValueKey('external-image-cancel'));
-      final copyButton = find.byKey(const ValueKey('external-image-copy'));
       final loadButton = find.byKey(const ValueKey('external-image-load'));
+      expect(urlBox, findsOneWidget);
       expect(cancelButton, findsOneWidget);
-      expect(copyButton, findsOneWidget);
       expect(loadButton, findsOneWidget);
+      expect(find.byKey(const ValueKey('external-image-copy')), findsNothing);
       final cancelRect = tester.getRect(cancelButton);
-      final copyRect = tester.getRect(copyButton);
       final loadRect = tester.getRect(loadButton);
-      expect(cancelRect.left, lessThan(copyRect.left));
-      expect(copyRect.left, lessThan(loadRect.left));
-      expect(cancelRect.center.dy, closeTo(copyRect.center.dy, 0.5));
-      expect(copyRect.center.dy, closeTo(loadRect.center.dy, 0.5));
-      expect(cancelRect.height, closeTo(copyRect.height, 0.5));
-      expect(copyRect.height, closeTo(loadRect.height, 0.5));
-      expect(cancelRect.width, closeTo(copyRect.width, 0.5));
-      expect(copyRect.width, closeTo(loadRect.width, 0.5));
+      expect(cancelRect.left, lessThan(loadRect.left));
+      expect(cancelRect.center.dy, closeTo(loadRect.center.dy, 0.5));
+      expect(cancelRect.height, closeTo(loadRect.height, 0.5));
+      expect(cancelRect.width, closeTo(loadRect.width, 0.5));
       expect(
         tester
-            .widget<TextButton>(loadButton)
+            .widget<FilledButton>(loadButton)
             .style
             ?.backgroundColor
             ?.resolve(const <WidgetState>{}),
@@ -561,8 +558,8 @@ void main() {
         ),
       );
 
-      // Copy link copies full URL without dismissing dialog or loading image.
-      await tester.tap(copyButton);
+      // Tapping the URL box copies full URL without dismissing dialog or loading image.
+      await tester.tap(urlBox);
       await tester.pump();
       expect(copiedText, url);
       expect(
@@ -784,7 +781,7 @@ void main() {
   );
 
   testWidgets(
-    'external image confirm dialog stacks buttons vertically on compact screens',
+    'external image confirm dialog keeps two side-by-side buttons on compact screens',
     (tester) async {
       tester.view.physicalSize = const Size(390, 844);
       tester.view.devicePixelRatio = 1;
@@ -812,21 +809,16 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('remote-image-placeholder')));
       await tester.pumpAndSettle();
 
-      final loadRect = tester.getRect(
-        find.byKey(const ValueKey('external-image-load')),
-      );
-      final copyRect = tester.getRect(
-        find.byKey(const ValueKey('external-image-copy')),
-      );
       final cancelRect = tester.getRect(
         find.byKey(const ValueKey('external-image-cancel')),
       );
-      expect(loadRect.top, lessThan(copyRect.top));
-      expect(copyRect.top, lessThan(cancelRect.top));
-      expect(loadRect.width, closeTo(copyRect.width, 0.5));
-      expect(copyRect.width, closeTo(cancelRect.width, 0.5));
-      expect(loadRect.height, closeTo(copyRect.height, 0.5));
-      expect(copyRect.height, closeTo(cancelRect.height, 0.5));
+      final loadRect = tester.getRect(
+        find.byKey(const ValueKey('external-image-load')),
+      );
+      expect(cancelRect.left, lessThan(loadRect.left));
+      expect(cancelRect.center.dy, closeTo(loadRect.center.dy, 0.5));
+      expect(cancelRect.width, closeTo(loadRect.width, 0.5));
+      expect(cancelRect.height, closeTo(loadRect.height, 0.5));
     },
   );
 

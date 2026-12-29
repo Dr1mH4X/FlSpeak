@@ -35,9 +35,10 @@ rust-test-proto:
 
 # 真实服务器协议探测（手动）：just probe ts.example.com [--json] [--raw]
 [group('manual')]
+[positional-arguments]
 [working-directory: 'plugins/flspeak_ffi/rust']
 probe *args:
-    cargo run -p proto --example server_probe -- {{args}}
+    cargo run -p proto --example server_probe -- "$@"
 
 # 真实服务器连接测试（手动）：just live-test ts.example.com [昵称]
 [group('manual')]

@@ -21,6 +21,7 @@ use session::{
     SoundCuesSettings as CoreSoundCuesSettingsModel, StreamEndReason as CoreStreamEndReason,
     StreamView as CoreStreamView, TextMessageView as CoreTextMessage,
     TransferDirection as SessionTransferDirection, TypingPeerView as CoreTypingPeerView,
+    WebPanelView as CoreWebPanelView,
 };
 
 use crate::frb_generated::StreamSink;
@@ -119,6 +120,12 @@ pub struct BotCommandView {
     pub desc: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebPanelView {
+    pub url: String,
+    pub title: Option<String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CoreKickKind {
     Channel,
@@ -177,6 +184,7 @@ pub struct ClientView {
     #[frb(default = "false")]
     pub bot_commands_loaded: bool,
     pub bot_command_prefix: Option<String>,
+    pub web_panel: Option<WebPanelView>,
 }
 
 #[frb]
@@ -1696,6 +1704,17 @@ impl CoreSession {
             .await?)
     }
 
+    pub async fn fetch_web_panel(
+        &self,
+        target_clid: i32,
+        target_uid: String,
+    ) -> Result<(), CoreError> {
+        Ok(self
+            .handle
+            .fetch_web_panel(target_clid, target_uid)
+            .await?)
+    }
+
     pub async fn set_power_mode(&self, mode: CorePowerMode) -> Result<(), CoreError> {
         if self.persistent {
             Ok(crate::persistent::set_power_mode(&self.handle, mode.into()).await?)
@@ -2287,6 +2306,15 @@ impl From<CoreBotCommandView> for BotCommandView {
     }
 }
 
+impl From<CoreWebPanelView> for WebPanelView {
+    fn from(panel: CoreWebPanelView) -> Self {
+        Self {
+            url: panel.url,
+            title: panel.title,
+        }
+    }
+}
+
 impl From<CoreSessionKickKind> for CoreKickKind {
     fn from(kind: CoreSessionKickKind) -> Self {
         match kind {
@@ -2331,6 +2359,7 @@ impl From<CoreClientView> for ClientView {
                 .collect(),
             bot_commands_loaded: view.bot_commands_loaded,
             bot_command_prefix: view.bot_command_prefix,
+            web_panel: view.web_panel.map(WebPanelView::from),
         }
     }
 }
@@ -2992,10 +3021,14 @@ mod tests {
             client_type: session::ClientType::Standard,
             app_name: Some("FlSpeak".into()),
             app_version: Some("1.0".into()),
-            capabilities: Vec::new(),
+            capabilities: vec!["ui:web_panel".into()],
             bot_commands: Vec::new(),
             bot_commands_loaded: false,
             bot_command_prefix: None,
+            web_panel: Some(session::WebPanelView {
+                url: "https://panel.example.com".into(),
+                title: Some("Bot Panel".into()),
+            }),
         };
         let joined = SessionEvent::ClientJoined(core_client.clone());
         assert!(matches!(
@@ -3013,6 +3046,11 @@ mod tests {
                     && client.is_recording == Some(false)
                     && client.icon_id == Some(42)
                     && client.channel_group_id == Some(8)
+                    && client.web_panel
+                        == Some(WebPanelView {
+                            url: "https://panel.example.com".into(),
+                            title: Some("Bot Panel".into()),
+                        })
                     && client.server_groups == vec![6, 9]
                     && client.country.as_deref() == Some("US")
                     && client.away_message.as_deref() == Some("BRB")

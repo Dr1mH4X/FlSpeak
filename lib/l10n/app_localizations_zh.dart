@@ -2137,4 +2137,22 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get settingsCacheCleared => '已清理缓存';
+
+  @override
+  String get memberWebPanel => '外部面板';
+
+  @override
+  String get webPanelOpenAction => '打开面板';
+
+  @override
+  String get webPanelConfirmTitle => '打开外部面板';
+
+  @override
+  String get webPanelConfirmOpen => '打开';
+
+  @override
+  String get webPanelUnavailable => '未获取到面板地址';
+
+  @override
+  String get webPanelOpenFailed => '无法打开外部面板，请重试';
 }

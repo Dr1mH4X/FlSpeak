@@ -18,6 +18,10 @@ use parking_lot::Mutex;
 use serde::Serialize;
 use server::{SecretUpdate, ServerProfile, ServerProfileOptions, ServerRegistry};
 use tokio::task::LocalSet;
+use tsclient_rs::open_protocol::{
+    BotCommand, BotCommandList, ClientKind, OpenProtocolConfig, OpenProtocolHandle, PeerIdentity,
+    WebPanelInfo, encode_panel_ack, sanitize_web_panel,
+};
 use tsclient_rs::{
     AttemptFailedInfo, ChannelInfo, ClientInfo, ClientTrace, Error as TsError, HandshakeDoneInfo,
     ResolveDoneInfo, ServerCapabilities, ServerInfo, SessionStartInfo, WelcomeDoneInfo,
@@ -57,6 +61,9 @@ Options:
   --clients                     Include client list in output
   --raw                         Include redacted raw wire key-value maps
   --no-rpc                      Skip active serverinfo / servergetvariables RPCs
+  --announce-panel <url>        Attach OpenProtocol bot announcing ui:web_panel and stay online
+  --announce-panel-title <text> Optional panel title for --announce-panel
+  --hold <secs>                 Hold time in seconds when --announce-panel is set (default: until Ctrl+C)
   --json                        Emit structured JSON report to stdout
   -h, --help                    Show this help message
 
@@ -83,6 +90,8 @@ struct ProbeConfig {
     include_raw: bool,
     skip_rpc: bool,
     json: bool,
+    announce_panel: Option<WebPanelInfo>,
+    hold_duration: Option<Duration>,
 }
 
 impl fmt::Debug for ProbeConfig {
@@ -113,6 +122,8 @@ impl fmt::Debug for ProbeConfig {
             .field("include_raw", &self.include_raw)
             .field("skip_rpc", &self.skip_rpc)
             .field("json", &self.json)
+            .field("announce_panel", &self.announce_panel)
+            .field("hold_duration", &self.hold_duration)
             .finish()
     }
 }
@@ -148,6 +159,9 @@ where
     let mut include_raw = false;
     let mut skip_rpc = false;
     let mut json = false;
+    let mut announce_panel_url: Option<String> = None;
+    let mut announce_panel_title: Option<String> = None;
+    let mut hold_secs: Option<u64> = None;
 
     let mut idx = 0;
     while idx < args.len() {
@@ -205,6 +219,23 @@ where
                 let trimmed = value.trim();
                 default_channel = (!trimmed.is_empty()).then(|| trimmed.to_string());
             }
+            "--announce-panel" => {
+                idx += 1;
+                let value = next_flag_value(args, idx, "--announce-panel")?;
+                announce_panel_url = Some(value);
+            }
+            "--announce-panel-title" => {
+                idx += 1;
+                let value = next_flag_value(args, idx, "--announce-panel-title")?;
+                announce_panel_title = Some(value);
+            }
+            "--hold" => {
+                idx += 1;
+                hold_secs = Some(parse_positive_secs(
+                    &next_flag_value(args, idx, "--hold")?,
+                    "--hold",
+                )?);
+            }
             other if other.starts_with('-') => {
                 return Err(CliError(format!("unknown option: {other}")));
             }
@@ -224,6 +255,26 @@ where
         return Err(CliError("missing required <address> argument".into()));
     };
 
+    if announce_panel_title.is_some() && announce_panel_url.is_none() {
+        return Err(CliError(
+            "--announce-panel-title requires --announce-panel".into(),
+        ));
+    }
+
+    let announce_panel = match announce_panel_url {
+        Some(url) => {
+            let mut candidate = WebPanelInfo::new(url);
+            if let Some(title) = announce_panel_title {
+                candidate = candidate.with_title(title);
+            }
+            let sanitized = sanitize_web_panel(&candidate)
+                .filter(|panel| encode_panel_ack(panel, i32::MAX).is_some())
+                .ok_or_else(|| CliError("invalid --announce-panel URL".into()))?;
+            Some(sanitized)
+        }
+        None => None,
+    };
+
     Ok(ParseOutcome::Run(Box::new(ProbeConfig {
         address,
         nickname,
@@ -240,6 +291,8 @@ where
         include_raw,
         skip_rpc,
         json,
+        announce_panel,
+        hold_duration: hold_secs.map(Duration::from_secs),
     })))
 }
 
@@ -633,6 +686,24 @@ async fn run_probe(config: &ProbeConfig) -> Result<ProbeReport, String> {
     )
     .map_err(|err| format!("failed to prepare client: {err}"))?;
 
+    let _open_protocol = config.announce_panel.as_ref().map(|panel| {
+        let op_config = OpenProtocolConfig::new(PeerIdentity::new(
+            ClientKind::Bot,
+            "FlSpeakProbe",
+            env!("CARGO_PKG_VERSION"),
+        ))
+        .with_server_announce_on_join(true)
+        .with_commands(
+            BotCommandList::new(vec![
+                BotCommand::new("skip", "Skip current track"),
+                BotCommand::new("play", "Play requested track").with_args("<query>"),
+            ])
+            .with_prefix("!"),
+        )
+        .with_web_panel(panel.clone());
+        OpenProtocolHandle::attach(&client, op_config)
+    });
+
     let connect_result = tokio::time::timeout(config.connect_timeout, client.connect()).await;
     match connect_result {
         Ok(Ok(())) => {}
@@ -708,6 +779,26 @@ async fn run_probe(config: &ProbeConfig) -> Result<ProbeReport, String> {
         capabilities,
     };
     let remote_host = client.remote_host();
+
+    if let Some(ref panel) = config.announce_panel {
+        match config.hold_duration {
+            Some(duration) => {
+                eprintln!(
+                    "open-protocol bot announcing web panel ({}) for {}s...",
+                    panel.url,
+                    duration.as_secs()
+                );
+                tokio::time::sleep(duration).await;
+            }
+            None => {
+                eprintln!(
+                    "open-protocol bot announcing web panel ({}); press Ctrl+C to stop...",
+                    panel.url
+                );
+                std::future::pending::<()>().await;
+            }
+        }
+    }
 
     match tokio::time::timeout(DISCONNECT_TIMEOUT, client.disconnect()).await {
         Ok(Ok(())) => {}
@@ -1141,6 +1232,43 @@ mod tests {
         );
         assert!(parse_args(&vec_args(&["a.example", "--timeout", "0"]), |_| None).is_err());
         assert!(parse_args(&vec_args(&["a.example", "--nickname", "  "]), |_| None).is_err());
+        assert!(
+            parse_args(
+                &vec_args(&["a.example", "--announce-panel", "javascript:alert(1)"]),
+                |_| None
+            )
+            .is_err()
+        );
+        assert!(
+            parse_args(
+                &vec_args(&["a.example", "--announce-panel-title", "Panel"]),
+                |_| None
+            )
+            .is_err()
+        );
+        assert!(parse_args(&vec_args(&["a.example", "--hold", "0"]), |_| None).is_err());
+
+        let parsed_panel = parse_args(
+            &vec_args(&[
+                "a.example",
+                "--announce-panel",
+                "HTTPS://panel.example.com/bot",
+                "--announce-panel-title",
+                "Probe Panel",
+                "--hold",
+                "30",
+            ]),
+            |_| None,
+        )
+        .unwrap();
+        let ParseOutcome::Run(cfg) = parsed_panel else {
+            panic!("expected Run");
+        };
+        assert_eq!(
+            cfg.announce_panel,
+            Some(WebPanelInfo::new("https://panel.example.com/bot").with_title("Probe Panel"))
+        );
+        assert_eq!(cfg.hold_duration, Some(Duration::from_secs(30)));
     }
 
     #[test]

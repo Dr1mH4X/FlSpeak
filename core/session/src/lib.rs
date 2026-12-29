@@ -174,6 +174,13 @@ pub struct BotCommandView {
     pub desc: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebPanelView {
+    pub url: String,
+    #[serde(default)]
+    pub title: Option<String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KickKind {
     Channel,
@@ -226,6 +233,7 @@ pub struct ClientView {
     pub bot_commands: Vec<BotCommandView>,
     pub bot_commands_loaded: bool,
     pub bot_command_prefix: Option<String>,
+    pub web_panel: Option<WebPanelView>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -897,6 +905,11 @@ pub enum SessionCommand {
         reply: oneshot::Sender<Result<(), SessionError>>,
     },
     FetchBotCommands {
+        target_clid: i32,
+        target_uid: String,
+        reply: oneshot::Sender<Result<(), SessionError>>,
+    },
+    FetchWebPanel {
         target_clid: i32,
         target_uid: String,
         reply: oneshot::Sender<Result<(), SessionError>>,
@@ -2054,6 +2067,20 @@ impl SessionHandle {
     ) -> Result<(), SessionError> {
         let (reply, rx) = oneshot::channel();
         self.send(SessionCommand::FetchBotCommands {
+            target_clid,
+            target_uid,
+            reply,
+        })?;
+        rx.await.map_err(|_| SessionError::Closed)?
+    }
+
+    pub async fn fetch_web_panel(
+        &self,
+        target_clid: i32,
+        target_uid: String,
+    ) -> Result<(), SessionError> {
+        let (reply, rx) = oneshot::channel();
+        self.send(SessionCommand::FetchWebPanel {
             target_clid,
             target_uid,
             reply,

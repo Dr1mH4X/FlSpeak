@@ -4090,6 +4090,42 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Cache cleared'**
   String get settingsCacheCleared;
+
+  /// No description provided for @memberWebPanel.
+  ///
+  /// In en, this message translates to:
+  /// **'Web panel'**
+  String get memberWebPanel;
+
+  /// No description provided for @webPanelOpenAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Open panel'**
+  String get webPanelOpenAction;
+
+  /// No description provided for @webPanelConfirmTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Open external panel'**
+  String get webPanelConfirmTitle;
+
+  /// No description provided for @webPanelConfirmOpen.
+  ///
+  /// In en, this message translates to:
+  /// **'Open'**
+  String get webPanelConfirmOpen;
+
+  /// No description provided for @webPanelUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Panel link is unavailable'**
+  String get webPanelUnavailable;
+
+  /// No description provided for @webPanelOpenFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not open the external panel'**
+  String get webPanelOpenFailed;
 }
 
 class _AppLocalizationsDelegate

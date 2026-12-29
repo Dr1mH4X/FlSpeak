@@ -18,6 +18,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:flspeak/core/models.dart';
 import 'package:flspeak/core/preferences.dart';
 import 'package:flspeak/core/providers.dart';
+import 'package:flspeak/core/web_panel.dart';
 import 'package:flspeak/l10n/app_localizations.dart';
 import 'package:flspeak/localization.dart';
 import 'package:flspeak/theme/app_theme.dart';
@@ -359,4 +360,66 @@ void main() {
     expect(find.byType(TextField), findsNothing);
     expect(controller.calls, [(uid: 'peer', clientId: 2, message: '')]);
   });
+
+  testWidgets(
+    'bot with ui:web_panel adds single Open panel entry to member menu and opens confirm dialog',
+    (tester) async {
+      const bot = ClientView(
+        id: 22,
+        nickname: 'MusicBot',
+        uid: 'bot-uid',
+        channelId: 1,
+        clientType: ClientType.bot,
+        capabilities: [kWebPanelCapability],
+        webPanel: WebPanelView(
+          url: 'https://panel.example.com/bot',
+          title: 'Music Console',
+        ),
+      );
+      final openedUrls = <String>[];
+      final container = ProviderContainer(
+        overrides: [
+          sessionViewProvider.overrideWith(_Controller.new),
+          webPanelUrlOpenerProvider.overrideWithValue((url) async {
+            openedUrls.add(url);
+            return true;
+          }),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: buildAppTheme(Brightness.light),
+            locale: const Locale('zh'),
+            localizationsDelegates: appLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            builder: (context, child) =>
+                PrismRootScope(brightness: Brightness.light, child: child!),
+            home: const Scaffold(
+              body: ClientActionsButton(
+                client: bot,
+                child: SizedBox(width: 240, height: 40, child: Text('MusicBot')),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('MusicBot'), buttons: kSecondaryButton);
+      await tester.pumpAndSettle();
+
+      final popupMenu = tester.widget<PopupMenu>(find.byType(PopupMenu));
+      expect(popupMenu.items.first.label, _zh.webPanelOpenAction);
+
+      await tester.tap(find.text(_zh.webPanelOpenAction));
+      await tester.pumpAndSettle();
+      expect(find.text(_zh.webPanelConfirmTitle), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('web-panel-open')));
+      await tester.pumpAndSettle();
+      expect(openedUrls, ['https://panel.example.com/bot']);
+    },
+  );
 }

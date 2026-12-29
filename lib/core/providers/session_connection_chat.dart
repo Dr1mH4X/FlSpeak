@@ -638,4 +638,16 @@ mixin _SessionConnectionChatMixin on _SessionControllerBase {
       // 拉取失败不阻塞输入框。
     }
   }
+
+  /// 按需向声明支持 `ui:web_panel` 的节点拉取外部面板信息。
+  Future<void> fetchWebPanel(int targetClid, String targetUid) async {
+    if (!state.connected || targetUid.isEmpty) return;
+    try {
+      await ref
+          .read(coreSessionProvider)
+          .fetchWebPanel(targetClid: targetClid, targetUid: targetUid);
+    } on CoreError {
+      // 拉取失败由上层提示，不打断当前会话。
+    }
+  }
 }

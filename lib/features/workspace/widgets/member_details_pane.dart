@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flspeak_ffi/flspeak_ffi.dart';
 import 'package:material_ui/material_ui.dart'
     hide
@@ -14,6 +16,7 @@ import '../../../core/channel_display.dart';
 import '../../../core/models.dart';
 import '../../../core/notices.dart';
 import '../../../core/providers.dart';
+import '../../../core/web_panel.dart';
 import '../../../l10n/app_localizations.dart';
 import '../../../theme/app_theme.dart';
 import '../../../widgets/ai_aura.dart';
@@ -22,9 +25,10 @@ import '../../../widgets/monogram.dart';
 import '../../../widgets/avatar_dialog.dart';
 import '../../../widgets/prism.dart' hide Divider;
 import 'member_avatar.dart';
+import 'web_panel_dialog.dart';
 
 /// 工作区详情面板中的极简用户资料视图。
-class MemberDetailsPane extends ConsumerWidget {
+class MemberDetailsPane extends ConsumerStatefulWidget {
   const MemberDetailsPane({
     required this.client,
     this.isOffline = false,
@@ -35,37 +39,74 @@ class MemberDetailsPane extends ConsumerWidget {
   final bool isOffline;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<MemberDetailsPane> createState() => _MemberDetailsPaneState();
+}
+
+class _MemberDetailsPaneState extends ConsumerState<MemberDetailsPane> {
+  String? _requestedPanelPeerKey;
+
+  void _maybeRequestWebPanel(
+    ClientView member, {
+    required bool connected,
+    required bool isSelf,
+  }) {
+    if (widget.isOffline ||
+        !connected ||
+        isSelf ||
+        member.uid.isEmpty ||
+        member.webPanel != null ||
+        !member.capabilities.contains(kWebPanelCapability)) {
+      return;
+    }
+    final key = '${member.id}:${member.uid}';
+    if (_requestedPanelPeerKey == key) return;
+    _requestedPanelPeerKey = key;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      unawaited(
+        ref
+            .read(sessionViewProvider.notifier)
+            .fetchWebPanel(member.id, member.uid),
+      );
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     final scheme = context.scheme;
     final texts = context.texts;
     final compact = context.isCompact;
     final padding = EdgeInsets.all(compact ? 16.0 : 24.0);
 
+    final connected = ref.watch(
+      sessionViewProvider.select((view) => view.connected),
+    );
     final live = ref.watch(
       sessionViewProvider.select((view) {
-        if (isOffline || !view.connected) return null;
+        if (widget.isOffline || !view.connected) return null;
         for (final peer in view.clients) {
-          if (peer.id == client.id && peer.uid == client.uid) {
+          if (peer.id == widget.client.id && peer.uid == widget.client.uid) {
             return peer;
           }
         }
         return null;
       }),
     );
-    final member = live ?? client;
+    final member = live ?? widget.client;
     final channel = ref.watch(
       sessionViewProvider.select((view) => view.channelById(member.channelId)),
     );
     final isSelf = ref.watch(
       sessionViewProvider.select(
         (view) =>
-            !isOffline &&
+            !widget.isOffline &&
             view.connected &&
             view.selfClientId == member.id &&
             member.uid.isNotEmpty,
       ),
     );
+    _maybeRequestWebPanel(member, connected: connected, isSelf: isSelf);
     final (:locallyMuted, :volumeOffsetPercent) = ref.watch(
       sessionViewProvider.select(
         (view) => (
@@ -79,10 +120,19 @@ class MemberDetailsPane extends ConsumerWidget {
     );
     final isSpeaking = ref.watch(
       sessionViewProvider.select(
-        (view) => !isOffline && view.isClientSpeakingVisible(member),
+        (view) => !widget.isOffline && view.isClientSpeakingVisible(member),
       ),
     );
     final isAi = isTsClawClient(member);
+    final showWebPanel =
+        !widget.isOffline &&
+        !isSelf &&
+        connected &&
+        clientSupportsWebPanel(member);
+    final panelLabel =
+        member.webPanel?.title != null && member.webPanel!.title!.isNotEmpty
+        ? member.webPanel!.title!
+        : l10n.webPanelOpenAction;
     final avatar = SessionMemberAvatar(
       uid: member.uid,
       nickname: member.nickname,
@@ -144,7 +194,7 @@ class MemberDetailsPane extends ConsumerWidget {
                                       ),
                                     ),
                                   ),
-                                  if (isOffline) ...[
+                                  if (widget.isOffline) ...[
                                     const SizedBox(width: 10),
                                     TonalChip(
                                       label: l10n.memberUnavailable,
@@ -369,6 +419,36 @@ class MemberDetailsPane extends ConsumerWidget {
                                   ],
                                 ],
                               ),
+                            ),
+                          ),
+                        if (showWebPanel)
+                          _AttributeRow(
+                            key: const ValueKey('member-details-web-panel'),
+                            label: l10n.memberWebPanel,
+                            semanticValue: panelLabel,
+                            semanticHint: l10n.webPanelOpenAction,
+                            onTap: () => unawaited(
+                              openMemberWebPanel(context, ref, member),
+                            ),
+                            content: Row(
+                              children: [
+                                GlyphIcon(
+                                  AppGlyphs.globe,
+                                  size: IconSizes.small,
+                                  color: scheme.primary,
+                                ),
+                                const SizedBox(width: 6),
+                                Expanded(
+                                  child: Text(
+                                    panelLabel,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: texts.bodyMedium?.copyWith(
+                                      color: scheme.primary,
+                                    ),
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
                       ],

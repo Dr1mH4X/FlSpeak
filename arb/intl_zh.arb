@@ -1113,5 +1113,11 @@
   "settingsExportLogsFailed": "导出日志失败",
   "settingsStorageCleanup": "清理",
   "settingsClearCache": "清理缓存",
-  "settingsCacheCleared": "已清理缓存"
+  "settingsCacheCleared": "已清理缓存",
+  "memberWebPanel": "外部面板",
+  "webPanelOpenAction": "打开面板",
+  "webPanelConfirmTitle": "打开外部面板",
+  "webPanelConfirmOpen": "打开",
+  "webPanelUnavailable": "未获取到面板地址",
+  "webPanelOpenFailed": "无法打开外部面板，请重试"
 }
