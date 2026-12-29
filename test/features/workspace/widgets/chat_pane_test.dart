@@ -394,7 +394,7 @@ void main() {
         ),
       );
       expect(find.text('Channel introduction'), findsNothing);
-      expect(find.text('Peer'), findsOneWidget);
+      expect(find.text('Peer'), findsNothing);
       final composerField = tester.widget<TextField>(
         find.byKey(const ValueKey('chat-composer-field')),
       );
@@ -1948,6 +1948,7 @@ void main() {
           home: Scaffold(
             body: ChatPane(
               channelName: 'Lobby',
+              description: 'Channel introduction',
               messages: const [],
               scope: ChatScope.channel,
               canSendChannel: true,
@@ -1963,9 +1964,9 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      final welcomeFinder = find.text(_zh.chatWelcomeTitle('Lobby'));
-      expect(welcomeFinder, findsOneWidget);
-      final rect = tester.getRect(welcomeFinder);
+      final introFinder = find.text('Channel introduction');
+      expect(introFinder, findsOneWidget);
+      final rect = tester.getRect(introFinder);
 
       final drag = await tester.startGesture(
         Offset(rect.left + 4, rect.center.dy),

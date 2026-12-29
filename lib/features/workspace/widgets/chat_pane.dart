@@ -283,6 +283,19 @@ abstract class _ChatPaneStateBase extends State<ChatPane> {
     ChatScope.direct => _selectedRecipient != null,
   };
 
+  String get _channelDescription =>
+      widget.scope == ChatScope.channel ? widget.description : '';
+
+  bool get _showLoadOlderButton =>
+      _searchOpen && widget.hasMoreHistory && widget.onLoadOlderHistory != null;
+
+  int get _headerOffset =>
+      widget.loadingOlderHistory ||
+          _showLoadOlderButton ||
+          _channelDescription.isNotEmpty
+      ? 1
+      : 0;
+
   @override
   void initState() {
     super.initState();
@@ -640,7 +653,7 @@ abstract class _ChatPaneStateBase extends State<ChatPane> {
           return;
         }
         _listController.jumpToItem(
-          index: targetDisplayIdx + 1,
+          index: targetDisplayIdx + _headerOffset,
           scrollController: _scroll,
           alignment: 0.0,
         );
@@ -979,7 +992,7 @@ abstract class _ChatPaneStateBase extends State<ChatPane> {
         messageIndex >= projection.messageToDisplayIndex.length) {
       return;
     }
-    final targetIndex = projection.messageToDisplayIndex[messageIndex] + 1;
+    final targetDisplayIndex = projection.messageToDisplayIndex[messageIndex];
     _followingMessages = false;
     _scrollRequest++;
     _scrollingToEnd = false;
@@ -988,7 +1001,7 @@ abstract class _ChatPaneStateBase extends State<ChatPane> {
         return;
       }
       _listController.jumpToItem(
-        index: targetIndex,
+        index: targetDisplayIndex + _headerOffset,
         scrollController: _scroll,
         alignment: 0.3,
       );
@@ -1312,14 +1325,9 @@ class _ChatPaneState extends _ChatPaneStateBase with _ChatComposerMixin {
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     final horizontal = context.isCompact ? 16.0 : 32.0;
-    final welcomeTitle = switch (widget.scope) {
-      ChatScope.channel => l10n.chatWelcomeTitle(widget.channelName),
-      ChatScope.server => l10n.chatServerTitle,
-      ChatScope.direct => _recipientName ?? l10n.chatScopeDirect,
-    };
-    final welcomeBody = widget.scope == ChatScope.channel
-        ? widget.description
-        : '';
+    final channelDescription = _channelDescription;
+    final showLoadOlderButton = _showLoadOlderButton;
+    final headerOffset = _headerOffset;
 
     final displayItems = _ensureDisplayProjection().items;
     return Focus(
@@ -1404,9 +1412,9 @@ class _ChatPaneState extends _ChatPaneStateBase with _ChatComposerMixin {
                             sliver: SliverPrismList(
                               listController: _listController,
                               estimatedItemExtent: 84,
-                              itemCount: displayItems.length + 1,
+                              itemCount: displayItems.length + headerOffset,
                               itemBuilder: (context, index) {
-                                if (index == 0) {
+                                if (headerOffset == 1 && index == 0) {
                                   return Center(
                                     child: ConstrainedBox(
                                       constraints: const BoxConstraints(
@@ -1427,9 +1435,7 @@ class _ChatPaneState extends _ChatPaneStateBase with _ChatComposerMixin {
                                                 ),
                                               ),
                                             )
-                                          else if (_searchOpen &&
-                                              widget.hasMoreHistory &&
-                                              widget.onLoadOlderHistory != null)
+                                          else if (showLoadOlderButton)
                                             Padding(
                                               padding: const EdgeInsets.only(
                                                 bottom: 12,
@@ -1449,16 +1455,17 @@ class _ChatPaneState extends _ChatPaneStateBase with _ChatComposerMixin {
                                                 ),
                                               ),
                                             ),
-                                          _Welcome(
-                                            title: welcomeTitle,
-                                            body: welcomeBody,
-                                          ),
+                                          if (channelDescription.isNotEmpty)
+                                            _ChannelDescription(
+                                              body: channelDescription,
+                                            ),
                                         ],
                                       ),
                                     ),
                                   );
                                 }
-                                final displayItem = displayItems[index - 1];
+                                final displayItem =
+                                    displayItems[index - headerOffset];
                                 switch (displayItem) {
                                   case SingleChatDisplayItem(
                                     :final messageIndex,

@@ -306,11 +306,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get chatTabMedia => '媒体';
 
   @override
-  String chatWelcomeTitle(String channel) {
-    return '欢迎来到 $channel';
-  }
-
-  @override
   String chatComposerHintTo(String target) {
     return '发送到 $target';
   }

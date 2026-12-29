@@ -647,12 +647,6 @@ abstract class AppLocalizations {
   /// **'Media'**
   String get chatTabMedia;
 
-  /// No description provided for @chatWelcomeTitle.
-  ///
-  /// In en, this message translates to:
-  /// **'Welcome to {channel}'**
-  String chatWelcomeTitle(String channel);
-
   /// No description provided for @chatComposerHintTo.
   ///
   /// In en, this message translates to:

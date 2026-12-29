@@ -158,14 +158,6 @@
   },
   "chatTabMessages": "Messages",
   "chatTabMedia": "Media",
-  "chatWelcomeTitle": "Welcome to {channel}",
-  "@chatWelcomeTitle": {
-    "placeholders": {
-      "channel": {
-        "type": "String"
-      }
-    }
-  },
   "chatComposerHintTo": "Message {target}",
   "@chatComposerHintTo": {
     "placeholders": {

@@ -158,14 +158,6 @@
   },
   "chatTabMessages": "消息",
   "chatTabMedia": "媒体",
-  "chatWelcomeTitle": "欢迎来到 {channel}",
-  "@chatWelcomeTitle": {
-    "placeholders": {
-      "channel": {
-        "type": "String"
-      }
-    }
-  },
   "chatComposerHintTo": "发送到 {target}",
   "@chatComposerHintTo": {
     "placeholders": {

@@ -311,11 +311,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get chatTabMedia => 'Media';
 
   @override
-  String chatWelcomeTitle(String channel) {
-    return 'Welcome to $channel';
-  }
-
-  @override
   String chatComposerHintTo(String target) {
     return 'Message $target';
   }
