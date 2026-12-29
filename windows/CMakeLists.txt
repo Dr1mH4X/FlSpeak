@@ -67,13 +67,17 @@ if(TARGET flutter_webrtc_plugin)
     "${CMAKE_CURRENT_SOURCE_DIR}/runner/screen_audio/application_loopback_capturer.cc"
     "${CMAKE_CURRENT_SOURCE_DIR}/runner/screen_audio/loopback_capturer_factory.cc"
     "${CMAKE_CURRENT_SOURCE_DIR}/runner/screen_audio/flutter_screen_capture_override.cc"
+    "${CMAKE_CURRENT_SOURCE_DIR}/runner/screen_audio/hdr_screen_capturer.cc"
   )
   target_link_libraries(flutter_webrtc_plugin PRIVATE
     avrt.lib
+    d3d11.lib
+    dxgi.lib
     ksuser.lib
     mmdevapi.lib
     ole32.lib
     runtimeobject.lib
+    user32.lib
     uuid.lib
     winmm.lib
   )

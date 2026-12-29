@@ -5,6 +5,7 @@
 #include "task_runner.h"
 
 #include <chrono>
+#include <iostream>
 #include <unordered_map>
 
 #ifdef _WIN32
@@ -12,18 +13,22 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+
+#include "hdr_screen_capturer.h"
 #endif
 
 namespace flutter_webrtc_plugin {
 
 namespace {
 
-// Per-instance loopback audio state kept outside FlutterScreenCapture's class
-// layout so this translation unit preserves exact ABI compatibility with
-// upstream flutter_screen_capture.h.
+// Per-instance loopback audio and custom HDR screen-capturer state kept
+// outside FlutterScreenCapture's class layout so this translation unit
+// preserves exact ABI compatibility with upstream flutter_screen_capture.h.
 struct LoopbackSessionState {
   std::mutex mutex;
   scoped_refptr<RTCDesktopCapturer> video_capturer;
+  scoped_refptr<RTCVideoCapturer> custom_video_capturer;
+  std::vector<scoped_refptr<RTCVideoCapturer>> active_custom_capturers;
   std::unique_ptr<LoopbackCapturer> capturer;
   scoped_refptr<RTCAudioSource> audio_source;
 };
@@ -64,26 +69,45 @@ std::shared_ptr<LoopbackSessionState> FindLoopbackState(
 }
 
 void StopLoopbackState(const std::shared_ptr<LoopbackSessionState>& state,
-                       const RTCDesktopCapturer* expected_video_capturer) {
+                       const RTCDesktopCapturer* expected_video_capturer,
+                       const RTCVideoCapturer* expected_custom_capturer = nullptr) {
   if (!state) return;
   std::unique_ptr<LoopbackCapturer> capturer;
   scoped_refptr<RTCAudioSource> source;
+  scoped_refptr<RTCDesktopCapturer> dropped_video_capturer;
+  scoped_refptr<RTCVideoCapturer> dropped_custom_capturer;
+  scoped_refptr<RTCVideoCapturer> dropped_active_custom;
   {
     std::lock_guard<std::mutex> lock(state->mutex);
-    if (expected_video_capturer != nullptr &&
-        state->video_capturer.get() != expected_video_capturer) {
+    if (expected_custom_capturer != nullptr) {
+      for (auto it = state->active_custom_capturers.begin();
+           it != state->active_custom_capturers.end(); ++it) {
+        if (it->get() == expected_custom_capturer) {
+          dropped_active_custom = std::move(*it);
+          state->active_custom_capturers.erase(it);
+          break;
+        }
+      }
+      if (state->custom_video_capturer.get() != expected_custom_capturer) {
+        return;
+      }
+    } else if (expected_video_capturer != nullptr &&
+               state->video_capturer.get() != expected_video_capturer) {
       return;
     }
     capturer = std::move(state->capturer);
-    source = state->audio_source;
-    state->audio_source = nullptr;
-    state->video_capturer = nullptr;
+    source = std::move(state->audio_source);
+    dropped_video_capturer = std::move(state->video_capturer);
+    dropped_custom_capturer = std::move(state->custom_video_capturer);
   }
   if (capturer) {
     capturer->Stop();
     capturer.reset();
   }
   source = nullptr;
+  dropped_video_capturer = nullptr;
+  dropped_custom_capturer = nullptr;
+  dropped_active_custom = nullptr;
 }
 
 void StopAndRemoveLoopbackState(const FlutterScreenCapture* instance) {
@@ -98,6 +122,18 @@ void StopAndRemoveLoopbackState(const FlutterScreenCapture* instance) {
     }
   }
   StopLoopbackState(state, nullptr);
+  if (state) {
+    std::vector<scoped_refptr<RTCVideoCapturer>> custom_capturers;
+    {
+      std::lock_guard<std::mutex> lock(state->mutex);
+      custom_capturers.swap(state->active_custom_capturers);
+    }
+    for (auto& capturer : custom_capturers) {
+      if (capturer.get()) {
+        capturer->StopCapture();
+      }
+    }
+  }
 }
 
 // Waits, for a bounded time, until `capturer` holds the only reference left,
@@ -560,6 +596,10 @@ void FlutterScreenCapture::GetDisplayMedia(
 
   scoped_refptr<RTCMediaStream> stream =
       base_->factory_->CreateStream(uuid.c_str());
+  if (!stream.get()) {
+    result->Error("Internal Error", "CreateStream failed!");
+    return;
+  }
 
   EncodableMap params;
   params[EncodableValue("streamId")] = EncodableValue(uuid);
@@ -607,14 +647,6 @@ void FlutterScreenCapture::GetDisplayMedia(
     return;
   }
 
-  scoped_refptr<RTCDesktopCapturer> desktop_capturer =
-      base_->desktop_device_->CreateDesktopCapturer(source, show_cursor);
-
-  if (!desktop_capturer.get()) {
-    result->Error("Bad Arguments", "CreateDesktopCapturer failed!");
-    return;
-  }
-
   // Resolve explicit/inferred screen vs window mode from the resolved source.
   if (audio_source_type == ScreenAudioSourceType::kAuto) {
     audio_source_type = (source->type() == DesktopType::kWindow)
@@ -622,26 +654,85 @@ void FlutterScreenCapture::GetDisplayMedia(
                             : ScreenAudioSourceType::kScreen;
   }
 
-  desktop_capturer->RegisterDesktopCapturerObserver(observer_proxy_);
-  {
-    std::lock_guard<std::mutex> lock(capturers_mutex_);
-    active_capturers_.push_back(desktop_capturer);
-  }
-
   const char* video_source_label = "screen_capture_input";
 
-  scoped_refptr<RTCVideoSource> video_source =
-      base_->factory_->CreateDesktopSource(
-          desktop_capturer, video_source_label,
-          base_->ParseMediaConstraints(video_constraints));
+  scoped_refptr<RTCDesktopCapturer> desktop_capturer;
+#ifdef _WIN32
+  scoped_refptr<WindowsHdrScreenCapturer> hdr_capturer;
+#endif
+  scoped_refptr<RTCVideoSource> video_source;
+
+#ifdef _WIN32
+  // Route full-screen capture on HDR monitors through DXGI 1.5 FP16 + D3D11
+  // SDR normalization; SDR displays and any init failure fall back untouched
+  // to libwebrtc's default desktop capturer.
+  if (source->type() == DesktopType::kScreen &&
+      WindowsHdrScreenCapturer::IsScreenSourceHdr(source_id)) {
+    hdr_capturer =
+        WindowsHdrScreenCapturer::Create(source_id, fps, show_cursor);
+    if (hdr_capturer.get()) {
+      video_source = base_->factory_->CreateCustomVideoSource(
+          video_source_label, base_->ParseMediaConstraints(video_constraints));
+      if (!video_source.get()) {
+        std::cerr << "[HdrScreenCapturer] CreateCustomVideoSource returned "
+                     "null; falling back to default desktop capturer.\n";
+        hdr_capturer->StopCapture();
+        hdr_capturer = nullptr;
+      }
+    } else {
+      std::cerr << "[HdrScreenCapturer] Falling back to default desktop "
+                   "capturer for screen source_id="
+                << source_id << ".\n";
+    }
+  }
+#endif
+
+  if (!video_source.get()) {
+    desktop_capturer =
+        base_->desktop_device_->CreateDesktopCapturer(source, show_cursor);
+
+    if (!desktop_capturer.get()) {
+      result->Error("Bad Arguments", "CreateDesktopCapturer failed!");
+      return;
+    }
+
+    desktop_capturer->RegisterDesktopCapturerObserver(observer_proxy_);
+    {
+      std::lock_guard<std::mutex> lock(capturers_mutex_);
+      active_capturers_.push_back(desktop_capturer);
+    }
+
+    video_source = base_->factory_->CreateDesktopSource(
+        desktop_capturer, video_source_label,
+        base_->ParseMediaConstraints(video_constraints));
+    if (!video_source.get()) {
+      desktop_capturer->Stop();
+      result->Error("Internal Error", "CreateDesktopSource failed!");
+      return;
+    }
+  }
 
   scoped_refptr<RTCVideoTrack> track =
       base_->factory_->CreateVideoTrack(video_source, uuid.c_str());
+  if (!track.get()) {
+#ifdef _WIN32
+    if (hdr_capturer.get()) {
+      hdr_capturer->StopCapture();
+    }
+#endif
+    if (desktop_capturer.get()) {
+      desktop_capturer->Stop();
+    }
+    result->Error("Internal Error", "CreateVideoTrack failed!");
+    return;
+  }
+
+  const std::string video_track_id = track->id().std_string();
 
   EncodableList videoTracks;
   EncodableMap info;
-  info[EncodableValue("id")] = EncodableValue(track->id().std_string());
-  info[EncodableValue("label")] = EncodableValue(track->id().std_string());
+  info[EncodableValue("id")] = EncodableValue(video_track_id);
+  info[EncodableValue("label")] = EncodableValue(video_track_id);
   info[EncodableValue("kind")] = EncodableValue(track->kind().std_string());
   info[EncodableValue("enabled")] = EncodableValue(track->enabled());
   videoTracks.push_back(EncodableValue(info));
@@ -649,8 +740,27 @@ void FlutterScreenCapture::GetDisplayMedia(
 
   stream->AddTrack(track);
 
-  base_->local_tracks_[track->id().std_string()] = track;
-  base_->video_sources_[track->id().std_string()] = {video_source, {}};
+  base_->local_tracks_[video_track_id] = track;
+  base_->video_sources_[video_track_id] = {video_source, {}};
+
+#ifdef _WIN32
+  if (hdr_capturer.get()) {
+    hdr_capturer->SetVideoSource(video_source);
+    // Register in video_capturers_ so upstream MediaStreamDispose and
+    // MediaStreamTrackDispose stop the HDR capture thread automatically.
+    base_->video_capturers_[video_track_id] = hdr_capturer;
+    auto session_state = GetOrCreateLoopbackState(this);
+    {
+      std::lock_guard<std::mutex> lock(session_state->mutex);
+      session_state->active_custom_capturers.push_back(hdr_capturer);
+    }
+    const std::weak_ptr<LoopbackSessionState> weak_state(session_state);
+    const RTCVideoCapturer* raw_capturer = hdr_capturer.get();
+    hdr_capturer->SetOnStopCallback([weak_state, raw_capturer]() {
+      StopLoopbackState(weak_state.lock(), nullptr, raw_capturer);
+    });
+  }
+#endif
 
   // AUDIO
 
@@ -689,6 +799,11 @@ void FlutterScreenCapture::GetDisplayMedia(
           state->capturer = std::move(capturer);
           state->audio_source = audio_source;
           state->video_capturer = desktop_capturer;
+#ifdef _WIN32
+          state->custom_video_capturer = hdr_capturer;
+#else
+          state->custom_video_capturer = nullptr;
+#endif
         }
 
         EncodableMap audio_info;
@@ -721,7 +836,15 @@ void FlutterScreenCapture::GetDisplayMedia(
 
   base_->local_streams_[uuid] = stream;
 
+#ifdef _WIN32
+  if (hdr_capturer.get()) {
+    hdr_capturer->StartCapture();
+  } else {
+    desktop_capturer->Start(uint32_t(fps));
+  }
+#else
   desktop_capturer->Start(uint32_t(fps));
+#endif
 
   result->Success(EncodableValue(params));
 }
