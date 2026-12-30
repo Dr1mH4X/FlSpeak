@@ -54,6 +54,10 @@ mod platform {
             // created inside an unexpected or foreign apartment.
             let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
             if hr.is_err() {
+                crate::log_warn!(
+                    hresult = format!("{hr:?}");
+                    "failed to initialize COM for audio device watcher"
+                );
                 return Err(AudioError::Engine(format!(
                     "failed to initialize COM MTA for audio device watcher: {hr:?}"
                 )));
@@ -186,6 +190,10 @@ mod platform {
             match unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) } {
                 Ok(enumerator) => enumerator,
                 Err(err) => {
+                    crate::log_warn!(
+                        error = err.to_string();
+                        "failed to create audio device enumerator"
+                    );
                     let _ = ready_tx.send(Err(AudioError::Device(format!(
                         "failed to create MMDeviceEnumerator for device watcher: {err}"
                     ))));
@@ -198,6 +206,10 @@ mod platform {
         // SAFETY: `enumerator` and `client` are valid COM interfaces created in this MTA thread;
         // this thread unregisters `client` and drops both interfaces before `ComGuard` drops.
         if let Err(err) = unsafe { enumerator.RegisterEndpointNotificationCallback(&client) } {
+            crate::log_warn!(
+                error = err.to_string();
+                "failed to register audio device notification callback"
+            );
             drop(client);
             drop(enumerator);
             let _ = ready_tx.send(Err(AudioError::Device(format!(
@@ -206,16 +218,21 @@ mod platform {
             return;
         }
 
+        crate::log_info!("windows audio device watcher started");
         let _ = ready_tx.send(Ok(()));
         let _ = shutdown_rx.recv();
 
         // SAFETY: Synchronously unregisters `client` from `enumerator` on the owning MTA thread,
         // waiting for any in-flight OS callback to return before releasing either COM interface.
-        unsafe {
-            let _ = enumerator.UnregisterEndpointNotificationCallback(&client);
+        if let Err(err) = unsafe { enumerator.UnregisterEndpointNotificationCallback(&client) } {
+            crate::log_warn!(
+                error = err.to_string();
+                "failed to unregister audio device notification callback"
+            );
         }
         drop(client);
         drop(enumerator);
+        crate::log_info!("windows audio device watcher stopped");
     }
 
     pub(super) struct PlatformWatcher {
@@ -234,6 +251,10 @@ mod platform {
                 .name("wasapi-device-watcher".into())
                 .spawn(move || run_watcher_thread(on_change, ready_tx, shutdown_rx))
                 .map_err(|err| {
+                    crate::log_warn!(
+                        error = err.to_string();
+                        "failed to spawn windows audio device watcher thread"
+                    );
                     AudioError::Engine(format!(
                         "failed to spawn WASAPI device watcher thread: {err}"
                     ))
@@ -382,6 +403,10 @@ mod platform {
                     )
                 };
                 if status != kAudioHardwareNoError {
+                    crate::log_warn!(
+                        status = status;
+                        "failed to register coreaudio device property listener"
+                    );
                     return Err(AudioError::Device(format!(
                         "failed to register CoreAudio device property listener: OSStatus {status}"
                     )));
@@ -397,7 +422,7 @@ mod platform {
             for address in WATCHED_PROPERTIES[..self.registered].iter().rev() {
                 // SAFETY: Unregisters each previously added listener on the exact thread that
                 // registered it before freeing `self.context`.
-                let _ = unsafe {
+                let status = unsafe {
                     AudioObjectRemovePropertyListener(
                         self.object_id,
                         NonNull::from(address),
@@ -405,6 +430,12 @@ mod platform {
                         self.context.cast(),
                     )
                 };
+                if status != kAudioHardwareNoError {
+                    crate::log_warn!(
+                        status = status;
+                        "failed to remove coreaudio device property listener"
+                    );
+                }
             }
             // SAFETY: All registered listeners have been removed; reclaim the `Box` allocated in
             // `register_all`.
@@ -431,9 +462,12 @@ mod platform {
                 .spawn(move || {
                     let object_id = kAudioObjectSystemObject as AudioObjectID;
                     match RegisteredListeners::register_all(object_id, on_change) {
-                        Ok(_listeners) => {
+                        Ok(listeners) => {
+                            crate::log_info!("macos audio device watcher started");
                             let _ = ready_tx.send(Ok(()));
                             let _ = shutdown_rx.recv();
+                            drop(listeners);
+                            crate::log_info!("macos audio device watcher stopped");
                         }
                         Err(err) => {
                             let _ = ready_tx.send(Err(err));
@@ -441,6 +475,10 @@ mod platform {
                     }
                 })
                 .map_err(|err| {
+                    crate::log_warn!(
+                        error = err.to_string();
+                        "failed to spawn macos audio device watcher thread"
+                    );
                     AudioError::Device(format!(
                         "failed to spawn CoreAudio device watcher thread: {err}"
                     ))

@@ -131,7 +131,10 @@ class AndroidAudioRouteController(
 
     private val notifyDevicesChangedRunnable = Runnable {
         if (!released) {
-            onDevicesChangedCallback?.invoke()
+            onDevicesChangedCallback?.let { callback ->
+                Log.d(TAG, "Forwarding debounced audio device change")
+                callback.invoke()
+            }
         }
     }
 
@@ -442,6 +445,7 @@ class AndroidAudioRouteController(
         ignoreNextInitialAddedCallback = true
         audioManager.registerAudioDeviceCallback(audioDeviceCallback, mainHandler)
         deviceCallbackRegistered = true
+        Log.i(TAG, "Registered AudioDeviceCallback")
     }
 
     private fun unregisterDeviceCallback(audioManager: AudioManager) {
@@ -452,6 +456,7 @@ class AndroidAudioRouteController(
         deviceCallbackRegistered = false
         try {
             audioManager.unregisterAudioDeviceCallback(audioDeviceCallback)
+            Log.i(TAG, "Unregistered AudioDeviceCallback")
         } catch (_: IllegalArgumentException) {
         }
     }

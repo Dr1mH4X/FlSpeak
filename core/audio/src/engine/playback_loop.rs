@@ -1,7 +1,7 @@
 //! 播放线程状态机与事件循环：驱动入站语音混音、静默挂起、电平上报与设备恢复。
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, after, never, select_biased};
@@ -32,6 +32,7 @@ pub(super) struct PlaybackLoopState {
     pub(super) meter: Arc<SharedMeter>,
     pub(super) meter_wake_queued: Arc<AtomicBool>,
     pub(super) device_change_queued: Arc<AtomicBool>,
+    pub(super) device_change_drops: Arc<AtomicUsize>,
     pub(super) meter_sync_pending: bool,
     pub(super) meter_tail_ticks: u8,
     pub(super) received_meter: LevelMeter,
@@ -73,6 +74,7 @@ impl PlaybackLoopState {
             meter,
             meter_wake_queued,
             device_change_queued: Arc::new(AtomicBool::new(false)),
+            device_change_drops: Arc::new(AtomicUsize::new(0)),
             meter_sync_pending: false,
             meter_tail_ticks: 0,
             received_meter: LevelMeter::default(),
@@ -96,6 +98,14 @@ impl PlaybackLoopState {
     ) -> Self {
         self.device_change_queued = device_change_queued;
         self.device_exists = device_exists;
+        self
+    }
+
+    pub(super) fn with_device_change_drops(
+        mut self,
+        device_change_drops: Arc<AtomicUsize>,
+    ) -> Self {
+        self.device_change_drops = device_change_drops;
         self
     }
 
@@ -285,6 +295,13 @@ impl PlaybackLoopState {
                 }
             }
             PlaybackCommand::DeviceChanged => {
+                let dropped = self.device_change_drops.swap(0, Ordering::Relaxed);
+                if dropped > 0 {
+                    crate::log_warn!(
+                        dropped = dropped;
+                        "playback device change signals dropped due to full control queue"
+                    );
+                }
                 self.device_change_queued.store(false, Ordering::Release);
                 self.handle_device_change(now);
             }
@@ -311,6 +328,10 @@ impl PlaybackLoopState {
     }
 
     fn handle_device_change(&mut self, now: Instant) {
+        if self.permission_denied {
+            crate::log_debug!("ignoring audio device change while permission denied");
+            return;
+        }
         match evaluate_device_change(
             self.want_active,
             self.permission_denied,
@@ -323,6 +344,7 @@ impl PlaybackLoopState {
             DeviceChangeAction::None => {}
             DeviceChangeAction::HandleError(error) => self.handle_stream_error(error, now),
             DeviceChangeAction::FallbackSuspendedStream => {
+                crate::log_info!("suspended explicit output device missing, scheduling fallback");
                 self.handle_stream_error(
                     StreamError {
                         kind: StreamErrorKind::Disconnected,
@@ -342,8 +364,12 @@ impl PlaybackLoopState {
                 });
             }
             DeviceChangeAction::ScheduleRetry => {
-                self.recovery
-                    .schedule_device_change(now + DEVICE_CHANGE_DEBOUNCE);
+                if self
+                    .recovery
+                    .schedule_device_change(now + DEVICE_CHANGE_DEBOUNCE)
+                {
+                    crate::log_info!("scheduling playback stream recovery after device change");
+                }
             }
         }
     }
@@ -749,8 +775,9 @@ pub(super) fn playback_loop(
     levels: LevelSink,
     meter: Arc<SharedMeter>,
     meter_wake_queued: Arc<AtomicBool>,
-    device_change_queued: Arc<AtomicBool>,
+    device_change: impl Into<PlaybackDeviceChangeSignal>,
 ) {
+    let device_change = device_change.into();
     let mut state = PlaybackLoopState::new(
         sink,
         levels,
@@ -760,9 +787,10 @@ pub(super) fn playback_loop(
         Box::new(start_playback),
     )
     .with_device_change(
-        device_change_queued,
+        device_change.queued,
         Box::new(crate::device::output_device_exists),
-    );
+    )
+    .with_device_change_drops(device_change.drops);
     let never_incoming = never::<VoiceFrame>();
     let mut incoming_closed = false;
 

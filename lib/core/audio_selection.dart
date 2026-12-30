@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flspeak_ffi/flspeak_ffi.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import 'logging/logger.dart';
 import 'platform/android_audio_routing.dart';
 import 'providers.dart';
 
@@ -176,6 +177,14 @@ class AudioDevicesController extends AsyncNotifier<AudioDevicesView> {
           }
           if (state.asData?.value == null) {
             state = AsyncError(error, stackTrace);
+          } else {
+            logWarn(
+              'failed to refresh audio devices; keeping previous device list',
+              target: 'app',
+              fields: const <String, dynamic>{'op': 'list_audio_devices'},
+              error: error,
+              stackTrace: stackTrace,
+            );
           }
         }
         if (!_refreshDirty) {

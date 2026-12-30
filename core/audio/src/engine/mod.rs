@@ -6,7 +6,7 @@ mod playback_loop;
 mod tests;
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -189,20 +189,56 @@ type DeviceExistsFn = Box<dyn Fn(&str) -> bool + Send>;
 const CAPTURE_FLAG_INPUT_CHANGE: u8 = 1 << 0;
 const CAPTURE_FLAG_TOPOLOGY: u8 = 1 << 1;
 
-fn enqueue_capture_device_signal(sender: &Sender<CaptureCommand>, pending: &AtomicU8, bits: u8) {
+pub(super) struct CaptureDeviceChangeSignal {
+    pub(super) flags: Arc<AtomicU8>,
+    pub(super) drops: Arc<AtomicUsize>,
+}
+
+impl From<Arc<AtomicU8>> for CaptureDeviceChangeSignal {
+    fn from(flags: Arc<AtomicU8>) -> Self {
+        Self {
+            flags,
+            drops: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+}
+
+pub(super) struct PlaybackDeviceChangeSignal {
+    pub(super) queued: Arc<AtomicBool>,
+    pub(super) drops: Arc<AtomicUsize>,
+}
+
+impl From<Arc<AtomicBool>> for PlaybackDeviceChangeSignal {
+    fn from(queued: Arc<AtomicBool>) -> Self {
+        Self {
+            queued,
+            drops: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+}
+
+fn enqueue_capture_device_signal(
+    sender: &Sender<CaptureCommand>,
+    pending: &AtomicU8,
+    bits: u8,
+) -> bool {
     if bits == 0 {
-        return;
+        return false;
     }
     let prev = pending.fetch_or(bits, Ordering::AcqRel);
     if prev == 0 && sender.try_send(CaptureCommand::DeviceChanged).is_err() {
         pending.store(0, Ordering::Release);
+        return true;
     }
+    false
 }
 
-fn enqueue_device_change<T>(sender: &Sender<T>, queued: &AtomicBool, command: T) {
+fn enqueue_device_change<T>(sender: &Sender<T>, queued: &AtomicBool, command: T) -> bool {
     if !queued.swap(true, Ordering::AcqRel) && sender.try_send(command).is_err() {
         queued.store(false, Ordering::Release);
+        return true;
     }
+    false
 }
 
 fn dispatch_device_change(
@@ -212,7 +248,7 @@ fn dispatch_device_change(
     capture_flags: &AtomicU8,
     playback: &Sender<PlaybackCommand>,
     playback_queued: &AtomicBool,
-) {
+) -> (bool, bool) {
     let mut capture_bits = 0u8;
     if notify_topology {
         capture_bits |= CAPTURE_FLAG_TOPOLOGY;
@@ -220,11 +256,14 @@ fn dispatch_device_change(
     if matches!(flow, DeviceFlow::Input | DeviceFlow::All) {
         capture_bits |= CAPTURE_FLAG_INPUT_CHANGE;
     }
-    enqueue_capture_device_signal(capture, capture_flags, capture_bits);
+    let capture_dropped = enqueue_capture_device_signal(capture, capture_flags, capture_bits);
 
-    if matches!(flow, DeviceFlow::Output | DeviceFlow::All) {
-        enqueue_device_change(playback, playback_queued, PlaybackCommand::DeviceChanged);
-    }
+    let playback_dropped = if matches!(flow, DeviceFlow::Output | DeviceFlow::All) {
+        enqueue_device_change(playback, playback_queued, PlaybackCommand::DeviceChanged)
+    } else {
+        false
+    };
+    (capture_dropped, playback_dropped)
 }
 
 /// 音频引擎句柄。Drop 时关闭两条线程并等待 cpal 流释放。
@@ -235,7 +274,9 @@ pub struct VoiceEngine {
     meter: Arc<SharedMeter>,
     watcher: Option<DeviceWatcher>,
     capture_device_change_flags: Arc<AtomicU8>,
+    capture_device_change_drops: Arc<AtomicUsize>,
     playback_device_change_queued: Arc<AtomicBool>,
+    playback_device_change_drops: Arc<AtomicUsize>,
     capture_thread: Option<JoinHandle<()>>,
     playback_thread: Option<JoinHandle<()>>,
 }
@@ -256,7 +297,9 @@ impl VoiceEngine {
         };
         let meter_wake_queued = Arc::new(AtomicBool::new(false));
         let capture_device_change_flags = Arc::new(AtomicU8::new(0));
+        let capture_device_change_drops = Arc::new(AtomicUsize::new(0));
         let playback_device_change_queued = Arc::new(AtomicBool::new(false));
+        let playback_device_change_drops = Arc::new(AtomicUsize::new(0));
 
         let capture_thread = thread::Builder::new()
             .name("voice-capture".into())
@@ -266,7 +309,10 @@ impl VoiceEngine {
                 let loopback = incoming.clone();
                 let playback_wake = playback.clone();
                 let meter_wake = Arc::clone(&meter_wake_queued);
-                let device_change_flags = Arc::clone(&capture_device_change_flags);
+                let device_change = CaptureDeviceChangeSignal {
+                    flags: Arc::clone(&capture_device_change_flags),
+                    drops: Arc::clone(&capture_device_change_drops),
+                };
                 move || {
                     capture_loop(
                         capture_rx,
@@ -275,7 +321,7 @@ impl VoiceEngine {
                         loopback,
                         playback_wake,
                         meter_wake,
-                        device_change_flags,
+                        device_change,
                     )
                 }
             })
@@ -288,7 +334,10 @@ impl VoiceEngine {
             .spawn({
                 let sink = Arc::clone(&sink);
                 let meter = Arc::clone(&meter);
-                let device_change_queued = Arc::clone(&playback_device_change_queued);
+                let device_change = PlaybackDeviceChangeSignal {
+                    queued: Arc::clone(&playback_device_change_queued),
+                    drops: Arc::clone(&playback_device_change_drops),
+                };
                 move || {
                     playback_loop(
                         playback_rx,
@@ -297,7 +346,7 @@ impl VoiceEngine {
                         levels,
                         meter,
                         meter_wake_queued,
-                        device_change_queued,
+                        device_change,
                     )
                 }
             })
@@ -309,10 +358,12 @@ impl VoiceEngine {
         let watcher = match DeviceWatcher::start({
             let capture = capture.clone();
             let capture_flags = Arc::clone(&capture_device_change_flags);
+            let capture_drops = Arc::clone(&capture_device_change_drops);
             let playback = playback.clone();
             let playback_queued = Arc::clone(&playback_device_change_queued);
+            let playback_drops = Arc::clone(&playback_device_change_drops);
             move |flow| {
-                dispatch_device_change(
+                let (capture_dropped, playback_dropped) = dispatch_device_change(
                     flow,
                     true,
                     &capture,
@@ -320,6 +371,12 @@ impl VoiceEngine {
                     &playback,
                     &playback_queued,
                 );
+                if capture_dropped {
+                    capture_drops.fetch_add(1, Ordering::Relaxed);
+                }
+                if playback_dropped {
+                    playback_drops.fetch_add(1, Ordering::Relaxed);
+                }
             }
         }) {
             Ok(watcher) => Some(watcher),
@@ -339,14 +396,16 @@ impl VoiceEngine {
             meter,
             watcher,
             capture_device_change_flags,
+            capture_device_change_drops,
             playback_device_change_queued,
+            playback_device_change_drops,
             capture_thread: Some(capture_thread),
             playback_thread: Some(playback_thread),
         })
     }
 
     pub fn notify_device_change(&self, flow: DeviceFlow) {
-        dispatch_device_change(
+        let (capture_dropped, playback_dropped) = dispatch_device_change(
             flow,
             false,
             &self.capture,
@@ -354,6 +413,14 @@ impl VoiceEngine {
             &self.playback,
             &self.playback_device_change_queued,
         );
+        if capture_dropped {
+            self.capture_device_change_drops
+                .fetch_add(1, Ordering::Relaxed);
+        }
+        if playback_dropped {
+            self.playback_device_change_drops
+                .fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     pub fn incoming_sender(&self) -> IncomingVoiceSender {

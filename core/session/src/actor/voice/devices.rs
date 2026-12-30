@@ -400,12 +400,14 @@ impl Actor {
         if !self.audio_enabled {
             return;
         }
-        tracing::debug!(
+        let engine_active = self.voice_engine_active();
+        tracing::info!(
             target: "session",
             notify_engine,
+            engine_active,
             "audio device topology changed"
         );
-        if notify_engine && self.voice_engine_active() {
+        if notify_engine && engine_active {
             self.voice
                 .notify_device_change(audio::watcher::DeviceFlow::All);
         }

@@ -2,7 +2,7 @@
 
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender, after, never, select_biased};
@@ -134,6 +134,7 @@ pub(super) struct CaptureLoopState {
     pub(super) playback_wake: Sender<PlaybackCommand>,
     pub(super) playback_wake_queued: Arc<AtomicBool>,
     pub(super) device_change_flags: Arc<AtomicU8>,
+    pub(super) device_change_drops: Arc<AtomicUsize>,
     pub(super) last_mic_nonzero: bool,
     pub(super) open_capture: OpenCaptureFn,
     pub(super) device_exists: DeviceExistsFn,
@@ -170,6 +171,7 @@ impl CaptureLoopState {
             playback_wake,
             playback_wake_queued,
             device_change_flags: Arc::new(AtomicU8::new(0)),
+            device_change_drops: Arc::new(AtomicUsize::new(0)),
             last_mic_nonzero: false,
             open_capture,
             device_exists: Box::new(crate::device::input_device_exists),
@@ -183,6 +185,14 @@ impl CaptureLoopState {
     ) -> Self {
         self.device_change_flags = device_change_flags;
         self.device_exists = device_exists;
+        self
+    }
+
+    pub(super) fn with_device_change_drops(
+        mut self,
+        device_change_drops: Arc<AtomicUsize>,
+    ) -> Self {
+        self.device_change_drops = device_change_drops;
         self
     }
 
@@ -582,6 +592,13 @@ impl CaptureLoopState {
                 let _ = reply.send(self.loopback.is_some());
             }
             CaptureCommand::DeviceChanged => {
+                let dropped = self.device_change_drops.swap(0, Ordering::Relaxed);
+                if dropped > 0 {
+                    crate::log_warn!(
+                        dropped = dropped;
+                        "capture device change signals dropped due to full control queue"
+                    );
+                }
                 let flags = self.device_change_flags.swap(0, Ordering::AcqRel);
                 if flags & CAPTURE_FLAG_TOPOLOGY != 0 {
                     (self.sink)(AudioEvent::DeviceTopologyChanged);
@@ -601,6 +618,10 @@ impl CaptureLoopState {
     }
 
     fn handle_device_change(&mut self, now: Instant) {
+        if self.permission_denied {
+            crate::log_debug!("ignoring audio device change while permission denied");
+            return;
+        }
         match evaluate_device_change(
             self.want_active,
             self.permission_denied,
@@ -613,6 +634,7 @@ impl CaptureLoopState {
             DeviceChangeAction::None => {}
             DeviceChangeAction::HandleError(error) => self.handle_stream_error(error, now),
             DeviceChangeAction::FallbackSuspendedStream => {
+                crate::log_info!("suspended explicit input device missing, scheduling fallback");
                 self.handle_stream_error(
                     StreamError {
                         kind: StreamErrorKind::Disconnected,
@@ -632,8 +654,12 @@ impl CaptureLoopState {
                 });
             }
             DeviceChangeAction::ScheduleRetry => {
-                self.recovery
-                    .schedule_device_change(now + DEVICE_CHANGE_DEBOUNCE);
+                if self
+                    .recovery
+                    .schedule_device_change(now + DEVICE_CHANGE_DEBOUNCE)
+                {
+                    crate::log_info!("scheduling capture stream recovery after device change");
+                }
             }
         }
     }
@@ -836,8 +862,9 @@ pub(super) fn capture_loop(
     loopback_playback: IncomingVoiceSender,
     playback_wake: Sender<PlaybackCommand>,
     playback_wake_queued: Arc<AtomicBool>,
-    device_change_flags: Arc<AtomicU8>,
+    device_change: impl Into<CaptureDeviceChangeSignal>,
 ) {
+    let device_change = device_change.into();
     let pipeline = match CapturePipeline::new(crate::format::VOICE_CODEC) {
         Ok(pipeline) => pipeline,
         Err(err) => {
@@ -862,9 +889,10 @@ pub(super) fn capture_loop(
         Box::new(start_capture),
     )
     .with_device_change(
-        device_change_flags,
+        device_change.flags,
         Box::new(crate::device::input_device_exists),
-    );
+    )
+    .with_device_change_drops(device_change.drops);
 
     'capture: loop {
         let now = Instant::now();
