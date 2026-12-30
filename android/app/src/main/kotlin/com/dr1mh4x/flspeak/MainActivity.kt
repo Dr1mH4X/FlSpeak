@@ -38,6 +38,7 @@ class MainActivity : FlutterActivity() {
 
     private var dnsCallback: ConnectivityManager.NetworkCallback? = null
     private var audioRouteController: AndroidAudioRouteController? = null
+    private var audioRoutingChannel: MethodChannel? = null
     private var pendingMicPermissionResult: MethodChannel.Result? = null
     private var pendingNotificationPermissionResult: MethodChannel.Result? = null
     private val pendingSessionSyncResults = mutableSetOf<MethodChannel.Result>()
@@ -62,7 +63,12 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(flutterEngine)
         audioRouteController?.release()
         audioRouteController =
-            AndroidAudioRouteController(this).also { controller ->
+            AndroidAudioRouteController(
+                this,
+                onDevicesChanged = {
+                    audioRoutingChannel?.invokeMethod("onAudioDevicesChanged", null)
+                },
+            ).also { controller ->
                 controller.applyMediaDefaults()
             }
         registerFilesChannel(flutterEngine)
@@ -76,6 +82,8 @@ class MainActivity : FlutterActivity() {
     override fun onDestroy() {
         audioRouteController?.release()
         audioRouteController = null
+        audioRoutingChannel?.setMethodCallHandler(null)
+        audioRoutingChannel = null
         pendingMicPermissionResult?.success("denied")
         pendingMicPermissionResult = null
         pendingNotificationPermissionResult?.success(false)
@@ -173,29 +181,31 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun registerAudioRoutingChannel(flutterEngine: FlutterEngine) {
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "flspeak/audio_routing")
-            .setMethodCallHandler { call, result ->
-                when (call.method) {
-                    "syncAudioRoute" -> {
-                        val sessionActive = call.argument<Boolean>("sessionActive") ?: false
-                        val outputDeviceId = call.argument<String>("outputDeviceId")
-                        val inputDeviceId = call.argument<String>("inputDeviceId")
-                        val micActive = call.argument<Boolean>("micActive") ?: false
-                        audioRouteController?.syncRoute(
-                            sessionActive = sessionActive,
-                            outputDeviceId = outputDeviceId,
-                            inputDeviceId = inputDeviceId,
-                            micActive = micActive,
-                        )
-                        result.success(true)
-                    }
-                    "resetAudioRoute" -> {
-                        audioRouteController?.resetRoute()
-                        result.success(true)
-                    }
-                    else -> result.notImplemented()
+        val channel =
+            MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "flspeak/audio_routing")
+        audioRoutingChannel = channel
+        channel.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "syncAudioRoute" -> {
+                    val sessionActive = call.argument<Boolean>("sessionActive") ?: false
+                    val outputDeviceId = call.argument<String>("outputDeviceId")
+                    val inputDeviceId = call.argument<String>("inputDeviceId")
+                    val micActive = call.argument<Boolean>("micActive") ?: false
+                    audioRouteController?.syncRoute(
+                        sessionActive = sessionActive,
+                        outputDeviceId = outputDeviceId,
+                        inputDeviceId = inputDeviceId,
+                        micActive = micActive,
+                    )
+                    result.success(true)
                 }
+                "resetAudioRoute" -> {
+                    audioRouteController?.resetRoute()
+                    result.success(true)
+                }
+                else -> result.notImplemented()
             }
+        }
     }
 
     private fun registerAppLifecycleChannel(flutterEngine: FlutterEngine) {

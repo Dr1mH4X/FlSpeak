@@ -22,7 +22,10 @@ import androidx.annotation.RequiresApi
  * Bluetooth communication microphone (SCO or BLE headset), and restores media
  * defaults immediately on route change, disconnect, hot-unplug, or teardown.
  */
-class AndroidAudioRouteController(activity: Activity) {
+class AndroidAudioRouteController(
+    activity: Activity,
+    onDevicesChanged: (() -> Unit)? = null,
+) {
     private data class RouteRequest(
         val outputDeviceId: String?,
         val inputDeviceId: String?,
@@ -32,6 +35,7 @@ class AndroidAudioRouteController(activity: Activity) {
     companion object {
         private const val TAG = "AndroidAudioRoute"
         private const val AAUDIO_DEVICE_PREFIX = "aaudio:"
+        private const val DEVICE_CHANGE_DEBOUNCE_MS = 150L
         private val audioLock = Any()
 
         /**
@@ -116,16 +120,28 @@ class AndroidAudioRouteController(activity: Activity) {
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private var activity: Activity? = activity
+    private var onDevicesChangedCallback: (() -> Unit)? = onDevicesChanged
     private var latestRoute: RouteRequest? = null
     private var deviceCallbackRegistered = false
+    private var ignoreNextInitialAddedCallback = false
     private var hasCommunicationRoute = false
     private var activeCommunicationDeviceId: Int? = null
     private var scoRequested = false
     private var released = false
 
+    private val notifyDevicesChangedRunnable = Runnable {
+        if (!released) {
+            onDevicesChangedCallback?.invoke()
+        }
+    }
+
     private val audioDeviceCallback =
         object : AudioDeviceCallback() {
             override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
+                if (ignoreNextInitialAddedCallback) {
+                    ignoreNextInitialAddedCallback = false
+                    return
+                }
                 handleAudioDevicesChanged()
             }
 
@@ -140,6 +156,7 @@ class AndroidAudioRouteController(activity: Activity) {
                 return@runOnMain
             }
             resetRouteOnMain()
+            audioManager()?.let { ensureDeviceCallbackRegistered(it) }
         }
     }
 
@@ -198,6 +215,10 @@ class AndroidAudioRouteController(activity: Activity) {
                 return@runOnMain
             }
             released = true
+            ignoreNextInitialAddedCallback = false
+            mainHandler.removeCallbacks(notifyDevicesChangedRunnable)
+            onDevicesChangedCallback = null
+            audioManager()?.let { unregisterDeviceCallback(it) }
             resetRouteOnMain()
             activity = null
         }
@@ -207,7 +228,6 @@ class AndroidAudioRouteController(activity: Activity) {
         latestRoute = null
         val audioManager = audioManager()
         if (audioManager != null) {
-            unregisterDeviceCallback(audioManager)
             synchronized(audioLock) {
                 applyMediaRouteLocked(audioManager, forceClear = true)
             }
@@ -221,6 +241,8 @@ class AndroidAudioRouteController(activity: Activity) {
         if (released) {
             return
         }
+        mainHandler.removeCallbacks(notifyDevicesChangedRunnable)
+        mainHandler.postDelayed(notifyDevicesChangedRunnable, DEVICE_CHANGE_DEBOUNCE_MS)
         val request = latestRoute ?: return
         val audioManager = audioManager() ?: return
         val streamType =
@@ -417,11 +439,13 @@ class AndroidAudioRouteController(activity: Activity) {
         if (deviceCallbackRegistered) {
             return
         }
+        ignoreNextInitialAddedCallback = true
         audioManager.registerAudioDeviceCallback(audioDeviceCallback, mainHandler)
         deviceCallbackRegistered = true
     }
 
     private fun unregisterDeviceCallback(audioManager: AudioManager) {
+        ignoreNextInitialAddedCallback = false
         if (!deviceCallbackRegistered) {
             return
         }
