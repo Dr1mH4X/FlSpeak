@@ -20,7 +20,7 @@ void main() {
       ? 'No POSIX C++17 compiler available to run native HDR capture math tests'
       : null;
 
-  test('Windows HDR screen capture math, rotation, cursor compositing, and BT.601 I420 conversion pass strict C++17 no-exceptions checks', () async {
+  test('Windows HDR screen capture math, WGC frame dimension clamping, and BT.601 I420 conversion pass strict C++17 no-exceptions checks', () async {
     final tempDir = Directory.systemTemp.createTempSync(
       'flspeak_hdr_capture_math_',
     );

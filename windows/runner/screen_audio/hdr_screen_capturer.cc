@@ -1,28 +1,55 @@
 #ifdef _WIN32
 
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+
 #include "hdr_screen_capturer.h"
 
+#include <asyncinfo.h>
 #include <d3d11.h>
+#include <d3d11_4.h>
 #include <d3dcommon.h>
-#include <dxgi1_5.h>
 #include <dxgi1_6.h>
 #include <objbase.h>
+#include <roapi.h>
+#include <windows.foundation.h>
+#include <windows.foundation.metadata.h>
+#include <windows.graphics.capture.h>
+#include <windows.graphics.capture.interop.h>
+#include <windows.graphics.directx.direct3d11.h>
+#include <windows.graphics.directx.direct3d11.interop.h>
+#include <windows.graphics.directx.h>
+#include <windows.graphics.h>
+#include <windows.security.authorization.appcapabilityaccess.h>
+#include <winstring.h>
 #include <wrl/client.h>
 
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
-#include <cstring>
+#include <cstdio>
 #include <iostream>
+#include <limits>
+#include <memory>
+#include <new>
 #include <string>
 #include <utility>
 #include <vector>
+
+#include "rtc_video_frame.h"
 
 namespace flutter_webrtc_plugin {
 
 namespace {
 
 using Microsoft::WRL::ComPtr;
+namespace WGC = ABI::Windows::Graphics::Capture;
+namespace WGDX = ABI::Windows::Graphics::DirectX;
+namespace WGD3D = ABI::Windows::Graphics::DirectX::Direct3D11;
+namespace WF = ABI::Windows::Foundation;
+namespace Access = ABI::Windows::Security::Authorization::AppCapabilityAccess;
 
 // Local binary-compatible definition of DISPLAYCONFIG_SDR_WHITE_LEVEL so this
 // file builds cleanly regardless of Windows SDK minor revision.
@@ -34,11 +61,13 @@ struct SdrWhiteLevelPacket {
 constexpr DISPLAYCONFIG_DEVICE_INFO_TYPE kDisplayConfigGetSdrWhiteLevel =
     static_cast<DISPLAYCONFIG_DEVICE_INFO_TYPE>(11);
 
+constexpr int32_t kWgcBufferCount = 2;
+constexpr int kMaxDrainFramesPerTick = 4;
+constexpr int kMaxCaptureDimension = 16384;
+constexpr DWORD kFirstFrameWaitMs = 16;
+constexpr DWORD kBorderlessAccessWaitMs = 500;
 constexpr auto kOutputStateRefreshInterval = std::chrono::seconds(1);
 constexpr auto kRecoveryRetryDelay = std::chrono::milliseconds(150);
-// Cap driver-reported pointer shape buffers so malformed metadata cannot trigger
-// an unrecoverable OOM abort under _HAS_EXCEPTIONS=0.
-constexpr UINT kMaxPointerShapeBytes = 16u * 1024u * 1024u;
 
 // Fullscreen triangle vertex shader (no vertex buffer required).
 const char kVertexShaderSource[] =
@@ -48,53 +77,52 @@ const char kVertexShaderSource[] =
     "}\n";
 
 // Normalizes linear scRGB FP16 desktop frames by inv_sdr_white and encodes
-// sRGB while rotating panel-native coordinates into upright desktop space.
-// Passes through BGRA8 SDR frames with rotation only when HDR is turned off
-// mid-session.
+// IEC 61966-2-1 sRGB. WGC delivers upright frames with cursor embedded when
+// enabled, so no rotation or cursor compositing pass is needed.
 const char kPixelShaderSource[] =
     "Texture2D<float4> src : register(t0);\n"
     "cbuffer Params : register(b0) {\n"
     "  float inv_sdr_white;\n"
-    "  int is_linear_fp16;\n"
-    "  int rotation;\n"
-    "  int src_width;\n"
-    "  int src_height;\n"
     "  int pad0;\n"
     "  int pad1;\n"
     "  int pad2;\n"
     "};\n"
     "float4 main(float4 pos : SV_Position) : SV_Target {\n"
-    "  int2 dst = int2(pos.xy);\n"
-    "  int2 coord = dst;\n"
-    "  if (rotation == 1) {\n"
-    "    coord = int2(dst.y, src_height - 1 - dst.x);\n"
-    "  } else if (rotation == 2) {\n"
-    "    coord = int2(src_width - 1 - dst.x, src_height - 1 - dst.y);\n"
-    "  } else if (rotation == 3) {\n"
-    "    coord = int2(src_width - 1 - dst.y, dst.x);\n"
-    "  }\n"
-    "  float3 rgb = src.Load(int3(coord, 0)).rgb;\n"
-    "  if (is_linear_fp16 != 0) {\n"
-    "    float3 lin = saturate(rgb * inv_sdr_white);\n"
-    "    float3 lo = lin * 12.92;\n"
-    "    float3 hi = 1.055 * pow(max(lin, 0.0031308), 1.0 / 2.4) - 0.055;\n"
-    "    rgb = lerp(hi, lo, step(lin, 0.0031308));\n"
-    "  }\n"
-    "  return float4(rgb, 1.0);\n"
+    "  float3 rgb = src.Load(int3(int2(pos.xy), 0)).rgb;\n"
+    "  float3 lin = saturate(rgb * inv_sdr_white);\n"
+    "  float3 lo = lin * 12.92;\n"
+    "  float3 hi = 1.055 * pow(max(lin, 0.0031308), 1.0 / 2.4) - 0.055;\n"
+    "  return float4(lerp(hi, lo, step(lin, 0.0031308)), 1.0);\n"
     "}\n";
 
 struct ShaderParams {
   float inv_sdr_white = 1.0f;
-  int32_t is_linear_fp16 = 0;
-  int32_t rotation = 0;
-  int32_t src_width = 0;
-  int32_t src_height = 0;
   int32_t pad0 = 0;
   int32_t pad1 = 0;
   int32_t pad2 = 0;
 };
-static_assert(sizeof(ShaderParams) == 32,
+static_assert(sizeof(ShaderParams) == 16,
               "D3D11 constant buffer must be 16-byte aligned");
+
+std::string FormatHresult(HRESULT hr) {
+  char buf[16] = {};
+  std::snprintf(buf, sizeof(buf), "0x%08lX", static_cast<unsigned long>(hr));
+  return std::string(buf);
+}
+
+std::string FormatStageError(const char* stage, HRESULT hr) {
+  return std::string(stage) + "=" + FormatHresult(hr);
+}
+
+void AppendError(std::string* dst, const std::string& item) {
+  if (!dst || item.empty()) {
+    return;
+  }
+  if (!dst->empty()) {
+    dst->append("; ");
+  }
+  dst->append(item);
+}
 
 using D3DCompileFn = HRESULT(WINAPI*)(LPCVOID pSrcData,
                                       SIZE_T SrcDataSize,
@@ -107,6 +135,9 @@ using D3DCompileFn = HRESULT(WINAPI*)(LPCVOID pSrcData,
                                       UINT Flags2,
                                       ID3DBlob** ppCode,
                                       ID3DBlob** ppErrorMsgs);
+
+using CreateDirect3D11DeviceFromDXGIDeviceFn =
+    HRESULT(WINAPI*)(IDXGIDevice* dxgiDevice, IInspectable** graphicsDevice);
 
 // Loaded once from System32 so SDR installs never take an import-time
 // dependency on d3dcompiler_47.dll and DLL search order stays restricted.
@@ -131,12 +162,40 @@ D3DCompileFn LoadD3DCompile() {
   return fn;
 }
 
+CreateDirect3D11DeviceFromDXGIDeviceFn LoadCreateDirect3D11Device() {
+  static CreateDirect3D11DeviceFromDXGIDeviceFn fn =
+      []() -> CreateDirect3D11DeviceFromDXGIDeviceFn {
+    // d3d11.dll is statically linked into flutter_webrtc_plugin, so
+    // GetModuleHandleW avoids taking an extra loader reference.
+    HMODULE mod = GetModuleHandleW(L"d3d11.dll");
+    bool loaded_here = false;
+    if (!mod) {
+      mod = LoadLibraryExW(L"d3d11.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+      loaded_here = (mod != nullptr);
+    }
+    if (!mod) {
+      return nullptr;
+    }
+    auto proc = reinterpret_cast<CreateDirect3D11DeviceFromDXGIDeviceFn>(
+        GetProcAddress(mod, "CreateDirect3D11DeviceFromDXGIDevice"));
+    if (!proc && loaded_here) {
+      FreeLibrary(mod);
+    }
+    return proc;
+  }();
+  return fn;
+}
+
 bool CompileHlslShader(const char* source,
                        size_t source_len,
                        const char* target,
-                       ComPtr<ID3DBlob>* out_code) {
+                       ComPtr<ID3DBlob>* out_code,
+                       std::string* out_error) {
   D3DCompileFn compile = LoadD3DCompile();
   if (!compile) {
+    if (out_error) {
+      *out_error = "d3dcompiler_47_unavailable";
+    }
     return false;
   }
   ComPtr<ID3DBlob> code;
@@ -145,17 +204,409 @@ bool CompileHlslShader(const char* source,
       compile(source, source_len, nullptr, nullptr, nullptr, "main", target, 0,
               0, &code, &errors);
   if (FAILED(hr) || !code) {
-    std::string err_msg;
-    if (errors && errors->GetBufferPointer() && errors->GetBufferSize() > 0) {
-      err_msg.assign(static_cast<const char*>(errors->GetBufferPointer()),
-                     errors->GetBufferSize());
+    if (out_error) {
+      *out_error = FormatStageError(target, FAILED(hr) ? hr : E_FAIL);
     }
-    std::cerr << "[HdrScreenCapturer] D3DCompile(" << target << ") failed: 0x"
-              << std::hex << hr << std::dec << " " << err_msg << "\n";
     return false;
   }
   *out_code = std::move(code);
   return true;
+}
+
+class ScopedHString {
+ public:
+  ScopedHString() = default;
+  ~ScopedHString() { Reset(); }
+
+  ScopedHString(const ScopedHString&) = delete;
+  ScopedHString& operator=(const ScopedHString&) = delete;
+
+  HRESULT Init(const wchar_t* text) {
+    Reset();
+    if (!text) {
+      return E_INVALIDARG;
+    }
+    size_t len = 0;
+    while (text[len] != L'\0') {
+      ++len;
+    }
+    if (len > static_cast<size_t>((std::numeric_limits<UINT32>::max)())) {
+      return E_INVALIDARG;
+    }
+    return WindowsCreateString(text, static_cast<UINT32>(len), &value_);
+  }
+
+  void Reset() {
+    if (value_) {
+      WindowsDeleteString(value_);
+      value_ = nullptr;
+    }
+  }
+
+  HSTRING get() const { return value_; }
+
+ private:
+  HSTRING value_ = nullptr;
+};
+
+template <typename Interface>
+HRESULT GetWinRtActivationFactory(const wchar_t* runtime_class_id,
+                                  Interface** out_factory) {
+  if (!out_factory) {
+    return E_POINTER;
+  }
+  *out_factory = nullptr;
+  ScopedHString class_id;
+  HRESULT hr = class_id.Init(runtime_class_id);
+  if (FAILED(hr)) {
+    return hr;
+  }
+  return RoGetActivationFactory(class_id.get(), IID_PPV_ARGS(out_factory));
+}
+
+void CloseWinRtObject(IUnknown* obj) {
+  if (!obj) {
+    return;
+  }
+  ComPtr<WF::IClosable> closable;
+  if (SUCCEEDED(obj->QueryInterface(IID_PPV_ARGS(&closable))) && closable) {
+    closable->Close();
+  }
+}
+
+// Holds a reference and closes a WinRT IClosable object on scope exit unless
+// dismissed, so early caller Resets can never leave a dangling raw pointer.
+class ScopedWinRtClose {
+ public:
+  explicit ScopedWinRtClose(IUnknown* obj = nullptr) : obj_(obj) {}
+  ~ScopedWinRtClose() {
+    if (obj_) {
+      CloseWinRtObject(obj_.Get());
+      obj_.Reset();
+    }
+  }
+
+  ScopedWinRtClose(const ScopedWinRtClose&) = delete;
+  ScopedWinRtClose& operator=(const ScopedWinRtClose&) = delete;
+
+  void Dismiss() { obj_.Reset(); }
+
+ private:
+  ComPtr<IUnknown> obj_;
+};
+
+class ScopedD3dMultithreadLock {
+ public:
+  explicit ScopedD3dMultithreadLock(ID3D11Multithread* mt) : mt_(mt) {
+    if (mt_) {
+      mt_->Enter();
+    }
+  }
+  ~ScopedD3dMultithreadLock() {
+    if (mt_) {
+      mt_->Leave();
+    }
+  }
+
+  ScopedD3dMultithreadLock(const ScopedD3dMultithreadLock&) = delete;
+  ScopedD3dMultithreadLock& operator=(const ScopedD3dMultithreadLock&) = delete;
+
+ private:
+  ID3D11Multithread* mt_;
+};
+
+// Nothrow byte buffer for multi-MB I420 planes under _HAS_EXCEPTIONS=0.
+// Releases old memory before allocating on resize to avoid old+new RAM peaks.
+class NothrowByteBuffer {
+ public:
+  NothrowByteBuffer() = default;
+  ~NothrowByteBuffer() = default;
+
+  NothrowByteBuffer(const NothrowByteBuffer&) = delete;
+  NothrowByteBuffer& operator=(const NothrowByteBuffer&) = delete;
+
+  bool EnsureSize(size_t new_size) {
+    if (new_size == 0) {
+      Reset();
+      return true;
+    }
+    if (data_ && new_size <= capacity_ && new_size >= capacity_ / 2u) {
+      return true;
+    }
+    Reset();
+    std::unique_ptr<uint8_t[]> next(new (std::nothrow) uint8_t[new_size]);
+    if (!next) {
+      return false;
+    }
+    data_ = std::move(next);
+    capacity_ = new_size;
+    return true;
+  }
+
+  void Reset() {
+    data_.reset();
+    capacity_ = 0;
+  }
+
+  uint8_t* data() const { return data_.get(); }
+
+ private:
+  std::unique_ptr<uint8_t[]> data_;
+  size_t capacity_ = 0;
+};
+
+class OwnedWin32Event {
+ public:
+  OwnedWin32Event() = default;
+  explicit OwnedWin32Event(bool manual_reset)
+      : handle_(CreateEventW(nullptr, manual_reset ? TRUE : FALSE, FALSE,
+                             nullptr)) {}
+  ~OwnedWin32Event() {
+    if (handle_) {
+      CloseHandle(handle_);
+      handle_ = nullptr;
+    }
+  }
+
+  OwnedWin32Event(const OwnedWin32Event&) = delete;
+  OwnedWin32Event& operator=(const OwnedWin32Event&) = delete;
+
+  bool IsValid() const { return handle_ != nullptr; }
+  HANDLE get() const { return handle_; }
+  void Signal() const {
+    if (handle_) {
+      SetEvent(handle_);
+    }
+  }
+
+ private:
+  HANDLE handle_ = nullptr;
+};
+
+// Waits for `wait_handle` up to `timeout_ms`, aborting immediately if
+// `stop_handle` is signaled. Returns true iff `wait_handle` became signaled.
+bool WaitWithStop(HANDLE wait_handle, HANDLE stop_handle, DWORD timeout_ms) {
+  if (!wait_handle) {
+    return false;
+  }
+  if (!stop_handle) {
+    return WaitForSingleObject(wait_handle, timeout_ms) == WAIT_OBJECT_0;
+  }
+  const HANDLE handles[2] = {stop_handle, wait_handle};
+  return WaitForMultipleObjects(2, handles, FALSE, timeout_ms) ==
+         (WAIT_OBJECT_0 + 1);
+}
+
+// Shared across WGC worker callbacks and the capture thread so late callbacks
+// racing with teardown can never dereference a destroyed capture context.
+struct WgcSharedSignals {
+  OwnedWin32Event frame_event{false};
+  std::atomic<bool> item_closed{false};
+};
+
+// Minimal agile COM base implementing IUnknown, Interface, IAgileObject, and
+// aggregated Free-Threaded Marshaler (IMarshal) without throwing or WRL
+// RuntimeClass boilerplate.
+template <typename Interface>
+class AgileComBase : public Interface, public IAgileObject {
+ public:
+  AgileComBase() {
+    CoCreateFreeThreadedMarshaler(static_cast<Interface*>(this), &ftm_);
+  }
+
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+    if (!ppv) {
+      return E_POINTER;
+    }
+    if (riid == __uuidof(IUnknown) || riid == __uuidof(Interface)) {
+      *ppv = static_cast<Interface*>(this);
+      AddRef();
+      return S_OK;
+    }
+    if (riid == __uuidof(IAgileObject)) {
+      *ppv = static_cast<IAgileObject*>(this);
+      AddRef();
+      return S_OK;
+    }
+    if (riid == IID_IMarshal && ftm_) {
+      return ftm_->QueryInterface(riid, ppv);
+    }
+    *ppv = nullptr;
+    return E_NOINTERFACE;
+  }
+
+  ULONG STDMETHODCALLTYPE AddRef() override {
+    return ref_count_.fetch_add(1, std::memory_order_relaxed) + 1;
+  }
+
+  ULONG STDMETHODCALLTYPE Release() override {
+    const ULONG remaining =
+        ref_count_.fetch_sub(1, std::memory_order_acq_rel) - 1;
+    if (remaining == 0) {
+      delete this;
+    }
+    return remaining;
+  }
+
+ protected:
+  virtual ~AgileComBase() = default;
+
+ private:
+  std::atomic<ULONG> ref_count_{1};
+  ComPtr<IUnknown> ftm_;
+};
+
+using FrameArrivedHandlerInterface =
+    WF::ITypedEventHandler<WGC::Direct3D11CaptureFramePool*, IInspectable*>;
+
+class AgileFrameArrivedHandler final
+    : public AgileComBase<FrameArrivedHandlerInterface> {
+ public:
+  explicit AgileFrameArrivedHandler(std::shared_ptr<WgcSharedSignals> signals)
+      : signals_(std::move(signals)) {}
+
+  HRESULT STDMETHODCALLTYPE Invoke(WGC::IDirect3D11CaptureFramePool* /*sender*/,
+                                   IInspectable* /*args*/) override {
+    if (signals_) {
+      signals_->frame_event.Signal();
+    }
+    return S_OK;
+  }
+
+ private:
+  ~AgileFrameArrivedHandler() override = default;
+  std::shared_ptr<WgcSharedSignals> signals_;
+};
+
+using ItemClosedHandlerInterface =
+    WF::ITypedEventHandler<WGC::GraphicsCaptureItem*, IInspectable*>;
+
+class AgileItemClosedHandler final
+    : public AgileComBase<ItemClosedHandlerInterface> {
+ public:
+  explicit AgileItemClosedHandler(std::shared_ptr<WgcSharedSignals> signals)
+      : signals_(std::move(signals)) {}
+
+  HRESULT STDMETHODCALLTYPE Invoke(WGC::IGraphicsCaptureItem* /*sender*/,
+                                   IInspectable* /*args*/) override {
+    if (signals_) {
+      signals_->item_closed.store(true, std::memory_order_release);
+      signals_->frame_event.Signal();
+    }
+    return S_OK;
+  }
+
+ private:
+  ~AgileItemClosedHandler() override = default;
+  std::shared_ptr<WgcSharedSignals> signals_;
+};
+
+using BorderlessCompletedInterface =
+    WF::IAsyncOperationCompletedHandler<Access::AppCapabilityAccessStatus>;
+
+class AgileBorderlessCompletedHandler final
+    : public AgileComBase<BorderlessCompletedInterface> {
+ public:
+  explicit AgileBorderlessCompletedHandler(
+      std::shared_ptr<OwnedWin32Event> done_event)
+      : done_event_(std::move(done_event)) {}
+
+  HRESULT STDMETHODCALLTYPE Invoke(
+      WF::IAsyncOperation<Access::AppCapabilityAccessStatus>* /*async_info*/,
+      WF::AsyncStatus /*async_status*/) override {
+    if (done_event_) {
+      done_event_->Signal();
+    }
+    return S_OK;
+  }
+
+ private:
+  ~AgileBorderlessCompletedHandler() override = default;
+  std::shared_ptr<OwnedWin32Event> done_event_;
+};
+
+// Best-effort borderless capability request on Windows 11. Always interruptible
+// by `stop_event` and never hard-blocks setting IsBorderRequired(false) on
+// unpackaged Win32 apps where RequestAccessAsync is unnecessary or unsupported.
+void RequestBorderlessCaptureAccess(HANDLE stop_event) {
+  ComPtr<WF::Metadata::IApiInformationStatics> api_info;
+  if (FAILED(GetWinRtActivationFactory(
+          RuntimeClass_Windows_Foundation_Metadata_ApiInformation,
+          api_info.ReleaseAndGetAddressOf())) ||
+      !api_info) {
+    return;
+  }
+
+  ScopedHString session_type;
+  ScopedHString border_property;
+  if (FAILED(session_type.Init(
+          L"Windows.Graphics.Capture.GraphicsCaptureSession")) ||
+      FAILED(border_property.Init(L"IsBorderRequired"))) {
+    return;
+  }
+
+  boolean has_border_property = 0;
+  if (FAILED(api_info->IsPropertyPresent(session_type.get(),
+                                         border_property.get(),
+                                         &has_border_property)) ||
+      has_border_property == 0) {
+    return;
+  }
+
+  ComPtr<WGC::IGraphicsCaptureAccessStatics> access;
+  if (FAILED(GetWinRtActivationFactory(
+          RuntimeClass_Windows_Graphics_Capture_GraphicsCaptureAccess,
+          access.ReleaseAndGetAddressOf())) ||
+      !access) {
+    return;
+  }
+
+  ComPtr<WF::IAsyncOperation<Access::AppCapabilityAccessStatus>> request;
+  if (FAILED(access->RequestAccessAsync(
+          WGC::GraphicsCaptureAccessKind_Borderless, &request)) ||
+      !request) {
+    return;
+  }
+
+  ComPtr<WF::IAsyncInfo> async_info;
+  (void)request.As(&async_info);
+  struct ScopedAsyncInfoClose {
+    ComPtr<WF::IAsyncInfo> info;
+    ~ScopedAsyncInfoClose() {
+      if (info) {
+        info->Close();
+      }
+    }
+  } close_async{async_info};
+
+  std::shared_ptr<OwnedWin32Event> done_event(
+      new (std::nothrow) OwnedWin32Event(true));
+  if (!done_event || !done_event->IsValid()) {
+    if (async_info) {
+      async_info->Cancel();
+    }
+    return;
+  }
+
+  ComPtr<BorderlessCompletedInterface> handler;
+  handler.Attach(new (std::nothrow) AgileBorderlessCompletedHandler(done_event));
+  if (!handler || FAILED(request->put_Completed(handler.Get()))) {
+    if (async_info) {
+      async_info->Cancel();
+    }
+    return;
+  }
+
+  if (!WaitWithStop(done_event->get(), stop_event, kBorderlessAccessWaitMs)) {
+    if (async_info) {
+      async_info->Cancel();
+    }
+    return;
+  }
+
+  Access::AppCapabilityAccessStatus status =
+      Access::AppCapabilityAccessStatus_DeniedBySystem;
+  (void)request->GetResults(&status);
 }
 
 std::wstring BoundedWideString(const WCHAR* buf, size_t max_chars) {
@@ -173,19 +624,13 @@ bool IsValidDesktopRect(const RECT& rect) {
   return rect.right > rect.left && rect.bottom > rect.top;
 }
 
-hdr_capture::DisplayRotation ToDisplayRotation(DXGI_MODE_ROTATION rotation) {
-  switch (rotation) {
-    case DXGI_MODE_ROTATION_ROTATE90:
-      return hdr_capture::DisplayRotation::kRotate90;
-    case DXGI_MODE_ROTATION_ROTATE180:
-      return hdr_capture::DisplayRotation::kRotate180;
-    case DXGI_MODE_ROTATION_ROTATE270:
-      return hdr_capture::DisplayRotation::kRotate270;
-    case DXGI_MODE_ROTATION_IDENTITY:
-    case DXGI_MODE_ROTATION_UNSPECIFIED:
-    default:
-      return hdr_capture::DisplayRotation::kRotate0;
+bool IsMonitorHandleValid(HMONITOR hmonitor) {
+  if (!hmonitor) {
+    return false;
   }
+  MONITORINFO info = {};
+  info.cbSize = sizeof(info);
+  return GetMonitorInfoW(hmonitor, &info) != FALSE;
 }
 
 std::vector<hdr_capture::GdiDisplayEntry> EnumerateActiveGdiDisplays() {
@@ -213,6 +658,7 @@ struct ResolvedDxgiOutput {
   ComPtr<IDXGIAdapter1> adapter;
   ComPtr<IDXGIOutput> output;
   ComPtr<IDXGIOutput6> output6;
+  HMONITOR hmonitor = nullptr;
   std::wstring device_name;
   LUID adapter_luid = {};
 };
@@ -229,6 +675,7 @@ bool ResolveDxgiOutput(int64_t screen_id,
   struct Candidate {
     ComPtr<IDXGIAdapter1> adapter;
     ComPtr<IDXGIOutput> output;
+    HMONITOR hmonitor = nullptr;
     std::wstring device_name;
     LUID adapter_luid = {};
   };
@@ -274,6 +721,7 @@ bool ResolveDxgiOutput(int64_t screen_id,
       Candidate c;
       c.adapter = adapter;
       c.output = output;
+      c.hmonitor = desc.Monitor;
       c.device_name = std::move(name);
       c.adapter_luid = adapter_desc.AdapterLuid;
       candidates.push_back(std::move(c));
@@ -307,6 +755,7 @@ bool ResolveDxgiOutput(int64_t screen_id,
       out->adapter = std::move(c.adapter);
       out->output = std::move(c.output);
       out->output.As(&out->output6);
+      out->hmonitor = c.hmonitor;
       out->device_name = std::move(c.device_name);
       out->adapter_luid = c.adapter_luid;
       return true;
@@ -315,8 +764,9 @@ bool ResolveDxgiOutput(int64_t screen_id,
   return false;
 }
 
-bool ReadOutputColorMode(IDXGIOutput6* output6,
-                         hdr_capture::DisplayColorMode* out_mode) {
+bool ReadOutputColorInfo(IDXGIOutput6* output6,
+                         hdr_capture::DisplayColorMode* out_mode,
+                         int* out_color_space) {
   if (!output6) {
     return false;
   }
@@ -324,8 +774,13 @@ bool ReadOutputColorMode(IDXGIOutput6* output6,
   if (FAILED(output6->GetDesc1(&desc1))) {
     return false;
   }
-  *out_mode =
-      hdr_capture::ClassifyDxgiColorSpace(static_cast<int>(desc1.ColorSpace));
+  const int cs = static_cast<int>(desc1.ColorSpace);
+  if (out_color_space) {
+    *out_color_space = cs;
+  }
+  if (out_mode) {
+    *out_mode = hdr_capture::ClassifyDxgiColorSpace(cs);
+  }
   return true;
 }
 
@@ -385,7 +840,8 @@ uint32_t QuerySdrWhiteLevel(const std::wstring& device_name) {
     white.header.adapterId = paths[i].targetInfo.adapterId;
     white.header.id = paths[i].targetInfo.id;
     if (DisplayConfigGetDeviceInfo(&white.header) == ERROR_SUCCESS &&
-        white.sdr_white_level >= hdr_capture::kMinValidSdrWhiteLevel) {
+        white.sdr_white_level >= hdr_capture::kMinValidSdrWhiteLevel &&
+        white.sdr_white_level <= hdr_capture::kMaxValidSdrWhiteLevel) {
       return static_cast<uint32_t>(white.sdr_white_level);
     }
   }
@@ -394,6 +850,21 @@ uint32_t QuerySdrWhiteLevel(const std::wstring& device_name) {
 
 bool SameLuid(const LUID& a, const LUID& b) {
   return a.LowPart == b.LowPart && a.HighPart == b.HighPart;
+}
+
+LUID QueryDeviceAdapterLuid(ID3D11Device* device, const LUID& fallback_luid) {
+  if (!device) {
+    return fallback_luid;
+  }
+  ComPtr<IDXGIDevice> dxgi_device;
+  ComPtr<IDXGIAdapter> adapter;
+  DXGI_ADAPTER_DESC desc = {};
+  if (SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(&dxgi_device))) &&
+      dxgi_device && SUCCEEDED(dxgi_device->GetAdapter(&adapter)) && adapter &&
+      SUCCEEDED(adapter->GetDesc(&desc))) {
+    return desc.AdapterLuid;
+  }
+  return fallback_luid;
 }
 
 const char* ColorModeLabel(hdr_capture::DisplayColorMode mode) {
@@ -408,83 +879,77 @@ const char* ColorModeLabel(hdr_capture::DisplayColorMode mode) {
   }
 }
 
-// Releases the acquired IDXGIResource before calling ReleaseFrame() to satisfy
-// DXGI's requirement that desktop surfaces not remain referenced across
-// ReleaseFrame().
-class FrameReleaseGuard {
+// Owns all D3D11/DXGI/WGC WinRT COM state exclusively on the capturer's MTA
+// thread so neither ID3D11DeviceContext nor WGC session objects are touched
+// across threads or COM apartments.
+class WgcHdrCaptureContext {
  public:
-  FrameReleaseGuard(IDXGIOutputDuplication* dupl,
-                    ComPtr<IDXGIResource>* desktop_resource)
-      : dupl_(dupl), desktop_resource_(desktop_resource) {}
-  ~FrameReleaseGuard() {
-    if (desktop_resource_) {
-      desktop_resource_->Reset();
-    }
-    if (dupl_) {
-      dupl_->ReleaseFrame();
-    }
-  }
+  WgcHdrCaptureContext(int64_t screen_id, bool show_cursor, HANDLE stop_event)
+      : screen_id_(screen_id),
+        show_cursor_(show_cursor),
+        stop_event_(stop_event) {}
 
-  FrameReleaseGuard(const FrameReleaseGuard&) = delete;
-  FrameReleaseGuard& operator=(const FrameReleaseGuard&) = delete;
+  ~WgcHdrCaptureContext() { ReleaseAll(); }
 
- private:
-  IDXGIOutputDuplication* dupl_;
-  ComPtr<IDXGIResource>* desktop_resource_;
-};
+  bool Initialize(HdrCaptureInitDiagnostics* out_diag) {
+    HdrCaptureInitDiagnostics diag;
+    diag.capture_path = "fallback";
 
-void ResizeAndTrimBuffer(std::vector<uint8_t>* buf, size_t new_size) {
-  if (new_size == 0) {
-    std::vector<uint8_t>().swap(*buf);
-    return;
-  }
-  if (new_size < buf->capacity() / 2u) {
-    std::vector<uint8_t>(new_size).swap(*buf);
-    return;
-  }
-  buf->resize(new_size);
-}
-
-// Owns all D3D11/DXGI COM state exclusively on the capturer's MTA thread so
-// ID3D11DeviceContext is never touched across threads or COM apartments.
-class D3dHdrCaptureContext {
- public:
-  D3dHdrCaptureContext(int64_t screen_id, bool show_cursor)
-      : screen_id_(screen_id), show_cursor_(show_cursor) {}
-
-  ~D3dHdrCaptureContext() { ReleaseAll(); }
-
-  bool Initialize() {
     ResolvedDxgiOutput resolved;
     if (!ResolveDxgiOutput(screen_id_, device_name_, &resolved)) {
-      std::cerr << "[HdrScreenCapturer] Failed to resolve DXGI output for "
-                   "screen_id="
-                << screen_id_ << ".\n";
+      diag.error = "resolve_dxgi_output_failed";
+      if (out_diag) *out_diag = diag;
       return false;
     }
 
-    if (!CreateDeviceAndShaders(resolved.adapter.Get(),
-                                resolved.adapter_luid)) {
+    int color_space = -1;
+    hdr_capture::DisplayColorMode mode = hdr_capture::DisplayColorMode::kHdr;
+    if (ReadOutputColorInfo(resolved.output6.Get(), &mode, &color_space)) {
+      diag.color_space = color_space;
+    }
+    const uint32_t sdr_white = (mode == hdr_capture::DisplayColorMode::kHdr)
+                                   ? QuerySdrWhiteLevel(resolved.device_name)
+                                   : 0u;
+    diag.sdr_white_level = sdr_white;
+
+    std::string device_error;
+    if (!CreateDeviceAndOptionalShaders(resolved.adapter.Get(),
+                                        resolved.adapter_luid, &device_error)) {
+      diag.error = device_error;
+      if (out_diag) *out_diag = diag;
       ReleaseAll();
       return false;
     }
 
-    if (!BindDuplication(std::move(resolved), /*log_errors=*/true)) {
+    std::string session_error;
+    bool borderless = false;
+    if (!BindWgcSession(std::move(resolved), mode, sdr_white, &borderless,
+                        &session_error)) {
+      AppendError(&diag.error, device_error);
+      AppendError(&diag.error, session_error);
+      if (out_diag) *out_diag = diag;
       ReleaseAll();
       return false;
     }
 
-    std::cerr << "[HdrScreenCapturer] Initialized (screen_id=" << screen_id_
-              << " mode=" << ColorModeLabel(color_mode_)
-              << " sdr_white_level=" << sdr_white_level_
-              << " rotation=" << static_cast<int>(rotation_) << ").\n";
+    diag.capture_path =
+        (active_pixel_format_ ==
+         WGDX::DirectXPixelFormat::DirectXPixelFormat_R16G16B16A16Float)
+            ? "wgc_fp16"
+            : "wgc_bgra8";
+    diag.borderless = borderless;
+    AppendError(&diag.error, device_error);
+    AppendError(&diag.error, session_error);
+    if (out_diag) *out_diag = diag;
     return true;
   }
 
-  bool HasDuplication() const { return duplication_ != nullptr; }
+  bool HasSession() const {
+    return session_ != nullptr && frame_pool_ != nullptr;
+  }
 
   bool ReinitializeAfterLoss(bool force_device_recreate, bool log_errors) {
-    ReleaseDuplication();
+    ReleaseWgcSession();
     if (force_device_recreate ||
         (device_ && FAILED(device_->GetDeviceRemovedReason()))) {
       ReleaseDeviceAndShaders();
@@ -497,44 +962,88 @@ class D3dHdrCaptureContext {
 
     if (!device_ || !SameLuid(adapter_luid_, resolved.adapter_luid)) {
       ReleaseDeviceAndShaders();
-      if (!CreateDeviceAndShaders(resolved.adapter.Get(),
-                                  resolved.adapter_luid)) {
+      std::string dev_err;
+      if (!CreateDeviceAndOptionalShaders(
+              resolved.adapter.Get(), resolved.adapter_luid, &dev_err)) {
+        if (log_errors) {
+          std::cerr << "[HdrScreenCapturer] Recovery device creation failed: "
+                    << dev_err << "\n";
+        }
         return false;
       }
     }
 
-    return BindDuplication(std::move(resolved), log_errors);
+    hdr_capture::DisplayColorMode mode = hdr_capture::DisplayColorMode::kHdr;
+    if (!ReadOutputColorInfo(resolved.output6.Get(), &mode, nullptr)) {
+      mode = color_mode_;
+    }
+    uint32_t sdr_white = 0u;
+    if (mode == hdr_capture::DisplayColorMode::kHdr) {
+      sdr_white = QuerySdrWhiteLevel(resolved.device_name);
+      if (sdr_white == 0u &&
+          color_mode_ == hdr_capture::DisplayColorMode::kHdr) {
+        sdr_white = sdr_white_level_;
+      }
+    }
+    bool borderless = false;
+    std::string session_err;
+    if (!BindWgcSession(std::move(resolved), mode, sdr_white, &borderless,
+                        &session_err)) {
+      if (log_errors) {
+        std::cerr << "[HdrScreenCapturer] Recovery WGC bind failed: "
+                  << session_err << "\n";
+      }
+      return false;
+    }
+    return true;
   }
 
   // Returns true when `out_frame` is ready to deliver, false if capture needs
-  // recovery (`*needs_recovery == true`) or no frame is available yet.
-  bool CaptureNextFrame(bool first_frame,
-                        libwebrtc::scoped_refptr<libwebrtc::RTCVideoFrame>*
-                            out_frame,
-                        bool* needs_recovery,
-                        bool* device_lost) {
+  // recovery (`*needs_recovery == true`) or no frame has arrived yet.
+  bool CaptureNextFrame(
+      bool first_frame,
+      libwebrtc::scoped_refptr<libwebrtc::RTCVideoFrame>* out_frame,
+      bool* needs_recovery,
+      bool* device_lost) {
     *needs_recovery = false;
     *device_lost = false;
 
-    if (!duplication_) {
+    if (!frame_pool_ || !session_ || !signals_) {
       *needs_recovery = true;
       return false;
     }
 
-    if (RefreshOutputState()) {
-      // White level or HDR mode changed; recreate duplication so DWM delivers
-      // an immediate full frame even when the shared monitor is static.
+    if (signals_->item_closed.load(std::memory_order_acquire)) {
       *needs_recovery = true;
       return false;
     }
 
-    DXGI_OUTDUPL_FRAME_INFO frame_info = {};
-    ComPtr<IDXGIResource> desktop_resource;
-    const UINT timeout_ms = first_frame ? 16u : 0u;
-    const HRESULT acquire_hr = duplication_->AcquireNextFrame(
-        timeout_ms, &frame_info, &desktop_resource);
+    if (!RefreshOutputState(device_lost)) {
+      *needs_recovery = true;
+      return false;
+    }
 
-    if (acquire_hr == DXGI_ERROR_WAIT_TIMEOUT) {
+    ComPtr<WGC::IDirect3D11CaptureFrame> latest_frame;
+    if (!DrainLatestFrame(&latest_frame, device_lost)) {
+      *needs_recovery = true;
+      return false;
+    }
+
+    if (!latest_frame && first_frame && signals_->frame_event.IsValid()) {
+      if (WaitWithStop(signals_->frame_event.get(), stop_event_,
+                       kFirstFrameWaitMs)) {
+        if (signals_->item_closed.load(std::memory_order_acquire)) {
+          *needs_recovery = true;
+          return false;
+        }
+        if (!DrainLatestFrame(&latest_frame, device_lost)) {
+          *needs_recovery = true;
+          return false;
+        }
+      }
+    }
+
+    if (!latest_frame) {
       if (last_frame_) {
         *out_frame = last_frame_;
         return true;
@@ -542,88 +1051,68 @@ class D3dHdrCaptureContext {
       return false;
     }
 
-    if (FAILED(acquire_hr)) {
-      if (acquire_hr == DXGI_ERROR_DEVICE_REMOVED ||
-          acquire_hr == DXGI_ERROR_DEVICE_RESET ||
-          (device_ && FAILED(device_->GetDeviceRemovedReason()))) {
-        *device_lost = true;
-      }
-      *needs_recovery = true;
-      return false;
-    }
-
-    FrameReleaseGuard release_guard(duplication_.Get(), &desktop_resource);
-
-    bool cursor_dirty = false;
-    if (show_cursor_) {
-      if (frame_info.LastMouseUpdateTime.QuadPart != 0) {
-        const bool new_visible = (frame_info.PointerPosition.Visible != FALSE);
-        const int new_x =
-            static_cast<int>(frame_info.PointerPosition.Position.x);
-        const int new_y =
-            static_cast<int>(frame_info.PointerPosition.Position.y);
-        if (new_visible != cursor_visible_ || new_x != cursor_x_ ||
-            new_y != cursor_y_) {
-          cursor_visible_ = new_visible;
-          cursor_x_ = new_x;
-          cursor_y_ = new_y;
-          cursor_dirty = true;
-        }
-      }
-
-      if (frame_info.PointerShapeBufferSize > 0) {
-        if (frame_info.PointerShapeBufferSize > kMaxPointerShapeBytes) {
-          cursor_has_shape_ = false;
-          cursor_shape_bytes_ = 0;
-          cursor_dirty = true;
-        } else {
-          std::vector<uint8_t> next_shape(frame_info.PointerShapeBufferSize);
-          UINT required_size = 0;
-          DXGI_OUTDUPL_POINTER_SHAPE_INFO shape_info = {};
-          const HRESULT shape_hr = duplication_->GetFramePointerShape(
-              frame_info.PointerShapeBufferSize, next_shape.data(),
-              &required_size, &shape_info);
-          if (SUCCEEDED(shape_hr) && required_size <= next_shape.size() &&
-              (shape_info.Type == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME ||
-               shape_info.Type == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_COLOR ||
-               shape_info.Type ==
-                   DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MASKED_COLOR)) {
-            cursor_shape_buf_.swap(next_shape);
-            cursor_shape_info_ = shape_info;
-            cursor_shape_bytes_ = required_size;
-            cursor_has_shape_ = true;
-            cursor_dirty = true;
-          } else {
-            cursor_has_shape_ = false;
-            cursor_shape_bytes_ = 0;
-            cursor_dirty = true;
+    ABI::Windows::Graphics::SizeInt32 content_size = {0, 0};
+    ComPtr<ID3D11Texture2D> desktop_tex;
+    D3D11_TEXTURE2D_DESC src_desc = {};
+    bool extracted = false;
+    {
+      ScopedWinRtClose close_frame(latest_frame.Get());
+      HRESULT hr = latest_frame->get_ContentSize(&content_size);
+      if (SUCCEEDED(hr)) {
+        ComPtr<WGD3D::IDirect3DSurface> d3d_surface;
+        hr = latest_frame->get_Surface(&d3d_surface);
+        if (SUCCEEDED(hr) && d3d_surface) {
+          ComPtr<Windows::Graphics::DirectX::Direct3D11::
+                     IDirect3DDxgiInterfaceAccess>
+              dxgi_access;
+          hr = d3d_surface.As(&dxgi_access);
+          if (SUCCEEDED(hr) && dxgi_access) {
+            hr = dxgi_access->GetInterface(IID_PPV_ARGS(&desktop_tex));
+            if (SUCCEEDED(hr) && desktop_tex) {
+              desktop_tex->GetDesc(&src_desc);
+              extracted = true;
+            }
           }
         }
       }
-    }
 
-    bool image_dirty = false;
-    if ((frame_info.AccumulatedFrames > 0 ||
-         frame_info.LastPresentTime.QuadPart != 0) &&
-        desktop_resource) {
-      ComPtr<ID3D11Texture2D> desktop_tex;
-      const HRESULT qi_hr = desktop_resource.As(&desktop_tex);
-      if (FAILED(qi_hr) || !desktop_tex) {
+      if (!extracted) {
+        desktop_tex.Reset();
         *needs_recovery = true;
         return false;
       }
 
-      if (!ConvertAndDownloadDesktopTexture(desktop_tex.Get(), device_lost)) {
+      // If the display grew or rotated beyond the current pool texture,
+      // recreate the pool first rather than publishing a clipped frame.
+      const bool needs_grow_recreate =
+          content_size.Width > 0 && content_size.Height > 0 &&
+          (content_size.Width > static_cast<int>(src_desc.Width) ||
+           content_size.Height > static_cast<int>(src_desc.Height));
+      if (needs_grow_recreate) {
+        desktop_tex.Reset();
+      } else if (!ConvertAndBuildI420Frame(desktop_tex.Get(), src_desc,
+                                           content_size, device_lost)) {
+        desktop_tex.Reset();
+        *needs_recovery = true;
+        return false;
+      } else {
+        desktop_tex.Reset();
+      }
+    }
+    latest_frame.Reset();
+
+    if (content_size.Width > 0 && content_size.Height > 0 &&
+        (content_size.Width != pool_size_.Width ||
+         content_size.Height != pool_size_.Height)) {
+      const HRESULT recreate_hr = frame_pool_->Recreate(
+          direct3d_device_.Get(), active_pixel_format_, kWgcBufferCount,
+          content_size);
+      if (FAILED(recreate_hr)) {
+        CheckDeviceRemoved(recreate_hr, device_lost);
         *needs_recovery = true;
         return false;
       }
-      has_desktop_image_ = true;
-      image_dirty = true;
-    }
-
-    if ((image_dirty || cursor_dirty) && has_desktop_image_ &&
-        !desktop_bgra_.empty() && out_width_ > 0 && out_height_ > 0) {
-      BuildI420Frame(image_dirty);
+      pool_size_ = content_size;
     }
 
     if (last_frame_) {
@@ -634,53 +1123,105 @@ class D3dHdrCaptureContext {
   }
 
  private:
-  bool CreateDeviceAndShaders(IDXGIAdapter1* adapter,
-                              const LUID& adapter_luid) {
+  void CheckDeviceRemoved(HRESULT hr, bool* device_lost) const {
+    if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET ||
+        (device_ && FAILED(device_->GetDeviceRemovedReason()))) {
+      *device_lost = true;
+    }
+  }
+
+  bool CreateDeviceAndOptionalShaders(IDXGIAdapter1* adapter,
+                                      const LUID& adapter_luid,
+                                      std::string* out_error) {
     const D3D_FEATURE_LEVEL feature_levels[] = {
         D3D_FEATURE_LEVEL_11_0,
         D3D_FEATURE_LEVEL_10_1,
         D3D_FEATURE_LEVEL_10_0,
     };
     D3D_FEATURE_LEVEL created_level = D3D_FEATURE_LEVEL_11_0;
-    const HRESULT dev_hr = D3D11CreateDevice(
+    bool used_default_adapter = false;
+    HRESULT dev_hr = D3D11CreateDevice(
         adapter, D3D_DRIVER_TYPE_UNKNOWN, nullptr,
         D3D11_CREATE_DEVICE_BGRA_SUPPORT, feature_levels,
         static_cast<UINT>(ARRAYSIZE(feature_levels)), D3D11_SDK_VERSION,
         &device_, &created_level, &context_);
     if (FAILED(dev_hr) || !device_ || !context_) {
-      std::cerr << "[HdrScreenCapturer] D3D11CreateDevice failed: 0x"
-                << std::hex << dev_hr << std::dec << "\n";
-      return false;
+      device_.Reset();
+      context_.Reset();
+      used_default_adapter = true;
+      dev_hr = D3D11CreateDevice(
+          nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
+          D3D11_CREATE_DEVICE_BGRA_SUPPORT, feature_levels,
+          static_cast<UINT>(ARRAYSIZE(feature_levels)), D3D11_SDK_VERSION,
+          &device_, &created_level, &context_);
+      if (FAILED(dev_hr) || !device_ || !context_) {
+        if (out_error) {
+          *out_error = FormatStageError("D3D11CreateDevice",
+                                        FAILED(dev_hr) ? dev_hr : E_FAIL);
+        }
+        return false;
+      }
     }
 
+    // CreateFreeThreaded accesses ID3D11Device from WGC's internal worker
+    // thread concurrently with our capture thread; require multithread
+    // protection rather than risking unsynchronized immediate-context races.
+    HRESULT mt_hr = context_.As(&multithread_);
+    if (FAILED(mt_hr) || !multithread_) {
+      mt_hr = device_.As(&multithread_);
+    }
+    if (FAILED(mt_hr) || !multithread_) {
+      ReleaseDeviceAndShaders();
+      if (out_error) {
+        *out_error =
+            FormatStageError("QI_ID3D11Multithread", FAILED(mt_hr) ? mt_hr : E_FAIL);
+      }
+      return false;
+    }
+    multithread_->SetMultithreadProtected(TRUE);
+
+    adapter_luid_ = used_default_adapter
+                        ? QueryDeviceAdapterLuid(device_.Get(), adapter_luid)
+                        : adapter_luid;
+    has_shaders_ = false;
+
+    std::string shader_err;
     ComPtr<ID3DBlob> vs_blob;
     ComPtr<ID3DBlob> ps_blob;
     if (!CompileHlslShader(kVertexShaderSource, sizeof(kVertexShaderSource) - 1,
-                           "vs_4_0", &vs_blob) ||
+                           "vs_4_0", &vs_blob, &shader_err) ||
         !CompileHlslShader(kPixelShaderSource, sizeof(kPixelShaderSource) - 1,
-                           "ps_4_0", &ps_blob)) {
-      ReleaseDeviceAndShaders();
-      return false;
+                           "ps_4_0", &ps_blob, &shader_err)) {
+      if (out_error) {
+        *out_error = shader_err;
+      }
+      // Keep the D3D11 device alive so BindWgcSession can still degrade to
+      // WGC BGRA8 ("Force SDR") without requiring shaders.
+      return true;
     }
 
     HRESULT hr = device_->CreateVertexShader(vs_blob->GetBufferPointer(),
                                              vs_blob->GetBufferSize(), nullptr,
                                              &vertex_shader_);
     if (FAILED(hr) || !vertex_shader_) {
-      std::cerr << "[HdrScreenCapturer] CreateVertexShader failed: 0x"
-                << std::hex << hr << std::dec << "\n";
-      ReleaseDeviceAndShaders();
-      return false;
+      ReleaseShadersOnly();
+      if (out_error) {
+        *out_error = FormatStageError("CreateVertexShader",
+                                      FAILED(hr) ? hr : E_FAIL);
+      }
+      return true;
     }
 
     hr = device_->CreatePixelShader(ps_blob->GetBufferPointer(),
                                     ps_blob->GetBufferSize(), nullptr,
                                     &pixel_shader_);
     if (FAILED(hr) || !pixel_shader_) {
-      std::cerr << "[HdrScreenCapturer] CreatePixelShader failed: 0x"
-                << std::hex << hr << std::dec << "\n";
-      ReleaseDeviceAndShaders();
-      return false;
+      ReleaseShadersOnly();
+      if (out_error) {
+        *out_error =
+            FormatStageError("CreatePixelShader", FAILED(hr) ? hr : E_FAIL);
+      }
+      return true;
     }
 
     D3D11_BUFFER_DESC cb_desc = {};
@@ -692,88 +1233,250 @@ class D3dHdrCaptureContext {
     init_data.pSysMem = &init_params;
     hr = device_->CreateBuffer(&cb_desc, &init_data, &params_buffer_);
     if (FAILED(hr) || !params_buffer_) {
-      std::cerr << "[HdrScreenCapturer] CreateBuffer(Params) failed: 0x"
-                << std::hex << hr << std::dec << "\n";
-      ReleaseDeviceAndShaders();
-      return false;
+      ReleaseShadersOnly();
+      if (out_error) {
+        *out_error =
+            FormatStageError("CreateBuffer", FAILED(hr) ? hr : E_FAIL);
+      }
+      return true;
     }
 
-    adapter_luid_ = adapter_luid;
+    has_shaders_ = true;
     return true;
   }
 
-  bool BindDuplication(ResolvedDxgiOutput resolved, bool log_errors) {
-    ComPtr<IDXGIOutput5> output5;
-    HRESULT hr = resolved.output.As(&output5);
-    if (FAILED(hr) || !output5) {
-      if (log_errors) {
-        std::cerr << "[HdrScreenCapturer] IDXGIOutput5 unavailable: 0x"
-                  << std::hex << hr << std::dec << "\n";
-      }
+  bool BindWgcSession(ResolvedDxgiOutput resolved,
+                      hdr_capture::DisplayColorMode mode,
+                      uint32_t sdr_white,
+                      bool* out_borderless,
+                      std::string* out_error) {
+    if (out_borderless) {
+      *out_borderless = false;
+    }
+
+    if (!IsMonitorHandleValid(resolved.hmonitor)) {
+      AppendError(out_error, "invalid_hmonitor");
       return false;
     }
 
-    const DXGI_FORMAT supported_formats[] = {
-        DXGI_FORMAT_R16G16B16A16_FLOAT,
-        DXGI_FORMAT_B8G8R8A8_UNORM,
-    };
-    ComPtr<IDXGIOutputDuplication> duplication;
-    hr = output5->DuplicateOutput1(
-        device_.Get(), 0, static_cast<UINT>(ARRAYSIZE(supported_formats)),
-        supported_formats, &duplication);
-    if (FAILED(hr) || !duplication) {
-      if (log_errors) {
-        std::cerr << "[HdrScreenCapturer] DuplicateOutput1 failed: 0x"
-                  << std::hex << hr << std::dec << "\n";
-      }
+    ComPtr<IDXGIDevice> dxgi_device;
+    HRESULT hr = device_.As(&dxgi_device);
+    if (FAILED(hr) || !dxgi_device) {
+      AppendError(out_error, FormatStageError("QI_IDXGIDevice", hr));
       return false;
     }
 
-    DXGI_OUTDUPL_DESC dupl_desc = {};
-    duplication->GetDesc(&dupl_desc);
+    CreateDirect3D11DeviceFromDXGIDeviceFn create_winrt_d3d =
+        LoadCreateDirect3D11Device();
+    if (!create_winrt_d3d) {
+      AppendError(out_error, "CreateDirect3D11DeviceFromDXGIDevice_missing");
+      return false;
+    }
 
-    hdr_capture::DisplayColorMode mode = hdr_capture::DisplayColorMode::kHdr;
-    if (!ReadOutputColorMode(resolved.output6.Get(), &mode)) {
-      mode = hdr_capture::DisplayColorMode::kHdr;
+    ComPtr<IInspectable> inspectable_device;
+    hr = create_winrt_d3d(dxgi_device.Get(), &inspectable_device);
+    if (FAILED(hr) || !inspectable_device) {
+      AppendError(out_error,
+                  FormatStageError("CreateDirect3D11DeviceFromDXGIDevice", hr));
+      return false;
     }
-    const uint32_t sdr_white = (mode == hdr_capture::DisplayColorMode::kHdr)
-                                   ? QuerySdrWhiteLevel(resolved.device_name)
-                                   : 0u;
-    if (mode == hdr_capture::DisplayColorMode::kHdr && sdr_white == 0u &&
-        !missing_white_level_logged_) {
-      missing_white_level_logged_ = true;
-      std::cerr << "[HdrScreenCapturer] DISPLAYCONFIG_SDR_WHITE_LEVEL "
-                   "unavailable; assuming 80 nits.\n";
+
+    ComPtr<WGD3D::IDirect3DDevice> winrt_device;
+    hr = inspectable_device.As(&winrt_device);
+    if (FAILED(hr) || !winrt_device) {
+      AppendError(out_error, FormatStageError("QI_IDirect3DDevice", hr));
+      return false;
     }
+    ScopedWinRtClose close_winrt_device(winrt_device.Get());
+
+    ComPtr<IGraphicsCaptureItemInterop> item_interop;
+    hr = GetWinRtActivationFactory(
+        RuntimeClass_Windows_Graphics_Capture_GraphicsCaptureItem,
+        item_interop.ReleaseAndGetAddressOf());
+    if (FAILED(hr) || !item_interop) {
+      AppendError(out_error,
+                  FormatStageError("GetActivationFactory_ItemInterop", hr));
+      return false;
+    }
+
+    ComPtr<WGC::IGraphicsCaptureItem> item;
+    hr = item_interop->CreateForMonitor(resolved.hmonitor, IID_PPV_ARGS(&item));
+    if (FAILED(hr) || !item) {
+      AppendError(out_error, FormatStageError("CreateForMonitor", hr));
+      return false;
+    }
+
+    ABI::Windows::Graphics::SizeInt32 item_size = {0, 0};
+    hr = item->get_Size(&item_size);
+    if (FAILED(hr) || item_size.Width <= 0 || item_size.Height <= 0) {
+      AppendError(out_error,
+                  FormatStageError("Item_get_Size", FAILED(hr) ? hr : E_FAIL));
+      return false;
+    }
+
+    ComPtr<WGC::IDirect3D11CaptureFramePoolStatics> pool_statics;
+    hr = GetWinRtActivationFactory(
+        RuntimeClass_Windows_Graphics_Capture_Direct3D11CaptureFramePool,
+        pool_statics.ReleaseAndGetAddressOf());
+    if (FAILED(hr) || !pool_statics) {
+      AppendError(out_error,
+                  FormatStageError("GetActivationFactory_FramePool", hr));
+      return false;
+    }
+
+    ComPtr<WGC::IDirect3D11CaptureFramePoolStatics2> pool_statics2;
+    hr = pool_statics.As(&pool_statics2);
+    if (FAILED(hr) || !pool_statics2) {
+      AppendError(out_error, FormatStageError("QI_FramePoolStatics2", hr));
+      return false;
+    }
+
+    ComPtr<WGC::IDirect3D11CaptureFramePool> frame_pool;
+    WGDX::DirectXPixelFormat chosen_format =
+        WGDX::DirectXPixelFormat::DirectXPixelFormat_B8G8R8A8UIntNormalized;
+
+    if (has_shaders_) {
+      hr = pool_statics2->CreateFreeThreaded(
+          winrt_device.Get(),
+          WGDX::DirectXPixelFormat::DirectXPixelFormat_R16G16B16A16Float,
+          kWgcBufferCount, item_size, &frame_pool);
+      if (SUCCEEDED(hr) && frame_pool) {
+        chosen_format =
+            WGDX::DirectXPixelFormat::DirectXPixelFormat_R16G16B16A16Float;
+      } else {
+        AppendError(out_error,
+                    FormatStageError("CreateFreeThreaded_fp16",
+                                     FAILED(hr) ? hr : E_FAIL));
+        frame_pool.Reset();
+      }
+    }
+
+    if (!frame_pool) {
+      hr = pool_statics2->CreateFreeThreaded(
+          winrt_device.Get(),
+          WGDX::DirectXPixelFormat::DirectXPixelFormat_B8G8R8A8UIntNormalized,
+          kWgcBufferCount, item_size, &frame_pool);
+      if (FAILED(hr) || !frame_pool) {
+        AppendError(out_error,
+                    FormatStageError("CreateFreeThreaded_bgra8",
+                                     FAILED(hr) ? hr : E_FAIL));
+        return false;
+      }
+      chosen_format =
+          WGDX::DirectXPixelFormat::DirectXPixelFormat_B8G8R8A8UIntNormalized;
+    }
+    ScopedWinRtClose close_frame_pool(frame_pool.Get());
+
+    ComPtr<WGC::IGraphicsCaptureSession> session;
+    hr = frame_pool->CreateCaptureSession(item.Get(), &session);
+    if (FAILED(hr) || !session) {
+      AppendError(out_error, FormatStageError("CreateCaptureSession", hr));
+      return false;
+    }
+    ScopedWinRtClose close_session(session.Get());
+
+    ComPtr<WGC::IGraphicsCaptureSession2> session2;
+    if (SUCCEEDED(session.As(&session2)) && session2) {
+      session2->put_IsCursorCaptureEnabled(
+          static_cast<boolean>(show_cursor_ ? 1 : 0));
+    }
+
+    if (!borderless_requested_) {
+      borderless_requested_ = true;
+      RequestBorderlessCaptureAccess(stop_event_);
+    }
+    bool borderless = false;
+    ComPtr<WGC::IGraphicsCaptureSession3> session3;
+    if (SUCCEEDED(session.As(&session3)) && session3) {
+      if (SUCCEEDED(session3->put_IsBorderRequired(static_cast<boolean>(0)))) {
+        borderless = true;
+      }
+    }
+
+    std::shared_ptr<WgcSharedSignals> signals(
+        new (std::nothrow) WgcSharedSignals());
+    if (!signals || !signals->frame_event.IsValid()) {
+      AppendError(out_error, "CreateEvent_failed");
+      return false;
+    }
+
+    ComPtr<ItemClosedHandlerInterface> closed_handler;
+    closed_handler.Attach(new (std::nothrow) AgileItemClosedHandler(signals));
+    EventRegistrationToken closed_token = {};
+    hr = closed_handler ? item->add_Closed(closed_handler.Get(), &closed_token)
+                        : E_OUTOFMEMORY;
+    if (FAILED(hr)) {
+      AppendError(out_error, FormatStageError("add_Closed", hr));
+      return false;
+    }
+
+    ComPtr<FrameArrivedHandlerInterface> frame_handler;
+    frame_handler.Attach(new (std::nothrow) AgileFrameArrivedHandler(signals));
+    EventRegistrationToken frame_token = {};
+    hr = frame_handler
+             ? frame_pool->add_FrameArrived(frame_handler.Get(), &frame_token)
+             : E_OUTOFMEMORY;
+    if (FAILED(hr)) {
+      item->remove_Closed(closed_token);
+      AppendError(out_error, FormatStageError("add_FrameArrived", hr));
+      return false;
+    }
+
+    hr = session->StartCapture();
+    if (FAILED(hr)) {
+      frame_pool->remove_FrameArrived(frame_token);
+      item->remove_Closed(closed_token);
+      AppendError(out_error, FormatStageError("StartCapture", hr));
+      return false;
+    }
+
+    close_session.Dismiss();
+    close_frame_pool.Dismiss();
+    close_winrt_device.Dismiss();
 
     factory_ = std::move(resolved.factory);
     output6_ = std::move(resolved.output6);
+    hmonitor_ = resolved.hmonitor;
     device_name_ = std::move(resolved.device_name);
-    duplication_ = std::move(duplication);
-    rotation_ = ToDisplayRotation(dupl_desc.Rotation);
+    direct3d_device_ = std::move(winrt_device);
+    item_ = std::move(item);
+    frame_pool_ = std::move(frame_pool);
+    session_ = std::move(session);
+    signals_ = std::move(signals);
+    item_closed_token_ = closed_token;
+    has_item_closed_token_ = true;
+    frame_arrived_token_ = frame_token;
+    has_frame_arrived_token_ = true;
+    pool_size_ = item_size;
+    active_pixel_format_ = chosen_format;
     color_mode_ = mode;
     sdr_white_level_ = sdr_white;
     last_state_refresh_ = std::chrono::steady_clock::now();
 
-    cursor_visible_ = false;
-    cursor_has_shape_ = false;
-    cursor_shape_bytes_ = 0;
+    if (out_borderless) {
+      *out_borderless = borderless;
+    }
     return true;
   }
 
-  // Returns true only when the display color mode itself changed (requiring
-  // fresh duplication). SDR white-level slider changes update in-place so the
-  // cursor is preserved and DWM's subsequent frame reflects the new scale.
-  bool RefreshOutputState() {
+  // Refreshes DXGI output HDR status and DISPLAYCONFIG_SDR_WHITE_LEVEL once
+  // per second. Returns false when display topology/GPU changed or Recreate
+  // fails, triggering recovery.
+  bool RefreshOutputState(bool* device_lost) {
     const auto now = std::chrono::steady_clock::now();
     if (now - last_state_refresh_ < kOutputStateRefreshInterval) {
-      return false;
+      return true;
     }
     last_state_refresh_ = now;
 
     if (!factory_ || factory_->IsCurrent() == FALSE) {
       ResolvedDxgiOutput refreshed;
       if (ResolveDxgiOutput(screen_id_, device_name_, &refreshed)) {
+        if ((hmonitor_ != nullptr && refreshed.hmonitor != hmonitor_) ||
+            !SameLuid(refreshed.adapter_luid, adapter_luid_)) {
+          *device_lost = !SameLuid(refreshed.adapter_luid, adapter_luid_);
+          return false;
+        }
         factory_ = std::move(refreshed.factory);
         output6_ = std::move(refreshed.output6);
         device_name_ = std::move(refreshed.device_name);
@@ -784,91 +1487,127 @@ class D3dHdrCaptureContext {
     }
 
     hdr_capture::DisplayColorMode new_mode = color_mode_;
-    ReadOutputColorMode(output6_.Get(), &new_mode);
+    ReadOutputColorInfo(output6_.Get(), &new_mode, nullptr);
     uint32_t new_white = 0u;
     if (new_mode == hdr_capture::DisplayColorMode::kHdr) {
       new_white = QuerySdrWhiteLevel(device_name_);
       if (new_white == 0u &&
           color_mode_ == hdr_capture::DisplayColorMode::kHdr) {
-        // Keep last known level across transient display-config read failures.
         new_white = sdr_white_level_;
       }
     }
 
     if (new_mode == color_mode_ && new_white == sdr_white_level_) {
-      return false;
-    }
-
-    const bool mode_changed = (new_mode != color_mode_);
-    std::cerr << "[HdrScreenCapturer] Output color state changed ("
-              << ColorModeLabel(color_mode_) << "/" << sdr_white_level_
-              << " -> " << ColorModeLabel(new_mode) << "/" << new_white
-              << ").\n";
-    color_mode_ = new_mode;
-    sdr_white_level_ = new_white;
-    return mode_changed;
-  }
-
-  bool EnsureRenderTargets(int width, int height) {
-    if (render_target_ && rtv_ && staging_ && out_width_ == width &&
-        out_height_ == height) {
       return true;
     }
 
-    render_target_.Reset();
-    rtv_.Reset();
-    staging_.Reset();
+    color_mode_ = new_mode;
+    sdr_white_level_ = new_white;
 
-    D3D11_TEXTURE2D_DESC rt_desc = {};
-    rt_desc.Width = static_cast<UINT>(width);
-    rt_desc.Height = static_cast<UINT>(height);
-    rt_desc.MipLevels = 1;
-    rt_desc.ArraySize = 1;
-    rt_desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-    rt_desc.SampleDesc.Count = 1;
-    rt_desc.Usage = D3D11_USAGE_DEFAULT;
-    rt_desc.BindFlags = D3D11_BIND_RENDER_TARGET;
+    // Force WGC to deliver a fresh frame so brightness slider drags or
+    // HDR <-> SDR switches take effect even on a static desktop.
+    if (frame_pool_ && direct3d_device_ && pool_size_.Width > 0 &&
+        pool_size_.Height > 0) {
+      const HRESULT hr = frame_pool_->Recreate(
+          direct3d_device_.Get(), active_pixel_format_, kWgcBufferCount,
+          pool_size_);
+      if (FAILED(hr)) {
+        CheckDeviceRemoved(hr, device_lost);
+        return false;
+      }
+    }
+    return true;
+  }
 
-    HRESULT hr = device_->CreateTexture2D(&rt_desc, nullptr, &render_target_);
-    if (FAILED(hr) || !render_target_) {
-      render_target_.Reset();
+  bool DrainLatestFrame(ComPtr<WGC::IDirect3D11CaptureFrame>* out_frame,
+                        bool* device_lost) {
+    ComPtr<WGC::IDirect3D11CaptureFrame> latest;
+    for (int i = 0; i < kMaxDrainFramesPerTick; ++i) {
+      ComPtr<WGC::IDirect3D11CaptureFrame> next;
+      const HRESULT hr = frame_pool_->TryGetNextFrame(&next);
+      if (FAILED(hr)) {
+        CloseWinRtObject(latest.Get());
+        latest.Reset();
+        CheckDeviceRemoved(hr, device_lost);
+        return false;
+      }
+      if (!next) {
+        break;
+      }
+      // Explicitly close the superseded frame immediately so its pool slot is
+      // returned to WGC right away.
+      if (latest) {
+        CloseWinRtObject(latest.Get());
+        latest.Reset();
+      }
+      latest = std::move(next);
+    }
+    *out_frame = std::move(latest);
+    return true;
+  }
+
+  bool EnsureTargets(int width, int height, bool need_render_target) {
+    if (width <= 0 || height <= 0 || width > kMaxCaptureDimension ||
+        height > kMaxCaptureDimension) {
       return false;
     }
-    hr = device_->CreateRenderTargetView(render_target_.Get(), nullptr, &rtv_);
-    if (FAILED(hr) || !rtv_) {
-      rtv_.Reset();
-      render_target_.Reset();
-      return false;
+    const bool rt_ready = need_render_target
+                              ? (render_target_ != nullptr && rtv_ != nullptr)
+                              : (render_target_ == nullptr && rtv_ == nullptr);
+    if (staging_ && rt_ready && out_width_ == width && out_height_ == height) {
+      return true;
     }
 
-    D3D11_TEXTURE2D_DESC stage_desc = rt_desc;
+    ReleaseTargets();
+
+    D3D11_TEXTURE2D_DESC base_desc = {};
+    base_desc.Width = static_cast<UINT>(width);
+    base_desc.Height = static_cast<UINT>(height);
+    base_desc.MipLevels = 1;
+    base_desc.ArraySize = 1;
+    base_desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    base_desc.SampleDesc.Count = 1;
+
+    if (need_render_target) {
+      D3D11_TEXTURE2D_DESC rt_desc = base_desc;
+      rt_desc.Usage = D3D11_USAGE_DEFAULT;
+      rt_desc.BindFlags = D3D11_BIND_RENDER_TARGET;
+      HRESULT hr = device_->CreateTexture2D(&rt_desc, nullptr, &render_target_);
+      if (FAILED(hr) || !render_target_) {
+        ReleaseTargets();
+        return false;
+      }
+      hr = device_->CreateRenderTargetView(render_target_.Get(), nullptr,
+                                           &rtv_);
+      if (FAILED(hr) || !rtv_) {
+        ReleaseTargets();
+        return false;
+      }
+    }
+
+    D3D11_TEXTURE2D_DESC stage_desc = base_desc;
     stage_desc.Usage = D3D11_USAGE_STAGING;
     stage_desc.BindFlags = 0;
     stage_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-    hr = device_->CreateTexture2D(&stage_desc, nullptr, &staging_);
+    const HRESULT hr = device_->CreateTexture2D(&stage_desc, nullptr, &staging_);
     if (FAILED(hr) || !staging_) {
-      staging_.Reset();
-      rtv_.Reset();
-      render_target_.Reset();
+      ReleaseTargets();
+      return false;
+    }
+
+    const size_t y_bytes =
+        static_cast<size_t>(width) * static_cast<size_t>(height);
+    const size_t uv_w = static_cast<size_t>((width + 1) / 2);
+    const size_t uv_h = static_cast<size_t>((height + 1) / 2);
+    const size_t uv_bytes = uv_w * uv_h;
+    if (!y_plane_.EnsureSize(y_bytes) || !u_plane_.EnsureSize(uv_bytes) ||
+        !v_plane_.EnsureSize(uv_bytes)) {
+      ReleaseTargets();
       return false;
     }
 
     out_width_ = width;
     out_height_ = height;
-    ResizeAndTrimBuffer(&desktop_bgra_, static_cast<size_t>(width) *
-                                            static_cast<size_t>(height) * 4u);
-    const int uv_w = (width + 1) / 2;
-    const int uv_h = (height + 1) / 2;
-    ResizeAndTrimBuffer(&y_plane_, static_cast<size_t>(width) *
-                                       static_cast<size_t>(height));
-    ResizeAndTrimBuffer(&u_plane_,
-                        static_cast<size_t>(uv_w) * static_cast<size_t>(uv_h));
-    ResizeAndTrimBuffer(&v_plane_,
-                        static_cast<size_t>(uv_w) * static_cast<size_t>(uv_h));
-    has_desktop_image_ = false;
-    has_clean_i420_ = false;
-    prev_cursor_rect_ = hdr_capture::PixelRect{};
-    last_frame_ = nullptr;
     return true;
   }
 
@@ -896,232 +1635,215 @@ class D3dHdrCaptureContext {
     return SUCCEEDED(device_->CreateTexture2D(&copy_desc, nullptr, &srv_copy_));
   }
 
-  bool ConvertAndDownloadDesktopTexture(ID3D11Texture2D* desktop_tex,
-                                        bool* device_lost) {
-    D3D11_TEXTURE2D_DESC src_desc = {};
-    desktop_tex->GetDesc(&src_desc);
+  bool ConvertAndBuildI420Frame(ID3D11Texture2D* desktop_tex,
+                                const D3D11_TEXTURE2D_DESC& src_desc,
+                                ABI::Windows::Graphics::SizeInt32 content_size,
+                                bool* device_lost) {
     const bool is_fp16 = (src_desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT);
     const bool is_bgra = (src_desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM);
-    if ((!is_fp16 && !is_bgra) || src_desc.Width == 0 || src_desc.Height == 0) {
+    if (!is_fp16 && !is_bgra) {
+      return false;
+    }
+    if (is_fp16 && !has_shaders_) {
       return false;
     }
 
-    int target_w = 0;
-    int target_h = 0;
-    hdr_capture::RotatedOutputDimensions(
-        static_cast<int>(src_desc.Width), static_cast<int>(src_desc.Height),
-        rotation_, &target_w, &target_h);
-    if (target_w <= 0 || target_h <= 0) {
-      return false;
-    }
-    if (!EnsureRenderTargets(target_w, target_h)) {
-      if (device_ && FAILED(device_->GetDeviceRemovedReason())) {
-        *device_lost = true;
-      }
+    int eff_w = 0;
+    int eff_h = 0;
+    if (!hdr_capture::ClampWgcFrameDimensions(
+            content_size.Width, content_size.Height,
+            static_cast<int>(src_desc.Width), static_cast<int>(src_desc.Height),
+            &eff_w, &eff_h)) {
       return false;
     }
 
-    ID3D11Texture2D* shader_input_tex = desktop_tex;
-    if ((src_desc.BindFlags & D3D11_BIND_SHADER_RESOURCE) == 0) {
-      if (!EnsureSrvCopyTexture(src_desc)) {
-        if (device_ && FAILED(device_->GetDeviceRemovedReason())) {
-          *device_lost = true;
+    if (!EnsureTargets(eff_w, eff_h, /*need_render_target=*/is_fp16)) {
+      CheckDeviceRemoved(S_OK, device_lost);
+      return false;
+    }
+
+    bool converted = false;
+    {
+      ScopedD3dMultithreadLock mt_lock(multithread_.Get());
+
+      if (is_fp16) {
+        ID3D11Texture2D* shader_input_tex = desktop_tex;
+        if ((src_desc.BindFlags & D3D11_BIND_SHADER_RESOURCE) == 0) {
+          if (!EnsureSrvCopyTexture(src_desc)) {
+            CheckDeviceRemoved(S_OK, device_lost);
+            return false;
+          }
+          context_->CopyResource(srv_copy_.Get(), desktop_tex);
+          shader_input_tex = srv_copy_.Get();
+        } else {
+          srv_copy_.Reset();
         }
+
+        ComPtr<ID3D11ShaderResourceView> srv;
+        const HRESULT srv_hr =
+            device_->CreateShaderResourceView(shader_input_tex, nullptr, &srv);
+        if (FAILED(srv_hr) || !srv) {
+          CheckDeviceRemoved(srv_hr, device_lost);
+          return false;
+        }
+
+        ShaderParams params;
+        params.inv_sdr_white =
+            hdr_capture::ComputeInvSdrWhiteScale(color_mode_, sdr_white_level_);
+        context_->UpdateSubresource(params_buffer_.Get(), 0, nullptr, &params,
+                                    0, 0);
+
+        D3D11_VIEWPORT viewport = {};
+        viewport.TopLeftX = 0.0f;
+        viewport.TopLeftY = 0.0f;
+        viewport.Width = static_cast<float>(out_width_);
+        viewport.Height = static_cast<float>(out_height_);
+        viewport.MinDepth = 0.0f;
+        viewport.MaxDepth = 1.0f;
+
+        ID3D11RenderTargetView* rtv_ptr = rtv_.Get();
+        ID3D11ShaderResourceView* srv_ptr = srv.Get();
+        ID3D11Buffer* cb_ptr = params_buffer_.Get();
+        const float blend_factor[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+
+        context_->OMSetRenderTargets(1, &rtv_ptr, nullptr);
+        context_->OMSetBlendState(nullptr, blend_factor, 0xFFFFFFFFu);
+        context_->OMSetDepthStencilState(nullptr, 0);
+        context_->RSSetState(nullptr);
+        context_->RSSetViewports(1, &viewport);
+        context_->IASetInputLayout(nullptr);
+        context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        context_->VSSetShader(vertex_shader_.Get(), nullptr, 0);
+        context_->PSSetShader(pixel_shader_.Get(), nullptr, 0);
+        context_->PSSetConstantBuffers(0, 1, &cb_ptr);
+        context_->PSSetShaderResources(0, 1, &srv_ptr);
+        context_->Draw(3, 0);
+
+        // Unbind SRV/RTV immediately so WGC's frame surface does not stay bound.
+        ID3D11ShaderResourceView* null_srv = nullptr;
+        ID3D11RenderTargetView* null_rtv = nullptr;
+        context_->PSSetShaderResources(0, 1, &null_srv);
+        context_->OMSetRenderTargets(1, &null_rtv, nullptr);
+        srv.Reset();
+
+        context_->CopyResource(staging_.Get(), render_target_.Get());
+      } else {
+        D3D11_BOX copy_box = {};
+        copy_box.left = 0;
+        copy_box.top = 0;
+        copy_box.front = 0;
+        copy_box.right = static_cast<UINT>(out_width_);
+        copy_box.bottom = static_cast<UINT>(out_height_);
+        copy_box.back = 1;
+        context_->CopySubresourceRegion(staging_.Get(), 0, 0, 0, 0, desktop_tex,
+                                        0, &copy_box);
+      }
+
+      D3D11_MAPPED_SUBRESOURCE mapped = {};
+      const HRESULT map_hr =
+          context_->Map(staging_.Get(), 0, D3D11_MAP_READ, 0, &mapped);
+      if (FAILED(map_hr)) {
+        CheckDeviceRemoved(map_hr, device_lost);
         return false;
       }
-      context_->CopyResource(srv_copy_.Get(), desktop_tex);
-      shader_input_tex = srv_copy_.Get();
-    } else {
-      srv_copy_.Reset();
+
+      const uint64_t min_row_bytes = static_cast<uint64_t>(out_width_) * 4u;
+      const bool valid_pitch =
+          mapped.pData != nullptr &&
+          static_cast<uint64_t>(mapped.RowPitch) >= min_row_bytes &&
+          mapped.RowPitch <=
+              static_cast<UINT>((std::numeric_limits<int>::max)());
+      if (valid_pitch) {
+        const int uv_stride = (out_width_ + 1) / 2;
+        const hdr_capture::ConstBgraFrameView bgra_view{
+            static_cast<const uint8_t*>(mapped.pData),
+            static_cast<int>(mapped.RowPitch), out_width_, out_height_};
+        const hdr_capture::I420PlaneViews i420_planes{
+            y_plane_.data(), out_width_, u_plane_.data(), uv_stride,
+            v_plane_.data(), uv_stride};
+        hdr_capture::BgraToI420(bgra_view, i420_planes);
+        converted = true;
+      }
+      context_->Unmap(staging_.Get(), 0);
     }
 
-    ComPtr<ID3D11ShaderResourceView> srv;
-    HRESULT hr = device_->CreateShaderResourceView(shader_input_tex, nullptr,
-                                                   &srv);
-    if (FAILED(hr) || !srv) {
-      if (device_ && FAILED(device_->GetDeviceRemovedReason())) {
-        *device_lost = true;
-      }
+    if (!converted) {
       return false;
     }
 
-    ShaderParams params;
-    params.inv_sdr_white = is_fp16
-                               ? hdr_capture::ComputeInvSdrWhiteScale(
-                                     color_mode_, sdr_white_level_)
-                               : 1.0f;
-    params.is_linear_fp16 = is_fp16 ? 1 : 0;
-    params.rotation = static_cast<int32_t>(rotation_);
-    params.src_width = static_cast<int32_t>(src_desc.Width);
-    params.src_height = static_cast<int32_t>(src_desc.Height);
-    context_->UpdateSubresource(params_buffer_.Get(), 0, nullptr, &params, 0,
-                                0);
-
-    D3D11_VIEWPORT viewport = {};
-    viewport.TopLeftX = 0.0f;
-    viewport.TopLeftY = 0.0f;
-    viewport.Width = static_cast<float>(out_width_);
-    viewport.Height = static_cast<float>(out_height_);
-    viewport.MinDepth = 0.0f;
-    viewport.MaxDepth = 1.0f;
-
-    ID3D11RenderTargetView* rtv_ptr = rtv_.Get();
-    ID3D11ShaderResourceView* srv_ptr = srv.Get();
-    ID3D11Buffer* cb_ptr = params_buffer_.Get();
-    const float blend_factor[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-
-    context_->OMSetRenderTargets(1, &rtv_ptr, nullptr);
-    context_->OMSetBlendState(nullptr, blend_factor, 0xFFFFFFFFu);
-    context_->OMSetDepthStencilState(nullptr, 0);
-    context_->RSSetState(nullptr);
-    context_->RSSetViewports(1, &viewport);
-    context_->IASetInputLayout(nullptr);
-    context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    context_->VSSetShader(vertex_shader_.Get(), nullptr, 0);
-    context_->PSSetShader(pixel_shader_.Get(), nullptr, 0);
-    context_->PSSetConstantBuffers(0, 1, &cb_ptr);
-    context_->PSSetShaderResources(0, 1, &srv_ptr);
-    context_->Draw(3, 0);
-
-    // Unbind SRV/RTV immediately so neither DXGI's acquired desktop image nor
-    // our render target stays bound across CopyResource / ReleaseFrame.
-    ID3D11ShaderResourceView* null_srv = nullptr;
-    ID3D11RenderTargetView* null_rtv = nullptr;
-    context_->PSSetShaderResources(0, 1, &null_srv);
-    context_->OMSetRenderTargets(1, &null_rtv, nullptr);
-    srv.Reset();
-
-    context_->CopyResource(staging_.Get(), render_target_.Get());
-
-    D3D11_MAPPED_SUBRESOURCE mapped = {};
-    hr = context_->Map(staging_.Get(), 0, D3D11_MAP_READ, 0, &mapped);
-    if (FAILED(hr)) {
-      if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
-        *device_lost = true;
-      }
-      return false;
-    }
-
-    const size_t dst_row_bytes = static_cast<size_t>(out_width_) * 4u;
-    const bool valid_pitch =
-        mapped.pData != nullptr && mapped.RowPitch >= dst_row_bytes;
-    if (valid_pitch) {
-      const auto* src_bytes = static_cast<const uint8_t*>(mapped.pData);
-      for (int row = 0; row < out_height_; ++row) {
-        std::memcpy(
-            desktop_bgra_.data() + static_cast<size_t>(row) * dst_row_bytes,
-            src_bytes +
-                static_cast<size_t>(row) * static_cast<size_t>(mapped.RowPitch),
-            dst_row_bytes);
-      }
-    }
-    context_->Unmap(staging_.Get(), 0);
-    return valid_pitch;
-  }
-
-  void BuildI420Frame(bool full_image_dirty) {
-    const int bgra_stride = out_width_ * 4;
-    const hdr_capture::BgraFrameView mutable_frame{
-        desktop_bgra_.data(), bgra_stride, out_width_, out_height_};
-    const hdr_capture::ConstBgraFrameView const_frame{
-        desktop_bgra_.data(), bgra_stride, out_width_, out_height_};
+    // Drop the previous cached frame before allocating the new one so peak CPU
+    // RAM does not double-count two 4K I420 buffers simultaneously.
     const int uv_stride = (out_width_ + 1) / 2;
-    const hdr_capture::I420PlaneViews i420_planes{
-        y_plane_.data(), out_width_, u_plane_.data(), uv_stride,
-        v_plane_.data(), uv_stride};
-
-    const bool draw_cursor = show_cursor_ && cursor_visible_ &&
-                             cursor_has_shape_ && cursor_shape_bytes_ > 0;
-    const hdr_capture::CursorShapeView cursor_shape{
-        static_cast<hdr_capture::PointerShapeType>(cursor_shape_info_.Type),
-        static_cast<int>(cursor_shape_info_.Width),
-        static_cast<int>(cursor_shape_info_.Height),
-        static_cast<int>(cursor_shape_info_.Pitch),
-        cursor_shape_buf_.data(),
-        cursor_shape_bytes_,
-    };
-
-    if (full_image_dirty || !has_clean_i420_) {
-      if (draw_cursor) {
-        hdr_capture::CompositeCursorOntoBgra(
-            mutable_frame, cursor_x_, cursor_y_, cursor_shape, &cursor_backup_);
-      } else {
-        cursor_backup_.rect = hdr_capture::PixelRect{};
-        cursor_backup_.pixels.clear();
-      }
-      hdr_capture::BgraToI420(const_frame, i420_planes);
-      if (!cursor_backup_.empty()) {
-        hdr_capture::RestoreCursorBackup(mutable_frame, cursor_backup_);
-      }
-      prev_cursor_rect_ = cursor_backup_.rect;
-      has_clean_i420_ = true;
-    } else {
-      // Static desktop with cursor movement: only re-convert the old and new
-      // cursor rectangles instead of the full desktop.
-      if (!prev_cursor_rect_.empty()) {
-        hdr_capture::BgraToI420Rect(const_frame, prev_cursor_rect_,
-                                    i420_planes);
-      }
-      if (draw_cursor) {
-        hdr_capture::CompositeCursorOntoBgra(
-            mutable_frame, cursor_x_, cursor_y_, cursor_shape, &cursor_backup_);
-        if (!cursor_backup_.empty()) {
-          hdr_capture::BgraToI420Rect(const_frame, cursor_backup_.rect,
-                                      i420_planes);
-          hdr_capture::RestoreCursorBackup(mutable_frame, cursor_backup_);
-        }
-        prev_cursor_rect_ = cursor_backup_.rect;
-      } else {
-        prev_cursor_rect_ = hdr_capture::PixelRect{};
-      }
-    }
-
+    last_frame_ = nullptr;
     last_frame_ = libwebrtc::RTCVideoFrame::Create(
         out_width_, out_height_, y_plane_.data(), out_width_, u_plane_.data(),
         uv_stride, v_plane_.data(), uv_stride);
+    return last_frame_.get() != nullptr;
   }
 
-  void ReleaseDuplication() {
-    duplication_.Reset();
-    srv_copy_.Reset();
-    cursor_visible_ = false;
-    cursor_has_shape_ = false;
-    cursor_shape_bytes_ = 0;
-    has_desktop_image_ = false;
-    has_clean_i420_ = false;
-    prev_cursor_rect_ = hdr_capture::PixelRect{};
+  void ReleaseTargets() {
+    render_target_.Reset();
+    rtv_.Reset();
+    staging_.Reset();
+    out_width_ = 0;
+    out_height_ = 0;
+    y_plane_.Reset();
+    u_plane_.Reset();
+    v_plane_.Reset();
     last_frame_ = nullptr;
+  }
+
+  void ReleaseShadersOnly() {
+    params_buffer_.Reset();
+    pixel_shader_.Reset();
+    vertex_shader_.Reset();
+    has_shaders_ = false;
+  }
+
+  void ReleaseWgcSession() {
+    if (frame_pool_ && has_frame_arrived_token_) {
+      frame_pool_->remove_FrameArrived(frame_arrived_token_);
+      has_frame_arrived_token_ = false;
+    }
+    if (item_ && has_item_closed_token_) {
+      item_->remove_Closed(item_closed_token_);
+      has_item_closed_token_ = false;
+    }
+    if (session_) {
+      CloseWinRtObject(session_.Get());
+      session_.Reset();
+    }
+    if (frame_pool_) {
+      CloseWinRtObject(frame_pool_.Get());
+      frame_pool_.Reset();
+    }
+    item_.Reset();
+    if (direct3d_device_) {
+      CloseWinRtObject(direct3d_device_.Get());
+      direct3d_device_.Reset();
+    }
+    signals_.reset();
+    srv_copy_.Reset();
+    ReleaseTargets();
+    hmonitor_ = nullptr;
+    pool_size_ = {0, 0};
   }
 
   void ReleaseDeviceAndShaders() {
     if (context_) {
       context_->ClearState();
     }
-    render_target_.Reset();
-    rtv_.Reset();
-    staging_.Reset();
+    ReleaseTargets();
     srv_copy_.Reset();
-    params_buffer_.Reset();
-    pixel_shader_.Reset();
-    vertex_shader_.Reset();
+    ReleaseShadersOnly();
+    multithread_.Reset();
     context_.Reset();
     device_.Reset();
-    out_width_ = 0;
-    out_height_ = 0;
-    has_desktop_image_ = false;
-    has_clean_i420_ = false;
-    prev_cursor_rect_ = hdr_capture::PixelRect{};
-    ResizeAndTrimBuffer(&desktop_bgra_, 0);
-    ResizeAndTrimBuffer(&y_plane_, 0);
-    ResizeAndTrimBuffer(&u_plane_, 0);
-    ResizeAndTrimBuffer(&v_plane_, 0);
-    ResizeAndTrimBuffer(&cursor_backup_.pixels, 0);
-    ResizeAndTrimBuffer(&cursor_shape_buf_, 0);
     adapter_luid_ = {};
   }
 
   void ReleaseAll() {
-    ReleaseDuplication();
+    ReleaseWgcSession();
     ReleaseDeviceAndShaders();
     output6_.Reset();
     factory_.Reset();
@@ -1130,82 +1852,109 @@ class D3dHdrCaptureContext {
 
   const int64_t screen_id_;
   const bool show_cursor_;
+  const HANDLE stop_event_;
 
   ComPtr<IDXGIFactory1> factory_;
   ComPtr<IDXGIOutput6> output6_;
+  HMONITOR hmonitor_ = nullptr;
   std::wstring device_name_;
   LUID adapter_luid_ = {};
 
   ComPtr<ID3D11Device> device_;
   ComPtr<ID3D11DeviceContext> context_;
+  ComPtr<ID3D11Multithread> multithread_;
   ComPtr<ID3D11VertexShader> vertex_shader_;
   ComPtr<ID3D11PixelShader> pixel_shader_;
   ComPtr<ID3D11Buffer> params_buffer_;
+  bool has_shaders_ = false;
   ComPtr<ID3D11Texture2D> render_target_;
   ComPtr<ID3D11RenderTargetView> rtv_;
   ComPtr<ID3D11Texture2D> staging_;
   ComPtr<ID3D11Texture2D> srv_copy_;
-  ComPtr<IDXGIOutputDuplication> duplication_;
 
-  hdr_capture::DisplayRotation rotation_ =
-      hdr_capture::DisplayRotation::kRotate0;
+  ComPtr<WGD3D::IDirect3DDevice> direct3d_device_;
+  ComPtr<WGC::IGraphicsCaptureItem> item_;
+  ComPtr<WGC::IDirect3D11CaptureFramePool> frame_pool_;
+  ComPtr<WGC::IGraphicsCaptureSession> session_;
+  std::shared_ptr<WgcSharedSignals> signals_;
+  EventRegistrationToken item_closed_token_ = {};
+  bool has_item_closed_token_ = false;
+  EventRegistrationToken frame_arrived_token_ = {};
+  bool has_frame_arrived_token_ = false;
+  ABI::Windows::Graphics::SizeInt32 pool_size_ = {0, 0};
+  WGDX::DirectXPixelFormat active_pixel_format_ =
+      WGDX::DirectXPixelFormat::DirectXPixelFormat_B8G8R8A8UIntNormalized;
+  bool borderless_requested_ = false;
+
   hdr_capture::DisplayColorMode color_mode_ =
       hdr_capture::DisplayColorMode::kHdr;
   uint32_t sdr_white_level_ = 0;
-  bool missing_white_level_logged_ = false;
   std::chrono::steady_clock::time_point last_state_refresh_;
 
   int out_width_ = 0;
   int out_height_ = 0;
-  std::vector<uint8_t> desktop_bgra_;
-  std::vector<uint8_t> y_plane_;
-  std::vector<uint8_t> u_plane_;
-  std::vector<uint8_t> v_plane_;
-  hdr_capture::CursorBackup cursor_backup_;
-  hdr_capture::PixelRect prev_cursor_rect_;
-  bool has_desktop_image_ = false;
-  bool has_clean_i420_ = false;
+  NothrowByteBuffer y_plane_;
+  NothrowByteBuffer u_plane_;
+  NothrowByteBuffer v_plane_;
   libwebrtc::scoped_refptr<libwebrtc::RTCVideoFrame> last_frame_;
-
-  bool cursor_visible_ = false;
-  bool cursor_has_shape_ = false;
-  int cursor_x_ = 0;
-  int cursor_y_ = 0;
-  DXGI_OUTDUPL_POINTER_SHAPE_INFO cursor_shape_info_ = {};
-  std::vector<uint8_t> cursor_shape_buf_;
-  size_t cursor_shape_bytes_ = 0;
 };
 
 }  // namespace
 
-bool WindowsHdrScreenCapturer::IsScreenSourceHdr(const std::string& source_id) {
+HdrScreenProbeResult WindowsHdrScreenCapturer::ProbeScreenSource(
+    const std::string& source_id) {
+  HdrScreenProbeResult result;
   int64_t screen_id = -1;
   if (!hdr_capture::ParseScreenSourceId(source_id, &screen_id)) {
-    return false;
+    result.reason = "invalid_source_id";
+    return result;
   }
   ResolvedDxgiOutput resolved;
   if (!ResolveDxgiOutput(screen_id, std::wstring(), &resolved)) {
-    return false;
+    result.reason = "resolve_output_failed";
+    return result;
   }
   hdr_capture::DisplayColorMode mode = hdr_capture::DisplayColorMode::kSdr;
-  if (!ReadOutputColorMode(resolved.output6.Get(), &mode)) {
-    return false;
+  int color_space = -1;
+  if (!ReadOutputColorInfo(resolved.output6.Get(), &mode, &color_space)) {
+    result.reason = "output6_unavailable";
+    return result;
   }
-  return mode == hdr_capture::DisplayColorMode::kHdr;
+  result.probe_succeeded = true;
+  result.color_mode = mode;
+  result.color_space = color_space;
+  result.reason = ColorModeLabel(mode);
+  if (result.is_hdr()) {
+    result.sdr_white_level = QuerySdrWhiteLevel(resolved.device_name);
+  }
+  return result;
 }
 
 libwebrtc::scoped_refptr<WindowsHdrScreenCapturer>
 WindowsHdrScreenCapturer::Create(const std::string& source_id,
                                  double fps,
-                                 bool show_cursor) {
+                                 bool show_cursor,
+                                 HdrCaptureInitDiagnostics* out_diag) {
   int64_t screen_id = -1;
   if (!hdr_capture::ParseScreenSourceId(source_id, &screen_id)) {
+    if (out_diag) {
+      out_diag->capture_path = "fallback";
+      out_diag->error = "invalid_source_id";
+    }
     return nullptr;
   }
-  libwebrtc::scoped_refptr<WindowsHdrScreenCapturer> capturer(
-      new libwebrtc::RefCountedObject<WindowsHdrScreenCapturer>(
-          screen_id, hdr_capture::ClampCaptureFps(fps), show_cursor));
-  if (!capturer->Initialize()) {
+  auto* raw = new (std::nothrow)
+      libwebrtc::RefCountedObject<WindowsHdrScreenCapturer>(
+          screen_id, hdr_capture::ClampCaptureFps(fps), show_cursor);
+  if (!raw) {
+    if (out_diag) {
+      out_diag->capture_path = "fallback";
+      out_diag->error = "out_of_memory";
+    }
+    return nullptr;
+  }
+  libwebrtc::scoped_refptr<WindowsHdrScreenCapturer> capturer(raw);
+  if (!capturer->Initialize(out_diag)) {
     return nullptr;
   }
   return capturer;
@@ -1214,10 +1963,17 @@ WindowsHdrScreenCapturer::Create(const std::string& source_id,
 WindowsHdrScreenCapturer::WindowsHdrScreenCapturer(int64_t screen_id,
                                                    double fps,
                                                    bool show_cursor)
-    : screen_id_(screen_id), fps_(fps), show_cursor_(show_cursor) {}
+    : screen_id_(screen_id),
+      fps_(hdr_capture::ClampCaptureFps(fps)),
+      show_cursor_(show_cursor),
+      stop_event_handle_(CreateEventW(nullptr, TRUE, FALSE, nullptr)) {}
 
 WindowsHdrScreenCapturer::~WindowsHdrScreenCapturer() {
   StopCapture();
+  if (stop_event_handle_) {
+    CloseHandle(static_cast<HANDLE>(stop_event_handle_));
+    stop_event_handle_ = nullptr;
+  }
 }
 
 void WindowsHdrScreenCapturer::SetVideoSource(
@@ -1232,7 +1988,7 @@ void WindowsHdrScreenCapturer::SetOnStopCallback(
   on_stop_ = std::move(on_stop);
 }
 
-bool WindowsHdrScreenCapturer::Initialize() {
+bool WindowsHdrScreenCapturer::Initialize(HdrCaptureInitDiagnostics* out_diag) {
   capture_thread_ = std::thread(&WindowsHdrScreenCapturer::ThreadMain, this);
   {
     std::lock_guard<std::mutex> lock(state_mutex_);
@@ -1242,6 +1998,9 @@ bool WindowsHdrScreenCapturer::Initialize() {
   std::unique_lock<std::mutex> lock(state_mutex_);
   state_cv_.wait(lock, [this] { return init_done_; });
   const bool ok = init_succeeded_;
+  if (out_diag) {
+    *out_diag = init_diag_;
+  }
   lock.unlock();
 
   if (!ok && capture_thread_.joinable()) {
@@ -1287,6 +2046,9 @@ void WindowsHdrScreenCapturer::StopCapture() {
       wait_for_exit = true;
     }
   }
+  if (stop_event_handle_) {
+    SetEvent(static_cast<HANDLE>(stop_event_handle_));
+  }
   state_cv_.notify_all();
 
   if (thread_to_join.joinable()) {
@@ -1309,15 +2071,18 @@ void WindowsHdrScreenCapturer::StopCapture() {
 }
 
 void WindowsHdrScreenCapturer::ThreadMain() {
-  const HRESULT co_hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-  const bool co_initialized = SUCCEEDED(co_hr);
+  const HRESULT ro_hr = RoInitialize(RO_INIT_MULTITHREADED);
+  const bool ro_initialized = SUCCEEDED(ro_hr);
 
   {
-    D3dHdrCaptureContext ctx(screen_id_, show_cursor_);
-    const bool ok = ctx.Initialize();
+    WgcHdrCaptureContext ctx(screen_id_, show_cursor_,
+                             static_cast<HANDLE>(stop_event_handle_));
+    HdrCaptureInitDiagnostics diag;
+    const bool ok = ctx.Initialize(&diag);
 
     {
       std::lock_guard<std::mutex> lock(state_mutex_);
+      init_diag_ = std::move(diag);
       init_succeeded_ = ok;
       init_done_ = true;
     }
@@ -1344,17 +2109,13 @@ void WindowsHdrScreenCapturer::ThreadMain() {
         if (ctx.ReinitializeAfterLoss(force_device_recreate,
                                       /*log_errors=*/!in_recovery)) {
           if (in_recovery) {
-            std::cerr << "[HdrScreenCapturer] Duplication recovered.\n";
+            std::cerr << "[HdrScreenCapturer] WGC capture recovered.\n";
             in_recovery = false;
           }
           first_frame = true;
           return true;
         }
-        if (!in_recovery) {
-          std::cerr << "[HdrScreenCapturer] Capture interrupted (device_lost="
-                    << (force_device_recreate ? 1 : 0) << "); retrying.\n";
-          in_recovery = true;
-        }
+        in_recovery = true;
         next_tick = std::chrono::steady_clock::now() + kRecoveryRetryDelay;
         return false;
       };
@@ -1375,7 +2136,7 @@ void WindowsHdrScreenCapturer::ThreadMain() {
           }
         }
 
-        if (!ctx.HasDuplication()) {
+        if (!ctx.HasSession()) {
           if (!attempt_recovery(/*force_device_recreate=*/false)) {
             continue;
           }
@@ -1405,8 +2166,8 @@ void WindowsHdrScreenCapturer::ThreadMain() {
     }
   }
 
-  if (co_initialized) {
-    CoUninitialize();
+  if (ro_initialized) {
+    RoUninitialize();
   }
 
   {

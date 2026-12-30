@@ -48,9 +48,16 @@ void TestInvSdrWhiteScale() {
   EXPECT_NEAR(ComputeInvSdrWhiteScale(DisplayColorMode::kHdr, 6000),
               1.0f / 6.0f, 1e-6);
 
-  // Missing or implausibly tiny driver value falls back safely to 80 nits (1.0).
+  // Missing, implausibly tiny, or implausibly huge driver value falls back
+  // safely to 80 nits (1.0).
   EXPECT_NEAR(ComputeInvSdrWhiteScale(DisplayColorMode::kHdr, 0), 1.0f, 1e-6);
   EXPECT_NEAR(ComputeInvSdrWhiteScale(DisplayColorMode::kHdr, 10), 1.0f, 1e-6);
+  EXPECT_NEAR(ComputeInvSdrWhiteScale(DisplayColorMode::kHdr,
+                                      kMaxValidSdrWhiteLevel + 1),
+              1.0f, 1e-6);
+  EXPECT_NEAR(ComputeInvSdrWhiteScale(DisplayColorMode::kHdr,
+                                      kMaxValidSdrWhiteLevel),
+              1000.0f / static_cast<float>(kMaxValidSdrWhiteLevel), 1e-6);
 
   // Windows 11 ACM/WCG SDR and classic SDR must NEVER divide by SDR white level.
   EXPECT_NEAR(ComputeInvSdrWhiteScale(DisplayColorMode::kWcgSdr, 3000), 1.0f,
@@ -109,63 +116,35 @@ void TestClampCaptureFps() {
   EXPECT_NEAR(ClampCaptureFps(144.0), 60.0, 1e-6);
 }
 
-void TestRotationMapping() {
-  constexpr int kSrcW = 4;
-  constexpr int kSrcH = 2;
+void TestClampWgcFrameDimensions() {
+  int w = 0;
+  int h = 0;
+  EXPECT_TRUE(ClampWgcFrameDimensions(2560, 1440, 2560, 1440, &w, &h));
+  EXPECT_EQ(w, 2560);
+  EXPECT_EQ(h, 1440);
 
-  const DisplayRotation rotations[] = {
-      DisplayRotation::kRotate0,
-      DisplayRotation::kRotate90,
-      DisplayRotation::kRotate180,
-      DisplayRotation::kRotate270,
-  };
+  // Mid-resize shrink: ContentSize is smaller than the backing texture.
+  EXPECT_TRUE(ClampWgcFrameDimensions(1920, 1080, 2560, 1440, &w, &h));
+  EXPECT_EQ(w, 1920);
+  EXPECT_EQ(h, 1080);
 
-  for (DisplayRotation rot : rotations) {
-    int out_w = 0;
-    int out_h = 0;
-    RotatedOutputDimensions(kSrcW, kSrcH, rot, &out_w, &out_h);
-    if (rot == DisplayRotation::kRotate90 ||
-        rot == DisplayRotation::kRotate270) {
-      EXPECT_EQ(out_w, kSrcH);
-      EXPECT_EQ(out_h, kSrcW);
-    } else {
-      EXPECT_EQ(out_w, kSrcW);
-      EXPECT_EQ(out_h, kSrcH);
-    }
+  // Mid-resize grow: ContentSize exceeds the old pool texture before Recreate.
+  EXPECT_TRUE(ClampWgcFrameDimensions(3840, 2160, 2560, 1440, &w, &h));
+  EXPECT_EQ(w, 2560);
+  EXPECT_EQ(h, 1440);
 
-    // Verify bijective mapping over all source pixels.
-    std::vector<int> visits(static_cast<size_t>(kSrcW * kSrcH), 0);
-    for (int dy = 0; dy < out_h; ++dy) {
-      for (int dx = 0; dx < out_w; ++dx) {
-        int sx = -1;
-        int sy = -1;
-        MapRotatedPixelToSource(dx, dy, kSrcW, kSrcH, rot, &sx, &sy);
-        EXPECT_TRUE(sx >= 0 && sx < kSrcW);
-        EXPECT_TRUE(sy >= 0 && sy < kSrcH);
-        visits[static_cast<size_t>(sy * kSrcW + sx)] += 1;
-      }
-    }
-    for (int count : visits) {
-      EXPECT_EQ(count, 1);
-    }
-  }
+  // Mixed orientation transition (landscape -> portrait before Recreate).
+  EXPECT_TRUE(ClampWgcFrameDimensions(1440, 2560, 2560, 1440, &w, &h));
+  EXPECT_EQ(w, 1440);
+  EXPECT_EQ(h, 1440);
 
-  // Verify exact top-left corner mapping for clockwise 90, 180, 270.
-  int sx = 0, sy = 0;
-  MapRotatedPixelToSource(0, 0, kSrcW, kSrcH, DisplayRotation::kRotate90, &sx,
-                          &sy);
-  EXPECT_EQ(sx, 0);
-  EXPECT_EQ(sy, kSrcH - 1);
-
-  MapRotatedPixelToSource(0, 0, kSrcW, kSrcH, DisplayRotation::kRotate180, &sx,
-                          &sy);
-  EXPECT_EQ(sx, kSrcW - 1);
-  EXPECT_EQ(sy, kSrcH - 1);
-
-  MapRotatedPixelToSource(0, 0, kSrcW, kSrcH, DisplayRotation::kRotate270, &sx,
-                          &sy);
-  EXPECT_EQ(sx, kSrcW - 1);
-  EXPECT_EQ(sy, 0);
+  // Invalid dimensions or null outputs are rejected cleanly.
+  EXPECT_TRUE(!ClampWgcFrameDimensions(0, 1080, 1920, 1080, &w, &h));
+  EXPECT_TRUE(!ClampWgcFrameDimensions(1920, -1, 1920, 1080, &w, &h));
+  EXPECT_TRUE(!ClampWgcFrameDimensions(1920, 1080, 0, 1080, &w, &h));
+  EXPECT_TRUE(!ClampWgcFrameDimensions(1920, 1080, 1920, 0, &w, &h));
+  EXPECT_TRUE(!ClampWgcFrameDimensions(1920, 1080, 1920, 1080, nullptr, &h));
+  EXPECT_TRUE(!ClampWgcFrameDimensions(1920, 1080, 1920, 1080, &w, nullptr));
 }
 
 void TestScreenSourceIdResolution() {
@@ -178,6 +157,7 @@ void TestScreenSourceIdResolution() {
   EXPECT_TRUE(!ParseScreenSourceId("-1", &parsed));
   EXPECT_TRUE(!ParseScreenSourceId("1abc", &parsed));
   EXPECT_TRUE(!ParseScreenSourceId(" 0", &parsed));
+  EXPECT_TRUE(!ParseScreenSourceId("0", nullptr));
 
   // Non-contiguous GDI display indices (e.g. DISPLAY2 disabled) plus one DXGI
   // output missing from GDI.
@@ -203,106 +183,7 @@ void TestScreenSourceIdResolution() {
 
   EXPECT_TRUE(!ResolveScreenIdToDeviceName(1, gdi, dxgi, &resolved));
   EXPECT_TRUE(!ResolveScreenIdToDeviceName(-1, gdi, dxgi, &resolved));
-}
-
-void TestCursorCompositingAndRestore() {
-  constexpr int kW = 6;
-  constexpr int kH = 4;
-  constexpr int kStride = kW * 4;
-  std::vector<uint8_t> frame(static_cast<size_t>(kH * kStride));
-  for (int y = 0; y < kH; ++y) {
-    for (int x = 0; x < kW; ++x) {
-      const size_t idx = static_cast<size_t>(y * kStride + x * 4);
-      frame[idx + 0] = static_cast<uint8_t>(20 + x * 10);
-      frame[idx + 1] = static_cast<uint8_t>(40 + y * 20);
-      frame[idx + 2] = static_cast<uint8_t>(100 + x * 5);
-      frame[idx + 3] = 255;
-    }
-  }
-  const std::vector<uint8_t> original = frame;
-  const BgraFrameView frame_view{frame.data(), kStride, kW, kH};
-
-  // 1. Monochrome 4x1 cursor covering all 4 (AND, XOR) truth-table combinations:
-  // x=0: (0,0)=black, x=1: (0,1)=white, x=2: (1,0)=transparent, x=3: (1,1)=invert.
-  const uint8_t mono_shape[2] = {
-      0x30u,  // AND bits: 0, 0, 1, 1
-      0x50u,  // XOR bits: 0, 1, 0, 1
-  };
-  CursorBackup backup;
-  CompositeCursorOntoBgra(
-      frame_view, 1, 1,
-      CursorShapeView{PointerShapeType::kMonochrome, 4, 2, 1, mono_shape,
-                      sizeof(mono_shape)},
-      &backup);
-  const size_t row1 = static_cast<size_t>(1 * kStride);
-  // (1,1) -> black
-  EXPECT_EQ(frame[row1 + 1 * 4 + 0], 0);
-  EXPECT_EQ(frame[row1 + 1 * 4 + 1], 0);
-  EXPECT_EQ(frame[row1 + 1 * 4 + 2], 0);
-  // (2,1) -> white
-  EXPECT_EQ(frame[row1 + 2 * 4 + 0], 255);
-  EXPECT_EQ(frame[row1 + 2 * 4 + 1], 255);
-  EXPECT_EQ(frame[row1 + 2 * 4 + 2], 255);
-  // (3,1) -> unchanged
-  EXPECT_EQ(frame[row1 + 3 * 4 + 0], original[row1 + 3 * 4 + 0]);
-  EXPECT_EQ(frame[row1 + 3 * 4 + 1], original[row1 + 3 * 4 + 1]);
-  EXPECT_EQ(frame[row1 + 3 * 4 + 2], original[row1 + 3 * 4 + 2]);
-  // (4,1) -> inverted
-  EXPECT_EQ(frame[row1 + 4 * 4 + 0],
-            static_cast<uint8_t>(original[row1 + 4 * 4 + 0] ^ 0xFFu));
-  EXPECT_EQ(frame[row1 + 4 * 4 + 1],
-            static_cast<uint8_t>(original[row1 + 4 * 4 + 1] ^ 0xFFu));
-  EXPECT_EQ(frame[row1 + 4 * 4 + 2],
-            static_cast<uint8_t>(original[row1 + 4 * 4 + 2] ^ 0xFFu));
-
-  RestoreCursorBackup(frame_view, backup);
-  EXPECT_EQ(frame, original);
-
-  // 2. Color cursor with negative top-left (partial clip) and alpha blending.
-  const uint8_t color_shape[8] = {
-      10, 20, 30, 255,   // clipped off-screen at x=-1
-      200, 100, 50, 128, // blended at (0, 0)
-  };
-  CompositeCursorOntoBgra(
-      frame_view, -1, 0,
-      CursorShapeView{PointerShapeType::kColor, 2, 1, 8, color_shape,
-                      sizeof(color_shape)},
-      &backup);
-  EXPECT_EQ(backup.rect.x, 0);
-  EXPECT_EQ(backup.rect.y, 0);
-  EXPECT_EQ(backup.rect.width, 1);
-  EXPECT_EQ(backup.rect.height, 1);
-  // (200 * 128 + 20 * 127 + 127) / 255 == 110
-  EXPECT_EQ(frame[0], 110);
-  RestoreCursorBackup(frame_view, backup);
-  EXPECT_EQ(frame, original);
-
-  // 3. Masked-color cursor: alpha==0 replaces, alpha==0xFF XORs.
-  const uint8_t masked_shape[8] = {
-      5, 6, 7, 0x00u,
-      0xFFu, 0x00u, 0x0Fu, 0xFFu,
-  };
-  CompositeCursorOntoBgra(
-      frame_view, 0, 0,
-      CursorShapeView{PointerShapeType::kMaskedColor, 2, 1, 8, masked_shape,
-                      sizeof(masked_shape)},
-      &backup);
-  EXPECT_EQ(frame[0], 5);
-  EXPECT_EQ(frame[1], 6);
-  EXPECT_EQ(frame[2], 7);
-  EXPECT_EQ(frame[4], static_cast<uint8_t>(original[4] ^ 0xFFu));
-  EXPECT_EQ(frame[5], original[5]);
-  EXPECT_EQ(frame[6], static_cast<uint8_t>(original[6] ^ 0x0Fu));
-  RestoreCursorBackup(frame_view, backup);
-  EXPECT_EQ(frame, original);
-
-  // 4. Truncated shape buffer safely no-ops without modifying frame.
-  CompositeCursorOntoBgra(
-      frame_view, 0, 0,
-      CursorShapeView{PointerShapeType::kColor, 2, 2, 8, color_shape, 4},
-      &backup);
-  EXPECT_TRUE(backup.empty());
-  EXPECT_EQ(frame, original);
+  EXPECT_TRUE(!ResolveScreenIdToDeviceName(0, gdi, dxgi, nullptr));
 }
 
 void TestBgraToI420PrimariesAndOddDimensions() {
@@ -410,113 +291,33 @@ void TestBgraToI420PrimariesAndOddDimensions() {
   }
 }
 
-void TestIncrementalCursorI420RectMatchesFullFrame() {
-  // Odd-sized frame (9x7) with gradient background to verify 2x2 block
-  // alignment when erasing old cursor and drawing new cursor at odd coordinates.
-  constexpr int kW = 9;
-  constexpr int kH = 7;
-  constexpr int kStride = kW * 4;
-  constexpr int kUvW = (kW + 1) / 2;
-  constexpr int kUvH = (kH + 1) / 2;
-
-  std::vector<uint8_t> bgra(static_cast<size_t>(kH * kStride));
-  for (int y = 0; y < kH; ++y) {
-    for (int x = 0; x < kW; ++x) {
-      const size_t idx = static_cast<size_t>(y * kStride + x * 4);
-      bgra[idx + 0] = static_cast<uint8_t>(x * 25);
-      bgra[idx + 1] = static_cast<uint8_t>(y * 30);
-      bgra[idx + 2] = static_cast<uint8_t>(50 + (x + y) * 10);
-      bgra[idx + 3] = 255;
-    }
-  }
-
-  const uint8_t cursor_pixels[16] = {
-      0,   255, 0,   255, 255, 0,   0,   255,
-      0,   0,   255, 255, 255, 255, 255, 192,
-  };
-  const CursorShapeView cursor{PointerShapeType::kColor, 2, 2, 8, cursor_pixels,
-                               sizeof(cursor_pixels)};
-  const BgraFrameView mut_view{bgra.data(), kStride, kW, kH};
-  const ConstBgraFrameView const_view{bgra.data(), kStride, kW, kH};
-
-  std::vector<uint8_t> inc_y(static_cast<size_t>(kW * kH));
-  std::vector<uint8_t> inc_u(static_cast<size_t>(kUvW * kUvH));
-  std::vector<uint8_t> inc_v(static_cast<size_t>(kUvW * kUvH));
-  const I420PlaneViews inc_planes{inc_y.data(), kW, inc_u.data(), kUvW,
-                                  inc_v.data(), kUvW};
-
-  // Frame 1: cursor at (1, 1) -> full-frame convert then restore clean bgra.
-  CursorBackup backup1;
-  CompositeCursorOntoBgra(mut_view, 1, 1, cursor, &backup1);
-  BgraToI420(const_view, inc_planes);
-  RestoreCursorBackup(mut_view, backup1);
-
-  // Frame 2: cursor moves to (7, 5) (touching odd right/bottom edges) via
-  // incremental BgraToI420Rect erase + redraw.
-  BgraToI420Rect(const_view, backup1.rect, inc_planes);
-  CursorBackup backup2;
-  CompositeCursorOntoBgra(mut_view, 7, 5, cursor, &backup2);
-  BgraToI420Rect(const_view, backup2.rect, inc_planes);
-  RestoreCursorBackup(mut_view, backup2);
-
-  // Reference: full-frame conversion with cursor directly at (7, 5).
-  std::vector<uint8_t> ref_y(static_cast<size_t>(kW * kH));
-  std::vector<uint8_t> ref_u(static_cast<size_t>(kUvW * kUvH));
-  std::vector<uint8_t> ref_v(static_cast<size_t>(kUvW * kUvH));
-  const I420PlaneViews ref_planes{ref_y.data(), kW, ref_u.data(), kUvW,
-                                  ref_v.data(), kUvW};
-  CursorBackup ref_backup;
-  CompositeCursorOntoBgra(mut_view, 7, 5, cursor, &ref_backup);
-  BgraToI420(const_view, ref_planes);
-  RestoreCursorBackup(mut_view, ref_backup);
-
-  EXPECT_EQ(inc_y, ref_y);
-  EXPECT_EQ(inc_u, ref_u);
-  EXPECT_EQ(inc_v, ref_v);
-}
-
-void TestOverflowAndBoundsGuards() {
-  uint8_t pixel[16] = {10, 20, 30, 255, 40, 50, 60, 255,
-                       70, 80, 90, 255, 100, 110, 120, 255};
-  const std::vector<uint8_t> original(pixel, pixel + sizeof(pixel));
-  const BgraFrameView frame{pixel, 8, 2, 2};
-  CursorBackup backup;
-
-  // Signed int overflow attempt in shape.width * 4 (0x40000001 * 4 == 4 in 32-bit).
-  const uint8_t tiny_shape[4] = {1, 2, 3, 255};
-  CompositeCursorOntoBgra(
-      frame, 0, 0,
-      CursorShapeView{PointerShapeType::kColor, 0x40000001, 1, 4, tiny_shape,
-                      sizeof(tiny_shape)},
-      &backup);
-  EXPECT_TRUE(backup.empty());
-  EXPECT_TRUE(std::vector<uint8_t>(pixel, pixel + sizeof(pixel)) == original);
-
-  // Signed int overflow attempt in cursor_x + shape.width near INT_MAX.
-  CompositeCursorOntoBgra(
-      frame, std::numeric_limits<int>::max() - 1, 0,
-      CursorShapeView{PointerShapeType::kColor, 4, 1, 16, pixel, sizeof(pixel)},
-      &backup);
-  EXPECT_TRUE(backup.empty());
-  EXPECT_TRUE(std::vector<uint8_t>(pixel, pixel + sizeof(pixel)) == original);
-
-  // Malformed backup out of bounds must safely no-op.
-  CursorBackup bad_backup;
-  bad_backup.rect = PixelRect{1, 1, 4, 4};
-  bad_backup.pixels.assign(64, 0xAAu);
-  RestoreCursorBackup(frame, bad_backup);
-  EXPECT_TRUE(std::vector<uint8_t>(pixel, pixel + sizeof(pixel)) == original);
-
-  // Negative/insufficient strides and INT_MAX dirty rect must safely no-op.
+void TestStrideAndNullBoundsGuards() {
+  const uint8_t pixel[16] = {10, 20, 30, 255, 40, 50, 60, 255,
+                             70, 80, 90, 255, 100, 110, 120, 255};
   uint8_t y_p[4] = {1, 2, 3, 4};
   uint8_t u_p[1] = {5};
   uint8_t v_p[1] = {6};
-  BgraToI420Rect(ConstBgraFrameView{pixel, -8, 2, 2}, PixelRect{0, 0, 2, 2},
-                 I420PlaneViews{y_p, 2, u_p, 1, v_p, 1});
+
+  // Negative/insufficient BGRA and I420 strides must safely no-op.
+  BgraToI420(ConstBgraFrameView{pixel, -8, 2, 2},
+             I420PlaneViews{y_p, 2, u_p, 1, v_p, 1});
   EXPECT_EQ(y_p[0], 1);
-  BgraToI420Rect(ConstBgraFrameView{pixel, 8, 2, 2},
-                 PixelRect{std::numeric_limits<int>::max(), 0, 2, 2},
-                 I420PlaneViews{y_p, 2, u_p, 1, v_p, 1});
+
+  BgraToI420(ConstBgraFrameView{pixel, 4, 2, 2},
+             I420PlaneViews{y_p, 2, u_p, 1, v_p, 1});
+  EXPECT_EQ(y_p[0], 1);
+
+  BgraToI420(ConstBgraFrameView{pixel, 8, 2, 2},
+             I420PlaneViews{y_p, 1, u_p, 1, v_p, 1});
+  EXPECT_EQ(y_p[0], 1);
+
+  BgraToI420(ConstBgraFrameView{nullptr, 8, 2, 2},
+             I420PlaneViews{y_p, 2, u_p, 1, v_p, 1});
+  EXPECT_EQ(y_p[0], 1);
+
+  // 32-bit width*4 overflow guard in stride validation.
+  BgraToI420(ConstBgraFrameView{pixel, 8, 0x40000002, 2},
+             I420PlaneViews{y_p, 0x40000002, u_p, 0x20000001, v_p, 0x20000001});
   EXPECT_EQ(y_p[0], 1);
 }
 
@@ -527,12 +328,10 @@ int main() {
   TestInvSdrWhiteScale();
   TestLinearToSrgbAndNormalization();
   TestClampCaptureFps();
-  TestRotationMapping();
+  TestClampWgcFrameDimensions();
   TestScreenSourceIdResolution();
-  TestCursorCompositingAndRestore();
   TestBgraToI420PrimariesAndOddDimensions();
-  TestIncrementalCursorI420RectMatchesFullFrame();
-  TestOverflowAndBoundsGuards();
+  TestStrideAndNullBoundsGuards();
 
   if (g_failures != 0) {
     std::fprintf(stderr, "TOTAL FAILURES: %d\n", g_failures);

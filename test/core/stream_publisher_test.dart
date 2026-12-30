@@ -3948,5 +3948,121 @@ void main() {
         closeTo(1912 / 1080, 0.0001),
       );
     });
+
+    Future<List<StructuredTalkerLog>> runTelemetryCase(
+      Map<String, dynamic> trackSettings,
+    ) async {
+      final previousTalker = talker;
+      final testTalker = Talker(
+        logger: TalkerLogger(formatter: const PlainLoggerFormatter()),
+        settings: TalkerSettings(useConsoleLogs: false),
+      );
+      talker = testTalker;
+      addTearDown(() => talker = previousTalker);
+
+      final events = StreamController<CoreEvent>.broadcast();
+      final core = _FakeCoreSession(events);
+      final videoTrack = _FakeMediaStreamTrack(
+        trackId: 'video-hdr-telemetry',
+        trackKind: 'video',
+        settings: trackSettings,
+      );
+      final bindings = _FakePublisherWebRtcBindings(
+        displayStream: _FakeMediaStream(
+          'hdr-telemetry-stream',
+          videoTracks: [videoTrack],
+        ),
+      );
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(core),
+          webRtcBindingsProvider.overrideWithValue(bindings),
+        ],
+      );
+      addTearDown(() async {
+        await events.close();
+        container.dispose();
+      });
+
+      final started = await container
+          .read(streamPublisherProvider.notifier)
+          .startScreenShare(
+            sourceId: '0',
+            sourceName: 'Display 1',
+            sourceType: SourceType.Screen,
+          );
+      expect(started, isTrue);
+      return testTalker.history
+          .whereType<StructuredTalkerLog>()
+          .where((entry) => entry.title == 'stream')
+          .toList();
+    }
+
+    test('logs info telemetry when Windows WGC FP16 HDR capture activates', () async {
+      final logs = await runTelemetryCase(const <String, dynamic>{
+        'hdrCapturePath': 'wgc_fp16',
+        'hdrColorSpace': 12,
+        'hdrSdrWhiteLevel': 3000,
+        'hdrBorderless': true,
+      });
+
+      final matching = logs
+          .where((entry) => entry.fields?['capture_path'] == 'wgc_fp16')
+          .toList();
+      expect(matching, hasLength(1));
+      expect(matching.single.logLevel, LogLevel.info);
+      expect(matching.single.fields?['source_type'], 'screen');
+      expect(matching.single.fields?['color_space'], 12);
+      expect(matching.single.fields?['sdr_white_level'], 3000);
+      expect(matching.single.fields?['borderless'], isTrue);
+    });
+
+    test('logs warning telemetry when Windows HDR capture degrades to WGC BGRA8 or falls back', () async {
+      final degradedLogs = await runTelemetryCase(const <String, dynamic>{
+        'hdrCapturePath': 'wgc_bgra8',
+        'hdrColorSpace': 12,
+        'hdrSdrWhiteLevel': 2500,
+        'hdrBorderless': true,
+        'hdrCaptureError': 'CreateFreeThreaded_fp16=0x887A0004',
+      });
+      final degraded = degradedLogs
+          .where((entry) => entry.fields?['capture_path'] == 'wgc_bgra8')
+          .toList();
+      expect(degraded, hasLength(1));
+      expect(degraded.single.logLevel, LogLevel.warning);
+      expect(
+        degraded.single.fields?['error'],
+        'CreateFreeThreaded_fp16=0x887A0004',
+      );
+
+      final fallbackLogs = await runTelemetryCase(const <String, dynamic>{
+        'hdrCapturePath': 'default_fallback',
+        'hdrColorSpace': 12,
+        'hdrSdrWhiteLevel': 2500,
+        'hdrCaptureError': 'CreateForMonitor=0x80070057',
+      });
+      final fallback = fallbackLogs
+          .where((entry) => entry.fields?['capture_path'] == 'default_fallback')
+          .toList();
+      expect(fallback, hasLength(1));
+      expect(fallback.single.logLevel, LogLevel.warning);
+      expect(fallback.single.fields?['error'], 'CreateForMonitor=0x80070057');
+    });
+
+    test('logs warning telemetry when Windows HDR DXGI probe fails', () async {
+      final logs = await runTelemetryCase(const <String, dynamic>{
+        'hdrCapturePath': 'default_probe_failed',
+        'hdrCaptureReason': 'output6_unavailable',
+      });
+
+      final probeFailed = logs
+          .where(
+            (entry) => entry.fields?['capture_path'] == 'default_probe_failed',
+          )
+          .toList();
+      expect(probeFailed, hasLength(1));
+      expect(probeFailed.single.logLevel, LogLevel.warning);
+      expect(probeFailed.single.fields?['reason'], 'output6_unavailable');
+    });
   });
 }
