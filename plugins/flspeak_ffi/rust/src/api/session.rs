@@ -515,6 +515,8 @@ pub enum CoreEvent {
         input: bool,
         output: bool,
     },
+    /// 系统音频设备列表或默认路由发生拓扑变化，前端按需刷新设备列表。
+    AudioDevicesChanged,
     Speaking {
         client_ids: Vec<i32>,
     },
@@ -1302,6 +1304,12 @@ impl CoreSession {
         output: Option<String>,
     ) -> Result<(), CoreError> {
         Ok(self.handle.set_audio_devices(input, output).await?)
+    }
+
+    /// 通知后端系统音频设备拓扑已变化（如 Android 音频路由或外设热插拔回调）。
+    #[frb(sync)]
+    pub fn notify_audio_devices_changed(&self) {
+        self.handle.notify_audio_devices_changed();
     }
 
     pub async fn set_mic_gain(&self, gain_db: i32, persist: bool) -> Result<(), CoreError> {
@@ -2830,6 +2838,7 @@ impl From<SessionEvent> for CoreEvent {
             SessionEvent::AudioDevicesReset { input, output } => {
                 CoreEvent::AudioDevicesReset { input, output }
             }
+            SessionEvent::AudioDevicesChanged => CoreEvent::AudioDevicesChanged,
             SessionEvent::Speaking { client_ids } => CoreEvent::Speaking { client_ids },
             SessionEvent::SelfSpeaking { speaking } => CoreEvent::SelfSpeaking { speaking },
             SessionEvent::Levels { mic, received } => CoreEvent::Levels {

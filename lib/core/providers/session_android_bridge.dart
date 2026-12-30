@@ -279,6 +279,11 @@ mixin _SessionAndroidBridgeMixin on _SessionControllerBase {
     );
   }
 
+  void _handleAndroidAudioDevicesChanged() {
+    if (!ref.mounted) return;
+    ref.read(coreSessionProvider).notifyAudioDevicesChanged();
+  }
+
   @override
   void _handleAndroidAudioDevicesReset({
     required bool input,

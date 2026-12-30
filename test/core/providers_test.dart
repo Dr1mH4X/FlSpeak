@@ -3179,6 +3179,121 @@ void main() {
     expect(await controller.deleteIdentity('id-created'), isTrue);
     expect(core.calls.last, 'delete:id-created');
   });
+
+  test('audioDevicesChanged event emits on audioDeviceChangeBusProvider only when side effects are allowed', () async {
+    final events = StreamController<CoreEvent>.broadcast(sync: true);
+    final core = _Core(events);
+    final hydration = SessionHydrationView(
+      state: const CoreSessionState.disconnected(),
+      connectionEpoch: 0,
+      activeServerId: null,
+      servers: const [],
+      identities: const IdentityListView(activeIdentityId: '', identities: []),
+      serverIcons: const [],
+      channels: const [],
+      clients: const [],
+      messages: const [],
+      latestMessageSeq: 0,
+      voice: const CoreVoiceState(
+        muted: false,
+        deafened: false,
+        away: false,
+        pttMode: false,
+        pttActive: false,
+        inputReady: true,
+        outputReady: true,
+      ),
+      speaking: Int32List(0),
+      selfSpeaking: false,
+      streams: const [],
+      network: null,
+      powerMode: CorePowerMode.foreground,
+      activeTransferCount: 0,
+      soundCues: const CoreSoundCuesSettings(
+        enabled: true,
+        volumePercent: 100,
+        events: CoreSoundCueEventToggles(
+          connection: true,
+          channel: true,
+          poke: true,
+          directMessage: true,
+          microphone: true,
+          speaker: true,
+          screenShare: true,
+        ),
+        customFiles: [],
+      ),
+    );
+    final bootstrap = SessionBootstrap.fromHydration(
+      hydration,
+      reattached: true,
+      bufferedEvents: const [CoreEvent.audioDevicesChanged()],
+    );
+    final container = ProviderContainer(
+      overrides: [
+        coreSessionProvider.overrideWithValue(core),
+        sessionBootstrapProvider.overrideWithValue(bootstrap),
+      ],
+    );
+    addTearDown(() async {
+      container.dispose();
+      await events.close();
+    });
+
+    var busEvents = 0;
+    final busSub = container
+        .read(audioDeviceChangeBusProvider)
+        .stream
+        .listen((_) => busEvents++);
+    addTearDown(busSub.cancel);
+
+    // Hydration replay runs with allowSideEffects: false and must not emit on the bus.
+    final sessionSub = container.listen(sessionViewProvider, (_, _) {});
+    addTearDown(sessionSub.close);
+    expect(busEvents, 0);
+
+    // Live events run with allowSideEffects: true and forward to the bus.
+    events.add(const CoreEvent.audioDevicesChanged());
+    expect(busEvents, 1);
+  });
+
+  test('Android audio routing devicesChanged notifies CoreSession and unsubscribes on dispose', () async {
+    final events = StreamController<CoreEvent>.broadcast(sync: true);
+    final core = _AudioRoutingCore(events);
+    final routingPlatform = _FakeAndroidAudioRoutingPlatform();
+    final routingController = AndroidAudioRoutingController(
+      platform: routingPlatform,
+      isAndroidOverride: true,
+    );
+
+    final container = ProviderContainer(
+      overrides: [
+        coreSessionProvider.overrideWithValue(core),
+        androidAudioRoutingProvider.overrideWithValue(routingController),
+      ],
+    );
+    addTearDown(() async {
+      await routingPlatform.dispose();
+      await events.close();
+    });
+
+    final sessionSub = container.listen(sessionViewProvider, (_, _) {});
+    addTearDown(sessionSub.close);
+
+    expect(routingPlatform.hasDevicesChangedListeners, isTrue);
+
+    routingPlatform.emitDevicesChanged();
+    expect(core.notifyAudioDevicesChangedCalls, 1);
+
+    routingPlatform.emitDevicesChanged();
+    expect(core.notifyAudioDevicesChangedCalls, 2);
+
+    container.dispose();
+    expect(routingPlatform.hasDevicesChangedListeners, isFalse);
+
+    routingPlatform.emitDevicesChanged();
+    expect(core.notifyAudioDevicesChangedCalls, 2);
+  });
 }
 
 class _MultiIdentityCore extends _Core {
@@ -3533,7 +3648,17 @@ class _FakeAndroidSessionServiceGateway
 
 class _FakeAndroidAudioRoutingPlatform implements AndroidAudioRoutingPlatform {
   final syncedStates = <AndroidAudioRoutingState>[];
+  final _devicesChanged = StreamController<void>.broadcast(sync: true);
   int resetCalls = 0;
+
+  bool get hasDevicesChangedListeners => _devicesChanged.hasListener;
+
+  void emitDevicesChanged() {
+    _devicesChanged.add(null);
+  }
+
+  @override
+  Stream<void> get devicesChanged => _devicesChanged.stream;
 
   @override
   Future<void> syncAudioRoute(AndroidAudioRoutingState state) async {
@@ -3544,6 +3669,9 @@ class _FakeAndroidAudioRoutingPlatform implements AndroidAudioRoutingPlatform {
   Future<void> resetAudioRoute() async {
     resetCalls++;
   }
+
+  @override
+  Future<void> dispose() => _devicesChanged.close();
 }
 
 class _AudioRoutingCore extends _PermissionCore {
@@ -3558,6 +3686,12 @@ class _AudioRoutingCore extends _PermissionCore {
   String? currentOutputId;
   final Completer<AudioDevicesView>? pendingListReply;
   int listAudioDevicesCalls = 0;
+  int notifyAudioDevicesChangedCalls = 0;
+
+  @override
+  void notifyAudioDevicesChanged() {
+    notifyAudioDevicesChangedCalls++;
+  }
 
   @override
   Future<AudioDevicesView> listAudioDevices() {

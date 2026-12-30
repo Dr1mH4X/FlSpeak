@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart'
     show TargetPlatform, debugDefaultTargetPlatformOverride;
 import 'package:flutter/gestures.dart'
@@ -2608,4 +2610,163 @@ void main() {
       expect(tester.widget<Switch>(switchFinder).value, isFalse);
     },
   );
+
+  testWidgets(
+    'audio device picker silently refreshes on open without showing loading when data is ready',
+    (tester) async {
+      final refreshCompleter = Completer<AudioDevicesView>();
+      final core = _QueuedAudioCore([
+        () async => const AudioDevicesView(
+          inputs: [
+            AudioDeviceView(id: 'mic-1', name: 'Built-in Mic', isDefault: true),
+          ],
+          outputs: [],
+        ),
+        () => refreshCompleter.future,
+      ]);
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(core),
+          sessionViewProvider.overrideWith(_Session.new),
+          storePathProvider.overrideWithValue(
+            '/tmp/flspeak-audio-picker/preferences.json',
+          ),
+          preferencesStoreProvider.overrideWithValue(
+            PreferencesStore.inMemory(
+              preferences: const SessionPreferences(
+                nickname: 'Test',
+                locale: 'zh',
+              ),
+            ),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: buildAppTheme(Brightness.light),
+            locale: const Locale('zh'),
+            localizationsDelegates: appLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            builder: (context, child) =>
+                PrismRootScope(brightness: Brightness.light, child: child!),
+            home: const SettingsPage(
+              initialCategory: SettingsCategory.voice,
+              asDetail: true,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(core.listCalls, 1);
+
+      await tester.tap(
+        find.byKey(const ValueKey('settings-voice-input-device')),
+      );
+      await tester.pumpAndSettle();
+
+      // Silent refresh started while already-loaded device remains visible without loading indicator.
+      expect(core.listCalls, 2);
+      expect(find.text('Built-in Mic'), findsOneWidget);
+      expect(find.text(_zh.settingsAudioLoading), findsNothing);
+
+      refreshCompleter.complete(
+        const AudioDevicesView(
+          inputs: [
+            AudioDeviceView(id: 'mic-1', name: 'Built-in Mic', isDefault: true),
+            AudioDeviceView(id: 'mic-2', name: 'USB Headset', isDefault: false),
+          ],
+          outputs: [],
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Built-in Mic'), findsOneWidget);
+      expect(find.text('USB Headset'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'audio device picker skips duplicate refresh when initial device load is still in progress',
+    (tester) async {
+      final initialCompleter = Completer<AudioDevicesView>();
+      final core = _QueuedAudioCore([() => initialCompleter.future]);
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(core),
+          sessionViewProvider.overrideWith(_Session.new),
+          storePathProvider.overrideWithValue(
+            '/tmp/flspeak-audio-picker-loading/preferences.json',
+          ),
+          preferencesStoreProvider.overrideWithValue(
+            PreferencesStore.inMemory(
+              preferences: const SessionPreferences(
+                nickname: 'Test',
+                locale: 'zh',
+              ),
+            ),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: buildAppTheme(Brightness.light),
+            locale: const Locale('zh'),
+            localizationsDelegates: appLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            builder: (context, child) =>
+                PrismRootScope(brightness: Brightness.light, child: child!),
+            home: const SettingsPage(
+              initialCategory: SettingsCategory.voice,
+              asDetail: true,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(core.listCalls, 1);
+
+      await tester.tap(
+        find.byKey(const ValueKey('settings-voice-input-device')),
+      );
+      await tester.pump();
+
+      // Still loading from initial fetch: picker must not trigger a duplicate listAudioDevices call.
+      expect(core.listCalls, 1);
+      expect(find.text(_zh.settingsAudioLoading), findsOneWidget);
+
+      initialCompleter.complete(
+        const AudioDevicesView(
+          inputs: [
+            AudioDeviceView(id: 'mic-1', name: 'Built-in Mic', isDefault: true),
+          ],
+          outputs: [],
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(core.listCalls, 1);
+      expect(find.text('Built-in Mic'), findsOneWidget);
+    },
+  );
+}
+
+class _QueuedAudioCore extends Fake implements CoreSession {
+  _QueuedAudioCore(this._handlers);
+
+  final List<Future<AudioDevicesView> Function()> _handlers;
+  int listCalls = 0;
+
+  @override
+  Future<AudioDevicesView> listAudioDevices() {
+    final index = listCalls++;
+    return _handlers[index < _handlers.length ? index : _handlers.length - 1]();
+  }
 }

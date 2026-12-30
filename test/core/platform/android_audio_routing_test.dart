@@ -16,6 +16,12 @@ class _FakeAndroidAudioRoutingPlatform implements AndroidAudioRoutingPlatform {
   Future<void> resetAudioRoute() async {
     resetCalls++;
   }
+
+  @override
+  Stream<void> get devicesChanged => const Stream<void>.empty();
+
+  @override
+  void dispose() {}
 }
 
 void main() {
@@ -246,4 +252,42 @@ void main() {
       'micActive': true,
     });
   });
+
+  test(
+    'forwards onAudioDevicesChanged MethodChannel callbacks only on Android',
+    () async {
+      final iosController = AndroidAudioRoutingController(
+        isAndroidOverride: false,
+      );
+      var nonAndroidEvents = 0;
+      final nonAndroidSub = iosController.devicesChanged.listen(
+        (_) => nonAndroidEvents++,
+      );
+
+      final controller = AndroidAudioRoutingController(isAndroidOverride: true);
+      var androidEvents = 0;
+      final androidSub = controller.devicesChanged.listen(
+        (_) => androidEvents++,
+      );
+
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      await messenger.handlePlatformMessage(
+        channel.name,
+        channel.codec.encodeMethodCall(
+          const MethodCall('onAudioDevicesChanged'),
+        ),
+        (_) {},
+      );
+      await pumpEventQueue();
+
+      expect(androidEvents, 1);
+      expect(nonAndroidEvents, 0);
+
+      await androidSub.cancel();
+      await nonAndroidSub.cancel();
+      controller.dispose();
+      iosController.dispose();
+    },
+  );
 }

@@ -598,6 +598,10 @@ class SessionController extends _SessionControllerBase
 
     final androidAudioRouting = ref.watch(androidAudioRoutingProvider);
     if (androidAudioRouting.isSupported) {
+      final devicesChangedSub = androidAudioRouting.devicesChanged.listen(
+        (_) => _handleAndroidAudioDevicesChanged(),
+      );
+      ref.onDispose(devicesChangedSub.cancel);
       listenSelf((_, next) {
         _syncAndroidAudioRouting(androidAudioRouting, view: next);
       });

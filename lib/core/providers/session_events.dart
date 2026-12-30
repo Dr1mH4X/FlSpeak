@@ -411,6 +411,11 @@ mixin _SessionEventsMixin on _SessionControllerBase {
           _handleAndroidAudioDevicesReset(input: input, output: output);
         }
         return current;
+      case CoreEvent_AudioDevicesChanged():
+        if (allowSideEffects) {
+          ref.read(audioDeviceChangeBusProvider).add(null);
+        }
+        return current;
       case CoreEvent_Speaking(:final clientIds):
         return current.copyWith(speaking: clientIds.toSet());
       case CoreEvent_SelfSpeaking(:final speaking):
