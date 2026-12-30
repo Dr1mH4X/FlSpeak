@@ -30,7 +30,7 @@ final _versionRegex = RegExp(
 /// 3. 根目录 `Cargo.toml`
 /// 4. 根目录 `Cargo.lock` 中继承工作区版本的 crate
 /// 5. 根目录 `pubspec.lock` 中 `flspeak_ffi` 路径依赖
-/// 6. 根目录 `README.md` 与 `README.zh.md` 的下载直链
+/// 6. `README.md` 与 `docs/README.zh.md` 的下载直链
 List<String> bumpAllVersions(String inputVersion, {String rootDir = '.'}) {
   final (semver, buildNumber) = parseVersion(inputVersion);
   final fullDartVersion = '$semver+$buildNumber';
@@ -116,9 +116,12 @@ List<String> bumpAllVersions(String inputVersion, {String rootDir = '.'}) {
     }
   }
 
-  // 6. 根目录 README.md / README.zh.md 下载直链
-  for (final name in const ['README.md', 'README.zh.md']) {
-    final readmeFile = File(p.join(rootDir, name));
+  // 6. README.md / docs/README.zh.md 下载直链
+  for (final parts in const [
+    ['README.md'],
+    ['docs', 'README.zh.md'],
+  ]) {
+    final readmeFile = File(p.joinAll([rootDir, ...parts]));
     if (readmeFile.existsSync()) {
       final content = readmeFile.readAsStringSync();
       final updated = _updateReadmeDownloadUrls(content, semver);

@@ -4,7 +4,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
-import '../setup.dart' as setup;
+import '../tool/setup.dart' as setup;
 
 void main() {
   group('parseSetupArgs', () {

@@ -35,4 +35,4 @@
 
 ## 诊断与 UI 文案边界
 
-详细诊断只写后端日志，UI 绝不直接展示 Rust 内部错误或 `message` 原文；跨 FFI 提示统一传递稳定 notice code（`voice.*`、`session.*`），由 Dart 在 `arb/` 映射本地化文案。昵称、频道名、服务器消息与上游原文保持原语言。
+详细诊断只写后端日志，UI 绝不直接展示 Rust 内部错误或 `message` 原文；跨 FFI 提示统一传递稳定 notice code（`voice.*`、`session.*`），由 Dart 在 `assets/arb/` 映射本地化文案。昵称、频道名、服务器消息与上游原文保持原语言。

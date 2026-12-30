@@ -1,4 +1,4 @@
-arb-dir: arb
+arb-dir: assets/arb
 template-arb-file: intl_en.arb
 output-localization-file: app_localizations.dart
 output-dir: lib/l10n

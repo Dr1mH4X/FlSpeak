@@ -8,7 +8,7 @@
 
 | 层级 | 职责 |
 |---|---|
-| 根 `README*.md` / `CONTRIBUTING*.md` | 终端用户与外部贡献者入口（唯一保持中英双语配对的文档） |
+| 根 `README.md`、`docs/README.zh.md` 与 `.github/CONTRIBUTING*.md` | 终端用户与外部贡献者入口（唯一保持中英双语配对的文档） |
 | 根 `AGENTS.md` | 自动化无法判定的全局约束与入口指针 |
 | `docs/architecture.md` | 分层边界、线程模型与「尚未接线」清单 |
 | `docs/` 主题文档 | 跨 crate 业务契约、安全边界与已知限制（不写单一文件内部实现） |

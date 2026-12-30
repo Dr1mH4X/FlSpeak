@@ -1,4 +1,4 @@
-//! 跨 FFI 的稳定提示码。UI 文案由 Dart 的 `arb/` 映射，Rust 只传代码。
+//! 跨 FFI 的稳定提示码。UI 文案由 Dart 的 `assets/arb/` 映射，Rust 只传代码。
 
 pub const VOICE_INPUT_UNAVAILABLE: &str = "voice.input_unavailable";
 pub const VOICE_OUTPUT_UNAVAILABLE: &str = "voice.output_unavailable";

@@ -7,7 +7,7 @@
 
 | 你在改什么（Changing） | 动手前必读（Read） | 核心人工核查点 |
 |---|---|---|
-| Flutter 界面、弹窗、文案、无障碍 | [ui.md](ui.md)、[../ui-design.md](../ui-design.md)、[lib/AGENTS.md](../../lib/AGENTS.md) | 遵循上游原语与单向主题链路；合成安全过渡与玻璃表面；视口适配浮层与单层扁平列表；交互态几何统一与单一热区；同心圆角与非破坏性位图裁切；文案极简、无实现细节外溢；单层语义节点与标签完整；文案入 `arb/`。 |
+| Flutter 界面、弹窗、文案、无障碍 | [ui.md](ui.md)、[../ui-design.md](../ui-design.md)、[lib/AGENTS.md](../../lib/AGENTS.md) | 遵循上游原语与单向主题链路；合成安全过渡与玻璃表面；视口适配浮层与单层扁平列表；交互态几何统一与单一热区；同心圆角与非破坏性位图裁切；文案极简、无实现细节外溢；单层语义节点与标签完整；文案入 `assets/arb/`。 |
 | Dart 测试、本地化校验 | [../testing.md](../testing.md) | 禁纯文案复读测试；Widget 定位优先用稳定 `Key`，文案绑定断言引用生成 `l10n`；动态插值只断言参数；ARB 测试只测结构。 |
 | Flutter 性能、列表、动画、休眠 | [ui-performance.md](ui-performance.md)、[../ui-design.md](../ui-design.md) | 长列表用 `PrismListView`/`SliverPrismList`；窄 `.select` + `MemoBuilder`/`WidthBuilder`；高频绘制隔 `RepaintBoundary` + `CustomPaint(repaint:)`；后台同步休眠；缩略图限 `cacheWidth`。 |
 | 会话生命周期、Actor、并发 | [../architecture.md](../architecture.md)、[../backend.md](../backend.md)、[core/AGENTS.md](../../core/AGENTS.md) | `Client` 协议调用仅经 `core/session` Actor 串行执行；断线/切频道清理收口至子状态 `reset_*`。 |

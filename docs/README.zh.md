@@ -1,14 +1,14 @@
 <div align="center">
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/icon/app_icon_dark_256.png">
-  <source media="(prefers-color-scheme: light)" srcset="website/public/icon.png">
-  <img alt="FlSpeak" src="website/public/icon.png" width="128">
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/icon/app_icon_dark_256.png">
+  <source media="(prefers-color-scheme: light)" srcset="../website/public/icon.png">
+  <img alt="FlSpeak" src="../website/public/icon.png" width="128">
 </picture>
 
 # FlSpeak
 
-[English](README.md) | [中文](README.zh.md)
+[English](../README.md) | [中文](README.zh.md)
 
 <!-- prettier-ignore-start -->
 <!-- markdownlint-disable-next-line MD036 -->
@@ -31,9 +31,9 @@ _又一个多平台，开放的 teamspeak 客户端._
   </a>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="website/public/readme-preview-dark.png">
-  <source media="(prefers-color-scheme: light)" srcset="website/public/readme-preview-light.png">
-  <img alt="FlSpeak 应用预览" src="website/public/readme-preview-light.png" width="90%">
+  <source media="(prefers-color-scheme: dark)" srcset="../website/public/readme-preview-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="../website/public/readme-preview-light.png">
+  <img alt="FlSpeak 应用预览" src="../website/public/readme-preview-light.png" width="90%">
 </picture>
 
 由 [tsclient-rs](https://github.com/Dr1mH4X/tsclient-rs) 驱动 · 界面基于 [prism_ui](https://github.com/chen08209/prism_ui) · 已接入 [OpenProtocol](https://github.com/Dr1mH4X/tsclient-rs/blob/master/docs/open-protocol.md)
@@ -54,7 +54,7 @@ _又一个多平台，开放的 teamspeak 客户端._
 
 ## 参与贡献
 
-万事起头，不妨就从这里开始。完整流程与提交规范请查看 [CONTRIBUTING.zh.md](CONTRIBUTING.zh.md)。
+万事起头，不妨就从这里开始。完整流程与提交规范请查看 [CONTRIBUTING.zh.md](../.github/CONTRIBUTING.zh.md)。
 
 ## 社区
 
@@ -62,6 +62,6 @@ _又一个多平台，开放的 teamspeak 客户端._
 
 ## 许可证与免责声明
 
-本项目采用 **AGPL-3.0-only** 开源许可证，详情参阅 [LICENSE](LICENSE)。
+本项目采用 **AGPL-3.0-only** 开源许可证，详情参阅 [LICENSE](../LICENSE)。
 
 > FlSpeak 是独立开源的第三方客户端，与 TeamSpeak Systems GmbH 无隶属或关联关系，不集成 myTeamSpeak 账号与云服务。"TeamSpeak" 与相关商标归其权利人所有。

@@ -8,7 +8,7 @@
 
 # FlSpeak
 
-[English](README.md) | [中文](README.zh.md)
+[English](README.md) | [中文](docs/README.zh.md)
 
 <!-- prettier-ignore-start -->
 <!-- markdownlint-disable-next-line MD036 -->
@@ -54,7 +54,7 @@ For other platforms, see [GitHub Releases](https://github.com/Dr1mH4X/FlSpeak/re
 
 ## Contributing
 
-Everything starts somewhere—why not right here. See [CONTRIBUTING.md](CONTRIBUTING.md) for the full workflow and commit guidelines.
+Everything starts somewhere—why not right here. See [CONTRIBUTING.md](.github/CONTRIBUTING.md) for the full workflow and commit guidelines.
 
 ## Community
 

@@ -178,18 +178,18 @@ void main() {
     test('passes when keys align and fails on drift or orphan metadata', () {
       expect(
         scanArbPair(
-          'arb/intl_en.arb',
+          'assets/arb/intl_en.arb',
           '{"@@locale": "en", "ok": "OK", "@ok": {}, "muteMic": "Mute microphone"}',
-          'arb/intl_zh.arb',
+          'assets/arb/intl_zh.arb',
           '{"@@locale": "zh", "ok": "确定", "muteMic": "关闭麦克风"}',
         ),
         isEmpty,
       );
 
       final violations = scanArbPair(
-        'arb/intl_en.arb',
+        'assets/arb/intl_en.arb',
         '{"@@locale": "en", "a": "A", "c": "Undeafen", "@ghost": {}}',
-        'arb/intl_zh.arb',
+        'assets/arb/intl_zh.arb',
         '{"@@locale": "zh", "b": "挂机", "c": "取消闭麦"}',
       );
       final rules = violations.map((v) => v.rule).toSet();
@@ -202,9 +202,9 @@ void main() {
       );
 
       final localAudioViolations = scanArbPair(
-        'arb/intl_en.arb',
+        'assets/arb/intl_en.arb',
         '{"@@locale": "en", "v": "Local volume", "m": "Local mute", "c": "Sound cues"}',
-        'arb/intl_zh.arb',
+        'assets/arb/intl_zh.arb',
         '{"@@locale": "zh", "v": "成员音量", "m": "屏蔽语音", "c": "音效包"}',
       );
       expect(
@@ -265,9 +265,9 @@ void run(WidgetRef ref, AppLocalizations l10n) {
 
       final violations = scanNoticeCenterPeriods(
         sources,
-        'arb/intl_en.arb',
+        'assets/arb/intl_en.arb',
         enJson,
-        'arb/intl_zh.arb',
+        'assets/arb/intl_zh.arb',
         zhJson,
       );
       expect(violations.every((v) => v.rule == 'arb-notice-no-period'), isTrue);
@@ -276,15 +276,15 @@ void run(WidgetRef ref, AppLocalizations l10n) {
         details,
         containsAll(<String>[
           'lib/app.dart:NoticeCenter literal message must not contain period punctuation',
-          'arb/intl_en.arb:NoticeCenter message "noticeAutoKey" must not contain period punctuation',
-          'arb/intl_en.arb:NoticeCenter message "directShow" must not contain period punctuation',
-          'arb/intl_en.arb:NoticeCenter message "viaLocalVar" must not contain period punctuation',
-          'arb/intl_en.arb:NoticeCenter message "viaHelper" must not contain period punctuation',
-          'arb/intl_en.arb:NoticeCenter message "resolvedViaCode" must not contain period punctuation',
-          'arb/intl_zh.arb:NoticeCenter message "noticeAutoKey" must not contain period punctuation',
-          'arb/intl_zh.arb:NoticeCenter message "directShow" must not contain period punctuation',
-          'arb/intl_zh.arb:NoticeCenter message "viaHelper" must not contain period punctuation',
-          'arb/intl_zh.arb:NoticeCenter message "resolvedViaCode" must not contain period punctuation',
+          'assets/arb/intl_en.arb:NoticeCenter message "noticeAutoKey" must not contain period punctuation',
+          'assets/arb/intl_en.arb:NoticeCenter message "directShow" must not contain period punctuation',
+          'assets/arb/intl_en.arb:NoticeCenter message "viaLocalVar" must not contain period punctuation',
+          'assets/arb/intl_en.arb:NoticeCenter message "viaHelper" must not contain period punctuation',
+          'assets/arb/intl_en.arb:NoticeCenter message "resolvedViaCode" must not contain period punctuation',
+          'assets/arb/intl_zh.arb:NoticeCenter message "noticeAutoKey" must not contain period punctuation',
+          'assets/arb/intl_zh.arb:NoticeCenter message "directShow" must not contain period punctuation',
+          'assets/arb/intl_zh.arb:NoticeCenter message "viaHelper" must not contain period punctuation',
+          'assets/arb/intl_zh.arb:NoticeCenter message "resolvedViaCode" must not contain period punctuation',
         ]),
       );
       expect(violations, hasLength(10));
@@ -635,7 +635,7 @@ core/session/src/lib.rs:99
         '[Download](https://github.com/Dr1mH4X/FlSpeak/releases/download/v0.2.0/flspeak-0.2.0-macos-arm64.dmg)\n',
       );
       write(
-        'README.zh.md',
+        'docs/README.zh.md',
         '[下载链接](https://github.com/Dr1mH4X/FlSpeak/releases/download/v0.2.0/flspeak-0.2.0-windows-amd64-setup.exe)\n',
       );
 
@@ -666,7 +666,7 @@ core/session/src/lib.rs:99
         'packages:\n  flspeak_ffi:\n    description:\n      path: "plugins/flspeak_ffi"\n    source: path\n    version: "0.2.0"\n',
       );
       write(
-        'README.zh.md',
+        'docs/README.zh.md',
         '[下载链接](https://github.com/Dr1mH4X/FlSpeak/releases/download/v0.1.9/flspeak-0.2.0-windows-amd64-setup.exe)\n',
       );
       final tagViolations = checkAppVersionConsistency(tmp);

@@ -73,7 +73,7 @@ void main() {
 ''';
 
       final rules = scanDart(
-        'setup.dart',
+        'tool/setup.dart',
         source,
       ).map((violation) => violation.rule).toList();
 

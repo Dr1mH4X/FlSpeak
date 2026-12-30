@@ -253,7 +253,7 @@ void main() {
 
   test('ARB files keep key, placeholder, and ICU structure in sync', () {
     final arbs =
-        Directory('arb')
+        Directory('assets/arb')
             .listSync()
             .whereType<File>()
             .where((file) => file.path.endsWith('.arb'))

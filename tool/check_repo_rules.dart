@@ -723,13 +723,13 @@ int? _skipBalancedParens(String source, int openParen) {
 // ── 4. ARB localization key parity ──────────────────────────────────────────
 
 List<RuleViolation> checkArbKeyParity(Directory root) {
-  final enFile = File(p.join(root.path, 'arb', 'intl_en.arb'));
-  final zhFile = File(p.join(root.path, 'arb', 'intl_zh.arb'));
+  final enFile = File(p.join(root.path, 'assets', 'arb', 'intl_en.arb'));
+  final zhFile = File(p.join(root.path, 'assets', 'arb', 'intl_zh.arb'));
   if (!enFile.existsSync() || !zhFile.existsSync()) return const [];
   return scanArbPair(
-    'arb/intl_en.arb',
+    'assets/arb/intl_en.arb',
     enFile.readAsStringSync(),
-    'arb/intl_zh.arb',
+    'assets/arb/intl_zh.arb',
     zhFile.readAsStringSync(),
   );
 }
@@ -814,7 +814,7 @@ List<RuleViolation> scanArbPair(
             zhPath,
             1,
             'arb-glossary-avoided-term',
-            'key "$key" uses avoided glossary term (see GLOSSARY.md)',
+            'key "$key" uses avoided glossary term (see docs/GLOSSARY.md)',
           ),
         );
       }
@@ -826,7 +826,7 @@ List<RuleViolation> scanArbPair(
             zhPath,
             1,
             'arb-glossary-avoided-term',
-            'key "$key" uses avoided glossary term (see GLOSSARY.md)',
+            'key "$key" uses avoided glossary term (see docs/GLOSSARY.md)',
           ),
         );
       }
@@ -875,8 +875,8 @@ final _noticeHelperCallPattern = RegExp(r'\b([A-Za-z_]\w*)\s*\(');
 const _noticeVarAssignPrefix = r'\b(?:final|var)\s+(?:String\s+)?';
 
 List<RuleViolation> checkNoticeCenterNoPeriods(Directory root) {
-  final enFile = File(p.join(root.path, 'arb', 'intl_en.arb'));
-  final zhFile = File(p.join(root.path, 'arb', 'intl_zh.arb'));
+  final enFile = File(p.join(root.path, 'assets', 'arb', 'intl_en.arb'));
+  final zhFile = File(p.join(root.path, 'assets', 'arb', 'intl_zh.arb'));
   if (!enFile.existsSync() || !zhFile.existsSync()) return const [];
   final libDir = Directory(p.join(root.path, 'lib'));
   final dartSources = <String, String>{};
@@ -889,9 +889,9 @@ List<RuleViolation> checkNoticeCenterNoPeriods(Directory root) {
   }
   return scanNoticeCenterPeriods(
     dartSources,
-    'arb/intl_en.arb',
+    'assets/arb/intl_en.arb',
     enFile.readAsStringSync(),
-    'arb/intl_zh.arb',
+    'assets/arb/intl_zh.arb',
     zhFile.readAsStringSync(),
   );
 }
@@ -1541,7 +1541,7 @@ List<RuleViolation> checkAppVersionConsistency(Directory root) {
     return violations;
   }
 
-  for (final rel in const ['README.md', 'README.zh.md']) {
+  for (final rel in const ['README.md', 'docs/README.zh.md']) {
     final file = File(p.join(root.path, rel));
     if (!file.existsSync()) continue;
     final content = file.readAsStringSync();

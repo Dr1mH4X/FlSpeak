@@ -169,7 +169,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS amd64 与 arm64 均在 Apple Silicon runner 上由 setup.dart 交叉编译并用 lipo 校验。
+        # macOS amd64 与 arm64 均在 Apple Silicon runner 上由 tool/setup.dart 交叉编译并用 lipo 校验。
         include: ${{ fromJson(needs.meta.outputs.matrix) }}
     steps:
       # 统一锁定到 meta 算出的 dev 提交，避免构建期间有新推送导致各平台版本不一致。
@@ -264,7 +264,7 @@ jobs:
         env:
           ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
           APP_DISPLAY_VERSION: ${{ needs.meta.outputs.display_version }}
-        run: dart setup.dart ${{ matrix.platform }} ${{ matrix.arch }} --version "${{ needs.meta.outputs.base_version }}"
+        run: dart tool/setup.dart ${{ matrix.platform }} ${{ matrix.arch }} --version "${{ needs.meta.outputs.base_version }}"
 
       # 签名 secret 只进 Android 作业的环境，不带给其他平台的 runner。
       - name: Package Android
@@ -278,7 +278,7 @@ jobs:
           ANDROID_RELEASE_KEY_ALIAS: ${{ secrets.ANDROID_RELEASE_KEY_ALIAS }}
           ANDROID_RELEASE_KEY_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEY_PASSWORD }}
           REQUIRE_RELEASE_SIGNING: 'true'
-        run: dart setup.dart android ${{ matrix.arch }} --version "${{ needs.meta.outputs.android_version }}"
+        run: dart tool/setup.dart android ${{ matrix.arch }} --version "${{ needs.meta.outputs.android_version }}"
 
       - name: Upload
         uses: actions/upload-artifact@v7

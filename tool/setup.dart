@@ -1,4 +1,4 @@
-// 打包入口：`dart setup.dart <android|macos|linux|windows> [arch] [--version x.y.z] [--targets ...]`。
+// 打包入口：`dart tool/setup.dart <android|macos|linux|windows> [arch] [--version x.y.z] [--targets ...]`。
 // 把 `flutter build <platform> --release` 的产物按平台归拢或打包进 `dist/`。
 // Android 默认 `all`（全量 `--split-per-abi`），也支持指定单 ABI：`armeabi-v7a`、`arm64-v8a`、`x86_64`。
 
@@ -8,7 +8,7 @@ import 'dart:math' as math;
 
 import 'package:path/path.dart' as p;
 
-import 'tool/bump_version.dart';
+import 'bump_version.dart';
 
 const _platforms = {'android', 'macos', 'linux', 'windows'};
 
@@ -93,7 +93,7 @@ SetupArgs parseSetupArgs(List<String> args, {String? hostArch}) {
 
   if (positional.isEmpty || !_platforms.contains(positional.first)) {
     throw FormatException(
-      'Usage: dart setup.dart <${_platforms.join('|')}> '
+      'Usage: dart tool/setup.dart <${_platforms.join('|')}> '
       '[amd64|arm64|all|armeabi-v7a|arm64-v8a|x86_64] '
       '[--version x.y.z] [--targets ...]',
     );

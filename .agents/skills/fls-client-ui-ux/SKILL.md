@@ -14,9 +14,9 @@ description: 设计、修改或审查 Flutter 界面与交互时使用：核对�
 
 ## 工作流步骤
 
-1. 确定改动涉及的页面、组件、主题与 `arb/` 词条。
+1. 确定改动涉及的页面、组件、主题与 `assets/arb/` 词条。
 2. 对照 [docs/defensive-patterns/ui.md](../../../docs/defensive-patterns/ui.md) 与 [docs/ui-design.md](../../../docs/ui-design.md) 核对自动化无法判定的项：文案精简无冗余说明（禁止用 `·` 拼接信息段、禁止与勾选状态重复的文字、异常说明走 `NoticeCenter`、不向终端用户暴露「密钥」等底层实现词）；输入框常态无描边靠填充面阶区分、表单下拉框经 `FormSelectField` 共享 `InputDecorationTheme` 并配独立上置标题；`PopupAnchor` 延迟回调具备 `mounted` 守卫；上游原语复用与单向主题链路；分组列表间距单一来源（`SectionColumn` + `ListHeader` 不叠加外层 `bottom` 或额外 `SizedBox`/垂直内边距）；合成安全的过渡动效与玻璃表面；视口适配的浮层与单层信息层级；交互态几何统一与单一热区；同心圆角与非破坏性媒体裁切；无障碍语义与暗色/纯黑模式对比度。
-3. 改动 `arb/` 后运行 `flutter gen-l10n`。
+3. 改动 `assets/arb/` 后运行 `flutter gen-l10n`。
 4. 运行验证命令与受影响组件测试。
 
 ## 验证命令

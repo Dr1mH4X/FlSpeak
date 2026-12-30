@@ -132,7 +132,8 @@ packages:
 | **macOS (Apple Silicon)** | [Download](https://github.com/Dr1mH4X/FlSpeak/releases/download/v0.1.20/flspeak-0.1.19-macos-arm64.dmg) |
 | **Android (ARM64-v8a)** | [Download](https://github.com/Dr1mH4X/FlSpeak/releases/download/v0.1.20/flspeak-0.1.19-android-arm64-v8a.apk) |
 ''');
-      File(p.join(tempDir.path, 'README.zh.md')).writeAsStringSync('''
+      Directory(p.join(tempDir.path, 'docs')).createSync(recursive: true);
+      File(p.join(tempDir.path, 'docs', 'README.zh.md')).writeAsStringSync('''
 | **Windows (x86_64 安装版)** | [下载链接](https://github.com/Dr1mH4X/FlSpeak/releases/download/v0.1.19/flspeak-0.1.19-windows-amd64-setup.exe) |
 | **macOS (Apple Silicon)** | [下载链接](https://github.com/Dr1mH4X/FlSpeak/releases/download/v0.1.19/flspeak-0.1.19-macos-arm64.dmg) |
 | **Android (ARM64-v8a)** | [下载链接](https://github.com/Dr1mH4X/FlSpeak/releases/download/v0.1.19/flspeak-0.1.19-android-arm64-v8a.apk) |
@@ -155,7 +156,7 @@ packages:
       expect(updatedFiles, contains('Cargo.lock'));
       expect(updatedFiles, contains('pubspec.lock'));
       expect(updatedFiles, contains('README.md'));
-      expect(updatedFiles, contains('README.zh.md'));
+      expect(updatedFiles, contains(p.join('docs', 'README.zh.md')));
 
       // 验证根目录 pubspec.yaml
       final rootPubspec = File(p.join(tempDir.path, 'pubspec.yaml'))
@@ -200,8 +201,12 @@ packages:
       );
 
       // 验证中英文 README 直链中的 tag 与文件名同时更新
-      for (final name in const ['README.md', 'README.zh.md']) {
-        final readme = File(p.join(tempDir.path, name)).readAsStringSync();
+      for (final parts in const [
+        ['README.md'],
+        ['docs', 'README.zh.md'],
+      ]) {
+        final readme = File(p.joinAll([tempDir.path, ...parts]))
+            .readAsStringSync();
         expect(
           readme,
           contains(

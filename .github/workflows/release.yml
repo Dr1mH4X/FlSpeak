@@ -106,7 +106,7 @@ jobs:
           - platform: linux
             os: ubuntu-latest
             arch: amd64
-          # macOS amd64 与 arm64 均在 Apple Silicon runner 上构建，由 setup.dart
+          # macOS amd64 与 arm64 均在 Apple Silicon runner 上构建，由 tool/setup.dart
           # 传入 FLUTTER_XCODE_ARCHS 交叉编译单架构并用 lipo 校验。
           - platform: macos
             os: macos-latest
@@ -198,7 +198,7 @@ jobs:
         if: matrix.platform != 'android'
         env:
           ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
-        run: dart setup.dart ${{ matrix.platform }} ${{ matrix.arch }} --version "${{ needs.meta.outputs.version }}"
+        run: dart tool/setup.dart ${{ matrix.platform }} ${{ matrix.arch }} --version "${{ needs.meta.outputs.version }}"
 
       # 签名 secret 只进 Android 作业的环境，不带给其他平台的 runner。
       - name: Package Android
@@ -211,7 +211,7 @@ jobs:
           ANDROID_RELEASE_KEY_ALIAS: ${{ secrets.ANDROID_RELEASE_KEY_ALIAS }}
           ANDROID_RELEASE_KEY_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEY_PASSWORD }}
           REQUIRE_RELEASE_SIGNING: 'true'
-        run: dart setup.dart android ${{ matrix.arch }} --version "${{ needs.meta.outputs.version }}"
+        run: dart tool/setup.dart android ${{ matrix.arch }} --version "${{ needs.meta.outputs.version }}"
 
       - name: Upload
         uses: actions/upload-artifact@v7

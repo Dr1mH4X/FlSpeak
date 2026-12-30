@@ -8,7 +8,7 @@ Status: implemented
 
 ## Decision
 
-- **按身份分槽快照**：每份本机身份各自保留一份最近一次成功看到的自头像快照，不按服务器分槽（身份存储与多身份架构见[多身份管理与 TS3 .ini 身份导入](../architecture/2026-12-29-multi-identity-and-ts3-ini-import.md)）。快照语义是[自头像](../../../../GLOSSARY.md)在服务器侧的最近一次快照，不引入独立的本地资料头像。
+- **按身份分槽快照**：每份本机身份各自保留一份最近一次成功看到的自头像快照，不按服务器分槽（身份存储与多身份架构见[多身份管理与 TS3 .ini 身份导入](../architecture/2026-12-29-multi-identity-and-ts3-ini-import.md)）。快照语义是[自头像](../../../../docs/GLOSSARY.md)在服务器侧的最近一次快照，不引入独立的本地资料头像。
 - **Rust 持久化**：快照文件为 `<应用支持目录>/identity-avatars/<id>.bin`，与 `preferences.json` 位于同一数据目录（旧版单槽 `identity-avatar.bin` 在多身份迁移时自动迁入 `identity-avatars/default.bin`）。读写与清空由 `core/session` 的 `media/self_avatar` 模块负责，不进入 `preferences.json`，也不复用 `avatars/` 的 512 个 / 32 MiB LRU 预算，且 `clear_media_cache` 不触碰 `identity-avatars/`。
 - **单一 FIFO 阻塞线程**：快照的读取、写入与清理都通过 `AvatarDiskQueue` 的阻塞工作线程串行执行；该队列同时承载成员头像缓存，保证「写入快照」与随后的「读取快照」严格有序，且不阻塞 Actor 主线程。
 - **原子写**：写入复用 `media/cache` 的 `write_atomic`，先写同目录临时文件再原子替换目标文件；写盘失败只记录警告。
