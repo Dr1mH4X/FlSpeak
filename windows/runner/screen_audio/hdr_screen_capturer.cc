@@ -30,9 +30,11 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <iostream>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <new>
 #include <string>
 #include <utility>
@@ -139,27 +141,168 @@ using D3DCompileFn = HRESULT(WINAPI*)(LPCVOID pSrcData,
 using CreateDirect3D11DeviceFromDXGIDeviceFn =
     HRESULT(WINAPI*)(IDXGIDevice* dxgiDevice, IInspectable** graphicsDevice);
 
-// Loaded once from System32 so SDR installs never take an import-time
-// dependency on d3dcompiler_47.dll and DLL search order stays restricted.
-D3DCompileFn LoadD3DCompile() {
-  static D3DCompileFn fn = []() -> D3DCompileFn {
-    HMODULE mod = LoadLibraryExW(L"d3dcompiler_47.dll", nullptr,
-                                 LOAD_LIBRARY_SEARCH_SYSTEM32);
-    if (!mod) {
-      std::cerr << "[HdrScreenCapturer] Failed to load d3dcompiler_47.dll: "
-                << GetLastError() << "\n";
-      return nullptr;
+// Owns a module reference and releases it with FreeLibrary on scope exit.
+class ScopedModule {
+ public:
+  explicit ScopedModule(HMODULE module) : module_(module) {}
+  ~ScopedModule() {
+    if (module_) {
+      FreeLibrary(module_);
     }
-    auto proc =
-        reinterpret_cast<D3DCompileFn>(GetProcAddress(mod, "D3DCompile"));
-    if (!proc) {
-      std::cerr << "[HdrScreenCapturer] D3DCompile export not found.\n";
-      FreeLibrary(mod);
-      return nullptr;
+  }
+
+  ScopedModule(const ScopedModule&) = delete;
+  ScopedModule& operator=(const ScopedModule&) = delete;
+
+  HMODULE get() const { return module_; }
+
+ private:
+  HMODULE module_;
+};
+
+// DXBC bytecode copied out of an ID3DBlob into nothrow-allocated memory so it
+// outlives d3dcompiler_47.dll.
+struct ShaderBytecode {
+  std::unique_ptr<uint8_t[]> data;
+  size_t size = 0;
+
+  bool empty() const { return !data || size == 0; }
+};
+
+bool CopyBlobBytecode(ID3DBlob* blob, ShaderBytecode* out) {
+  if (!blob || !out) {
+    return false;
+  }
+  const void* src = blob->GetBufferPointer();
+  const size_t size = blob->GetBufferSize();
+  if (!src || size == 0) {
+    return false;
+  }
+  std::unique_ptr<uint8_t[]> data(new (std::nothrow) uint8_t[size]);
+  if (!data) {
+    return false;
+  }
+  std::memcpy(data.get(), src, size);
+  out->data = std::move(data);
+  out->size = size;
+  return true;
+}
+
+void LogCompilerErrorBlob(const char* target, ID3DBlob* error_blob) {
+  if (!error_blob || !error_blob->GetBufferPointer() ||
+      error_blob->GetBufferSize() == 0) {
+    return;
+  }
+  constexpr size_t kMaxLoggedChars = 512;
+  const size_t size = error_blob->GetBufferSize();
+  const int len = static_cast<int>(size < kMaxLoggedChars ? size
+                                                          : kMaxLoggedChars);
+  std::fprintf(stderr, "[HdrScreenCapturer] D3DCompile(%s): %.*s\n", target,
+               len, static_cast<const char*>(error_blob->GetBufferPointer()));
+}
+
+// Process-wide DXBC cache. Both entries are published together under `mutex`
+// and never modified afterwards, so readers may use them without the lock.
+// Intentionally leaked (like the other process-wide singletons in this plugin)
+// to avoid static destruction order hazards at process exit.
+struct CompiledShaderCache {
+  std::mutex mutex;
+  ShaderBytecode vertex;
+  ShaderBytecode pixel;
+};
+
+CompiledShaderCache* GetCompiledShaderCache() {
+  static CompiledShaderCache* const cache =
+      new (std::nothrow) CompiledShaderCache();
+  return cache;
+}
+
+// Loads d3dcompiler_47.dll from System32 only for the duration of this call,
+// compiles both shaders, copies their DXBC out, and unloads the DLL before
+// returning so it never stays resident in the process.
+bool CompileShaderBytecodeUnlocked(ShaderBytecode* out_vertex,
+                                   ShaderBytecode* out_pixel,
+                                   std::string* out_error) {
+  // Declared before every ID3DBlob below, so it is destroyed last: all blobs
+  // returned by d3dcompiler_47.dll (code and error alike, on success and
+  // failure paths) are released before FreeLibrary runs.
+  ScopedModule compiler(LoadLibraryExW(L"d3dcompiler_47.dll", nullptr,
+                                       LOAD_LIBRARY_SEARCH_SYSTEM32));
+  if (!compiler.get()) {
+    AppendError(out_error,
+                FormatStageError("LoadLibrary_d3dcompiler_47",
+                                 HRESULT_FROM_WIN32(GetLastError())));
+    return false;
+  }
+  const auto compile = reinterpret_cast<D3DCompileFn>(
+      GetProcAddress(compiler.get(), "D3DCompile"));
+  if (!compile) {
+    AppendError(out_error, "D3DCompile_export_missing");
+    return false;
+  }
+
+  ComPtr<ID3DBlob> vertex_code;
+  ComPtr<ID3DBlob> pixel_code;
+  ComPtr<ID3DBlob> error_blob;
+
+  HRESULT hr = compile(kVertexShaderSource, sizeof(kVertexShaderSource) - 1,
+                       nullptr, nullptr, nullptr, "main", "vs_4_0", 0, 0,
+                       vertex_code.ReleaseAndGetAddressOf(),
+                       error_blob.ReleaseAndGetAddressOf());
+  if (FAILED(hr) || !vertex_code) {
+    LogCompilerErrorBlob("vs_4_0", error_blob.Get());
+    AppendError(out_error,
+                FormatStageError("vs_4_0", FAILED(hr) ? hr : E_FAIL));
+    return false;
+  }
+
+  hr = compile(kPixelShaderSource, sizeof(kPixelShaderSource) - 1, nullptr,
+               nullptr, nullptr, "main", "ps_4_0", 0, 0,
+               pixel_code.ReleaseAndGetAddressOf(),
+               error_blob.ReleaseAndGetAddressOf());
+  if (FAILED(hr) || !pixel_code) {
+    LogCompilerErrorBlob("ps_4_0", error_blob.Get());
+    AppendError(out_error,
+                FormatStageError("ps_4_0", FAILED(hr) ? hr : E_FAIL));
+    return false;
+  }
+
+  ShaderBytecode vertex;
+  ShaderBytecode pixel;
+  if (!CopyBlobBytecode(vertex_code.Get(), &vertex) ||
+      !CopyBlobBytecode(pixel_code.Get(), &pixel)) {
+    AppendError(out_error, "shader_bytecode_out_of_memory");
+    return false;
+  }
+
+  *out_vertex = std::move(vertex);
+  *out_pixel = std::move(pixel);
+  return true;
+}
+
+// Returns the cached DXBC bytecode, compiling it on first use. Failures are not
+// cached, so a later session retries (e.g. after a transient OOM).
+bool GetCompiledShaderBytecode(const ShaderBytecode** out_vertex,
+                               const ShaderBytecode** out_pixel,
+                               std::string* out_error) {
+  CompiledShaderCache* cache = GetCompiledShaderCache();
+  if (!cache) {
+    AppendError(out_error, "shader_cache_out_of_memory");
+    return false;
+  }
+  std::lock_guard<std::mutex> lock(cache->mutex);
+  if (cache->vertex.empty() || cache->pixel.empty()) {
+    ShaderBytecode vertex;
+    ShaderBytecode pixel;
+    if (!CompileShaderBytecodeUnlocked(&vertex, &pixel, out_error)) {
+      return false;
     }
-    return proc;
-  }();
-  return fn;
+    cache->vertex = std::move(vertex);
+    cache->pixel = std::move(pixel);
+  }
+  *out_vertex = &cache->vertex;
+  *out_pixel = &cache->pixel;
+  return true;
 }
 
 CreateDirect3D11DeviceFromDXGIDeviceFn LoadCreateDirect3D11Device() {
@@ -184,33 +327,6 @@ CreateDirect3D11DeviceFromDXGIDeviceFn LoadCreateDirect3D11Device() {
     return proc;
   }();
   return fn;
-}
-
-bool CompileHlslShader(const char* source,
-                       size_t source_len,
-                       const char* target,
-                       ComPtr<ID3DBlob>* out_code,
-                       std::string* out_error) {
-  D3DCompileFn compile = LoadD3DCompile();
-  if (!compile) {
-    if (out_error) {
-      *out_error = "d3dcompiler_47_unavailable";
-    }
-    return false;
-  }
-  ComPtr<ID3DBlob> code;
-  ComPtr<ID3DBlob> errors;
-  const HRESULT hr =
-      compile(source, source_len, nullptr, nullptr, nullptr, "main", target, 0,
-              0, &code, &errors);
-  if (FAILED(hr) || !code) {
-    if (out_error) {
-      *out_error = FormatStageError(target, FAILED(hr) ? hr : E_FAIL);
-    }
-    return false;
-  }
-  *out_code = std::move(code);
-  return true;
 }
 
 class ScopedHString {
@@ -1186,12 +1302,9 @@ class WgcHdrCaptureContext {
     has_shaders_ = false;
 
     std::string shader_err;
-    ComPtr<ID3DBlob> vs_blob;
-    ComPtr<ID3DBlob> ps_blob;
-    if (!CompileHlslShader(kVertexShaderSource, sizeof(kVertexShaderSource) - 1,
-                           "vs_4_0", &vs_blob, &shader_err) ||
-        !CompileHlslShader(kPixelShaderSource, sizeof(kPixelShaderSource) - 1,
-                           "ps_4_0", &ps_blob, &shader_err)) {
+    const ShaderBytecode* vs_bytecode = nullptr;
+    const ShaderBytecode* ps_bytecode = nullptr;
+    if (!GetCompiledShaderBytecode(&vs_bytecode, &ps_bytecode, &shader_err)) {
       if (out_error) {
         *out_error = shader_err;
       }
@@ -1200,8 +1313,8 @@ class WgcHdrCaptureContext {
       return true;
     }
 
-    HRESULT hr = device_->CreateVertexShader(vs_blob->GetBufferPointer(),
-                                             vs_blob->GetBufferSize(), nullptr,
+    HRESULT hr = device_->CreateVertexShader(vs_bytecode->data.get(),
+                                             vs_bytecode->size, nullptr,
                                              &vertex_shader_);
     if (FAILED(hr) || !vertex_shader_) {
       ReleaseShadersOnly();
@@ -1212,9 +1325,8 @@ class WgcHdrCaptureContext {
       return true;
     }
 
-    hr = device_->CreatePixelShader(ps_blob->GetBufferPointer(),
-                                    ps_blob->GetBufferSize(), nullptr,
-                                    &pixel_shader_);
+    hr = device_->CreatePixelShader(ps_bytecode->data.get(), ps_bytecode->size,
+                                    nullptr, &pixel_shader_);
     if (FAILED(hr) || !pixel_shader_) {
       ReleaseShadersOnly();
       if (out_error) {
