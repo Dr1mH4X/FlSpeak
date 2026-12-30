@@ -93,6 +93,28 @@ impl RecoveryState {
     pub fn due_for_retry(&self, now: Instant) -> bool {
         matches!(*self, Self::RetryPending { next_at, .. } if now >= next_at)
     }
+
+    /// Wakes a failed stream on device topology change, or pulls a long pending backoff closer
+    /// without resetting `attempt` to avoid rapid unplug/replug retry storms.
+    pub fn schedule_device_change(&mut self, next_at: Instant) -> bool {
+        match *self {
+            Self::Failed => {
+                *self = Self::RetryPending {
+                    next_at,
+                    attempt: 0,
+                };
+                true
+            }
+            Self::RetryPending {
+                next_at: existing,
+                attempt,
+            } if next_at < existing => {
+                *self = Self::RetryPending { next_at, attempt };
+                true
+            }
+            Self::Idle | Self::Active | Self::RetryPending { .. } => false,
+        }
+    }
 }
 
 /// 无可用输入设备或无法解析物理设备指纹时的回退记忆键。
@@ -303,6 +325,55 @@ mod tests {
 
         state.reset();
         assert_eq!(state, RecoveryState::Idle);
+    }
+
+    #[test]
+    fn schedule_device_change_wakes_failed_and_pulls_pending_closer_without_resetting_attempt() {
+        let t0 = Instant::now();
+
+        let mut failed = RecoveryState::Failed;
+        let wake_at = t0 + Duration::from_millis(150);
+        assert!(failed.schedule_device_change(wake_at));
+        assert_eq!(
+            failed,
+            RecoveryState::RetryPending {
+                next_at: wake_at,
+                attempt: 0,
+            }
+        );
+
+        let mut pending = RecoveryState::RetryPending {
+            next_at: t0 + Duration::from_secs(2),
+            attempt: 3,
+        };
+        let earlier = t0 + Duration::from_millis(150);
+        assert!(pending.schedule_device_change(earlier));
+        assert_eq!(
+            pending,
+            RecoveryState::RetryPending {
+                next_at: earlier,
+                attempt: 3,
+            }
+        );
+
+        // Equal or later deadline must keep the existing earlier deadline.
+        assert!(!pending.schedule_device_change(earlier));
+        assert!(!pending.schedule_device_change(earlier + Duration::from_millis(50)));
+        assert_eq!(
+            pending,
+            RecoveryState::RetryPending {
+                next_at: earlier,
+                attempt: 3,
+            }
+        );
+
+        let mut idle = RecoveryState::Idle;
+        assert!(!idle.schedule_device_change(wake_at));
+        assert_eq!(idle, RecoveryState::Idle);
+
+        let mut active = RecoveryState::Active;
+        assert!(!active.schedule_device_change(wake_at));
+        assert_eq!(active, RecoveryState::Active);
     }
 
     #[test]

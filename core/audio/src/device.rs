@@ -73,6 +73,14 @@ pub fn output_devices() -> Result<Vec<DeviceInfo>, AudioError> {
     list_devices(false)
 }
 
+pub fn input_device_exists(device_id: &str) -> bool {
+    device_exists(true, device_id)
+}
+
+pub fn output_device_exists(device_id: &str) -> bool {
+    device_exists(false, device_id)
+}
+
 /// 挂起底层音频流的结果。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PauseOutcome {
@@ -679,6 +687,23 @@ fn default_device(host: &cpal::Host, input: bool) -> Result<cpal::Device, AudioE
     device.ok_or_else(|| AudioError::Device("no default audio device is available".into()))
 }
 
+fn device_exists(input: bool, device_id: &str) -> bool {
+    let host = cpal::default_host();
+    let Ok(id) = device_id.parse::<cpal::DeviceId>() else {
+        return false;
+    };
+    if is_virtual_default_device_id(id.id()) {
+        return default_device(&host, input).is_ok();
+    }
+    host.device_by_id(&id).is_some_and(|device| {
+        if input {
+            device.supports_input()
+        } else {
+            device.supports_output()
+        }
+    })
+}
+
 fn select_device(input: bool, device_id: Option<&str>) -> Result<cpal::Device, AudioError> {
     let host = cpal::default_host();
     if let Some(raw) = device_id {
@@ -1130,5 +1155,13 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn device_exists_rejects_invalid_ids() {
+        assert!(!input_device_exists(""));
+        assert!(!output_device_exists(""));
+        assert!(!input_device_exists("not-a-valid-cpal-device-id"));
+        assert!(!output_device_exists("not-a-valid-cpal-device-id"));
     }
 }

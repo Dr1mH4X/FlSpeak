@@ -11,7 +11,7 @@ use crate::device::{PauseOutcome, PlaybackStream, start_playback};
 use crate::format::OPUS_STEREO;
 use crate::level::{LevelMeter, MeterClock, SharedMeter};
 use crate::playback::{MIX_SAMPLES_PER_CHANNEL, PlaybackPipeline, VoiceFrame};
-use crate::recovery::{RecoveryState, StreamError};
+use crate::recovery::{RecoveryState, StreamError, StreamErrorKind};
 
 use super::*;
 
@@ -25,11 +25,13 @@ pub(super) struct PlaybackLoopState {
     pub(super) converted: Vec<f32>,
     pub(super) device: Option<String>,
     pub(super) want_active: bool,
+    pub(super) permission_denied: bool,
     pub(super) recovery: RecoveryState,
     pub(super) sink: EventSink,
     pub(super) levels: LevelSink,
     pub(super) meter: Arc<SharedMeter>,
     pub(super) meter_wake_queued: Arc<AtomicBool>,
+    pub(super) device_change_queued: Arc<AtomicBool>,
     pub(super) meter_sync_pending: bool,
     pub(super) meter_tail_ticks: u8,
     pub(super) received_meter: LevelMeter,
@@ -42,6 +44,7 @@ pub(super) struct PlaybackLoopState {
     pub(super) last_talkers: Vec<i32>,
     pub(super) next_poll: Instant,
     pub(super) open_playback: OpenPlaybackFn,
+    pub(super) device_exists: DeviceExistsFn,
 }
 
 impl PlaybackLoopState {
@@ -63,11 +66,13 @@ impl PlaybackLoopState {
             converted: Vec::new(),
             device: None,
             want_active: false,
+            permission_denied: false,
             recovery: RecoveryState::default(),
             sink,
             levels,
             meter,
             meter_wake_queued,
+            device_change_queued: Arc::new(AtomicBool::new(false)),
             meter_sync_pending: false,
             meter_tail_ticks: 0,
             received_meter: LevelMeter::default(),
@@ -80,7 +85,18 @@ impl PlaybackLoopState {
             last_talkers: Vec::new(),
             next_poll: now,
             open_playback,
+            device_exists: Box::new(crate::device::output_device_exists),
         }
+    }
+
+    pub(super) fn with_device_change(
+        mut self,
+        device_change_queued: Arc<AtomicBool>,
+        device_exists: DeviceExistsFn,
+    ) -> Self {
+        self.device_change_queued = device_change_queued;
+        self.device_exists = device_exists;
+        self
     }
 
     pub(super) fn needs_meter_timer(&self) -> bool {
@@ -99,6 +115,7 @@ impl PlaybackLoopState {
                 self.pipeline.restart();
                 self.cue_ephemeral_active = false;
                 self.want_active = true;
+                self.permission_denied = false;
                 self.suspended = false;
                 self.silence_since = None;
                 self.last_audible_at = None;
@@ -122,6 +139,7 @@ impl PlaybackLoopState {
                 self.playback_epoch = 0;
                 self.last_received_level = self.received_meter.silence();
                 self.want_active = false;
+                self.permission_denied = false;
                 self.cue_ephemeral_active = false;
                 self.suspended = false;
                 self.silence_since = None;
@@ -145,6 +163,7 @@ impl PlaybackLoopState {
                 self.playback_epoch = 0;
                 self.last_received_level = self.received_meter.silence();
                 self.want_active = false;
+                self.permission_denied = false;
                 self.meter_sync_pending = false;
                 self.meter_tail_ticks = 0;
                 if !self.last_talkers.is_empty() {
@@ -177,6 +196,7 @@ impl PlaybackLoopState {
             }
             PlaybackCommand::SetDevice { device } => {
                 self.last_received_level = self.received_meter.silence();
+                self.permission_denied = false;
                 self.device = device;
                 if self.want_active || self.cue_ephemeral_active {
                     self.suspended = false;
@@ -256,10 +276,17 @@ impl PlaybackLoopState {
                             self.open_stream_with_notify(now, false);
                             self.next_poll = now;
                         }
-                    } else if self.stream.is_none() && self.recovery.due_for_retry(now) {
+                    } else if self.stream.is_none()
+                        && !self.permission_denied
+                        && self.recovery.due_for_retry(now)
+                    {
                         self.open_stream(now);
                     }
                 }
+            }
+            PlaybackCommand::DeviceChanged => {
+                self.device_change_queued.store(false, Ordering::Release);
+                self.handle_device_change(now);
             }
             PlaybackCommand::Rescope(epoch) => {
                 if self.want_active {
@@ -283,6 +310,44 @@ impl PlaybackLoopState {
         true
     }
 
+    fn handle_device_change(&mut self, now: Instant) {
+        match evaluate_device_change(
+            self.want_active,
+            self.permission_denied,
+            self.suspended,
+            self.stream.is_some(),
+            || self.stream.as_ref().and_then(PlaybackStream::take_error),
+            self.device.as_deref(),
+            |id| (self.device_exists)(id),
+        ) {
+            DeviceChangeAction::None => {}
+            DeviceChangeAction::HandleError(error) => self.handle_stream_error(error, now),
+            DeviceChangeAction::FallbackSuspendedStream => {
+                self.handle_stream_error(
+                    StreamError {
+                        kind: StreamErrorKind::Disconnected,
+                        message: "selected output device removed".into(),
+                    },
+                    now,
+                );
+            }
+            DeviceChangeAction::FallbackSuspendedDetached => {
+                self.device = None;
+                crate::log_info!(
+                    stage = stage_label(AudioStage::Playback);
+                    "selected device missing while suspended, falling back to default device"
+                );
+                (self.sink)(AudioEvent::DeviceFallback {
+                    stage: AudioStage::Playback,
+                });
+            }
+            DeviceChangeAction::ScheduleRetry => {
+                self.recovery
+                    .schedule_device_change(now + DEVICE_CHANGE_DEBOUNCE);
+            }
+        }
+    }
+
     pub(super) fn open_stream(&mut self, now: Instant) {
         self.open_stream_with_notify(now, true);
     }
@@ -298,7 +363,8 @@ impl PlaybackLoopState {
             now,
             &mut *self.open_playback,
         ) {
-            Some(next) => {
+            OpenOutcome::Opened(next) => {
+                self.permission_denied = false;
                 self.converter = Some(FormatConverter::new(OPUS_STEREO, next.format));
                 self.stream = Some(next);
                 self.next_poll = now;
@@ -306,7 +372,8 @@ impl PlaybackLoopState {
                     (self.sink)(AudioEvent::PlaybackState { ready: true });
                 }
             }
-            None => {
+            OpenOutcome::Failed { permission_denied } => {
+                self.permission_denied = permission_denied;
                 self.converter = None;
                 if notify {
                     (self.sink)(AudioEvent::PlaybackState { ready: false });
@@ -532,6 +599,7 @@ impl PlaybackLoopState {
 
     pub(super) fn step(&mut self, now: Instant) {
         if (self.want_active || self.cue_ephemeral_active)
+            && !self.permission_denied
             && !self.suspended
             && self.stream.is_none()
             && self.recovery.due_for_retry(now)
@@ -596,6 +664,7 @@ impl PlaybackLoopState {
             ActiveErrorAction::Keep => {}
             ActiveErrorAction::FailPermanent(message) => {
                 let was_want_active = self.want_active;
+                self.permission_denied = true;
                 self.cue_ephemeral_active = false;
                 self.suspended = false;
                 self.silence_since = None;
@@ -617,6 +686,7 @@ impl PlaybackLoopState {
             }
             ActiveErrorAction::Rebuild => {
                 let was_want_active = self.want_active;
+                let was_suspended = self.suspended;
                 self.suspended = false;
                 self.silence_since = None;
                 self.last_audible_at = None;
@@ -628,9 +698,10 @@ impl PlaybackLoopState {
                     self.recovery.reset();
                     self.open_stream(now);
                     if self.stream.is_some()
-                        && self.pipeline.is_deafened()
-                        && !self.pipeline.has_loopback()
-                        && !self.pipeline.has_bypass_deafen_cues()
+                        && ((was_suspended && self.pipeline.is_idle())
+                            || (self.pipeline.is_deafened()
+                                && !self.pipeline.has_loopback()
+                                && !self.pipeline.has_bypass_deafen_cues()))
                     {
                         self.suspend_playback(now);
                     }
@@ -678,6 +749,7 @@ pub(super) fn playback_loop(
     levels: LevelSink,
     meter: Arc<SharedMeter>,
     meter_wake_queued: Arc<AtomicBool>,
+    device_change_queued: Arc<AtomicBool>,
 ) {
     let mut state = PlaybackLoopState::new(
         sink,
@@ -686,6 +758,10 @@ pub(super) fn playback_loop(
         meter_wake_queued,
         Instant::now(),
         Box::new(start_playback),
+    )
+    .with_device_change(
+        device_change_queued,
+        Box::new(crate::device::output_device_exists),
     );
     let never_incoming = never::<VoiceFrame>();
     let mut incoming_closed = false;

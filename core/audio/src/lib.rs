@@ -25,6 +25,8 @@ pub mod device;
 pub mod engine;
 #[cfg(feature = "audio")]
 pub mod playback;
+#[cfg(feature = "audio")]
+pub mod watcher;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum CodecError {

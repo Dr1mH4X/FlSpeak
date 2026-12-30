@@ -24,6 +24,9 @@ audio = [
     "dep:tract-onnx",
     "dep:tract-pulse",
     "dep:symphonia",
+    "dep:windows",
+    "dep:windows-core",
+    "dep:objc2-core-audio",
 ]
 
 [dependencies]
@@ -42,6 +45,20 @@ num-complex = { version = "0.4", optional = true }
 tract-onnx = { version = "0.23", default-features = false, optional = true }
 tract-pulse = { version = "0.23", optional = true }
 symphonia = { version = "0.5", default-features = false, features = ["ogg", "vorbis", "wav", "pcm", "mp3", "flac"], optional = true }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.62", optional = true, features = [
+    "Win32_Foundation",
+    "Win32_Media_Audio",
+    "Win32_System_Com",
+] }
+windows-core = { version = "0.62", optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-core-audio = { version = "0.3", default-features = false, optional = true, features = [
+    "std",
+    "AudioHardware",
+] }
 
 [lints]
 workspace = true
