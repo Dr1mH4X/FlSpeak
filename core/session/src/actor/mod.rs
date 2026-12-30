@@ -366,6 +366,9 @@ impl ConnectAbortControl {
 /// 音频线程到 actor 的事件队列，溢出时丢的是语音包而不是协议命令。
 pub(crate) const AUDIO_EVENT_CAPACITY: usize = 64;
 
+/// 音频设备拓扑变更通知的防抖窗口，合并短时间内的连续热插拔与默认设备切换事件。
+const AUDIO_TOPOLOGY_DEBOUNCE: Duration = Duration::from_millis(250);
+
 #[derive(Debug)]
 pub(crate) struct StreamJoinResponse {
     pub(super) epoch: u64,
@@ -692,6 +695,8 @@ pub(crate) struct Actor {
     default_input_stable_key: Option<String>,
     active_input_stable_key: String,
     input_keys_refresh_gen: u64,
+    audio_topology_debounce_until: Option<tokio::time::Instant>,
+    audio_topology_notify_engine: bool,
     mic_gain_dirty: bool,
     capture_active: bool,
     playback_active: bool,
@@ -884,6 +889,8 @@ impl Actor {
             default_input_stable_key: None,
             active_input_stable_key: initial_active_input_key,
             input_keys_refresh_gen: 0,
+            audio_topology_debounce_until: None,
+            audio_topology_notify_engine: false,
             mic_gain_dirty: false,
             capture_active: false,
             playback_active: false,
@@ -995,6 +1002,7 @@ impl Actor {
                 self.start_next_image();
             }
             let pacer_deadline = self.media.next_pacer_deadline(now);
+            let audio_topology_deadline = self.audio_topology_debounce_until;
 
             tokio::select! {
                 command = commands.recv() => {
@@ -1004,13 +1012,14 @@ impl Actor {
                             break;
                         }
                         Some(command) => {
-                            let is_image_request = matches!(
+                            let skip_image_interrupt = matches!(
                                 command,
                                 SessionCommand::FetchAvatar { .. }
                                     | SessionCommand::FetchIcon { .. }
                                     | SessionCommand::FetchChannelImage { .. }
+                                    | SessionCommand::NotifyAudioDevicesChanged
                             );
-                            if !is_image_request {
+                            if !skip_image_interrupt {
                                 self.media.interrupt_active_image();
                                 self.media.pacer.defer_for_interactive(tokio::time::Instant::now());
                             }
@@ -1049,6 +1058,15 @@ impl Actor {
                     }
                 } => {
                     self.pump_channel_image_downloads().await;
+                }
+                _ = async {
+                    match audio_topology_deadline {
+                        Some(deadline) => tokio::time::sleep_until(deadline).await,
+                        None => std::future::pending::<()>().await,
+                    }
+                } => {
+                    self.audio_topology_debounce_until = None;
+                    self.handle_audio_devices_topology_changed();
                 }
             }
         }
@@ -1420,6 +1438,7 @@ impl Actor {
             | SessionEvent::Poked { .. }
             | SessionEvent::Kicked { .. }
             | SessionEvent::AudioDevicesReset { .. }
+            | SessionEvent::AudioDevicesChanged
             | SessionEvent::Levels { .. }
             | SessionEvent::TransferStarted { .. }
             | SessionEvent::TransferProgress { .. }

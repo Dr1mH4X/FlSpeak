@@ -559,6 +559,9 @@ impl Actor {
                     self.set_audio_devices(input, output),
                 );
             }
+            SessionCommand::NotifyAudioDevicesChanged => {
+                self.schedule_audio_topology_changed(true);
+            }
             SessionCommand::SetMicGain {
                 gain_db,
                 persist,

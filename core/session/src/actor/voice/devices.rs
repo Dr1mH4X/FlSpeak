@@ -388,6 +388,31 @@ impl Actor {
         let _ = reply.send(view);
     }
 
+    pub(in crate::actor) fn schedule_audio_topology_changed(&mut self, notify_engine: bool) {
+        self.audio_topology_debounce_until =
+            Some(tokio::time::Instant::now() + AUDIO_TOPOLOGY_DEBOUNCE);
+        self.audio_topology_notify_engine |= notify_engine;
+    }
+
+    pub(in crate::actor) fn handle_audio_devices_topology_changed(&mut self) {
+        let notify_engine = std::mem::take(&mut self.audio_topology_notify_engine);
+        self.audio_topology_debounce_until = None;
+        if !self.audio_enabled {
+            return;
+        }
+        tracing::debug!(
+            target: "session",
+            notify_engine,
+            "audio device topology changed"
+        );
+        if notify_engine && self.voice_engine_active() {
+            self.voice
+                .notify_device_change(audio::watcher::DeviceFlow::All);
+        }
+        self.schedule_refresh_known_input_keys(true, true);
+        self.emit(SessionEvent::AudioDevicesChanged);
+    }
+
     pub(in crate::actor) fn apply_self_channel(
         &mut self,
         channel_id: u64,

@@ -1819,3 +1819,76 @@ fn async_input_device_key_refresh_ignores_stale_generations() {
     );
     assert_eq!(actor.default_input_stable_key.as_deref(), Some("key-new"));
 }
+
+#[test]
+fn audio_topology_changed_event_schedules_debounce_without_immediate_emit() {
+    let mut actor = audio_actor();
+    let mut events = actor.events.subscribe();
+
+    assert!(!actor.handle_audio(AudioEvent::DeviceTopologyChanged));
+    assert!(actor.audio_topology_debounce_until.is_some());
+    assert!(!actor.audio_topology_notify_engine);
+    assert!(events.try_recv().is_err());
+}
+
+#[test]
+fn handle_audio_devices_topology_changed_emits_event_and_resets_debounce_state() {
+    let mut actor = audio_actor();
+    actor.audio_enabled = true;
+    let mut events = actor.events.subscribe();
+
+    actor.schedule_audio_topology_changed(true);
+    assert!(actor.audio_topology_debounce_until.is_some());
+    assert!(actor.audio_topology_notify_engine);
+
+    actor.handle_audio_devices_topology_changed();
+    assert!(actor.audio_topology_debounce_until.is_none());
+    assert!(!actor.audio_topology_notify_engine);
+    assert!(matches!(
+        events.try_recv(),
+        Ok(SessionEvent::AudioDevicesChanged)
+    ));
+    assert!(events.try_recv().is_err());
+}
+
+#[test]
+fn handle_audio_devices_topology_changed_skips_when_audio_disabled() {
+    let mut actor = audio_actor();
+    assert!(!actor.audio_enabled);
+    let mut events = actor.events.subscribe();
+
+    actor.schedule_audio_topology_changed(true);
+    assert!(actor.audio_topology_debounce_until.is_some());
+    assert!(actor.audio_topology_notify_engine);
+
+    actor.handle_audio_devices_topology_changed();
+    assert!(actor.audio_topology_debounce_until.is_none());
+    assert!(!actor.audio_topology_notify_engine);
+    assert_eq!(actor.input_keys_refresh_gen, 0);
+    assert!(events.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn schedule_audio_topology_changed_coalesces_and_preserves_notify_engine() {
+    let mut actor = audio_actor();
+    let mut events = actor.events.subscribe();
+
+    actor.schedule_audio_topology_changed(false);
+    let first_deadline = actor.audio_topology_debounce_until.unwrap();
+    assert!(!actor.audio_topology_notify_engine);
+
+    assert!(
+        actor
+            .handle(SessionCommand::NotifyAudioDevicesChanged)
+            .await
+    );
+    let second_deadline = actor.audio_topology_debounce_until.unwrap();
+    assert!(second_deadline >= first_deadline);
+    assert!(actor.audio_topology_notify_engine);
+
+    assert!(!actor.handle_audio(AudioEvent::DeviceTopologyChanged));
+    let third_deadline = actor.audio_topology_debounce_until.unwrap();
+    assert!(third_deadline >= second_deadline);
+    assert!(actor.audio_topology_notify_engine);
+    assert!(events.try_recv().is_err());
+}

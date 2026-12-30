@@ -177,6 +177,10 @@ impl Actor {
                 }
                 false
             }
+            AudioEvent::DeviceTopologyChanged => {
+                self.schedule_audio_topology_changed(false);
+                false
+            }
             AudioEvent::Error { stage, message } => {
                 crate::log_warn!(
                     stage = format!("{stage:?}"),

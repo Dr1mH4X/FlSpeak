@@ -484,6 +484,8 @@ pub enum SessionEvent {
         input: bool,
         output: bool,
     },
+    /// 系统音频设备列表或默认路由发生拓扑变化，前端按需刷新设备列表。
+    AudioDevicesChanged,
     Speaking {
         client_ids: Vec<i32>,
     },
@@ -751,6 +753,7 @@ pub enum SessionCommand {
         output: Option<String>,
         reply: oneshot::Sender<Result<(), SessionError>>,
     },
+    NotifyAudioDevicesChanged,
     SetMicGain {
         gain_db: i32,
         persist: bool,
@@ -1798,6 +1801,13 @@ impl SessionHandle {
             reply,
         })?;
         rx.await.map_err(|_| SessionError::Closed)?
+    }
+
+    /// 通知后端系统音频设备拓扑已变化（非阻塞，忽略已关闭的命令通道）。
+    pub fn notify_audio_devices_changed(&self) {
+        let _ = self
+            .commands
+            .send(SessionCommand::NotifyAudioDevicesChanged);
     }
 
     pub async fn set_mic_gain(&self, gain_db: i32, persist: bool) -> Result<(), SessionError> {
