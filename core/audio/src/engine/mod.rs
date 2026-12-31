@@ -673,7 +673,7 @@ impl VoiceEngine {
 
 impl Drop for VoiceEngine {
     fn drop(&mut self) {
-        drop(self.watcher.take());
+        self.watcher = None;
         let _ = self.capture.try_send(CaptureCommand::Shutdown);
         let _ = self.playback.try_send(PlaybackCommand::Shutdown);
         if let Some(thread) = self.capture_thread.take() {
