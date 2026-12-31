@@ -46,9 +46,9 @@ Powered by [tsclient-rs](https://github.com/Dr1mH4X/tsclient-rs) · UI by [prism
 
 | Platform | Download |
 | :--- | :--- |
-| **Windows (x86_64 Setup)** | [Download](https://github.com/Dr1mH4X/FlSpeak/releases/download/v0.2.15/flspeak-0.2.15-windows-amd64-setup.exe) |
-| **macOS (Apple Silicon)** | [Download](https://github.com/Dr1mH4X/FlSpeak/releases/download/v0.2.15/flspeak-0.2.15-macos-arm64.dmg) |
-| **Android (ARM64-v8a)** | [Download](https://github.com/Dr1mH4X/FlSpeak/releases/download/v0.2.15/flspeak-0.2.15-android-arm64-v8a.apk) |
+| **Windows (x86_64 Setup)** | [Download](https://github.com/Dr1mH4X/FlSpeak/releases/download/v0.2.37/flspeak-0.2.37-windows-amd64-setup.exe) |
+| **macOS (Apple Silicon)** | [Download](https://github.com/Dr1mH4X/FlSpeak/releases/download/v0.2.37/flspeak-0.2.37-macos-arm64.dmg) |
+| **Android (ARM64-v8a)** | [Download](https://github.com/Dr1mH4X/FlSpeak/releases/download/v0.2.37/flspeak-0.2.37-android-arm64-v8a.apk) |
 
 For other platforms, see [GitHub Releases](https://github.com/Dr1mH4X/FlSpeak/releases/latest).
 
