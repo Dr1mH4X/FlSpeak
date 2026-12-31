@@ -624,6 +624,13 @@ abstract final class AppGlyphs {
     ], role: GlyphRole.detail),
   ]);
 
+  static const server = Glyph([
+    GlyphBox(3.5, 4.5, 20.5, 10.75, 2),
+    GlyphBox(3.5, 13.25, 20.5, 19.5, 2),
+    GlyphCircle(7.5, 7.625, 1.15, role: GlyphRole.detail, solid: true),
+    GlyphCircle(7.5, 16.375, 1.15, role: GlyphRole.detail, solid: true),
+  ]);
+
   static const volumeUp = Glyph([
     GlyphPolyline([
       GlyphVertex(4, 9.5, 1.2),

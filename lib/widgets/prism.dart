@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart'
     show SynchronousFuture, TargetPlatform, defaultTargetPlatform;
@@ -756,6 +757,7 @@ class DecorationListItem extends StatelessWidget {
     this.invalid = false,
     this.radio = false,
     this.semanticLabel,
+    this.semanticHint,
   });
 
   final Widget title;
@@ -770,6 +772,39 @@ class DecorationListItem extends StatelessWidget {
   final bool invalid;
   final bool radio;
   final String? semanticLabel;
+  final String? semanticHint;
+
+  Widget _wrapRadioSemantics(Widget child) {
+    final label = semanticLabel ?? _extractSemanticLabel(title);
+    if (label == null || label.isEmpty) {
+      return child;
+    }
+    if (onPressed != null) {
+      return Semantics(
+        container: true,
+        inMutuallyExclusiveGroup: true,
+        checked: isSelected == true,
+        selected: isSelected == true,
+        enabled: true,
+        label: label,
+        hint: semanticHint,
+        onTap: onPressed,
+        child: ExcludeSemantics(child: child),
+      );
+    }
+    final useReadOnly = defaultTargetPlatform == TargetPlatform.macOS;
+    return Semantics(
+      container: true,
+      inMutuallyExclusiveGroup: true,
+      checked: isSelected == true,
+      selected: isSelected == true,
+      enabled: useReadOnly ? null : false,
+      readOnly: useReadOnly ? true : null,
+      label: label,
+      hint: semanticHint,
+      child: ExcludeSemantics(child: child),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -782,40 +817,53 @@ class DecorationListItem extends StatelessWidget {
       final level = prism.SurfaceScope.of(context).next;
       final fill = level.colorOf(prismScheme);
       final shape = prism.AppShape.of(_groupedRowRadiusOf(position));
-      final resolvedPadding =
-          (contentPadding ?? const EdgeInsets.symmetric(horizontal: 16))
-              .resolve(Directionality.of(context));
+      final insets = prism.ListInsets.of(context);
+      final effectivePadding =
+          contentPadding ??
+          EdgeInsetsDirectional.only(
+            start: insets.leading,
+            end: trailing == null ? insets.leading : insets.trailing,
+          );
+      final resolvedPadding = effectivePadding.resolve(
+        Directionality.of(context),
+      );
       final leadingIndent = leading == null
           ? resolvedPadding.left
           : resolvedPadding.left + 24 + (horizontalTitleGap ?? 16);
+      final minHeight = math.max(
+        prism.MeasureScope.of(context)
+            .listRowHeight(prism.ListTextScope.of(context)),
+        prism.Card.tapTargetOf(context).height,
+      );
       final row = DecoratedBox(
         decoration: ShapeDecoration(color: fill, shape: shape),
         child: prism.SurfaceScope(
           level: level,
           child: prism.ListRow(
             leading: leading,
-            padding:
-                contentPadding ?? const EdgeInsets.symmetric(horizontal: 16),
+            padding: effectivePadding,
             title: title,
             subtitle: subtitle,
-            minVerticalPadding:
-                minVerticalPadding ?? prism.listRowVerticalPadding,
+            minVerticalPadding: minVerticalPadding,
+            minHeight: minHeight,
             horizontalTitleGap: horizontalTitleGap,
             trailing: trailing,
           ),
         ),
       );
-      if (isEnd) return row;
-      return CustomPaint(
-        foregroundPainter: _StaticRowSeparatorPainter(
-          color: prism.Divider.colorOf(context),
-          startIndent: leadingIndent,
-          endIndent: 14,
-          textDirection: Directionality.of(context),
-          devicePixelRatio: MediaQuery.devicePixelRatioOf(context),
-        ),
-        child: row,
-      );
+      final painted = isEnd
+          ? row
+          : CustomPaint(
+              foregroundPainter: _StaticRowSeparatorPainter(
+                color: prism.Divider.colorOf(context),
+                startIndent: leadingIndent,
+                endIndent: insets.leading,
+                textDirection: Directionality.of(context),
+                devicePixelRatio: MediaQuery.devicePixelRatioOf(context),
+              ),
+              child: row,
+            );
+      return radio ? _wrapRadioSemantics(painted) : painted;
     }
 
     final item = prism.DecorationListItem(
@@ -831,22 +879,7 @@ class DecorationListItem extends StatelessWidget {
       invalid: invalid,
     );
 
-    if (radio && onPressed != null) {
-      final label = semanticLabel ?? _extractSemanticLabel(title);
-      if (label != null && label.isNotEmpty) {
-        return Semantics(
-          container: true,
-          inMutuallyExclusiveGroup: true,
-          checked: isSelected == true,
-          selected: isSelected == true,
-          enabled: true,
-          label: label,
-          onTap: onPressed,
-          child: ExcludeSemantics(child: item),
-        );
-      }
-    }
-    return item;
+    return radio ? _wrapRadioSemantics(item) : item;
   }
 }
 

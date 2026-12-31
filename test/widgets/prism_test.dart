@@ -276,6 +276,144 @@ void main() {
   );
 
   testWidgets(
+    'DecorationListItem static radio row exposes checked state without AXUnknown on macOS, keeps invalid radio semantics, and matches interactive row height on mobile and desktop',
+    (tester) async {
+      final semantics = tester.ensureSemantics();
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      try {
+        Widget buildGroup(String prefix) => _wrapApp(
+          generateGroup([
+            DecorationListItem(
+              key: ValueKey('$prefix-selected'),
+              title: const Text('Current role'),
+              radio: true,
+              isSelected: true,
+              semanticHint: 'Inherited',
+              onPressed: null,
+            ),
+            DecorationListItem(
+              key: ValueKey('$prefix-interactive'),
+              title: const Text('Clickable role'),
+              radio: true,
+              isSelected: false,
+              onPressed: () {},
+            ),
+            DecorationListItem(
+              key: ValueKey('$prefix-disabled'),
+              title: const Text('Locked role'),
+              radio: true,
+              isSelected: false,
+              onPressed: null,
+            ),
+            DecorationListItem(
+              key: ValueKey('$prefix-invalid'),
+              title: const Text('Invalid role'),
+              radio: true,
+              invalid: true,
+              isSelected: false,
+              onPressed: null,
+            ),
+          ]),
+        );
+
+        debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+        await tester.pumpWidget(buildGroup('mac'));
+        await tester.pumpAndSettle();
+
+        final macSelected = tester.getSemantics(
+          find.byKey(const ValueKey('mac-selected')),
+        );
+        final macSelectedData = macSelected.getSemanticsData();
+        expect(
+          macSelectedData.flagsCollection.isInMutuallyExclusiveGroup,
+          isTrue,
+        );
+        expect(macSelectedData.flagsCollection.isChecked, CheckedState.isTrue);
+        expect(macSelectedData.flagsCollection.isSelected, Tristate.isTrue);
+        expect(macSelectedData.flagsCollection.isReadOnly, isTrue);
+        expect(macSelectedData.hint, 'Inherited');
+        expect(_isDisabledNode(macSelected), isFalse);
+        expect(macSelectedData.hasAction(SemanticsAction.tap), isFalse);
+        expect(
+          _descendantsOf(macSelected)
+              .where((n) => n.getSemanticsData().flagsCollection.isButton),
+          isEmpty,
+        );
+
+        final macDisabled = tester.getSemantics(
+          find.byKey(const ValueKey('mac-disabled')),
+        );
+        final macDisabledData = macDisabled.getSemanticsData();
+        expect(
+          macDisabledData.flagsCollection.isInMutuallyExclusiveGroup,
+          isTrue,
+        );
+        expect(macDisabledData.flagsCollection.isChecked, CheckedState.isFalse);
+        expect(macDisabledData.flagsCollection.isReadOnly, isTrue);
+        expect(_isDisabledNode(macDisabled), isFalse);
+
+        final macInvalid = tester.getSemantics(
+          find.byKey(const ValueKey('mac-invalid')),
+        );
+        expect(
+          macInvalid
+              .getSemanticsData()
+              .flagsCollection
+              .isInMutuallyExclusiveGroup,
+          isTrue,
+        );
+        expect(
+          macInvalid.getSemanticsData().flagsCollection.isReadOnly,
+          isTrue,
+        );
+
+        // Static and interactive rows share identical height on desktop.
+        expect(
+          tester.getSize(find.byKey(const ValueKey('mac-selected'))).height,
+          closeTo(
+            tester
+                .getSize(find.byKey(const ValueKey('mac-interactive')))
+                .height,
+            0.01,
+          ),
+        );
+
+        debugDefaultTargetPlatformOverride = TargetPlatform.android;
+        await tester.pumpWidget(buildGroup('android'));
+        await tester.pumpAndSettle();
+
+        final androidSelected = tester.getSemantics(
+          find.byKey(const ValueKey('android-selected')),
+        );
+        expect(
+          androidSelected
+              .getSemanticsData()
+              .flagsCollection
+              .isInMutuallyExclusiveGroup,
+          isTrue,
+        );
+        expect(
+          androidSelected.getSemanticsData().flagsCollection.isChecked,
+          CheckedState.isTrue,
+        );
+        expect(_isDisabledNode(androidSelected), isTrue);
+
+        // Static and interactive rows share identical height under mobile TapTargetSize.padded.
+        final androidStaticHeight = tester
+            .getSize(find.byKey(const ValueKey('android-selected')))
+            .height;
+        final androidInteractiveHeight = tester
+            .getSize(find.byKey(const ValueKey('android-interactive')))
+            .height;
+        expect(androidStaticHeight, greaterThanOrEqualTo(48));
+        expect(androidStaticHeight, closeTo(androidInteractiveHeight, 0.01));
+      } finally {
+        semantics.dispose();
+      }
+    },
+  );
+
+  testWidgets(
     'SegmentedControl and GlyphSegmentedControl expose mutually exclusive radio selection without nested buttons',
     (tester) async {
       final semantics = tester.ensureSemantics();
