@@ -594,6 +594,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get memberChannel => 'Channel';
 
   @override
+  String get memberGroups => 'Groups';
+
+  @override
   String get memberUnavailable => 'This user is offline';
 
   @override
@@ -832,10 +835,15 @@ class AppLocalizationsEn extends AppLocalizations {
   String get channelGroups => 'Channel groups';
 
   @override
-  String get groupCurrent => 'Current';
+  String get groupInherited => 'Inherited';
 
   @override
-  String get groupAssign => 'Assign';
+  String groupInheritedFrom(String channel) {
+    return 'Inherited from $channel';
+  }
+
+  @override
+  String get groupActionUnavailable => 'This group cannot be modified';
 
   @override
   String get chatTabFiles => 'Files';
@@ -1027,6 +1035,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get errorInternal => 'An internal error occurred';
+
+  @override
+  String get errorPermissionDenied => 'Permission denied';
 
   @override
   String get fileConnectionChanged =>

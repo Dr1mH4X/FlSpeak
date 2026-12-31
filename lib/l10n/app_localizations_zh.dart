@@ -586,6 +586,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get memberChannel => '所在频道';
 
   @override
+  String get memberGroups => '权限组';
+
+  @override
   String get memberUnavailable => '该用户已离线';
 
   @override
@@ -818,10 +821,15 @@ class AppLocalizationsZh extends AppLocalizations {
   String get channelGroups => '频道权限组';
 
   @override
-  String get groupCurrent => '当前';
+  String get groupInherited => '已继承';
 
   @override
-  String get groupAssign => '设置';
+  String groupInheritedFrom(String channel) {
+    return '继承自 $channel';
+  }
+
+  @override
+  String get groupActionUnavailable => '无法修改该权限组';
 
   @override
   String get chatTabFiles => '文件';
@@ -1000,6 +1008,9 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get errorInternal => '发生内部错误';
+
+  @override
+  String get errorPermissionDenied => '权限不足';
 
   @override
   String get fileConnectionChanged => '连接已变化，请重新下载';

@@ -1187,6 +1187,12 @@ abstract class AppLocalizations {
   /// **'Channel'**
   String get memberChannel;
 
+  /// No description provided for @memberGroups.
+  ///
+  /// In en, this message translates to:
+  /// **'Groups'**
+  String get memberGroups;
+
   /// No description provided for @memberUnavailable.
   ///
   /// In en, this message translates to:
@@ -1619,17 +1625,23 @@ abstract class AppLocalizations {
   /// **'Channel groups'**
   String get channelGroups;
 
-  /// No description provided for @groupCurrent.
+  /// No description provided for @groupInherited.
   ///
   /// In en, this message translates to:
-  /// **'Current'**
-  String get groupCurrent;
+  /// **'Inherited'**
+  String get groupInherited;
 
-  /// No description provided for @groupAssign.
+  /// No description provided for @groupInheritedFrom.
   ///
   /// In en, this message translates to:
-  /// **'Assign'**
-  String get groupAssign;
+  /// **'Inherited from {channel}'**
+  String groupInheritedFrom(String channel);
+
+  /// No description provided for @groupActionUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'This group cannot be modified'**
+  String get groupActionUnavailable;
 
   /// No description provided for @chatTabFiles.
   ///
@@ -1954,6 +1966,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'An internal error occurred'**
   String get errorInternal;
+
+  /// No description provided for @errorPermissionDenied.
+  ///
+  /// In en, this message translates to:
+  /// **'Permission denied'**
+  String get errorPermissionDenied;
 
   /// No description provided for @fileConnectionChanged.
   ///

@@ -283,6 +283,7 @@
   "memberNickname": "昵称",
   "memberUid": "唯一标识",
   "memberChannel": "所在频道",
+  "memberGroups": "权限组",
   "memberUnavailable": "该用户已离线",
   "serverEdit": "编辑服务器",
   "commonSave": "保存",
@@ -408,8 +409,16 @@
   "permissionsUnavailable": "暂时无法读取权限",
   "serverGroups": "服务器权限组",
   "channelGroups": "频道权限组",
-  "groupCurrent": "当前",
-  "groupAssign": "设置",
+  "groupInherited": "已继承",
+  "groupInheritedFrom": "继承自 {channel}",
+  "@groupInheritedFrom": {
+    "placeholders": {
+      "channel": {
+        "type": "String"
+      }
+    }
+  },
+  "groupActionUnavailable": "无法修改该权限组",
   "chatTabFiles": "文件",
   "chatTabDetails": "详情",
   "fileParent": "上级目录",
@@ -520,6 +529,7 @@
   "errorBlockedAddress": "该地址已被阻止",
   "errorConnectionFailed": "无法连接到服务器",
   "errorInternal": "发生内部错误",
+  "errorPermissionDenied": "权限不足",
   "fileConnectionChanged": "连接已变化，请重新下载",
   "fileCleanupFailed": "临时下载文件未能清理",
   "kickChannel": "踢出频道",

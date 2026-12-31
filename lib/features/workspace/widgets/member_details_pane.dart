@@ -123,6 +123,35 @@ class _MemberDetailsPaneState extends ConsumerState<MemberDetailsPane> {
         (view) => !widget.isOffline && view.isClientSpeakingVisible(member),
       ),
     );
+    final canLoadGroups =
+        !widget.isOffline && connected && live != null && member.uid.isNotEmpty;
+    final groups = canLoadGroups
+        ? ref
+                  .watch(
+                    memberGroupsProvider((
+                      clientId: member.id,
+                      uid: member.uid,
+                    )),
+                  )
+                  .asData
+                  ?.value ??
+              const <MemberGroupView>[]
+        : const <MemberGroupView>[];
+    final ownedServerGroups = [
+      for (final group in groups)
+        if (group.kind == GroupKind.server && group.member) group,
+    ];
+    MemberGroupView? ownedChannelGroup;
+    for (final group in groups) {
+      if (group.kind == GroupKind.channel && group.member) {
+        ownedChannelGroup = group;
+        if (!group.inherited) break;
+      }
+    }
+    final ownedGroups = <MemberGroupView>[
+      ...ownedServerGroups,
+      ?ownedChannelGroup,
+    ];
     final isAi = isTsClawClient(member);
     final showWebPanel =
         !widget.isOffline &&
@@ -477,6 +506,47 @@ class _MemberDetailsPaneState extends ConsumerState<MemberDetailsPane> {
                               ],
                             ),
                           ),
+                        if (ownedGroups.isNotEmpty)
+                          _AttributeRow(
+                            key: const ValueKey('member-details-groups'),
+                            label: l10n.memberGroups,
+                            alignLabelToTop: true,
+                            content: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Wrap(
+                                  spacing: 6,
+                                  runSpacing: 6,
+                                  children: [
+                                    for (final group in ownedGroups)
+                                      _MemberGroupCapsule(
+                                        key: ValueKey(
+                                          group.kind == GroupKind.server
+                                              ? 'member-details-server-group-${group.id}'
+                                              : 'member-details-channel-group-${group.id}',
+                                        ),
+                                        kind: group.kind,
+                                        iconId: group.iconId,
+                                        label: group.name,
+                                      ),
+                                  ],
+                                ),
+                                if (ownedChannelGroup != null &&
+                                    ownedChannelGroup.inherited)
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 4),
+                                    child: _InheritedChannelText(
+                                      key: ValueKey(
+                                        'member-details-channel-group-inherited-${ownedChannelGroup.id}',
+                                      ),
+                                      channelId:
+                                          ownedChannelGroup.inheritedChannelId,
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
                       ],
                     ),
                   ),
@@ -490,6 +560,124 @@ class _MemberDetailsPaneState extends ConsumerState<MemberDetailsPane> {
   }
 }
 
+class _MemberGroupCapsule extends StatelessWidget {
+  const _MemberGroupCapsule({
+    required this.kind,
+    required this.iconId,
+    required this.label,
+    super.key,
+  });
+
+  final GroupKind kind;
+  final int iconId;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = context.scheme;
+    return DecoratedBox(
+      decoration: ShapeDecoration(
+        color: context.raisedSurfaceColor,
+        shape: AppShape.full,
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ExcludeSemantics(
+              child: _GroupCapsuleIcon(kind: kind, iconId: iconId),
+            ),
+            const SizedBox(width: 4),
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: AppTextStyle.caption1
+                    .of(context, emphasized: true)
+                    .copyWith(color: scheme.onSurface),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _GroupCapsuleIcon extends ConsumerWidget {
+  const _GroupCapsuleIcon({required this.kind, required this.iconId});
+
+  static const int _maxBuiltInIconId = 600;
+
+  final GroupKind kind;
+  final int iconId;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final fallback = GlyphIcon(
+      kind == GroupKind.server ? AppGlyphs.server : AppGlyphs.volumeUp,
+      size: IconSizes.state,
+      color: context.scheme.onSurfaceVariant,
+    );
+    if (iconId <= _maxBuiltInIconId) {
+      return fallback;
+    }
+    final bytes = ref.watch(channelIconProvider(iconId)).asData?.value;
+    if (bytes == null || bytes.isEmpty) {
+      return fallback;
+    }
+    return ClipRSuperellipse(
+      borderRadius: BorderRadius.circular(3),
+      child: Image.memory(
+        bytes,
+        width: IconSizes.state,
+        height: IconSizes.state,
+        cacheWidth: 32,
+        cacheHeight: 32,
+        fit: BoxFit.contain,
+        filterQuality: FilterQuality.medium,
+        excludeFromSemantics: true,
+        frameBuilder: (context, child, frame, synchronous) =>
+            frame == null && !synchronous ? fallback : child,
+        errorBuilder: (_, _, _) => fallback,
+      ),
+    );
+  }
+}
+
+class _InheritedChannelText extends ConsumerWidget {
+  const _InheritedChannelText({required this.channelId, super.key});
+
+  final int? channelId;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = AppLocalizations.of(context);
+    final scheme = context.scheme;
+    final id = channelId;
+    final channelName = id == null || id <= 0
+        ? null
+        : ref.watch(
+            sessionViewProvider.select((view) {
+              final channel = view.channelById(id);
+              return channel == null ? null : channelDisplayName(channel);
+            }),
+          );
+    return Text(
+      channelName != null
+          ? l10n.groupInheritedFrom(channelName)
+          : l10n.groupInherited,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: AppTextStyle.footnote
+          .of(context)
+          .copyWith(color: scheme.onSurfaceVariant),
+    );
+  }
+}
+
 class _AttributeRow extends StatelessWidget {
   const _AttributeRow({
     required this.label,
@@ -497,6 +685,7 @@ class _AttributeRow extends StatelessWidget {
     this.onTap,
     this.semanticValue,
     this.semanticHint,
+    this.alignLabelToTop = false,
     super.key,
   });
 
@@ -505,29 +694,37 @@ class _AttributeRow extends StatelessWidget {
   final VoidCallback? onTap;
   final String? semanticValue;
   final String? semanticHint;
+  final bool alignLabelToTop;
 
   @override
   Widget build(BuildContext context) {
     final scheme = context.scheme;
     final texts = context.texts;
 
+    final labelWidget = SizedBox(
+      width: 96,
+      child: Text(
+        label,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: texts.labelMedium?.copyWith(
+          color: scheme.onSurfaceVariant,
+          fontWeight: FontWeight.w500,
+        ),
+      ),
+    );
+
     final row = Padding(
       padding: const EdgeInsets.all(8),
       child: Row(
-        crossAxisAlignment: CrossAxisAlignment.center,
+        crossAxisAlignment: alignLabelToTop
+            ? CrossAxisAlignment.start
+            : CrossAxisAlignment.center,
         children: [
-          SizedBox(
-            width: 96,
-            child: Text(
-              label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: texts.labelMedium?.copyWith(
-                color: scheme.onSurfaceVariant,
-                fontWeight: FontWeight.w500,
-              ),
-            ),
-          ),
+          if (alignLabelToTop)
+            Padding(padding: const EdgeInsets.only(top: 3), child: labelWidget)
+          else
+            labelWidget,
           const SizedBox(width: 12),
           Expanded(child: content),
         ],

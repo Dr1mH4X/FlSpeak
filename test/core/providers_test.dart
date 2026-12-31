@@ -14,6 +14,7 @@ import 'package:flspeak/core/platform/android_audio_routing.dart';
 import 'package:flspeak/core/platform/android_session_service.dart';
 import 'package:flspeak/core/preferences.dart';
 import 'package:flspeak/core/providers.dart';
+import 'package:flspeak/core/session_bootstrap.dart';
 import 'package:flspeak/core/stream_publisher.dart';
 import 'package:flspeak/l10n/app_localizations.dart';
 
@@ -1156,6 +1157,196 @@ void main() {
     events.add(const CoreEvent.state(state: CoreSessionState.disconnected()));
     await pumpEventQueue();
     expect(container.read(sessionViewProvider).accessRevision, 3);
+  });
+
+  test('memberGroupsProvider watches target member group state by value and ignores unrelated client updates', () async {
+    final events = StreamController<CoreEvent>.broadcast(sync: true);
+    final core = _Core(events);
+    final container = ProviderContainer(
+      overrides: [coreSessionProvider.overrideWithValue(core)],
+    );
+    addTearDown(() async {
+      container.dispose();
+      await events.close();
+    });
+
+    final controller = container.read(sessionViewProvider.notifier);
+    events.add(
+      const CoreEvent.state(
+        state: CoreSessionState.connected(clientId: 1, channelId: 5),
+      ),
+    );
+    events.add(
+      const CoreEvent.snapshot(
+        channels: [
+          ChannelView(id: 5, parentId: 0, name: 'Parent', description: ''),
+          ChannelView(id: 9, parentId: 5, name: 'Child', description: ''),
+        ],
+        clients: [
+          ClientView(id: 1, nickname: 'Self', uid: 'self', channelId: 5),
+          ClientView(
+            id: 2,
+            nickname: 'Peer',
+            uid: 'peer',
+            channelId: 5,
+            channelGroupId: 8,
+            channelGroupInheritedChannelId: null,
+            serverGroups: [1, 6],
+          ),
+          ClientView(id: 3, nickname: 'Other', uid: 'other', channelId: 5),
+        ],
+      ),
+    );
+
+    final sub = container.listen(
+      memberGroupsProvider((clientId: 2, uid: 'peer')),
+      (_, _) {},
+    );
+    addTearDown(sub.close);
+    await pumpEventQueue();
+    expect(core.memberGroupsCalls, 1);
+
+    // Unrelated client moving or changing groups must not re-fetch target member groups.
+    events.add(
+      const CoreEvent.clientMoved(
+        client: ClientView(
+          id: 3,
+          nickname: 'Other',
+          uid: 'other',
+          channelId: 9,
+          channelGroupId: 12,
+          serverGroups: [99],
+        ),
+      ),
+    );
+    await pumpEventQueue();
+    expect(core.memberGroupsCalls, 1);
+
+    // New List instance with identical serverGroups elements must not re-fetch.
+    events.add(
+      CoreEvent.clientUpdated(
+        client: ClientView(
+          id: 2,
+          nickname: 'Peer Renamed',
+          uid: 'peer',
+          channelId: 5,
+          channelGroupId: 8,
+          channelGroupInheritedChannelId: null,
+          serverGroups: List<int>.from([6, 1]),
+        ),
+      ),
+    );
+    await pumpEventQueue();
+    expect(core.memberGroupsCalls, 1);
+
+    // Moving target member to another channel re-fetches.
+    events.add(
+      const CoreEvent.clientMoved(
+        client: ClientView(
+          id: 2,
+          nickname: 'Peer Renamed',
+          uid: 'peer',
+          channelId: 9,
+          channelGroupId: 8,
+          channelGroupInheritedChannelId: 5,
+          serverGroups: [1, 6],
+        ),
+      ),
+    );
+    await pumpEventQueue();
+    expect(core.memberGroupsCalls, 2);
+
+    // Changing target member serverGroups re-fetches.
+    events.add(
+      const CoreEvent.clientUpdated(
+        client: ClientView(
+          id: 2,
+          nickname: 'Peer Renamed',
+          uid: 'peer',
+          channelId: 9,
+          channelGroupId: 8,
+          channelGroupInheritedChannelId: 5,
+          serverGroups: [1, 6, 7],
+        ),
+      ),
+    );
+    await pumpEventQueue();
+    expect(core.memberGroupsCalls, 3);
+
+    // Changing target member channelGroupId re-fetches.
+    events.add(
+      const CoreEvent.clientUpdated(
+        client: ClientView(
+          id: 2,
+          nickname: 'Peer Renamed',
+          uid: 'peer',
+          channelId: 9,
+          channelGroupId: 10,
+          channelGroupInheritedChannelId: 5,
+          serverGroups: [1, 6, 7],
+        ),
+      ),
+    );
+    await pumpEventQueue();
+    expect(core.memberGroupsCalls, 4);
+
+    // Pinning inherited channel group (clearing channelGroupInheritedChannelId) re-fetches.
+    events.add(
+      const CoreEvent.clientUpdated(
+        client: ClientView(
+          id: 2,
+          nickname: 'Peer Renamed',
+          uid: 'peer',
+          channelId: 9,
+          channelGroupId: 10,
+          channelGroupInheritedChannelId: null,
+          serverGroups: [1, 6, 7],
+        ),
+      ),
+    );
+    await pumpEventQueue();
+    expect(core.memberGroupsCalls, 5);
+
+    // Target member going offline fails fast with MemberUnavailable without a redundant backend RPC.
+    events.add(const CoreEvent.clientLeft(id: 2));
+    await pumpEventQueue();
+    expect(core.memberGroupsCalls, 5);
+    final offlineState = container.read(
+      memberGroupsProvider((clientId: 2, uid: 'peer')),
+    );
+    expect(offlineState.error, isA<CoreError_MemberUnavailable>());
+
+    // setMemberGroup also works seamlessly for self.
+    const selfGroup = MemberGroupView(
+      channelId: 5,
+      id: 6,
+      name: 'Server Admin',
+      kind: GroupKind.server,
+      member: false,
+      canAdd: true,
+      canRemove: true,
+    );
+    expect(
+      await controller.setMemberGroup('self', selfGroup, true, clientId: 1),
+      isTrue,
+    );
+    expect(core.groupUpdates.single, (
+      uid: 'self',
+      clientId: 1,
+      groupId: 6,
+      channelId: 5,
+      kind: GroupKind.server,
+      enabled: true,
+    ));
+
+    // Disconnecting fails fast with CoreError_Connection without calling backend RPC.
+    events.add(const CoreEvent.state(state: CoreSessionState.disconnected()));
+    await pumpEventQueue();
+    expect(core.memberGroupsCalls, 5);
+    final disconnectedState = container.read(
+      memberGroupsProvider((clientId: 2, uid: 'peer')),
+    );
+    expect(disconnectedState.error, isA<CoreError_Connection>());
   });
 
   test(

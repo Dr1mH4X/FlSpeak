@@ -198,22 +198,49 @@ extension AccessViewCapabilities on AccessView {
 
 typedef MemberGroupTarget = ({int clientId, String uid});
 
+String _serverGroupsSignature(List<int> groups) {
+  if (groups.isEmpty) return '';
+  if (groups.length == 1) return '${groups[0]}';
+  final sorted = List<int>.of(groups)..sort();
+  return sorted.join(',');
+}
+
 final memberGroupsProvider = FutureProvider.autoDispose
-    .family<List<MemberGroupView>, MemberGroupTarget>((ref, target) {
-      ref.watch(
-        sessionViewProvider.select(
-          (v) => (
-            v.connectionEpoch,
-            v.selfChannelId,
-            v.connected,
-            v.accessRevision,
-          ),
-        ),
+    .family<List<MemberGroupView>, MemberGroupTarget>((ref, target) async {
+      final targetState = ref.watch(
+        sessionViewProvider.select((v) {
+          ClientView? member;
+          for (final client in v.clients) {
+            if (client.id == target.clientId && client.uid == target.uid) {
+              member = client;
+              break;
+            }
+          }
+          return (
+            connected: v.connected,
+            connectionEpoch: v.connectionEpoch,
+            selfChannelId: v.selfChannelId,
+            accessRevision: v.accessRevision,
+            targetPresent: member != null,
+            targetChannelId: member?.channelId,
+            targetChannelGroupId: member?.channelGroupId,
+            targetInheritedChannelId: member?.channelGroupInheritedChannelId,
+            targetServerGroups: member == null
+                ? null
+                : _serverGroupsSignature(member.serverGroups),
+          );
+        }),
       );
+      if (!targetState.connected) {
+        throw const CoreError.connection(message: 'disconnected');
+      }
+      if (!targetState.targetPresent) {
+        throw const CoreError.memberUnavailable();
+      }
       return ref
           .read(coreSessionProvider)
           .memberGroups(uid: target.uid, clientId: target.clientId);
-    });
+    }, retry: (retryCount, error) => null);
 
 /// 频道简介缓存；同一连接内共用，重连、切服或收到该频道失效通知时重查。
 final channelDescriptionProvider = FutureProvider.autoDispose

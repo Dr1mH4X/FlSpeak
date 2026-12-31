@@ -202,6 +202,8 @@ pub struct ClientView {
     pub icon_id: Option<u32>,
     /// 当前所在频道的频道组 ID。
     pub channel_group_id: Option<u64>,
+    /// 频道组继承来源频道 ID；未继承时为空。
+    pub channel_group_inherited_channel_id: Option<u64>,
     /// 客户端所属服务器组 ID 列表。
     #[frb(default = "const []")]
     pub server_groups: Vec<u64>,
@@ -722,6 +724,14 @@ pub enum CoreError {
     ScreenShareUnsupported,
     /// 当前服务器不支持该操作（如 S3 模式创建空目录）。
     OperationUnsupported,
+    /// 当前无权限执行该操作（TS 错误码 `2568` 或本地权限校验拒绝）。
+    PermissionDenied,
+    /// 目标成员已离线、频道已变更或身份不再匹配。
+    MemberUnavailable,
+    /// 目标权限组不可用或不可直接修改。
+    GroupUnavailable,
+    /// 已连接状态下协议操作失败（非建连或断连错误）。
+    OperationFailed,
     /// 文件传输已被用户主动取消。
     TransferCancelled,
     /// 自定义提示音文件超过大小上限。
@@ -765,6 +775,7 @@ pub enum GroupKind {
     Server,
     Channel,
 }
+#[frb]
 #[derive(Debug, Clone)]
 pub struct MemberGroupView {
     pub channel_id: u64,
@@ -774,6 +785,15 @@ pub struct MemberGroupView {
     pub member: bool,
     pub can_add: bool,
     pub can_remove: bool,
+    #[frb(default = "true")]
+    pub persistent: bool,
+    #[frb(default = "false")]
+    pub inherited: bool,
+    pub inherited_channel_id: Option<u64>,
+    #[frb(default = "0")]
+    pub sort_id: i32,
+    #[frb(default = "0")]
+    pub icon_id: u32,
 }
 #[derive(Debug, Clone)]
 pub struct ChannelFileView {
@@ -1514,6 +1534,11 @@ impl CoreSession {
                 member: g.member,
                 can_add: g.can_add,
                 can_remove: g.can_remove,
+                persistent: g.persistent,
+                inherited: g.inherited,
+                inherited_channel_id: g.inherited_channel_id,
+                sort_id: g.sort_id,
+                icon_id: g.icon_id,
             })
             .collect())
     }
@@ -2525,6 +2550,7 @@ impl From<CoreClientView> for ClientView {
             is_recording: view.is_recording,
             icon_id: view.icon_id,
             channel_group_id: view.channel_group_id,
+            channel_group_inherited_channel_id: view.channel_group_inherited_channel_id,
             server_groups: view.server_groups,
             country: view.country,
             is_streaming: view.is_streaming,
@@ -3023,6 +3049,12 @@ impl From<SessionError> for CoreError {
             SessionError::FileQuotaExceeded => CoreError::FileQuotaExceeded,
             SessionError::FileInvalidPath => CoreError::FileInvalidPath,
             SessionError::OperationUnsupported => CoreError::OperationUnsupported,
+            SessionError::PermissionDenied { .. } => CoreError::PermissionDenied,
+            SessionError::MemberUnavailable => CoreError::MemberUnavailable,
+            SessionError::GroupUnavailable => CoreError::GroupUnavailable,
+            SessionError::CannotKickSelf
+            | SessionError::Protocol(_)
+            | SessionError::NotInChannel => CoreError::OperationFailed,
             SessionError::ScreenShareUnsupported => CoreError::ScreenShareUnsupported,
             SessionError::TransferCancelled => CoreError::TransferCancelled,
             SessionError::SoundCueTooLarge { max_bytes } => CoreError::SoundCueTooLarge {
@@ -3237,6 +3269,7 @@ mod tests {
             is_recording: Some(false),
             icon_id: Some(42),
             channel_group_id: Some(8),
+            channel_group_inherited_channel_id: Some(3),
             server_groups: vec![6, 9],
             country: Some("US".into()),
             client_type: session::ClientType::Standard,
@@ -3962,6 +3995,44 @@ mod tests {
         assert!(matches!(
             CoreError::from(SessionError::IdentityImportReadFailed),
             CoreError::IdentityImportReadFailed
+        ));
+    }
+
+    #[test]
+    fn permission_errors_and_connection_errors_map_to_distinct_core_errors() {
+        assert!(matches!(
+            CoreError::from(SessionError::PermissionDenied {
+                permission: Some("i_client_kick_from_server_power".into()),
+                permission_id: Some(132),
+            }),
+            CoreError::PermissionDenied
+        ));
+        assert!(matches!(
+            CoreError::from(SessionError::MemberUnavailable),
+            CoreError::MemberUnavailable
+        ));
+        assert!(matches!(
+            CoreError::from(SessionError::CannotKickSelf),
+            CoreError::OperationFailed
+        ));
+        assert!(matches!(
+            CoreError::from(SessionError::GroupUnavailable),
+            CoreError::GroupUnavailable
+        ));
+        assert!(matches!(
+            CoreError::from(SessionError::Protocol("unexpected server rejection".into())),
+            CoreError::OperationFailed
+        ));
+        // Actual connection errors must remain CoreError::Connection.
+        assert!(matches!(
+            CoreError::from(SessionError::NotConnected),
+            CoreError::Connection { .. }
+        ));
+        assert!(matches!(
+            CoreError::from(SessionError::Connect(ConnectError::Protocol(
+                "handshake failed".into()
+            ))),
+            CoreError::Connection { .. }
         ));
     }
 }

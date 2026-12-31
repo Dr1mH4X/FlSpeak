@@ -359,6 +359,9 @@ abstract class CoreSession implements RustOpaqueInterface {
         audioEnabled: audioEnabled,
       );
 
+  /// 通知后端系统音频设备拓扑已变化（如 Android 音频路由或外设热插拔回调）。
+  void notifyAudioDevicesChanged();
+
   Future<void> poke({required int clientId, required String message});
 
   Future<void> previewSoundCue({required String cueId});
@@ -926,6 +929,9 @@ class ClientView {
   /// 当前所在频道的频道组 ID。
   final int? channelGroupId;
 
+  /// 频道组继承来源频道 ID；未继承时为空。
+  final int? channelGroupInheritedChannelId;
+
   /// 客户端所属服务器组 ID 列表。
   final List<int> serverGroups;
 
@@ -961,6 +967,7 @@ class ClientView {
     this.isRecording,
     this.iconId,
     this.channelGroupId,
+    this.channelGroupInheritedChannelId,
     this.serverGroups = const [],
     this.country,
     this.isStreaming = false,
@@ -993,6 +1000,7 @@ class ClientView {
       isRecording.hashCode ^
       iconId.hashCode ^
       channelGroupId.hashCode ^
+      channelGroupInheritedChannelId.hashCode ^
       serverGroups.hashCode ^
       country.hashCode ^
       isStreaming.hashCode ^
@@ -1027,6 +1035,8 @@ class ClientView {
           isRecording == other.isRecording &&
           iconId == other.iconId &&
           channelGroupId == other.channelGroupId &&
+          channelGroupInheritedChannelId ==
+              other.channelGroupInheritedChannelId &&
           serverGroups == other.serverGroups &&
           country == other.country &&
           isStreaming == other.isStreaming &&
@@ -1346,6 +1356,18 @@ sealed class CoreError with _$CoreError implements FrbException {
   const factory CoreError.operationUnsupported() =
       CoreError_OperationUnsupported;
 
+  /// 当前无权限执行该操作（TS 错误码 `2568` 或本地权限校验拒绝）。
+  const factory CoreError.permissionDenied() = CoreError_PermissionDenied;
+
+  /// 目标成员已离线、频道已变更或身份不再匹配。
+  const factory CoreError.memberUnavailable() = CoreError_MemberUnavailable;
+
+  /// 目标权限组不可用或不可直接修改。
+  const factory CoreError.groupUnavailable() = CoreError_GroupUnavailable;
+
+  /// 已连接状态下协议操作失败（非建连或断连错误）。
+  const factory CoreError.operationFailed() = CoreError_OperationFailed;
+
   /// 文件传输已被用户主动取消。
   const factory CoreError.transferCancelled() = CoreError_TransferCancelled;
 
@@ -1475,6 +1497,9 @@ sealed class CoreEvent with _$CoreEvent {
     required bool input,
     required bool output,
   }) = CoreEvent_AudioDevicesReset;
+
+  /// 系统音频设备列表或默认路由发生拓扑变化，前端按需刷新设备列表。
+  const factory CoreEvent.audioDevicesChanged() = CoreEvent_AudioDevicesChanged;
   const factory CoreEvent.speaking({required Int32List clientIds}) =
       CoreEvent_Speaking;
   const factory CoreEvent.selfSpeaking({required bool speaking}) =
@@ -2004,6 +2029,11 @@ class MemberGroupView {
   final bool member;
   final bool canAdd;
   final bool canRemove;
+  final bool persistent;
+  final bool inherited;
+  final int? inheritedChannelId;
+  final int sortId;
+  final int iconId;
 
   const MemberGroupView({
     required this.channelId,
@@ -2013,6 +2043,11 @@ class MemberGroupView {
     required this.member,
     required this.canAdd,
     required this.canRemove,
+    this.persistent = true,
+    this.inherited = false,
+    this.inheritedChannelId,
+    this.sortId = 0,
+    this.iconId = 0,
   });
 
   @override
@@ -2023,7 +2058,12 @@ class MemberGroupView {
       kind.hashCode ^
       member.hashCode ^
       canAdd.hashCode ^
-      canRemove.hashCode;
+      canRemove.hashCode ^
+      persistent.hashCode ^
+      inherited.hashCode ^
+      inheritedChannelId.hashCode ^
+      sortId.hashCode ^
+      iconId.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -2036,7 +2076,12 @@ class MemberGroupView {
           kind == other.kind &&
           member == other.member &&
           canAdd == other.canAdd &&
-          canRemove == other.canRemove;
+          canRemove == other.canRemove &&
+          persistent == other.persistent &&
+          inherited == other.inherited &&
+          inheritedChannelId == other.inheritedChannelId &&
+          sortId == other.sortId &&
+          iconId == other.iconId;
 }
 
 class NetworkTelemetry {

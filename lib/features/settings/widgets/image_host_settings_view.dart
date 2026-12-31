@@ -22,69 +22,17 @@ import '../../../theme/app_theme.dart';
 import '../../../widgets/prism.dart';
 import 'settings_section.dart';
 
-String _describeImageHostError(
-  CoreError error,
-  AppLocalizations l10n,
-) => switch (error) {
-  CoreError_InvalidAddress() => l10n.imageHostErrorInvalid,
-  CoreError_BlockedAddress() => l10n.imageHostErrorBlocked,
-  CoreError_Connection() ||
-  CoreError_ConnectCancelled() ||
-  CoreError_ConnectRejected() ||
-  CoreError_IdentityUpgradeStarted() => l10n.imageHostErrorConnection,
-  CoreError_Timeout() => l10n.noticeConnectTimeout,
-  CoreError_InvalidParameterSize() => l10n.noticeInvalidParameterSize,
-  CoreError_ServerPasswordRequired() => l10n.serverPasswordWrong,
-  CoreError_ChannelPasswordRequired() => l10n.channelPasswordWrong,
-  CoreError_PrivilegeKeyInvalid() => l10n.privilegeKeyInvalid,
-  CoreError_PrivilegeKeyPermissionDenied() => l10n.privilegeKeyPermissionDenied,
-  CoreError_SecretsLocked() => l10n.secretsLockedHint,
-  CoreError_IdentityStoreLocked() ||
-  CoreError_IdentityNotFound() ||
-  CoreError_IdentityCorrupted() ||
-  CoreError_IdentityAlreadyExists() ||
-  CoreError_IdentityInUse() ||
-  CoreError_IdentityIsLast() ||
-  CoreError_IdentityUpgrading() ||
-  CoreError_IdentityImportTooLarge() ||
-  CoreError_IdentityImportInvalid() ||
-  CoreError_IdentityImportReadFailed() ||
-  CoreError_AvatarTooLarge() ||
-  CoreError_AvatarPermissionDenied() ||
-  CoreError_AvatarUnsupportedFormat() ||
-  CoreError_AvatarUnavailable() => l10n.imageHostErrorInternal,
-  CoreError_ImageTooLarge(:final maxBytes) => l10n.chatImageTooLargeWithLimit(
-    formatByteSize(maxBytes),
-  ),
-  CoreError_ImageUnsupportedFormat() => l10n.chatImageUnsupportedFormat,
-  CoreError_ExternalImageConfirmationRequired() =>
-    l10n.chatExternalImageTapToLoad,
-  CoreError_CloudCdkInvalid() => l10n.cloudImageErrorInvalid,
-  CoreError_CloudCdkExpired() => l10n.cloudImageErrorExpired,
-  CoreError_CloudCdkBlocked() => l10n.cloudImageErrorBlocked,
-  CoreError_CloudQuotaExceeded(:final resetsAt) =>
-    (resetsAt != null && resetsAt > 0)
-        ? l10n.cloudImageErrorQuotaExceededWithReset(
-            formatLocalEpochDate(resetsAt),
-          )
-        : l10n.cloudImageErrorQuotaExceeded,
-  CoreError_CloudDailyIpLimit() => l10n.cloudImageErrorDailyIpLimit,
-  CoreError_CloudContentBlocked() => l10n.cloudImageErrorContentBlocked,
-  CoreError_FileAlreadyExists() => l10n.fileAlreadyExists,
-  CoreError_FileNotFound() => l10n.fileNotFound,
-  CoreError_FilePermissionDenied() => l10n.filePermissionDenied,
-  CoreError_FileQuotaExceeded() => l10n.fileQuotaExceeded,
-  CoreError_FileInvalidPath() => l10n.fileInvalidPath,
-  CoreError_OperationUnsupported() => l10n.fileOperationUnsupported,
-  CoreError_ScreenShareUnsupported() => l10n.noticeScreenShareUnsupported,
-  CoreError_TransferCancelled() => l10n.fileTransferCancelled,
-  CoreError_SoundCueTooLarge(:final maxBytes) => l10n.soundCueTooLarge(
-    formatByteSize(maxBytes),
-  ),
-  CoreError_SoundCueTooLong(:final maxSecs) => l10n.soundCueTooLong(maxSecs),
-  CoreError_SoundCueUnsupportedFormat() => l10n.soundCueUnsupportedFormat,
-  CoreError_Internal() => l10n.imageHostErrorInternal,
-};
+String _describeImageHostError(CoreError error, AppLocalizations l10n) =>
+    switch (error) {
+      CoreError_InvalidAddress() => l10n.imageHostErrorInvalid,
+      CoreError_BlockedAddress() => l10n.imageHostErrorBlocked,
+      CoreError_Connection() ||
+      CoreError_ConnectCancelled() ||
+      CoreError_ConnectRejected() ||
+      CoreError_IdentityUpgradeStarted() => l10n.imageHostErrorConnection,
+      CoreError_Internal() => l10n.imageHostErrorInternal,
+      _ => describeCoreError(error, l10n),
+    };
 
 bool _isInlineValidationError(CoreError error) => switch (error) {
   CoreError_InvalidAddress() ||

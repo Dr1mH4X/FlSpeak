@@ -126,6 +126,11 @@ class ClientActionsButton extends ConsumerWidget {
           (view) => (connected: view.connected, busy: view.busy),
         ),
       );
+      final canManage = ref.watch(
+        sessionAccessProvider.select(
+          (value) => value.asData?.value.canManageMembers ?? false,
+        ),
+      );
       final menuEnabled = connected && !busy;
       final selfMenuItems = [
         if (compactMenuOnTap && onShowDetails != null)
@@ -139,6 +144,7 @@ class ClientActionsButton extends ConsumerWidget {
           label: l10n.identityRename,
           onPressed: menuEnabled
               ? () {
+                  if (!context.mounted) return;
                   final view = ref.read(sessionViewProvider);
                   final targetId =
                       view.connectedIdentityId ?? view.activeIdentityId;
@@ -157,13 +163,26 @@ class ClientActionsButton extends ConsumerWidget {
           glyph: AppGlyphs.photos,
           label: l10n.avatarManage,
           onPressed: menuEnabled
-              ? () => unawaited(
-                  showAvatarDialog(
-                    context,
-                    uid: client.uid,
-                    nickname: client.nickname,
-                  ),
-                )
+              ? () {
+                  if (!context.mounted) return;
+                  unawaited(
+                    showAvatarDialog(
+                      context,
+                      uid: client.uid,
+                      nickname: client.nickname,
+                    ),
+                  );
+                }
+              : null,
+        ),
+        PopupMenuItem(
+          glyph: AppGlyphs.permissions,
+          label: l10n.memberPermissions,
+          onPressed: menuEnabled && canManage
+              ? () {
+                  if (!context.mounted) return;
+                  unawaited(showMemberPermissions(context, client));
+                }
               : null,
         ),
       ];
@@ -281,8 +300,11 @@ class ClientActionsButton extends ConsumerWidget {
       PopupMenuItem(
         glyph: AppGlyphs.permissions,
         label: l10n.memberPermissions,
-        onPressed: canManage
-            ? () => showMemberPermissions(context, client)
+        onPressed: connected && !busy && canManage
+            ? () {
+                if (!context.mounted) return;
+                unawaited(showMemberPermissions(context, client));
+              }
             : null,
       ),
       for (final target in KickTarget.values)

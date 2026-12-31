@@ -238,8 +238,12 @@ void main() {
       final popupMenu = tester.widget<PopupMenu>(find.byType(PopupMenu));
       expect(
         popupMenu.items.map((item) => item.label).toList(),
-        equals([_zh.identityRename, _zh.avatarManage]),
+        equals([_zh.identityRename, _zh.avatarManage, _zh.memberPermissions]),
       );
+      final permissionsItem = popupMenu.items.firstWhere(
+        (item) => item.label == _zh.memberPermissions,
+      );
+      expect(permissionsItem.onPressed, isNull);
 
       await tester.tap(find.text(_zh.identityRename));
       await tester.pumpAndSettle();
@@ -312,8 +316,110 @@ void main() {
       final popupMenu = tester.widget<PopupMenu>(find.byType(PopupMenu));
       expect(
         popupMenu.items.map((item) => item.label).toList(),
-        equals([_zh.memberDetails, _zh.identityRename, _zh.avatarManage]),
+        equals([
+          _zh.memberDetails,
+          _zh.identityRename,
+          _zh.avatarManage,
+          _zh.memberPermissions,
+        ]),
       );
+      final permissionsItem = popupMenu.items.firstWhere(
+        (item) => item.label == _zh.memberPermissions,
+      );
+      expect(permissionsItem.onPressed, isNull);
+    },
+  );
+
+  testWidgets(
+    'self menu enables and opens member permissions on desktop and compact tap when authorized',
+    (tester) async {
+      const selfGroups = [
+        MemberGroupView(
+          channelId: 1,
+          id: 6,
+          name: 'Server Admin',
+          kind: GroupKind.server,
+          member: true,
+          canAdd: true,
+          canRemove: true,
+        ),
+      ];
+      for (final compactMenuOnTap in [false, true]) {
+        final container = ProviderContainer(
+          overrides: [
+            coreSessionProvider.overrideWithValue(_FakeCore()),
+            sessionViewProvider.overrideWith(_Controller.new),
+            sessionAccessProvider.overrideWith(
+              (ref) async => const AccessView(
+                memberAddPower: 75,
+                memberRemovePower: 75,
+                canManageMembers: true,
+              ),
+            ),
+            memberGroupsProvider((clientId: 1, uid: 'self'))
+                .overrideWith((ref) async => selfGroups),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: MaterialApp(
+              theme: buildAppTheme(Brightness.light),
+              locale: const Locale('zh'),
+              localizationsDelegates: appLocalizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              builder: (context, child) =>
+                  PrismRootScope(brightness: Brightness.light, child: child!),
+              home: Scaffold(
+                body: ClientActionsButton(
+                  client: const ClientView(
+                    id: 1,
+                    nickname: 'Self',
+                    uid: 'self',
+                    channelId: 1,
+                  ),
+                  compactMenuOnTap: compactMenuOnTap,
+                  onShowDetails: compactMenuOnTap ? () {} : null,
+                  child: const SizedBox(
+                    width: 240,
+                    height: 40,
+                    child: Text('Self'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.text('Self'),
+          buttons: compactMenuOnTap ? kPrimaryButton : kSecondaryButton,
+        );
+        await tester.pumpAndSettle();
+
+        final permissionsItem = tester
+            .widget<PopupMenu>(find.byType(PopupMenu))
+            .items
+            .firstWhere((item) => item.label == _zh.memberPermissions);
+        expect(permissionsItem.onPressed, isNotNull);
+
+        await tester.tap(find.text(_zh.memberPermissions));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('member-group-switch-6')),
+          findsOneWidget,
+        );
+
+        await tester.tap(
+          find.byWidgetPredicate(
+            (widget) => widget is GlyphIcon && widget.glyph == Glyphs.close,
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
     },
   );
 

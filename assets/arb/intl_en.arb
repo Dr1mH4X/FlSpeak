@@ -283,6 +283,7 @@
   "memberNickname": "Nickname",
   "memberUid": "Unique ID",
   "memberChannel": "Channel",
+  "memberGroups": "Groups",
   "memberUnavailable": "This user is offline",
   "serverEdit": "Edit server",
   "commonSave": "Save",
@@ -408,8 +409,16 @@
   "permissionsUnavailable": "Permissions are unavailable",
   "serverGroups": "Server groups",
   "channelGroups": "Channel groups",
-  "groupCurrent": "Current",
-  "groupAssign": "Assign",
+  "groupInherited": "Inherited",
+  "groupInheritedFrom": "Inherited from {channel}",
+  "@groupInheritedFrom": {
+    "placeholders": {
+      "channel": {
+        "type": "String"
+      }
+    }
+  },
+  "groupActionUnavailable": "This group cannot be modified",
   "chatTabFiles": "Files",
   "chatTabDetails": "Details",
   "fileParent": "Parent folder",
@@ -520,6 +529,7 @@
   "errorBlockedAddress": "This address is blocked",
   "errorConnectionFailed": "Could not connect to the server",
   "errorInternal": "An internal error occurred",
+  "errorPermissionDenied": "Permission denied",
   "fileConnectionChanged": "Connection changed; start the download again",
   "fileCleanupFailed": "Temporary download files could not be removed",
   "kickChannel": "Kick from channel",

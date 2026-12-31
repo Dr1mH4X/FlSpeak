@@ -999,6 +999,10 @@ String describeCoreError(
   CoreError_FileInvalidPath() => l10n.fileInvalidPath,
   CoreError_OperationUnsupported() => l10n.fileOperationUnsupported,
   CoreError_ScreenShareUnsupported() => l10n.noticeScreenShareUnsupported,
+  CoreError_PermissionDenied() => l10n.errorPermissionDenied,
+  CoreError_MemberUnavailable() => l10n.kickTargetUnavailable,
+  CoreError_GroupUnavailable() => l10n.groupActionUnavailable,
+  CoreError_OperationFailed() => l10n.noticeUnknown,
   CoreError_TransferCancelled() => l10n.fileTransferCancelled,
   CoreError_SoundCueTooLarge(:final maxBytes) => l10n.soundCueTooLarge(
     formatByteSize(maxBytes),
