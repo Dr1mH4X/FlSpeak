@@ -456,6 +456,9 @@ abstract class _SessionControllerBase extends Notifier<SessionView> {
   void _syncMirroredNicknameFrom(IdentityListView list);
 }
 
+/// 挂起事件流订阅的结果：正常取消、被外部中止信号打断，或超过取消超时阈值。
+enum EventSuspendOutcome { completed, aborted, timedOut }
+
 class SessionController extends _SessionControllerBase
     with
         _SessionAndroidBridgeMixin,
@@ -685,17 +688,67 @@ class SessionController extends _SessionControllerBase
     return const SessionView();
   }
 
-  /// 卸载桌面 UI 引擎前先断开前端事件流与 Rust 转发任务，避免引擎销毁与 `sink.add` 竞态。
-  Future<void> suspendEventsForEngineUnload() async {
-    final subscription = _eventSubscription;
-    _eventSubscription = null;
-    _eventsDetachedForUnload = true;
-    await subscription?.cancel();
+  static const Duration _eventCancelTimeout = Duration(seconds: 2);
+
+  /// 卸载桌面 UI 引擎前先通知 Rust 退出转发循环并关闭底层端口，再取消订阅，
+  /// 避免 `async*` 挂起在 `await for` 时死锁；支持外部中止信号立即唤醒，超时则返回明确状态
+  /// 并兜底吞掉竞争失利后的晚到取消错误，避免成为未捕获 Zone 异常。
+  Future<EventSuspendOutcome> suspendEventsForEngineUnload({
+    Future<void>? abortSignal,
+  }) async {
     if (!ref.mounted) {
-      return;
+      return EventSuspendOutcome.aborted;
     }
     final session = _session ?? ref.read<CoreSession>(coreSessionProvider);
     session.detachView();
+    final subscription = _eventSubscription;
+    _eventSubscription = null;
+    _eventsDetachedForUnload = true;
+    if (subscription == null) {
+      return EventSuspendOutcome.completed;
+    }
+    final completer = Completer<EventSuspendOutcome>();
+    final cancelFuture = subscription.cancel();
+    unawaited(
+      cancelFuture.then<void>(
+        (_) {
+          if (!completer.isCompleted) {
+            completer.complete(EventSuspendOutcome.completed);
+          }
+        },
+        onError: (Object error, StackTrace stackTrace) {
+          if (!completer.isCompleted) {
+            completer.completeError(error, stackTrace);
+          }
+        },
+      ),
+    );
+    if (abortSignal != null) {
+      unawaited(
+        abortSignal.then<void>(
+          (_) {
+            if (!completer.isCompleted) {
+              completer.complete(EventSuspendOutcome.aborted);
+            }
+          },
+          onError: (Object _, StackTrace _) {
+            if (!completer.isCompleted) {
+              completer.complete(EventSuspendOutcome.aborted);
+            }
+          },
+        ),
+      );
+    }
+    final timer = Timer(_eventCancelTimeout, () {
+      if (!completer.isCompleted) {
+        completer.complete(EventSuspendOutcome.timedOut);
+      }
+    });
+    try {
+      return await completer.future;
+    } finally {
+      timer.cancel();
+    }
   }
 
   /// 原生端拒绝卸载或卸载前取消时恢复事件流订阅，并尽量通过一次 hydrate 补齐期间变更。
@@ -703,22 +756,23 @@ class SessionController extends _SessionControllerBase
     if (!ref.mounted || !_eventsDetachedForUnload) {
       return;
     }
-    _eventsDetachedForUnload = false;
     final session = _session;
     if (session == null) {
+      _eventsDetachedForUnload = false;
       return;
     }
     final buffered = <CoreEvent>[];
     var hydrating = true;
     final previous = _eventSubscription;
-    _eventSubscription = session.events().listen((event) {
+    final currentSubscription = session.events().listen((event) {
       if (hydrating) {
         buffered.add(event);
       } else {
         _onEvent(event);
       }
     });
-    final currentSubscription = _eventSubscription;
+    _eventSubscription = currentSubscription;
+    _eventsDetachedForUnload = false;
     if (previous != null) {
       unawaited(previous.cancel());
     }
