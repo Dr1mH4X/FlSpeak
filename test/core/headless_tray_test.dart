@@ -1127,6 +1127,8 @@ void main() {
   });
 
   test('separates closeFrontendLoggingObserver and shutdownAppPipelines(shutdownBackend: false) from real exit', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
     final tempDir = await Directory.systemTemp.createTemp(
       'flspeak_shutdown_sep_',
     );
