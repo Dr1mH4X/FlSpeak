@@ -37,7 +37,7 @@ Status: implemented
 ## Related
 
 - [音频架构](../../../../docs/audio.md)
-- [术语表](../../../../GLOSSARY.md)
+- [术语表](../../../../docs/GLOSSARY.md)
 - [音频帧不过 FFI](2026-10-08-audio-boundary.md)
 - [双工音频引擎](2026-10-18-full-duplex-audio.md)
 - [麦克风增益流水线与隐式设备记忆](2026-12-13-microphone-gain-and-device-memory.md)

@@ -2,10 +2,12 @@ import 'dart:async';
 
 import 'package:flspeak_ffi/flspeak_ffi.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 import 'logging/logger.dart';
+import 'platform/android_app_lifecycle.dart';
 import 'platform/desktop_window.dart';
 import 'power_mode.dart';
 import 'preferences.dart';
@@ -19,6 +21,7 @@ export 'stream_quality_stats.dart';
 export 'webrtc_bindings.dart';
 export 'webrtc_sdp.dart';
 
+part 'stream_viewer_android.dart';
 part 'stream_viewer_controls.dart';
 part 'stream_viewer_webrtc.dart';
 
@@ -109,6 +112,9 @@ abstract class _StreamViewerControllerBase extends Notifier<StreamViewerState> {
   final List<RTCIceCandidate> _pendingRemoteCandidates = [];
   final List<MediaStreamTrack> _remoteAudioTracks = [];
   Timer? _negotiationTimer;
+  Timer? _diagnosticsTimer;
+  Stopwatch? _diagnosticsClock;
+  WebRtcDiagnosticsSample? _diagnosticsSample;
   Timer? _qualityStatsTimer;
   InboundVideoSample? _lastVideoStatsSample;
   bool _qualityStatsSampling = false;
@@ -119,6 +125,14 @@ abstract class _StreamViewerControllerBase extends Notifier<StreamViewerState> {
   bool _answerSent = false;
   bool _windowWasFullScreenBeforeStream = false;
   bool _changingWindowFullScreen = false;
+  int _videoSurfaceCount = 0;
+  bool _isForeground = true;
+  bool _keepScreenOn = false;
+  bool _androidImmersiveActive = false;
+  bool _syncingAndroidSystemUi = false;
+  bool? _desiredAndroidImmersive;
+  Future<void>? _androidSystemUiFuture;
+  late AndroidAppLifecycleGateway _androidAppLifecycle;
   double _lastNonZeroVolume = 1.0;
   int _generation = 0;
   bool _syncingVolume = false;
@@ -132,17 +146,26 @@ abstract class _StreamViewerControllerBase extends Notifier<StreamViewerState> {
 
   void _syncQualityStatsPolling();
   Future<void> _syncRemoteAudioVolume();
+  void _syncKeepScreenOn();
+  Future<void> _syncAndroidSystemUi();
   Future<void> closeSession({StreamEndNotice? endNotice});
 }
 
 class StreamViewerController extends _StreamViewerControllerBase
-    with _StreamViewerControlsMixin, _StreamViewerWebRtcMixin {
+    with
+        _StreamViewerAndroidMixin,
+        _StreamViewerControlsMixin,
+        _StreamViewerWebRtcMixin {
   @override
   StreamViewerState build() {
-    _backgroundVideoSuspended =
-        ref.read(appPowerModeProvider) == AppPowerMode.deepSleep;
+    _androidAppLifecycle = ref.read(androidAppLifecycleProvider);
+    final initialPowerMode = ref.read(appPowerModeProvider);
+    _isForeground = initialPowerMode == AppPowerMode.foreground;
+    _backgroundVideoSuspended = initialPowerMode == AppPowerMode.deepSleep;
     ref.listen<AppPowerMode>(appPowerModeProvider, (previous, next) {
+      _isForeground = next == AppPowerMode.foreground;
       setBackgroundVideoSuspended(next == AppPowerMode.deepSleep);
+      _syncKeepScreenOn();
     });
 
     void handleWindowFullScreenChanged() {
@@ -150,12 +173,17 @@ class StreamViewerController extends _StreamViewerControllerBase
       if (!WindowChrome.fullScreen.value && state.isFullScreen) {
         _windowWasFullScreenBeforeStream = false;
         state = state.copyWith(isFullScreen: false);
+        unawaited(_syncAndroidSystemUi());
       }
     }
 
     WindowChrome.fullScreen.addListener(handleWindowFullScreenChanged);
     ref.onDispose(() {
       WindowChrome.fullScreen.removeListener(handleWindowFullScreenChanged);
+      _applyKeepScreenOn(false);
+      if (_androidImmersiveActive || _syncingAndroidSystemUi) {
+        unawaited(_syncAndroidSystemUi(forceRestore: true));
+      }
       unawaited(_disposeResources(updateState: false));
     });
     return const StreamViewerState();
@@ -184,6 +212,7 @@ class StreamViewerController extends _StreamViewerControllerBase
       volume: state.volume,
       isFullScreen: state.isFullScreen,
     );
+    _syncKeepScreenOn();
   }
 
   /// Synchronizes viewer state with `CoreEvent_Streams` updates.
@@ -208,6 +237,7 @@ class StreamViewerController extends _StreamViewerControllerBase
             isConnecting: _peer == null,
             clearEndNotice: true,
           );
+          _syncKeepScreenOn();
         }
       }
       return;
@@ -279,6 +309,8 @@ class StreamViewerController extends _StreamViewerControllerBase
       return;
     }
     state = StreamViewerState(volume: preserveVolume, endNotice: endNotice);
+    _syncKeepScreenOn();
+    await _syncAndroidSystemUi();
     if (shouldExitNativeWindow && WindowChrome.fullScreen.value) {
       _changingWindowFullScreen = true;
       try {

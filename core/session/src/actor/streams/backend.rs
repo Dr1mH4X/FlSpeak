@@ -4,11 +4,13 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
+use tsclient_rs::Unsubscribe;
 use tsclient_rs::stream::{
-    IceCandidate, JoinRequest, JoinRequestEvent, JoinRequestState, PeerEvent, PublishOptions,
-    PublishedStream, PublishedStreamEvent, StreamError, StreamInfo, StreamSubscription, Streams,
-    StreamsEvent, ViewerPeer, WatchOptions,
+    IceCandidate, JoinRequest, JoinRequestEvent, JoinRequestEventName, JoinRequestState, PeerEvent,
+    PeerEventName, PublishOptions, PublishedStream, PublishedStreamEvent, PublishedStreamEventName,
+    StreamError, StreamInfo, Streams, StreamsEvent, StreamsEventName, ViewerPeer, WatchOptions,
 };
 
 pub(super) struct PumpGuard(pub(super) JoinHandle<()>);
@@ -23,11 +25,22 @@ pub(super) trait StreamEventSource<E> {
     fn recv(&mut self) -> Pin<Box<dyn Future<Output = Option<E>> + '_>>;
 }
 
-struct TsEventSource<E>(StreamSubscription<E>);
+struct ChannelEventSource<E> {
+    rx: mpsc::UnboundedReceiver<E>,
+    subs: Vec<Unsubscribe>,
+}
 
-impl<E> StreamEventSource<E> for TsEventSource<E> {
+impl<E> Drop for ChannelEventSource<E> {
+    fn drop(&mut self) {
+        for sub in &self.subs {
+            sub.unsubscribe();
+        }
+    }
+}
+
+impl<E> StreamEventSource<E> for ChannelEventSource<E> {
     fn recv(&mut self) -> Pin<Box<dyn Future<Output = Option<E>> + '_>> {
-        Box::pin(async move { self.0.recv().await })
+        Box::pin(async move { self.rx.recv().await })
     }
 }
 
@@ -35,7 +48,6 @@ pub(super) trait StreamSessionBackend: Send + Sync {
     fn supported(&self) -> bool;
     fn list(&self) -> Vec<StreamInfo>;
     fn get(&self, id: &str) -> Option<StreamInfo>;
-    fn refresh_client(&self, client_id: u16);
     fn subscribe(&self) -> Box<dyn StreamEventSource<StreamsEvent>>;
     fn publish<'a>(
         &'a self,
@@ -64,12 +76,27 @@ impl StreamSessionBackend for TsStreams {
         self.0.get(id)
     }
 
-    fn refresh_client(&self, client_id: u16) {
-        self.0.refresh_client(client_id);
-    }
-
     fn subscribe(&self) -> Box<dyn StreamEventSource<StreamsEvent>> {
-        Box::new(TsEventSource(self.0.subscribe()))
+        let (tx, rx) = mpsc::unbounded_channel();
+        let names = [
+            StreamsEventName::Started,
+            StreamsEventName::Updated,
+            StreamsEventName::Stopped,
+            StreamsEventName::ViewerJoined,
+            StreamsEventName::ViewerLeft,
+            StreamsEventName::Error,
+            StreamsEventName::Warning,
+        ];
+        let subs = names
+            .into_iter()
+            .map(|name| {
+                let tx = tx.clone();
+                self.0.on(name, move |event| {
+                    let _ = tx.send(event);
+                })
+            })
+            .collect();
+        Box::new(ChannelEventSource { rx, subs })
     }
 
     fn publish<'a>(
@@ -127,28 +154,32 @@ pub(super) trait PublishedStreamBackend: Send + Sync {
 
 struct TsPublishedStream(PublishedStream);
 
-struct TsPublishedSubscription(StreamSubscription<PublishedStreamEvent>);
-
-impl StreamEventSource<PublishedEvent> for TsPublishedSubscription {
-    fn recv(&mut self) -> Pin<Box<dyn Future<Output = Option<PublishedEvent>> + '_>> {
-        Box::pin(async move {
-            match self.0.recv().await? {
-                PublishedStreamEvent::Request(request) => Some(PublishedEvent::Request(
-                    JoinRequestHandle::new(Arc::new(TsJoinRequest(request))),
-                )),
-                PublishedStreamEvent::Ended(_) => Some(PublishedEvent::Ended),
-            }
-        })
-    }
-}
-
 impl PublishedStreamBackend for TsPublishedStream {
     fn id(&self) -> &str {
         self.0.id()
     }
 
     fn subscribe(&self) -> Box<dyn StreamEventSource<PublishedEvent>> {
-        Box::new(TsPublishedSubscription(self.0.subscribe()))
+        let (tx, rx) = mpsc::unbounded_channel();
+        let subs = [
+            PublishedStreamEventName::Request,
+            PublishedStreamEventName::Ended,
+        ]
+        .into_iter()
+        .map(|name| {
+            let tx = tx.clone();
+            self.0.on(name, move |event| {
+                let mapped = match event {
+                    PublishedStreamEvent::Request(request) => PublishedEvent::Request(
+                        JoinRequestHandle::new(Arc::new(TsJoinRequest(request))),
+                    ),
+                    PublishedStreamEvent::Ended(_) => PublishedEvent::Ended,
+                };
+                let _ = tx.send(mapped);
+            })
+        })
+        .collect();
+        Box::new(ChannelEventSource { rx, subs })
     }
 
     fn stop<'a>(
@@ -197,10 +228,6 @@ pub(super) trait ViewerPeerBackend: Send + Sync {
         candidate: &'a IceCandidate,
     ) -> Pin<Box<dyn Future<Output = Result<(), StreamError>> + 'a>>;
     fn close<'a>(&'a self) -> Pin<Box<dyn Future<Output = Result<(), StreamError>> + 'a>>;
-    fn kick<'a>(
-        &'a self,
-        reason: u16,
-    ) -> Pin<Box<dyn Future<Output = Result<(), StreamError>> + 'a>>;
 }
 
 struct TsViewerPeer(ViewerPeer);
@@ -215,7 +242,23 @@ impl ViewerPeerBackend for TsViewerPeer {
     }
 
     fn subscribe(&self) -> Box<dyn StreamEventSource<PeerEvent>> {
-        Box::new(TsEventSource(self.0.subscribe()))
+        let (tx, rx) = mpsc::unbounded_channel();
+        let subs = [
+            PeerEventName::Offer,
+            PeerEventName::Answer,
+            PeerEventName::Candidate,
+            PeerEventName::Signal,
+            PeerEventName::Closed,
+        ]
+        .into_iter()
+        .map(|name| {
+            let tx = tx.clone();
+            self.0.on(name, move |event| {
+                let _ = tx.send(event);
+            })
+        })
+        .collect();
+        Box::new(ChannelEventSource { rx, subs })
     }
 
     fn send_candidate<'a>(
@@ -227,13 +270,6 @@ impl ViewerPeerBackend for TsViewerPeer {
 
     fn close<'a>(&'a self) -> Pin<Box<dyn Future<Output = Result<(), StreamError>> + 'a>> {
         Box::pin(async move { self.0.close().await })
-    }
-
-    fn kick<'a>(
-        &'a self,
-        reason: u16,
-    ) -> Pin<Box<dyn Future<Output = Result<(), StreamError>> + 'a>> {
-        Box::pin(async move { self.0.kick(reason).await })
     }
 }
 
@@ -273,10 +309,6 @@ impl ViewerPeerHandle {
     pub(super) async fn close(&self) -> Result<(), StreamError> {
         self.0.close().await
     }
-
-    pub(super) async fn kick(&self, reason: u16) -> Result<(), StreamError> {
-        self.0.kick(reason).await
-    }
 }
 
 pub(super) trait JoinRequestBackend: Send + Sync {
@@ -306,7 +338,14 @@ impl JoinRequestBackend for TsJoinRequest {
     }
 
     fn subscribe(&self) -> Box<dyn StreamEventSource<JoinRequestEvent>> {
-        Box::new(TsEventSource(self.0.subscribe()))
+        let (tx, rx) = mpsc::unbounded_channel();
+        let sub = self.0.on(JoinRequestEventName::Closed, move |event| {
+            let _ = tx.send(event);
+        });
+        Box::new(ChannelEventSource {
+            rx,
+            subs: vec![sub],
+        })
     }
 
     fn accept<'a>(
@@ -409,7 +448,23 @@ impl WatchedStreamBackend for TsWatchedStream {
     }
 
     fn subscribe(&self) -> Box<dyn StreamEventSource<PeerEvent>> {
-        Box::new(TsEventSource(self.0.subscribe()))
+        let (tx, rx) = mpsc::unbounded_channel();
+        let subs = [
+            PeerEventName::Offer,
+            PeerEventName::Answer,
+            PeerEventName::Candidate,
+            PeerEventName::Signal,
+            PeerEventName::Closed,
+        ]
+        .into_iter()
+        .map(|name| {
+            let tx = tx.clone();
+            self.0.on(name, move |event| {
+                let _ = tx.send(event);
+            })
+        })
+        .collect();
+        Box::new(ChannelEventSource { rx, subs })
     }
 
     fn answer<'a>(

@@ -189,19 +189,33 @@ final headlessTrayUnloadProvider =
 class HeadlessTrayUnloadController extends Notifier<HeadlessTrayUnloadState> {
   Timer? _timer;
   int _unloadCycle = 0;
-  bool _inFlight = false;
+  int _nextAttemptId = 0;
+  int? _activeAttemptId;
+  Completer<void>? _activeAbort;
   bool _recovering = false;
+
+  bool get _inFlight => _activeAttemptId != null;
+
+  void _signalActiveAbort() {
+    final abort = _activeAbort;
+    if (abort != null && !abort.isCompleted) {
+      abort.complete();
+    }
+  }
 
   @override
   HeadlessTrayUnloadState build() {
     _cancelTimer();
     _unloadCycle++;
-    _inFlight = false;
+    _signalActiveAbort();
+    _activeAttemptId = null;
+    _activeAbort = null;
     _recovering = false;
 
     ref.onDispose(() {
       _cancelTimer();
       _unloadCycle++;
+      _signalActiveAbort();
     });
 
     final enabled = ref.watch(headlessUnloadEnabledProvider);
@@ -263,6 +277,9 @@ class HeadlessTrayUnloadController extends Notifier<HeadlessTrayUnloadState> {
     if (!eligible) {
       _cancelTimer();
       _unloadCycle++;
+      if (_inFlight) {
+        _signalActiveAbort();
+      }
       if (state.armed) {
         state = state.copyWith(armed: false);
       }
@@ -279,26 +296,71 @@ class HeadlessTrayUnloadController extends Notifier<HeadlessTrayUnloadState> {
     }
   }
 
+  Future<bool> _rollbackUnload({
+    required SessionController? sessionController,
+    required bool detachStarted,
+    required bool loggingClosed,
+    bool clearArmed = false,
+  }) async {
+    Object? resumeError;
+    StackTrace? resumeStackTrace;
+    try {
+      if (detachStarted && sessionController != null) {
+        await sessionController.resumeEventsAfterEngineUnloadRejected();
+      }
+    } catch (e, st) {
+      resumeError = e;
+      resumeStackTrace = st;
+    } finally {
+      if (ref.mounted && (state.unloading || clearArmed)) {
+        state = state.copyWith(
+          unloading: false,
+          armed: clearArmed ? false : null,
+        );
+      }
+      if (loggingClosed) {
+        await reopenFrontendLoggingObserver();
+      }
+    }
+    if (resumeError != null) {
+      logError(
+        'failed to resume event stream after headless unload rollback',
+        target: 'app',
+        fields: <String, dynamic>{
+          'operation': 'resumeEventsAfterEngineUnloadRejected',
+        },
+        error: resumeError,
+        stackTrace: resumeStackTrace,
+      );
+      return false;
+    }
+    return true;
+  }
+
   Future<void> _recoverFromCancelledUnload() async {
-    if (!ref.mounted || !state.unloading || _recovering) {
+    if (_inFlight || _recovering) {
+      _signalActiveAbort();
+      return;
+    }
+    if (!ref.mounted || !state.unloading) {
       return;
     }
     _recovering = true;
     _cancelTimer();
     _unloadCycle++;
     try {
-      await ref
-          .read(sessionViewProvider.notifier)
-          .resumeEventsAfterEngineUnloadRejected();
-      if (!ref.mounted) {
-        return;
+      final recovered = await _rollbackUnload(
+        sessionController: ref.read(sessionViewProvider.notifier),
+        detachStarted: true,
+        loggingClosed: true,
+        clearArmed: true,
+      );
+      if (recovered) {
+        logInfo(
+          'recovered from cancelled headless engine unload',
+          target: 'app',
+        );
       }
-      state = state.copyWith(unloading: false, armed: false);
-      await reopenFrontendLoggingObserver();
-      if (!ref.mounted) {
-        return;
-      }
-      logInfo('recovered from cancelled headless engine unload', target: 'app');
     } finally {
       _recovering = false;
     }
@@ -313,16 +375,6 @@ class HeadlessTrayUnloadController extends Notifier<HeadlessTrayUnloadState> {
       delay <= Duration.zero ? Duration.zero : delay,
       () => unawaited(_attemptUnload(cycle)),
     );
-  }
-
-  void _armTimerIfEligible() {
-    if (!ref.mounted || !_isCurrentEligible()) {
-      return;
-    }
-    _scheduleTimer();
-    if (!state.armed) {
-      state = state.copyWith(armed: true);
-    }
   }
 
   void _cancelTimer() {
@@ -342,120 +394,177 @@ class HeadlessTrayUnloadController extends Notifier<HeadlessTrayUnloadState> {
       return;
     }
 
-    _inFlight = true;
+    bool isStaleOrIneligible() =>
+        !ref.mounted || cycle != _unloadCycle || !_isCurrentEligible();
+
+    final attemptId = ++_nextAttemptId;
+    final abortCompleter = Completer<void>();
+    _activeAttemptId = attemptId;
+    _activeAbort = abortCompleter;
+    final startCancelSeq = ref.read(desktopTrayProvider).unloadCancelledSeq;
     state = state.copyWith(
       armed: false,
       unloadAttempts: state.unloadAttempts + 1,
     );
 
-    final trayGateway = ref.read(desktopTrayGatewayProvider);
-    bool canUnload;
+    var loggingClosed = false;
+    var detachStarted = false;
+    var accepted = false;
+    var rejectedByNative = false;
+    var suspendTimedOut = false;
+    SessionController? sessionController;
+    ({String message, String operation, Object error, StackTrace stackTrace})?
+    failure;
+
     try {
-      canUnload = await trayGateway.canUnloadEngine();
-    } catch (e, st) {
-      canUnload = false;
-      logWarn(
-        'headless engine unload eligibility check failed',
+      final trayGateway = ref.read(desktopTrayGatewayProvider);
+      bool canUnload;
+      try {
+        canUnload = await trayGateway.canUnloadEngine();
+      } catch (e, st) {
+        canUnload = false;
+        logWarn(
+          'headless engine unload eligibility check failed',
+          target: 'app',
+          fields: <String, dynamic>{'operation': 'canUnloadEngine'},
+          error: e,
+          stackTrace: st,
+        );
+      }
+      if (isStaleOrIneligible() || !canUnload) {
+        return;
+      }
+
+      final uiContext = _snapshotUiContext();
+      _clearFlutterImageCache();
+
+      await ref.read(preferencesStoreProvider).flush();
+      if (isStaleOrIneligible()) {
+        return;
+      }
+
+      // The frontend log observer is closed next, so the milestone is logged first.
+      logInfo(
+        'unloading the headless engine after idle timeout',
         target: 'app',
-        fields: <String, dynamic>{'operation': 'canUnloadEngine'},
+        fields: <String, dynamic>{
+          'attempt': state.unloadAttempts,
+          'idle_seconds': ref.read(headlessUnloadDelayProvider).inSeconds,
+        },
+      );
+      loggingClosed = true;
+      await closeFrontendLoggingObserver();
+      if (isStaleOrIneligible()) {
+        return;
+      }
+
+      final coreSession = ref.read(coreSessionProvider);
+      final controller = ref.read(sessionViewProvider.notifier);
+      sessionController = controller;
+      coreSession.saveUiContext(context: uiContext);
+      state = state.copyWith(unloading: true);
+
+      detachStarted = true;
+      final EventSuspendOutcome suspendOutcome;
+      try {
+        suspendOutcome = await controller.suspendEventsForEngineUnload(
+          abortSignal: abortCompleter.future,
+        );
+      } catch (e, st) {
+        failure = (
+          message:
+              'failed to suspend event stream before headless engine unload',
+          operation: 'suspendEventsForEngineUnload',
+          error: e,
+          stackTrace: st,
+        );
+        return;
+      }
+      if (suspendOutcome == EventSuspendOutcome.timedOut) {
+        suspendTimedOut = true;
+        return;
+      }
+      if (suspendOutcome == EventSuspendOutcome.aborted ||
+          isStaleOrIneligible()) {
+        return;
+      }
+
+      try {
+        accepted = await trayGateway.unloadEngine();
+      } catch (e, st) {
+        accepted = false;
+        failure = (
+          message: 'headless engine unload failed',
+          operation: 'unloadEngine',
+          error: e,
+          stackTrace: st,
+        );
+      }
+      if (!accepted && failure == null) {
+        rejectedByNative = true;
+      }
+    } catch (e, st) {
+      failure = (
+        message: 'headless engine unload aborted unexpectedly',
+        operation: 'attemptUnload',
         error: e,
         stackTrace: st,
       );
-    }
-    if (!ref.mounted || cycle != _unloadCycle || !_isCurrentEligible()) {
-      _inFlight = false;
-      return;
-    }
-    if (!canUnload) {
-      _inFlight = false;
-      _armTimerIfEligible();
-      return;
-    }
-
-    final uiContext = _snapshotUiContext();
-    _clearFlutterImageCache();
-
-    await ref.read(preferencesStoreProvider).flush();
-    if (!ref.mounted || cycle != _unloadCycle || !_isCurrentEligible()) {
-      _inFlight = false;
-      return;
-    }
-
-    // The frontend log observer is closed next, so the milestone is logged first.
-    logInfo(
-      'unloading the headless engine after idle timeout',
-      target: 'app',
-      fields: <String, dynamic>{
-        'attempt': state.unloadAttempts,
-        'idle_seconds': ref.read(headlessUnloadDelayProvider).inSeconds,
-      },
-    );
-    await closeFrontendLoggingObserver();
-    if (!ref.mounted || cycle != _unloadCycle || !_isCurrentEligible()) {
-      await reopenFrontendLoggingObserver();
-      _inFlight = false;
-      return;
-    }
-
-    final coreSession = ref.read(coreSessionProvider);
-    final sessionController = ref.read(sessionViewProvider.notifier);
-    coreSession.saveUiContext(context: uiContext);
-    state = state.copyWith(unloading: true);
-
-    await sessionController.suspendEventsForEngineUnload();
-    if (!ref.mounted || cycle != _unloadCycle || !_isCurrentEligible()) {
-      await sessionController.resumeEventsAfterEngineUnloadRejected();
-      if (ref.mounted) {
-        state = state.copyWith(unloading: false);
+    } finally {
+      if (_activeAttemptId == attemptId) {
+        try {
+          if (!accepted &&
+              (detachStarted ||
+                  loggingClosed ||
+                  (ref.mounted && state.unloading))) {
+            await _rollbackUnload(
+              sessionController: sessionController,
+              detachStarted: detachStarted,
+              loggingClosed: loggingClosed,
+            );
+          }
+        } finally {
+          if (_activeAttemptId == attemptId) {
+            _activeAttemptId = null;
+            _activeAbort = null;
+          }
+        }
+        if (!accepted) {
+          // Logged after the observer is reopened so the record reaches the file,
+          // even if the provider disposed while rolling back.
+          if (failure != null) {
+            logError(
+              failure.message,
+              target: 'app',
+              fields: <String, dynamic>{'operation': failure.operation},
+              error: failure.error,
+              stackTrace: failure.stackTrace,
+            );
+          } else if (suspendTimedOut) {
+            logWarn(
+              'timed out waiting for event stream cancel before headless unload',
+              target: 'app',
+              fields: <String, dynamic>{
+                'operation': 'suspendEventsForEngineUnload',
+              },
+            );
+          } else if (rejectedByNative) {
+            logWarn('native rejected headless engine unload', target: 'app');
+          }
+        }
+        if (ref.mounted) {
+          if (accepted) {
+            if (state.unloading &&
+                (!ref.read(desktopTrayProvider).trayHidden ||
+                    ref.read(desktopTrayProvider).unloadCancelledSeq !=
+                        startCancelSeq)) {
+              unawaited(_recoverFromCancelledUnload());
+            }
+          } else {
+            _reconcile();
+          }
+        }
       }
-      await reopenFrontendLoggingObserver();
-      _inFlight = false;
-      return;
-    }
-
-    bool accepted;
-    Object? unloadError;
-    StackTrace? unloadStackTrace;
-    try {
-      accepted = await trayGateway.unloadEngine();
-    } catch (e, st) {
-      accepted = false;
-      unloadError = e;
-      unloadStackTrace = st;
-    }
-
-    if (accepted) {
-      _inFlight = false;
-      if (ref.mounted &&
-          state.unloading &&
-          !ref.read(desktopTrayProvider).trayHidden) {
-        unawaited(_recoverFromCancelledUnload());
-      }
-      return;
-    }
-
-    await sessionController.resumeEventsAfterEngineUnloadRejected();
-    if (ref.mounted) {
-      state = state.copyWith(unloading: false);
-    }
-    await reopenFrontendLoggingObserver();
-    if (ref.mounted) {
-      if (unloadError != null) {
-        // Logged after the observer is reopened so the failure reaches the file.
-        logError(
-          'headless engine unload failed',
-          target: 'app',
-          fields: <String, dynamic>{'operation': 'unloadEngine'},
-          error: unloadError,
-          stackTrace: unloadStackTrace,
-        );
-      } else {
-        logWarn('native rejected headless engine unload', target: 'app');
-      }
-    }
-    _inFlight = false;
-    if (ref.mounted && cycle == _unloadCycle) {
-      _armTimerIfEligible();
     }
   }
 

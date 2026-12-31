@@ -111,7 +111,7 @@ fn open_stream_falls_back_from_missing_device_and_retries_before_emitting_error(
             None => Ok(42),
         },
     );
-    assert_eq!(opened, Some(42));
+    assert_eq!(opened, OpenOutcome::Opened(42));
     assert_eq!(device, None);
     assert_eq!(recovery, RecoveryState::Active);
     {
@@ -129,7 +129,7 @@ fn open_stream_falls_back_from_missing_device_and_retries_before_emitting_error(
     events.lock().unwrap().clear();
     recovery.reset();
     for attempt in 0..=crate::recovery::RECOVERY_BACKOFF.len() {
-        let result: Option<i32> = attempt_open_stream(
+        let result: OpenOutcome<i32> = attempt_open_stream(
             &mut device,
             AudioStage::Playback,
             &mut recovery,
@@ -137,7 +137,12 @@ fn open_stream_falls_back_from_missing_device_and_retries_before_emitting_error(
             t0,
             |_| Err(AudioError::Device("busy".into())),
         );
-        assert_eq!(result, None);
+        assert_eq!(
+            result,
+            OpenOutcome::Failed {
+                permission_denied: false
+            }
+        );
         let error_count = events
             .lock()
             .unwrap()
@@ -154,7 +159,7 @@ fn open_stream_falls_back_from_missing_device_and_retries_before_emitting_error(
     // 权限拒绝立即失败，不排入重试。
     events.lock().unwrap().clear();
     recovery.reset();
-    let result: Option<i32> = attempt_open_stream(
+    let result: OpenOutcome<i32> = attempt_open_stream(
         &mut device,
         AudioStage::Capture,
         &mut recovery,
@@ -162,7 +167,12 @@ fn open_stream_falls_back_from_missing_device_and_retries_before_emitting_error(
         t0,
         |_| Err(AudioError::PermissionDenied("denied".into())),
     );
-    assert_eq!(result, None);
+    assert_eq!(
+        result,
+        OpenOutcome::Failed {
+            permission_denied: true
+        }
+    );
     assert_eq!(recovery, RecoveryState::Failed);
     assert_eq!(events.lock().unwrap().len(), 1);
     assert!(matches!(
@@ -837,12 +847,9 @@ fn capture_unsupported_pause_releases_and_rebuilds_stream_without_losing_ready_s
             .any(|ev| matches!(ev, AudioEvent::CaptureState { ready: false }))
     );
 
-    // 在流已释放挂起期间调整按住说话模式，仍不得向会话上报 ready=false。
+    // 在流已释放挂起期间调整按住说话模式，ready 未变时不重复上报 CaptureState。
     state.handle_command_at(CaptureCommand::SetPttMode(true), now);
-    assert!(matches!(
-        take_events(&events).as_slice(),
-        [AudioEvent::CaptureState { ready: true }]
-    ));
+    assert!(take_events(&events).is_empty());
 
     // 取消闭麦时自动重建采集流。
     state.handle_command_at(CaptureCommand::SetMuted(false), now);
@@ -882,7 +889,10 @@ fn capture_unsupported_pause_releases_and_rebuilds_stream_without_losing_ready_s
     assert!(read_stats(&failed_pause_stats).paused);
     take_events(&fail_events);
 
-    fail_state.handle_command_at(CaptureCommand::SetMuted(false), now);
+    fail_state.handle_command_at(
+        CaptureCommand::SetMuted(false),
+        now + crate::recovery::STREAM_STABILITY_WINDOW,
+    );
     assert_eq!(opened_count(&fail_opened), 2);
     let (_, rebuilt_after_fail_stats) = opened_stream(&fail_opened, 1);
     assert!(read_stats(&failed_pause_stats).dropped);
@@ -1251,6 +1261,7 @@ fn playback_loop_selects_commands_before_full_incoming_queue() {
         Arc::new(|_| {}),
         Arc::new(SharedMeter::default()),
         Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
     );
 
     assert_eq!(dev_rx.try_recv(), Ok(None));
@@ -1285,6 +1296,7 @@ fn playback_loop_prioritizes_commands_over_incoming_flood_and_wakes_for_mic_mete
                     }),
                     meter,
                     wake_queued,
+                    Arc::new(AtomicBool::new(false)),
                 );
             }
         })
@@ -1715,4 +1727,759 @@ fn playback_cue_warmup_deafen_bypass_disconnect_completion_and_device_switch() {
     assert!(read_stats(&session_stats).dropped);
     assert!(!state.cue_ephemeral_active);
     assert_eq!(state.converted.capacity(), 0);
+}
+
+#[test]
+fn device_change_wakes_failed_capture_and_playback_after_debounce() {
+    // 1. Capture: exhaust backoff -> Failed -> DeviceChanged -> wakes after debounce.
+    let (cap_events, cap_sink) = record_events();
+    let (sender, _) = bounded(INCOMING_CAPACITY);
+    let (playback_wake, _) = bounded(CONTROL_CAPACITY);
+    let cap_available = Arc::new(AtomicBool::new(false));
+    let cap_opened = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let cap_opener: OpenCaptureFn = {
+        let cap_available = Arc::clone(&cap_available);
+        let cap_opened = Arc::clone(&cap_opened);
+        Box::new(move |_| {
+            if !cap_available.load(Ordering::Acquire) {
+                return Err(AudioError::Device("no input device".into()));
+            }
+            let stats = Arc::new(parking_lot::Mutex::new(
+                crate::device::TestStreamStats::default(),
+            ));
+            let (stream, queue) = CaptureStream::with_control(
+                crate::format::OPUS_MONO,
+                fake_control(
+                    crate::device::TestStreamBehavior::SupportsPause,
+                    Some(Arc::clone(&stats)),
+                ),
+            );
+            if let Ok(mut guard) = cap_opened.lock() {
+                guard.push((queue, stats));
+            }
+            Ok(stream)
+        })
+    };
+    let cap_flags = Arc::new(AtomicU8::new(0));
+    let mut cap_state = CaptureLoopState::new(
+        passthrough_pipeline(),
+        cap_sink,
+        Arc::new(SharedMeter::default()),
+        IncomingVoiceSender { sender },
+        playback_wake,
+        Arc::new(AtomicBool::new(false)),
+        cap_opener,
+    )
+    .with_device_change(Arc::clone(&cap_flags), Box::new(|_| true));
+
+    let mut now = Instant::now();
+    cap_state.handle_command_at(
+        CaptureCommand::Start {
+            device: None,
+            epoch: 1,
+        },
+        now,
+    );
+    for &backoff in &crate::recovery::RECOVERY_BACKOFF {
+        now += backoff;
+        cap_state.step(now);
+    }
+    assert_eq!(cap_state.recovery, RecoveryState::Failed);
+    assert_eq!(next_capture_wait(&cap_state, now), None);
+    take_events(&cap_events);
+
+    cap_available.store(true, Ordering::Release);
+    cap_flags.store(CAPTURE_FLAG_INPUT_CHANGE, Ordering::Release);
+    cap_state.handle_command_at(CaptureCommand::DeviceChanged, now);
+    assert_eq!(
+        cap_flags.load(Ordering::Acquire),
+        0,
+        "handling DeviceChanged must clear coalescing flags"
+    );
+    assert_eq!(
+        next_capture_wait(&cap_state, now),
+        Some(DEVICE_CHANGE_DEBOUNCE)
+    );
+
+    cap_state.step(now + DEVICE_CHANGE_DEBOUNCE - Duration::from_millis(1));
+    assert_eq!(opened_count(&cap_opened), 0);
+
+    now += DEVICE_CHANGE_DEBOUNCE;
+    cap_state.step(now);
+    assert_eq!(opened_count(&cap_opened), 1);
+    assert!(cap_state.stream.is_some());
+    assert!(
+        take_events(&cap_events)
+            .iter()
+            .any(|ev| matches!(ev, AudioEvent::CaptureState { ready: true }))
+    );
+
+    // 2. Playback: exhaust backoff -> Failed -> DeviceChanged -> wakes after debounce.
+    let (play_events, play_sink) = record_events();
+    let play_available = Arc::new(AtomicBool::new(false));
+    let play_opened = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let play_opener: OpenPlaybackFn = {
+        let play_available = Arc::clone(&play_available);
+        let play_opened = Arc::clone(&play_opened);
+        Box::new(move |_| {
+            if !play_available.load(Ordering::Acquire) {
+                return Err(AudioError::Device("no output device".into()));
+            }
+            let stats = Arc::new(parking_lot::Mutex::new(
+                crate::device::TestStreamStats::default(),
+            ));
+            let (stream, queue) = PlaybackStream::with_control(
+                OPUS_STEREO,
+                fake_control(
+                    crate::device::TestStreamBehavior::SupportsPause,
+                    Some(Arc::clone(&stats)),
+                ),
+            );
+            if let Ok(mut guard) = play_opened.lock() {
+                guard.push((queue, stats));
+            }
+            Ok(stream)
+        })
+    };
+    let play_queued = Arc::new(AtomicBool::new(false));
+    let mut play_state = PlaybackLoopState::new(
+        play_sink,
+        Arc::new(|_| {}),
+        Arc::new(SharedMeter::default()),
+        Arc::new(AtomicBool::new(false)),
+        now,
+        play_opener,
+    )
+    .with_device_change(Arc::clone(&play_queued), Box::new(|_| true));
+
+    play_state.handle_command(
+        PlaybackCommand::Start {
+            device: None,
+            epoch: 1,
+        },
+        now,
+    );
+    for &backoff in &crate::recovery::RECOVERY_BACKOFF {
+        now += backoff;
+        play_state.step(now);
+    }
+    assert_eq!(play_state.recovery, RecoveryState::Failed);
+    assert_eq!(next_playback_wait(&play_state, now), None);
+    take_events(&play_events);
+
+    play_available.store(true, Ordering::Release);
+    play_queued.store(true, Ordering::Release);
+    play_state.handle_command(PlaybackCommand::DeviceChanged, now);
+    assert!(!play_queued.load(Ordering::Acquire));
+    assert_eq!(
+        next_playback_wait(&play_state, now),
+        Some(DEVICE_CHANGE_DEBOUNCE)
+    );
+
+    play_state.step(now + DEVICE_CHANGE_DEBOUNCE - Duration::from_millis(1));
+    assert_eq!(opened_count(&play_opened), 0);
+
+    now += DEVICE_CHANGE_DEBOUNCE;
+    play_state.step(now);
+    assert_eq!(opened_count(&play_opened), 1);
+    assert!(play_state.stream.is_some());
+    assert!(
+        take_events(&play_events)
+            .iter()
+            .any(|ev| matches!(ev, AudioEvent::PlaybackState { ready: true }))
+    );
+}
+
+#[test]
+fn device_change_does_not_wake_permission_denied_capture_or_playback() {
+    let mut now = Instant::now();
+
+    // 1. Capture permission denied must not wake on DeviceChanged, but explicit SetDevice resets it.
+    let (sender, _) = bounded(INCOMING_CAPACITY);
+    let (playback_wake, _) = bounded(CONTROL_CAPACITY);
+    let cap_allow = Arc::new(AtomicBool::new(false));
+    let cap_attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let cap_opener: OpenCaptureFn = {
+        let cap_allow = Arc::clone(&cap_allow);
+        let cap_attempts = Arc::clone(&cap_attempts);
+        Box::new(move |_| {
+            cap_attempts.fetch_add(1, Ordering::AcqRel);
+            if !cap_allow.load(Ordering::Acquire) {
+                return Err(AudioError::PermissionDenied("mic denied".into()));
+            }
+            let (stream, _) = CaptureStream::with_control(
+                crate::format::OPUS_MONO,
+                fake_control(crate::device::TestStreamBehavior::SupportsPause, None),
+            );
+            Ok(stream)
+        })
+    };
+    let cap_flags = Arc::new(AtomicU8::new(0));
+    let mut cap_state = CaptureLoopState::new(
+        passthrough_pipeline(),
+        Arc::new(|_| {}),
+        Arc::new(SharedMeter::default()),
+        IncomingVoiceSender { sender },
+        playback_wake,
+        Arc::new(AtomicBool::new(false)),
+        cap_opener,
+    )
+    .with_device_change(Arc::clone(&cap_flags), Box::new(|_| true));
+
+    cap_state.handle_command_at(
+        CaptureCommand::Start {
+            device: None,
+            epoch: 1,
+        },
+        now,
+    );
+    assert!(cap_state.permission_denied);
+    assert_eq!(cap_state.recovery, RecoveryState::Failed);
+    assert_eq!(cap_attempts.load(Ordering::Acquire), 1);
+
+    cap_allow.store(true, Ordering::Release);
+    cap_flags.store(CAPTURE_FLAG_INPUT_CHANGE, Ordering::Release);
+    cap_state.handle_command_at(CaptureCommand::DeviceChanged, now);
+    assert_eq!(cap_flags.load(Ordering::Acquire), 0);
+    assert_eq!(cap_state.recovery, RecoveryState::Failed);
+    assert_eq!(next_capture_wait(&cap_state, now), None);
+
+    now += DEVICE_CHANGE_DEBOUNCE;
+    cap_state.step(now);
+    assert!(cap_state.stream.is_none());
+    assert_eq!(cap_attempts.load(Ordering::Acquire), 1);
+
+    // Explicit SetDevice clears permission_denied and opens the stream.
+    cap_state.handle_command_at(CaptureCommand::SetDevice { device: None }, now);
+    assert!(!cap_state.permission_denied);
+    assert!(cap_state.stream.is_some());
+    assert_eq!(cap_attempts.load(Ordering::Acquire), 2);
+
+    // Runtime PermissionDenied stream error also blocks DeviceChanged wakeup.
+    cap_state.handle_stream_error(
+        StreamError {
+            kind: StreamErrorKind::PermissionDenied,
+            message: "revoked".into(),
+        },
+        now,
+    );
+    assert!(cap_state.permission_denied);
+    cap_flags.store(CAPTURE_FLAG_INPUT_CHANGE, Ordering::Release);
+    cap_state.handle_command_at(CaptureCommand::DeviceChanged, now);
+    assert_eq!(cap_state.recovery, RecoveryState::Failed);
+    now += DEVICE_CHANGE_DEBOUNCE;
+    cap_state.step(now);
+    assert!(cap_state.stream.is_none());
+    assert_eq!(cap_attempts.load(Ordering::Acquire), 2);
+
+    // 2. Playback permission denied must not wake on DeviceChanged.
+    let play_allow = Arc::new(AtomicBool::new(false));
+    let play_attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let play_opener: OpenPlaybackFn = {
+        let play_allow = Arc::clone(&play_allow);
+        let play_attempts = Arc::clone(&play_attempts);
+        Box::new(move |_| {
+            play_attempts.fetch_add(1, Ordering::AcqRel);
+            if !play_allow.load(Ordering::Acquire) {
+                return Err(AudioError::PermissionDenied("output denied".into()));
+            }
+            let (stream, _) = PlaybackStream::with_control(
+                OPUS_STEREO,
+                fake_control(crate::device::TestStreamBehavior::SupportsPause, None),
+            );
+            Ok(stream)
+        })
+    };
+    let play_queued = Arc::new(AtomicBool::new(false));
+    let mut play_state = PlaybackLoopState::new(
+        Arc::new(|_| {}),
+        Arc::new(|_| {}),
+        Arc::new(SharedMeter::default()),
+        Arc::new(AtomicBool::new(false)),
+        now,
+        play_opener,
+    )
+    .with_device_change(Arc::clone(&play_queued), Box::new(|_| true));
+
+    play_state.handle_command(
+        PlaybackCommand::Start {
+            device: None,
+            epoch: 1,
+        },
+        now,
+    );
+    assert!(play_state.permission_denied);
+    assert_eq!(play_state.recovery, RecoveryState::Failed);
+    assert_eq!(play_attempts.load(Ordering::Acquire), 1);
+
+    play_allow.store(true, Ordering::Release);
+    play_queued.store(true, Ordering::Release);
+    play_state.handle_command(PlaybackCommand::DeviceChanged, now);
+    assert!(!play_queued.load(Ordering::Acquire));
+    assert_eq!(play_state.recovery, RecoveryState::Failed);
+    assert_eq!(next_playback_wait(&play_state, now), None);
+
+    now += DEVICE_CHANGE_DEBOUNCE;
+    play_state.step(now);
+    assert!(play_state.stream.is_none());
+    assert_eq!(play_attempts.load(Ordering::Acquire), 1);
+
+    play_state.handle_command(PlaybackCommand::SetDevice { device: None }, now);
+    assert!(!play_state.permission_denied);
+    assert!(play_state.stream.is_some());
+    assert_eq!(play_attempts.load(Ordering::Acquire), 2);
+}
+
+#[test]
+fn device_change_while_suspended_falls_back_removed_specific_device_and_keeps_suspension() {
+    let mut now = Instant::now();
+
+    // 1. Capture suspended via mute with specific USB mic removed.
+    let (cap_events, cap_sink) = record_events();
+    let (sender, _) = bounded(INCOMING_CAPACITY);
+    let (playback_wake, _) = bounded(CONTROL_CAPACITY);
+    let mic_present = Arc::new(AtomicBool::new(true));
+    let cap_opened = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let cap_opener: OpenCaptureFn = {
+        let mic_present = Arc::clone(&mic_present);
+        let cap_opened = Arc::clone(&cap_opened);
+        Box::new(move |dev| {
+            if dev == Some("usb-mic") && !mic_present.load(Ordering::Acquire) {
+                return Err(AudioError::DeviceNotFound("usb-mic".into()));
+            }
+            let stats = Arc::new(parking_lot::Mutex::new(
+                crate::device::TestStreamStats::default(),
+            ));
+            let (stream, queue) = CaptureStream::with_control(
+                crate::format::OPUS_MONO,
+                fake_control(
+                    crate::device::TestStreamBehavior::SupportsPause,
+                    Some(Arc::clone(&stats)),
+                ),
+            );
+            if let Ok(mut guard) = cap_opened.lock() {
+                guard.push((queue, stats));
+            }
+            Ok(stream)
+        })
+    };
+    let cap_exists: DeviceExistsFn = {
+        let mic_present = Arc::clone(&mic_present);
+        Box::new(move |id| id != "usb-mic" || mic_present.load(Ordering::Acquire))
+    };
+    let cap_flags = Arc::new(AtomicU8::new(0));
+    let mut cap_state = CaptureLoopState::new(
+        passthrough_pipeline(),
+        cap_sink,
+        Arc::new(SharedMeter::default()),
+        IncomingVoiceSender { sender },
+        playback_wake,
+        Arc::new(AtomicBool::new(false)),
+        cap_opener,
+    )
+    .with_device_change(Arc::clone(&cap_flags), cap_exists);
+
+    cap_state.handle_command_at(
+        CaptureCommand::Start {
+            device: Some("usb-mic".into()),
+            epoch: 1,
+        },
+        now,
+    );
+    cap_state.handle_command_at(CaptureCommand::SetMuted(true), now);
+    assert!(cap_state.suspended);
+    assert_eq!(opened_count(&cap_opened), 1);
+    take_events(&cap_events);
+
+    // Unrelated device change while selected device still exists must not rebuild.
+    cap_flags.store(CAPTURE_FLAG_INPUT_CHANGE, Ordering::Release);
+    cap_state.handle_command_at(CaptureCommand::DeviceChanged, now);
+    assert_eq!(opened_count(&cap_opened), 1);
+    assert_eq!(cap_state.device.as_deref(), Some("usb-mic"));
+
+    // Removing the selected device triggers fallback to default and stays suspended.
+    mic_present.store(false, Ordering::Release);
+    cap_flags.store(CAPTURE_FLAG_INPUT_CHANGE, Ordering::Release);
+    cap_state.handle_command_at(CaptureCommand::DeviceChanged, now);
+    assert_eq!(opened_count(&cap_opened), 2);
+    assert_eq!(cap_state.device, None);
+    assert!(cap_state.suspended);
+    let (_, old_cap_stats) = opened_stream(&cap_opened, 0);
+    let (_, new_cap_stats) = opened_stream(&cap_opened, 1);
+    assert!(read_stats(&old_cap_stats).dropped);
+    assert!(read_stats(&new_cap_stats).paused);
+    assert_eq!(next_capture_wait(&cap_state, now), None);
+    assert!(take_events(&cap_events).iter().any(|ev| matches!(
+        ev,
+        AudioEvent::DeviceFallback {
+            stage: AudioStage::Capture
+        }
+    )));
+
+    // 2. Playback silence-suspended with specific USB DAC removed.
+    let (play_events, play_sink) = record_events();
+    let dac_present = Arc::new(AtomicBool::new(true));
+    let play_opened = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let play_opener: OpenPlaybackFn = {
+        let dac_present = Arc::clone(&dac_present);
+        let play_opened = Arc::clone(&play_opened);
+        Box::new(move |dev| {
+            if dev == Some("usb-dac") && !dac_present.load(Ordering::Acquire) {
+                return Err(AudioError::DeviceNotFound("usb-dac".into()));
+            }
+            let stats = Arc::new(parking_lot::Mutex::new(
+                crate::device::TestStreamStats::default(),
+            ));
+            let (stream, queue) = PlaybackStream::with_control(
+                OPUS_STEREO,
+                fake_control(
+                    crate::device::TestStreamBehavior::SupportsPause,
+                    Some(Arc::clone(&stats)),
+                ),
+            );
+            if let Ok(mut guard) = play_opened.lock() {
+                guard.push((queue, stats));
+            }
+            Ok(stream)
+        })
+    };
+    let play_exists: DeviceExistsFn = {
+        let dac_present = Arc::clone(&dac_present);
+        Box::new(move |id| id != "usb-dac" || dac_present.load(Ordering::Acquire))
+    };
+    let mut play_state = PlaybackLoopState::new(
+        play_sink,
+        Arc::new(|_| {}),
+        Arc::new(SharedMeter::default()),
+        Arc::new(AtomicBool::new(false)),
+        now,
+        play_opener,
+    )
+    .with_device_change(Arc::new(AtomicBool::new(false)), play_exists);
+
+    play_state.handle_command(
+        PlaybackCommand::Start {
+            device: Some("usb-dac".into()),
+            epoch: 1,
+        },
+        now,
+    );
+    play_state.step(now);
+    let (first_queue, first_stats) = opened_stream(&play_opened, 0);
+    while first_queue.pop().is_some() {}
+    now += PLAYBACK_SILENCE_SUSPEND;
+    play_state.step(now);
+    assert!(play_state.suspended);
+    assert!(read_stats(&first_stats).paused);
+    take_events(&play_events);
+
+    // Selected output still present: no rebuild.
+    play_state.handle_command(PlaybackCommand::DeviceChanged, now);
+    assert_eq!(opened_count(&play_opened), 1);
+
+    // Selected output removed: falls back to default and preserves silence suspension.
+    dac_present.store(false, Ordering::Release);
+    play_state.handle_command(PlaybackCommand::DeviceChanged, now);
+    assert_eq!(opened_count(&play_opened), 2);
+    assert_eq!(play_state.device, None);
+    assert!(play_state.suspended);
+    let (_, new_play_stats) = opened_stream(&play_opened, 1);
+    assert!(read_stats(&first_stats).dropped);
+    assert!(read_stats(&new_play_stats).paused);
+    assert_eq!(next_playback_wait(&play_state, now), None);
+    assert!(take_events(&play_events).iter().any(|ev| matches!(
+        ev,
+        AudioEvent::DeviceFallback {
+            stage: AudioStage::Playback
+        }
+    )));
+}
+
+#[test]
+fn device_change_while_unsupported_pause_suspended_clears_removed_device_without_opening() {
+    let now = Instant::now();
+
+    // 1. Capture suspended via UnsupportedPause (stream dropped) detects removed explicit mic.
+    let (cap_events, cap_sink) = record_events();
+    let (sender, _) = bounded(INCOMING_CAPACITY);
+    let (playback_wake, _) = bounded(CONTROL_CAPACITY);
+    let mic_present = Arc::new(AtomicBool::new(true));
+    let (cap_opener, cap_opened) =
+        mock_capture_opener(crate::device::TestStreamBehavior::UnsupportedPause);
+    let cap_exists: DeviceExistsFn = {
+        let mic_present = Arc::clone(&mic_present);
+        Box::new(move |id| id != "usb-mic" || mic_present.load(Ordering::Acquire))
+    };
+    let cap_flags = Arc::new(AtomicU8::new(0));
+    let mut cap_state = CaptureLoopState::new(
+        passthrough_pipeline(),
+        cap_sink,
+        Arc::new(SharedMeter::default()),
+        IncomingVoiceSender { sender },
+        playback_wake,
+        Arc::new(AtomicBool::new(false)),
+        cap_opener,
+    )
+    .with_device_change(Arc::clone(&cap_flags), cap_exists);
+
+    cap_state.handle_command_at(
+        CaptureCommand::Start {
+            device: Some("usb-mic".into()),
+            epoch: 1,
+        },
+        now,
+    );
+    cap_state.handle_command_at(CaptureCommand::SetMuted(true), now);
+    assert!(cap_state.suspended);
+    assert!(cap_state.stream.is_none());
+    assert_eq!(opened_count(&cap_opened), 1);
+    take_events(&cap_events);
+
+    // Unrelated device change while mic is still present keeps device and schedules no retry.
+    cap_flags.store(CAPTURE_FLAG_INPUT_CHANGE, Ordering::Release);
+    cap_state.handle_command_at(CaptureCommand::DeviceChanged, now);
+    assert_eq!(cap_state.device.as_deref(), Some("usb-mic"));
+    assert!(cap_state.suspended);
+    assert!(cap_state.stream.is_none());
+    assert_eq!(next_capture_wait(&cap_state, now), None);
+    assert!(take_events(&cap_events).is_empty());
+
+    // Removing the selected mic clears device and emits DeviceFallback without opening a stream.
+    mic_present.store(false, Ordering::Release);
+    cap_flags.store(CAPTURE_FLAG_INPUT_CHANGE, Ordering::Release);
+    cap_state.handle_command_at(CaptureCommand::DeviceChanged, now);
+    assert_eq!(cap_state.device, None);
+    assert!(cap_state.suspended);
+    assert!(cap_state.stream.is_none());
+    assert_eq!(opened_count(&cap_opened), 1);
+    assert_eq!(next_capture_wait(&cap_state, now), None);
+    assert!(matches!(
+        take_events(&cap_events).as_slice(),
+        [AudioEvent::DeviceFallback {
+            stage: AudioStage::Capture
+        }]
+    ));
+
+    // 2. Playback suspended via UnsupportedPause (stream dropped) detects removed explicit DAC.
+    let (play_events, play_sink) = record_events();
+    let dac_present = Arc::new(AtomicBool::new(true));
+    let (play_opener, play_opened) =
+        mock_playback_opener(crate::device::TestStreamBehavior::UnsupportedPause);
+    let play_exists: DeviceExistsFn = {
+        let dac_present = Arc::clone(&dac_present);
+        Box::new(move |id| id != "usb-dac" || dac_present.load(Ordering::Acquire))
+    };
+    let mut play_state = PlaybackLoopState::new(
+        play_sink,
+        Arc::new(|_| {}),
+        Arc::new(SharedMeter::default()),
+        Arc::new(AtomicBool::new(false)),
+        now,
+        play_opener,
+    )
+    .with_device_change(Arc::new(AtomicBool::new(false)), play_exists);
+
+    play_state.handle_command(
+        PlaybackCommand::Start {
+            device: Some("usb-dac".into()),
+            epoch: 1,
+        },
+        now,
+    );
+    play_state.handle_command(PlaybackCommand::SetDeafened(true), now);
+    assert!(play_state.suspended);
+    assert!(play_state.stream.is_none());
+    assert_eq!(opened_count(&play_opened), 1);
+    take_events(&play_events);
+
+    // Unrelated device change while DAC still exists keeps device and schedules no retry.
+    play_state.handle_command(PlaybackCommand::DeviceChanged, now);
+    assert_eq!(play_state.device.as_deref(), Some("usb-dac"));
+    assert!(play_state.suspended);
+    assert!(play_state.stream.is_none());
+    assert_eq!(next_playback_wait(&play_state, now), None);
+    assert!(take_events(&play_events).is_empty());
+
+    // Removing the selected DAC clears device and emits DeviceFallback without opening a stream.
+    dac_present.store(false, Ordering::Release);
+    play_state.handle_command(PlaybackCommand::DeviceChanged, now);
+    assert_eq!(play_state.device, None);
+    assert!(play_state.suspended);
+    assert!(play_state.stream.is_none());
+    assert_eq!(opened_count(&play_opened), 1);
+    assert_eq!(next_playback_wait(&play_state, now), None);
+    assert!(matches!(
+        take_events(&play_events).as_slice(),
+        [AudioEvent::DeviceFallback {
+            stage: AudioStage::Playback
+        }]
+    ));
+}
+
+#[test]
+fn device_change_does_not_wake_ephemeral_cue_playback_when_inactive() {
+    let now = Instant::now();
+    let queued = Arc::new(AtomicBool::new(true));
+    let mut state = PlaybackLoopState::new(
+        Arc::new(|_| {}),
+        Arc::new(|_| {}),
+        Arc::new(SharedMeter::default()),
+        Arc::new(AtomicBool::new(false)),
+        now,
+        Box::new(|_| Err(AudioError::Device("busy".into()))),
+    )
+    .with_device_change(Arc::clone(&queued), Box::new(|_| true));
+
+    let cue: Arc<[f32]> = vec![0.3f32; MIX_SAMPLES_PER_CHANNEL * 2].into();
+    state.handle_command(
+        PlaybackCommand::PlayCue {
+            group: crate::cues::CueGroup::Channel,
+            samples: cue,
+            gain: 1.0,
+            bypass_deafen: false,
+        },
+        now,
+    );
+    assert!(!state.want_active);
+    assert!(state.cue_ephemeral_active);
+    let pending_deadline = now + Duration::from_secs(2);
+    state.recovery = RecoveryState::RetryPending {
+        next_at: pending_deadline,
+        attempt: 3,
+    };
+
+    state.handle_command(PlaybackCommand::DeviceChanged, now);
+    assert!(
+        !queued.load(Ordering::Acquire),
+        "coalescing flag must clear even when inactive"
+    );
+    assert_eq!(
+        state.recovery.next_deadline(),
+        Some(pending_deadline),
+        "ephemeral cue playback must not pull recovery deadline closer on DeviceChanged"
+    );
+
+    state.recovery = RecoveryState::Failed;
+    state.handle_command(PlaybackCommand::DeviceChanged, now);
+    assert_eq!(state.recovery, RecoveryState::Failed);
+}
+
+#[test]
+fn dispatch_device_change_coalesces_storm_and_resets_flag_when_full() {
+    let (cap_tx, cap_rx) = bounded(CONTROL_CAPACITY);
+    let (play_tx, play_rx) = bounded(CONTROL_CAPACITY);
+    let cap_flags = Arc::new(AtomicU8::new(0));
+    let play_queued = AtomicBool::new(false);
+
+    // Watcher-style storm (notify_topology = true) coalesces to max 1 slot per channel.
+    for _ in 0..100 {
+        dispatch_device_change(
+            DeviceFlow::All,
+            true,
+            &cap_tx,
+            &cap_flags,
+            &play_tx,
+            &play_queued,
+        );
+    }
+    assert_eq!(cap_rx.len(), 1);
+    assert_eq!(play_rx.len(), 1);
+    assert_eq!(
+        cap_flags.load(Ordering::Acquire),
+        CAPTURE_FLAG_INPUT_CHANGE | CAPTURE_FLAG_TOPOLOGY
+    );
+    assert!(play_queued.load(Ordering::Acquire));
+
+    // Capture loop emits DeviceTopologyChanged once when draining the coalesced command.
+    let (cap_events, cap_sink) = record_events();
+    let (sender, _) = bounded(INCOMING_CAPACITY);
+    let (playback_wake, _) = bounded(CONTROL_CAPACITY);
+    let probe_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let cap_exists: DeviceExistsFn = {
+        let probe_count = Arc::clone(&probe_count);
+        Box::new(move |_| {
+            probe_count.fetch_add(1, Ordering::AcqRel);
+            true
+        })
+    };
+    let mut cap_state = CaptureLoopState::new(
+        passthrough_pipeline(),
+        cap_sink,
+        Arc::new(SharedMeter::default()),
+        IncomingVoiceSender { sender },
+        playback_wake,
+        Arc::new(AtomicBool::new(false)),
+        Box::new(|_| Err(AudioError::Device("unused".into()))),
+    )
+    .with_device_change(Arc::clone(&cap_flags), cap_exists);
+
+    let cmd = cap_rx.try_recv().unwrap();
+    assert!(matches!(cmd, CaptureCommand::DeviceChanged));
+    cap_state.handle_command_at(cmd, Instant::now());
+    assert_eq!(cap_flags.load(Ordering::Acquire), 0);
+    assert!(matches!(
+        take_events(&cap_events).as_slice(),
+        [AudioEvent::DeviceTopologyChanged]
+    ));
+
+    // Output-only watcher storm queues only topology on capture (never probes input device_exists).
+    cap_state.want_active = true;
+    cap_state.suspended = true;
+    cap_state.device = Some("usb-mic".into());
+    for _ in 0..50 {
+        dispatch_device_change(
+            DeviceFlow::Output,
+            true,
+            &cap_tx,
+            &cap_flags,
+            &play_tx,
+            &play_queued,
+        );
+    }
+    assert_eq!(cap_rx.len(), 1);
+    assert_eq!(cap_flags.load(Ordering::Acquire), CAPTURE_FLAG_TOPOLOGY);
+    let cmd = cap_rx.try_recv().unwrap();
+    cap_state.handle_command_at(cmd, Instant::now());
+    assert_eq!(probe_count.load(Ordering::Acquire), 0);
+    assert!(matches!(
+        take_events(&cap_events).as_slice(),
+        [AudioEvent::DeviceTopologyChanged]
+    ));
+
+    // External notify_device_change (notify_topology = false) never sets CAPTURE_FLAG_TOPOLOGY.
+    dispatch_device_change(
+        DeviceFlow::Input,
+        false,
+        &cap_tx,
+        &cap_flags,
+        &play_tx,
+        &play_queued,
+    );
+    assert_eq!(cap_rx.len(), 1);
+    assert_eq!(cap_flags.load(Ordering::Acquire), CAPTURE_FLAG_INPUT_CHANGE);
+    let cmd = cap_rx.try_recv().unwrap();
+    cap_state.handle_command_at(cmd, Instant::now());
+    assert_eq!(probe_count.load(Ordering::Acquire), 1);
+    assert!(take_events(&cap_events).is_empty());
+
+    // If the channels are already full, enqueue helpers must reset their flags back to idle.
+    let (full_cap_tx, _full_cap_rx) = bounded(1);
+    assert!(full_cap_tx.try_send(CaptureCommand::Stop).is_ok());
+    let full_cap_flags = AtomicU8::new(0);
+    enqueue_capture_device_signal(
+        &full_cap_tx,
+        &full_cap_flags,
+        CAPTURE_FLAG_INPUT_CHANGE | CAPTURE_FLAG_TOPOLOGY,
+    );
+    assert_eq!(full_cap_flags.load(Ordering::Acquire), 0);
+
+    let (full_play_tx, _full_play_rx) = bounded(1);
+    assert!(full_play_tx.try_send(PlaybackCommand::SyncMeter).is_ok());
+    let full_play_queued = AtomicBool::new(false);
+    enqueue_device_change(
+        &full_play_tx,
+        &full_play_queued,
+        PlaybackCommand::DeviceChanged,
+    );
+    assert!(!full_play_queued.load(Ordering::Acquire));
 }

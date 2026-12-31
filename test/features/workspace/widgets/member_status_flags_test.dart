@@ -380,4 +380,114 @@ void main() {
       );
     },
   );
+
+  testWidgets(
+    'ServerQuery client suppresses audio and screen-share flags while preserving away flag and semantics',
+    (tester) async {
+      final l10n = lookupAppLocalizations(const Locale('zh'));
+      const queryAway = ClientView(
+        id: 30,
+        nickname: 'serveradmin',
+        uid: 'serveradmin',
+        channelId: 5,
+        isServerQuery: true,
+        inputMuted: true,
+        outputMuted: true,
+        outputOnlyMuted: true,
+        hasInputHardware: false,
+        hasOutputHardware: false,
+        isPrioritySpeaker: true,
+        away: true,
+        awayMessage: 'Idle',
+        isStreaming: true,
+      );
+      const queryOnline = ClientView(
+        id: 31,
+        nickname: 'monitor',
+        uid: 'monitor',
+        channelId: 5,
+        isServerQuery: true,
+        hasInputHardware: false,
+        hasOutputHardware: false,
+        away: false,
+      );
+
+      expect(
+        describeMemberStatusFlags(
+          l10n,
+          client: queryAway,
+          sharingScreen: true,
+          locallyMuted: true,
+        ),
+        [l10n.memberAwayWith('Idle')],
+      );
+      expect(
+        describeMemberStatusFlags(
+          l10n,
+          client: queryOnline,
+          sharingScreen: true,
+          locallyMuted: true,
+        ),
+        isEmpty,
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.light),
+          locale: const Locale('zh'),
+          localizationsDelegates: appLocalizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          builder: (context, child) =>
+              PrismRootScope(brightness: Brightness.light, child: child!),
+          home: const Scaffold(
+            body: Column(
+              children: [
+                MemberStatusFlags(
+                  client: queryAway,
+                  sharingScreen: true,
+                  locallyMuted: true,
+                ),
+                MemberStatusFlags(
+                  client: queryOnline,
+                  sharingScreen: true,
+                  locallyMuted: true,
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      final awayRow = find.byType(MemberStatusFlags).at(0);
+      expect(
+        find.descendant(
+          of: awayRow,
+          matching: find.byIcon(Icons.schedule_rounded),
+        ),
+        findsOneWidget,
+      );
+      for (final hiddenIcon in const [
+        Icons.voice_over_off_rounded,
+        Icons.campaign_rounded,
+        Icons.mic_external_off_rounded,
+        Icons.mic_off_rounded,
+        Icons.volume_off_outlined,
+        Icons.headset_off_rounded,
+        Icons.volume_off_rounded,
+        Icons.screen_share_rounded,
+      ]) {
+        expect(
+          find.descendant(of: awayRow, matching: find.byIcon(hiddenIcon)),
+          findsNothing,
+        );
+      }
+
+      final onlineRow = find.byType(MemberStatusFlags).at(1);
+      expect(
+        find.descendant(of: onlineRow, matching: find.byType(Icon)),
+        findsNothing,
+      );
+    },
+  );
 }

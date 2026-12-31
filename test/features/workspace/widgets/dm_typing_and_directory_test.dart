@@ -37,6 +37,10 @@ class _EventsCore extends Fake implements CoreSession {
 
   @override
   Future<List<ServerIconView>> listServerIcons() async => const [];
+
+  @override
+  Future<IdentityListView> listIdentities() async =>
+      const IdentityListView(activeIdentityId: '', identities: []);
 }
 
 class _TypingChatHarness extends StatefulWidget {

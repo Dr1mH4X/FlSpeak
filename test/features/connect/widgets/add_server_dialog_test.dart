@@ -9,6 +9,7 @@ import 'package:material_ui/material_ui.dart'
         ButtonStyle,
         FilledButton,
         IconButton,
+        InputDecorationTheme,
         OutlinedButton,
         Switch,
         TextButton,
@@ -39,15 +40,26 @@ const _original = ServerProfileView(
 );
 
 class _Core extends Fake implements CoreSession {
+  _Core({List<ServerProfileView>? servers, IdentityListView? identities})
+    : _servers = servers ?? [_original],
+      _identities =
+          identities ??
+          const IdentityListView(activeIdentityId: '', identities: []);
+
+  final List<ServerProfileView> _servers;
+  final IdentityListView _identities;
   final changes = StreamController<CoreEvent>.broadcast(sync: true);
   final edits = <({String id, String label, String address})>[];
+  final editOptions = <ServerProfileOptionsView?>[];
   bool fail = false;
   @override
   Stream<CoreEvent> events() => changes.stream;
   @override
-  Future<List<ServerProfileView>> listServers() async => [_original];
+  Future<List<ServerProfileView>> listServers() async => _servers;
   @override
   Future<List<ServerIconView>> listServerIcons() async => const [];
+  @override
+  Future<IdentityListView> listIdentities() async => _identities;
   @override
   Future<ServerProfileView> updateServer({
     required String id,
@@ -56,12 +68,14 @@ class _Core extends Fake implements CoreSession {
     ServerProfileOptionsView? options,
   }) async {
     edits.add((id: id, label: label, address: address));
+    editOptions.add(options);
     if (fail) throw const CoreError.connection(message: 'refused');
     final updated = ServerProfileView(
       id: address,
       label: label,
       host: 'new.example.com',
       port: 9999,
+      identityId: options?.identityId,
     );
     changes.add(CoreEvent.servers(profiles: [updated]));
     return updated;
@@ -352,6 +366,312 @@ void main() {
         ),
         findsOneWidget,
       );
+    },
+  );
+
+  testWidgets(
+    'server identity selector is hidden with a single identity and appears with multiple identities, filtering corrupted and disambiguating duplicate nicknames',
+    (tester) async {
+      // Single usable identity (even alongside a corrupted slot) -> selector hidden.
+      final singleCore = _Core(
+        identities: const IdentityListView(
+          activeIdentityId: 'id-1',
+          identities: <IdentityView>[
+            IdentityView(
+              id: 'id-1',
+              nickname: 'Solo',
+              sha1Uid: 'aaaaaa111111',
+              sha256Uid: 'sha256-1',
+              securityLevel: 8,
+              createdAt: 1000,
+            ),
+            IdentityView(
+              id: 'id-broken-only',
+              nickname: 'BrokenOnly',
+              sha1Uid: '',
+              sha256Uid: '',
+              securityLevel: 0,
+              createdAt: 1500,
+              corrupted: true,
+            ),
+          ],
+        ),
+      );
+      await _mount(tester, singleCore);
+      await _openEditor(tester, homeRow: true);
+      await tester.tap(
+        find.byKey(const ValueKey('server-connection-options-toggle')),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('server-identity-selector')),
+        findsNothing,
+      );
+      await tester.tap(find.byKey(const ValueKey('server-dialog-cancel')));
+      await tester.pumpAndSettle();
+
+      // Multiple identities (including duplicate nickname + corrupted slot) -> selector shown.
+      final multiCore = _Core(
+        identities: const IdentityListView(
+          activeIdentityId: 'id-1',
+          identities: <IdentityView>[
+            IdentityView(
+              id: 'id-1',
+              nickname: 'SameNick',
+              sha1Uid: 'abc111999',
+              sha256Uid: 'sha256-1',
+              securityLevel: 8,
+              createdAt: 1000,
+            ),
+            IdentityView(
+              id: 'id-2',
+              nickname: 'SameNick',
+              sha1Uid: 'def222999',
+              sha256Uid: 'sha256-2',
+              securityLevel: 12,
+              createdAt: 2000,
+            ),
+            IdentityView(
+              id: 'id-corrupted',
+              nickname: 'BrokenSlot',
+              sha1Uid: '',
+              sha256Uid: '',
+              securityLevel: 0,
+              createdAt: 3000,
+              corrupted: true,
+            ),
+          ],
+        ),
+      );
+      await _mount(tester, multiCore);
+      await _openEditor(tester, homeRow: true);
+      await tester.tap(
+        find.byKey(const ValueKey('server-connection-options-toggle')),
+      );
+      await tester.pumpAndSettle();
+
+      final selector = find.byKey(const ValueKey('server-identity-selector'));
+      expect(selector, findsOneWidget);
+      expect(tester.widget(selector), isA<FormSelectField>());
+      final labelRect = tester.getRect(find.text(_zh.serverIdentityLabel));
+      final selectorRect = tester.getRect(selector);
+      expect(labelRect.bottom, lessThanOrEqualTo(selectorRect.top));
+
+      final selectorSurface = tester.widget<PressSurface>(
+        find.descendant(of: selector, matching: find.byType(PressSurface)),
+      );
+      final inputTheme = InputDecorationTheme.of(tester.element(selector));
+      expect(selectorSurface.fill, inputTheme.fillColor);
+      expect(selectorSurface.side, BorderSide.none);
+      final siblingHeight = tester
+          .getSize(find.byKey(const ValueKey('server-label-field')))
+          .height;
+      expect(selectorRect.height, closeTo(siblingHeight, 1.0));
+
+      await tester.tap(selector);
+      await tester.pumpAndSettle();
+
+      final menu = find.byType(PopupMenu);
+      expect(
+        find.descendant(
+          of: menu,
+          matching: find.text(_zh.serverIdentityFollowActive),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: menu, matching: find.text('SameNick')),
+        findsNWidgets(2),
+      );
+      expect(
+        find.descendant(of: menu, matching: find.text('abc111')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: menu, matching: find.text('def222')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: menu, matching: find.text('BrokenSlot')),
+        findsNothing,
+      );
+
+      await tester.tap(
+        find.descendant(of: menu, matching: find.text('def222')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('SameNick (def222)'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('server-dialog-submit')));
+      await tester.pumpAndSettle();
+
+      expect(multiCore.editOptions.single?.identityId, 'id-2');
+    },
+  );
+
+  testWidgets(
+    'server identity selector disambiguates blank nickname colliding with fallbackNickname',
+    (tester) async {
+      final core = _Core(
+        identities: const IdentityListView(
+          activeIdentityId: 'id-blank',
+          identities: <IdentityView>[
+            IdentityView(
+              id: 'id-blank',
+              nickname: '   ',
+              sha1Uid: 'blk111999',
+              sha256Uid: 'sha256-blank',
+              securityLevel: 8,
+              createdAt: 1000,
+            ),
+            IdentityView(
+              id: 'id-explicit',
+              nickname: SessionPreferences.fallbackNickname,
+              sha1Uid: 'exp222999',
+              sha256Uid: 'sha256-exp',
+              securityLevel: 10,
+              createdAt: 2000,
+            ),
+          ],
+        ),
+      );
+      await _mount(tester, core);
+      await _openEditor(tester, homeRow: true);
+      await tester.tap(
+        find.byKey(const ValueKey('server-connection-options-toggle')),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey('server-identity-selector')));
+      await tester.pumpAndSettle();
+
+      final menu = find.byType(PopupMenu);
+      expect(
+        find.descendant(
+          of: menu,
+          matching: find.text(SessionPreferences.fallbackNickname),
+        ),
+        findsNWidgets(2),
+      );
+      expect(
+        find.descendant(of: menu, matching: find.text('blk111')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: menu, matching: find.text('exp222')),
+        findsOneWidget,
+      );
+
+      await tester.tap(
+        find.descendant(of: menu, matching: find.text('exp222')),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.text('${SessionPreferences.fallbackNickname} (exp222)'),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(const ValueKey('server-dialog-cancel')));
+      await tester.pumpAndSettle();
+    },
+  );
+
+  testWidgets(
+    'editing a server with a bound identity auto-expands connection options and allows clearing binding back to follow active',
+    (tester) async {
+      const boundServer = ServerProfileView(
+        id: 'bound.example.com:9987',
+        label: 'Bound',
+        host: 'bound.example.com',
+        port: 9987,
+        identityId: 'id-work',
+      );
+      final core = _Core(
+        servers: const [boundServer],
+        identities: const IdentityListView(
+          activeIdentityId: 'id-home',
+          identities: <IdentityView>[
+            IdentityView(
+              id: 'id-home',
+              nickname: 'HomeNick',
+              sha1Uid: 'home111',
+              sha256Uid: 'sha256-home',
+              securityLevel: 8,
+              createdAt: 1000,
+            ),
+            IdentityView(
+              id: 'id-work',
+              nickname: 'WorkNick',
+              sha1Uid: 'work222',
+              sha256Uid: 'sha256-work',
+              securityLevel: 12,
+              createdAt: 2000,
+            ),
+          ],
+        ),
+      );
+      await _mount(tester, core);
+      await _openEditor(tester, homeRow: true);
+
+      // Connection options auto-expanded with WorkNick selected.
+      expect(
+        find.byKey(const ValueKey('server-identity-selector')),
+        findsOneWidget,
+      );
+      expect(find.text('WorkNick'), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('server-identity-selector')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(_zh.serverIdentityFollowActive));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('server-dialog-submit')));
+      await tester.pumpAndSettle();
+
+      expect(core.editOptions.single?.identityId, isNull);
+    },
+  );
+
+  testWidgets(
+    'delayed identity PopupMenuItem callback does not throw if dialog is disposed before menu closes',
+    (tester) async {
+      final core = _Core(
+        identities: const IdentityListView(
+          activeIdentityId: 'id-1',
+          identities: <IdentityView>[
+            IdentityView(
+              id: 'id-1',
+              nickname: 'HomeNick',
+              sha1Uid: 'home111',
+              sha256Uid: 'sha256-home',
+              securityLevel: 8,
+              createdAt: 1000,
+            ),
+            IdentityView(
+              id: 'id-2',
+              nickname: 'WorkNick',
+              sha1Uid: 'work222',
+              sha256Uid: 'sha256-work',
+              securityLevel: 12,
+              createdAt: 2000,
+            ),
+          ],
+        ),
+      );
+      await _mount(tester, core);
+      await _openEditor(tester, homeRow: true);
+      await tester.tap(
+        find.byKey(const ValueKey('server-connection-options-toggle')),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey('server-identity-selector')));
+      await tester.pumpAndSettle();
+
+      // Tap a menu item (triggers delayed callback after morph), then immediately tear down the widget tree.
+      await tester.tap(find.text('WorkNick'));
+      await tester.pump(const Duration(milliseconds: 20));
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
     },
   );
 }

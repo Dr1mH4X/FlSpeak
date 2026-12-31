@@ -122,16 +122,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get serversTitle => '服务器';
 
   @override
-  String serversUsedBy(int count) {
-    String _temp0 = intl.Intl.pluralLogic(
-      count,
-      locale: localeName,
-      other: '用于 $count 台服务器',
-    );
-    return '$_temp0';
-  }
-
-  @override
   String get sessionConnected => '已连接';
 
   @override
@@ -178,9 +168,6 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get identitySave => '保存';
-
-  @override
-  String get identityNicknameEmpty => '昵称不能为空。';
 
   @override
   String get identityCancel => '取消';
@@ -317,11 +304,6 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get chatTabMedia => '媒体';
-
-  @override
-  String chatWelcomeTitle(String channel) {
-    return '欢迎来到 $channel';
-  }
 
   @override
   String chatComposerHintTo(String target) {
@@ -604,6 +586,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get memberChannel => '所在频道';
 
   @override
+  String get memberGroups => '权限组';
+
+  @override
   String get memberUnavailable => '该用户已离线';
 
   @override
@@ -836,10 +821,15 @@ class AppLocalizationsZh extends AppLocalizations {
   String get channelGroups => '频道权限组';
 
   @override
-  String get groupCurrent => '当前';
+  String get groupInherited => '已继承';
 
   @override
-  String get groupAssign => '设置';
+  String groupInheritedFrom(String channel) {
+    return '继承自 $channel';
+  }
+
+  @override
+  String get groupActionUnavailable => '无法修改该权限组';
 
   @override
   String get chatTabFiles => '文件';
@@ -1018,6 +1008,9 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get errorInternal => '发生内部错误';
+
+  @override
+  String get errorPermissionDenied => '权限不足';
 
   @override
   String get fileConnectionChanged => '连接已变化，请重新下载';
@@ -1308,6 +1301,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get clientTypeFlSpeak => 'FlSpeak 客户端';
 
   @override
+  String get clientTypeServerQuery => 'ServerQuery 客户端';
+
+  @override
   String get memberClientSoftware => '客户端';
 
   @override
@@ -1483,6 +1479,9 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get settingsCloseToTray => '关闭至托盘';
+
+  @override
+  String get settingsShowServerQueryClients => '显示 ServerQuery 客户端';
 
   @override
   String get trayShowWindow => '显示 FlSpeak';
@@ -2137,4 +2136,149 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get settingsCacheCleared => '已清理缓存';
+
+  @override
+  String get errorIdentityStoreLocked => '无法读取身份数据，恢复后再修改';
+
+  @override
+  String get errorIdentityNotFound => '未找到该身份';
+
+  @override
+  String get errorIdentityCorrupted => '该身份已损坏';
+
+  @override
+  String get errorIdentityAlreadyExists => '该身份已存在于本地';
+
+  @override
+  String get errorIdentityInUse => '该身份正在连接或重连中，无法删除';
+
+  @override
+  String get errorIdentityIsLast => '至少需保留一份本地身份';
+
+  @override
+  String get errorIdentityUpgrading => '该身份正在提升安全等级，无法删除';
+
+  @override
+  String errorIdentityImportTooLarge(String limit) {
+    return '身份文件超过 $limit 上限';
+  }
+
+  @override
+  String get errorIdentityImportInvalid => '无效或已损坏的 TeamSpeak 3 身份文件';
+
+  @override
+  String get errorIdentityImportReadFailed => '无法读取所选身份文件';
+
+  @override
+  String get noticeIdentityStoreLocked => '无法读取身份数据，已暂时锁定修改';
+
+  @override
+  String get identityStoreLockedBanner => '无法读取身份数据';
+
+  @override
+  String get identityStoreLockedHint => '已暂停修改，恢复数据后再操作';
+
+  @override
+  String identityActions(String nickname) {
+    return '$nickname 的操作';
+  }
+
+  @override
+  String get identityCreate => '新建身份';
+
+  @override
+  String get identityCreateButton => '新建';
+
+  @override
+  String get identityCreateAction => '创建';
+
+  @override
+  String get identitySetAsActive => '设为激活身份';
+
+  @override
+  String get identityImportTitle => '导入身份';
+
+  @override
+  String get identityImportAction => '导入';
+
+  @override
+  String identityImportDuplicate(String nickname) {
+    return '已存在相同身份“$nickname”';
+  }
+
+  @override
+  String get identityImportSwitchExisting => '切换至已有身份';
+
+  @override
+  String get identityImportPickFailed => '无法选择身份文件';
+
+  @override
+  String get identityDetailsShow => '展开详情';
+
+  @override
+  String get identityDetailsHide => '收起详情';
+
+  @override
+  String get identitySecurityLevel => '安全等级';
+
+  @override
+  String get identityTs3Uid => 'TS3 UID';
+
+  @override
+  String get identityTs6Uid => 'TS6 UID';
+
+  @override
+  String get identityDelete => '删除身份';
+
+  @override
+  String identityDeleteTitle(String nickname) {
+    return '删除“$nickname”？';
+  }
+
+  @override
+  String get identityDeleteBody => '删除后无法恢复。';
+
+  @override
+  String identityDeleteBodyWithServers(int count) {
+    return '删除后无法恢复，$count 台绑定服务器将改为跟随激活身份。';
+  }
+
+  @override
+  String get identityDeleteConfirm => '删除';
+
+  @override
+  String get identityDeleted => '已删除身份';
+
+  @override
+  String get identityCreated => '已创建身份';
+
+  @override
+  String get identityImported => '已导入身份';
+
+  @override
+  String get serverIdentityLabel => '身份';
+
+  @override
+  String get serverIdentityFollowActive => '跟随激活身份';
+
+  @override
+  String get serverIdentityUnavailable => '已绑定身份不可用';
+
+  @override
+  String get memberWebPanel => '外部面板';
+
+  @override
+  String get webPanelOpenAction => '打开面板';
+
+  @override
+  String get webPanelConfirmTitle => '打开外部面板';
+
+  @override
+  String get webPanelConfirmOpen => '打开';
+
+  @override
+  String get webPanelUnavailable => '未获取到面板地址';
+
+  @override
+  String get webPanelOpenFailed => '无法打开外部面板，请重试';
 }

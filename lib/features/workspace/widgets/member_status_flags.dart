@@ -11,6 +11,17 @@ List<String> describeMemberStatusFlags(
   required bool sharingScreen,
   bool locallyMuted = false,
 }) {
+  if (client.isServerQuery) {
+    if (client.away ?? false) {
+      return <String>[
+        switch (client.awayMessage) {
+          null || '' => l10n.memberAway,
+          final message => l10n.memberAwayWith(message),
+        },
+      ];
+    }
+    return const <String>[];
+  }
   final labels = <String>[];
   if (locallyMuted) {
     labels.add(l10n.memberLocallyMuted);
@@ -67,6 +78,21 @@ class MemberStatusFlags extends StatelessWidget {
       null || '' => l10n.memberAway,
       final message => l10n.memberAwayWith(message),
     };
+    if (client.isServerQuery) {
+      if (!(client.away ?? false)) {
+        return const SizedBox.shrink();
+      }
+      return Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _StatusFlagIcon(
+            label: awayLabel,
+            icon: Icons.schedule_rounded,
+            color: foregroundColor ?? scheme.primary,
+          ),
+        ],
+      );
+    }
     final noInputHardware = client.hasInputHardware == false;
     final noOutputHardware = client.hasOutputHardware == false;
     final outputMuted = client.outputMuted ?? false;

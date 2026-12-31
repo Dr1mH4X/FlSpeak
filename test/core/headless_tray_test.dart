@@ -8,6 +8,7 @@ import 'package:flspeak/core/app_shutdown.dart';
 import 'package:flspeak/core/headless_tray.dart';
 import 'package:flspeak/core/hotkeys.dart';
 import 'package:flspeak/core/image_host.dart';
+import 'package:flspeak/core/logging/json_lines_file_observer.dart';
 import 'package:flspeak/core/logging/logger.dart';
 import 'package:flspeak/core/models.dart';
 import 'package:flspeak/core/platform/desktop_tray.dart';
@@ -58,6 +59,7 @@ class _FakeTrayGateway implements DesktopTrayGateway {
     this.canUnloadResult = true,
     this.unloadResult = true,
     this.onCanUnload,
+    this.canUnloadImpl,
     this.onUnload,
     this.unloadImpl,
   });
@@ -69,6 +71,7 @@ class _FakeTrayGateway implements DesktopTrayGateway {
   bool canUnloadResult;
   bool unloadResult;
   final void Function()? onCanUnload;
+  final Future<bool> Function()? canUnloadImpl;
   final void Function()? onUnload;
   final Future<bool> Function()? unloadImpl;
 
@@ -111,6 +114,9 @@ class _FakeTrayGateway implements DesktopTrayGateway {
   Future<bool> canUnloadEngine() async {
     canUnloadCalls++;
     onCanUnload?.call();
+    if (canUnloadImpl != null) {
+      return canUnloadImpl!();
+    }
     return canUnloadResult;
   }
 
@@ -162,6 +168,10 @@ class _FakeCoreSession extends Fake implements CoreSession {
   Future<List<ServerIconView>> listServerIcons() async => const [];
 
   @override
+  Future<IdentityListView> listIdentities() async =>
+      const IdentityListView(activeIdentityId: '', identities: []);
+
+  @override
   void saveUiContext({required UiTransientContextView context}) {
     savedContexts.add(context);
     onSaveUiContext?.call(context);
@@ -183,23 +193,61 @@ class _FakeCoreSession extends Fake implements CoreSession {
   }
 }
 
+Stream<CoreEvent> _proxyStreamWithCancel(
+  Stream<CoreEvent> source, {
+  FutureOr<void> Function()? onBeforeCancel,
+  FutureOr<void> Function()? onAfterCancel,
+}) {
+  late final StreamSubscription<CoreEvent> inner;
+  late final StreamController<CoreEvent> proxy;
+  proxy = StreamController<CoreEvent>(
+    onListen: () {
+      inner = source.listen(
+        proxy.add,
+        onError: proxy.addError,
+        onDone: proxy.close,
+      );
+    },
+    onCancel: () async {
+      final before = onBeforeCancel?.call();
+      if (before is Future<void>) {
+        await before;
+      }
+      await inner.cancel();
+      final after = onAfterCancel?.call();
+      if (after is Future<void>) {
+        await after;
+      }
+    },
+  );
+  return proxy.stream;
+}
+
 class _ResubscribingCoreSession extends Fake implements CoreSession {
   _ResubscribingCoreSession({
     required this.eventsController,
     required this.onEvents,
     required this.onDetach,
     required this.onSaveUiContext,
+    this.onEventsCancel,
   });
 
   final StreamController<CoreEvent> eventsController;
   final void Function() onEvents;
   final void Function() onDetach;
   final void Function(UiTransientContextView context) onSaveUiContext;
+  final void Function()? onEventsCancel;
 
   @override
   Stream<CoreEvent> events() {
     onEvents();
-    return eventsController.stream;
+    if (onEventsCancel == null) {
+      return eventsController.stream;
+    }
+    return _proxyStreamWithCancel(
+      eventsController.stream,
+      onBeforeCancel: onEventsCancel,
+    );
   }
 
   @override
@@ -207,6 +255,10 @@ class _ResubscribingCoreSession extends Fake implements CoreSession {
 
   @override
   Future<List<ServerIconView>> listServerIcons() async => const [];
+
+  @override
+  Future<IdentityListView> listIdentities() async =>
+      const IdentityListView(activeIdentityId: '', identities: []);
 
   @override
   void saveUiContext({required UiTransientContextView context}) {
@@ -217,6 +269,170 @@ class _ResubscribingCoreSession extends Fake implements CoreSession {
   void detachView() {
     onDetach();
   }
+
+  @override
+  Future<void> setPowerMode({required CorePowerMode mode}) async {}
+}
+
+/// 复刻 `flutter_rust_bridge` `RustStreamSink` 行为：
+/// `async*` 阻塞在底层 `StreamController` 的 `await for` 上，只有 `detachView()` 关闭底层流后
+/// `subscription.cancel()` 才会返回。
+class _FrbLikeCoreSession extends Fake implements CoreSession {
+  _FrbLikeCoreSession({
+    this.onDetachView,
+    this.onEventsCancel,
+    this.onCancel,
+    this.closeBackingOnDetach = true,
+    this.throwOnDetachOnce = false,
+    this.throwOnCancelOnce = false,
+    this.throwOnEventsOnce = false,
+  });
+
+  final void Function(int generation)? onDetachView;
+  final void Function(int generation)? onEventsCancel;
+  final Future<void>? Function(int generation)? onCancel;
+  bool closeBackingOnDetach;
+  bool throwOnDetachOnce;
+  bool throwOnCancelOnce;
+  bool throwOnEventsOnce;
+
+  int _generation = 0;
+  int cancelCalls = 0;
+  StreamController<CoreEvent>? _activeController;
+  final List<StreamController<CoreEvent>> _controllers =
+      <StreamController<CoreEvent>>[];
+
+  int get eventsCalls => _generation;
+
+  void emitEvent(CoreEvent event) {
+    final controller = _activeController;
+    if (controller != null && !controller.isClosed) {
+      controller.add(event);
+    }
+  }
+
+  Future<void> closeActiveController() async {
+    final controller = _activeController;
+    if (controller != null && !controller.isClosed) {
+      await controller.close();
+    }
+  }
+
+  Future<void> closeAllControllers() async {
+    for (final controller in _controllers) {
+      if (!controller.isClosed) {
+        await controller.close();
+      }
+    }
+  }
+
+  @override
+  Stream<CoreEvent> events() {
+    if (throwOnEventsOnce) {
+      throwOnEventsOnce = false;
+      throw StateError('resubscribe failed');
+    }
+    final generation = ++_generation;
+    final controller = StreamController<CoreEvent>();
+    _controllers.add(controller);
+    _activeController = controller;
+    final innerStream = _wrapLikeFrb(controller, generation);
+    final customCancel = onCancel;
+    if (!throwOnCancelOnce && customCancel == null) {
+      return innerStream;
+    }
+    return _proxyStreamWithCancel(
+      innerStream,
+      onBeforeCancel: customCancel == null
+          ? null
+          : () {
+              cancelCalls++;
+              return customCancel(generation);
+            },
+      onAfterCancel: !throwOnCancelOnce
+          ? null
+          : () {
+              if (throwOnCancelOnce) {
+                throwOnCancelOnce = false;
+                throw StateError('cancel failed');
+              }
+            },
+    );
+  }
+
+  Stream<CoreEvent> _wrapLikeFrb(
+    StreamController<CoreEvent> controller,
+    int generation,
+  ) async* {
+    try {
+      await for (final event in controller.stream) {
+        yield event;
+      }
+    } finally {
+      cancelCalls++;
+      onEventsCancel?.call(generation);
+    }
+  }
+
+  @override
+  void detachView() {
+    final generation = _generation;
+    onDetachView?.call(generation);
+    if (throwOnDetachOnce) {
+      throwOnDetachOnce = false;
+      throw StateError('detach failed');
+    }
+    if (closeBackingOnDetach) {
+      final controller = _activeController;
+      if (controller != null && !controller.isClosed) {
+        unawaited(controller.close());
+      }
+    }
+  }
+
+  @override
+  Future<SessionHydrationView> hydrate() async {
+    return SessionHydrationView(
+      state: const CoreSessionState.disconnected(),
+      connectionEpoch: 0,
+      servers: const [],
+      identities: const IdentityListView(activeIdentityId: '', identities: []),
+      serverIcons: const [],
+      channels: const [],
+      clients: const [],
+      messages: const [],
+      latestMessageSeq: 0,
+      voice: const CoreVoiceState(
+        muted: false,
+        deafened: false,
+        away: false,
+        pttMode: false,
+        pttActive: false,
+        inputReady: true,
+        outputReady: true,
+      ),
+      speaking: Int32List(0),
+      selfSpeaking: false,
+      streams: const [],
+      network: null,
+      powerMode: CorePowerMode.foreground,
+      activeTransferCount: 0,
+      soundCues: defaultSoundCuesSettings,
+    );
+  }
+
+  @override
+  Future<List<ServerProfileView>> listServers() async => const [];
+
+  @override
+  Future<List<ServerIconView>> listServerIcons() async => const [];
+
+  @override
+  Future<IdentityListView> listIdentities() async =>
+      const IdentityListView(activeIdentityId: '', identities: []);
+
+  @override
+  void saveUiContext({required UiTransientContextView context}) {}
 
   @override
   Future<void> setPowerMode({required CorePowerMode mode}) async {}
@@ -748,6 +964,7 @@ void main() {
         detachCount++;
         order.add('detachView');
       },
+      onEventsCancel: () => order.add('eventsCancel'),
       onSaveUiContext: (_) => order.add('saveUiContext'),
     );
     final store = _RecordingPreferencesStore();
@@ -788,10 +1005,12 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 50));
 
     expect(detachCount, greaterThanOrEqualTo(1));
-    expect(
-      order.indexOf('detachView'),
-      lessThan(order.indexOf('unloadEngine')),
-    );
+    final detachIndex = order.indexOf('detachView');
+    final cancelIndex = order.indexOf('eventsCancel');
+    final unloadIndex = order.indexOf('unloadEngine');
+    expect(detachIndex, greaterThanOrEqualTo(0));
+    expect(cancelIndex, greaterThan(detachIndex));
+    expect(unloadIndex, greaterThan(cancelIndex));
     expect(eventsCalls, greaterThanOrEqualTo(2));
 
     // Stream remains live after rollback when unloadEngine returned false.
@@ -1295,6 +1514,857 @@ void main() {
 
       expect(container.read(headlessTrayUnloadProvider).unloading, isFalse);
       expect(eventsCalls, greaterThanOrEqualTo(2));
+    });
+  });
+
+  group('FRB async* event stream unload deadlock and recovery', () {
+    test('30s headless unload advances to unloadEngine without deadlocking on async* await-for stream', () {
+      fakeAsync((async) {
+        final order = <String>[];
+        final trayGateway = _FakeTrayGateway(
+          canUnloadResult: true,
+          unloadResult: true,
+          onUnload: () => order.add('unloadEngine'),
+        );
+        final liveSession = _FrbLikeCoreSession(
+          onDetachView: (_) => order.add('detachView'),
+          onEventsCancel: (_) => order.add('eventsCancel'),
+        );
+        final store = _RecordingPreferencesStore();
+
+        final container = ProviderContainer(
+          overrides: [
+            coreSessionProvider.overrideWithValue(liveSession),
+            desktopTrayGatewayProvider.overrideWithValue(trayGateway),
+            preferencesStoreProvider.overrideWithValue(store),
+            headlessUnloadEnabledProvider.overrideWithValue(true),
+            initialAppLifecycleStateProvider.overrideWithValue(
+              AppLifecycleState.resumed,
+            ),
+            deepSleepDelayProvider.overrideWithValue(
+              const Duration(seconds: 10),
+            ),
+          ],
+        );
+        addTearDown(() {
+          unawaited(liveSession.closeAllControllers());
+          container.dispose();
+        });
+
+        container.read(appPowerModeProvider);
+        container.read(desktopTrayProvider);
+        container.read(sessionViewProvider);
+        container.read(headlessTrayUnloadProvider);
+        async.flushMicrotasks();
+
+        // Hide to tray -> enters DeepSleep at 10s, then unloads at 30s with no incoming events.
+        trayGateway.emitTrayHidden(true);
+        async.elapse(const Duration(seconds: 10));
+        expect(container.read(appPowerModeProvider), AppPowerMode.deepSleep);
+        expect(trayGateway.unloadCalls, 0);
+
+        async.elapse(const Duration(seconds: 20));
+        async.flushMicrotasks();
+
+        expect(order, equals(['detachView', 'eventsCancel', 'unloadEngine']));
+        expect(trayGateway.unloadCalls, 1);
+        expect(container.read(headlessTrayUnloadProvider).unloading, isTrue);
+      });
+    });
+
+    test('rolls back, logs warn, skips unloadEngine on cancel timeout, and swallows late cancel errors', () {
+      final uncaughtErrors = <Object>[];
+      runZonedGuarded(
+        () {
+          fakeAsync((async) {
+            final order = <String>[];
+            final lateCancel = Completer<void>();
+            final trayGateway = _FakeTrayGateway(
+              canUnloadResult: true,
+              unloadResult: true,
+              onUnload: () => order.add('unloadEngine'),
+            );
+            final liveSession = _FrbLikeCoreSession(
+              closeBackingOnDetach: false,
+              onDetachView: (_) => order.add('detachView'),
+              onCancel: (_) => lateCancel.future,
+            );
+            final store = _RecordingPreferencesStore();
+
+            final container = ProviderContainer(
+              overrides: [
+                coreSessionProvider.overrideWithValue(liveSession),
+                desktopTrayGatewayProvider.overrideWithValue(trayGateway),
+                preferencesStoreProvider.overrideWithValue(store),
+                headlessUnloadEnabledProvider.overrideWithValue(true),
+                initialAppLifecycleStateProvider.overrideWithValue(
+                  AppLifecycleState.resumed,
+                ),
+              ],
+            );
+            addTearDown(() {
+              unawaited(liveSession.closeAllControllers());
+              container.dispose();
+            });
+
+            container.read(desktopTrayProvider);
+            container.read(sessionViewProvider);
+            container.read(headlessTrayUnloadProvider);
+            async.flushMicrotasks();
+
+            trayGateway.emitTrayHidden(true);
+            async.elapse(const Duration(seconds: 30));
+            async.flushMicrotasks();
+
+            // detachView ran immediately, while cancel is still stalled.
+            expect(order, equals(['detachView']));
+            expect(trayGateway.unloadCalls, 0);
+            expect(
+              container.read(headlessTrayUnloadProvider).unloading,
+              isTrue,
+            );
+
+            // At 2s timeout, unload is aborted, rolled back, and warned (no unloadEngine call).
+            async.elapse(const Duration(seconds: 2));
+            async.flushMicrotasks();
+
+            expect(order, equals(['detachView']));
+            expect(trayGateway.unloadCalls, 0);
+            expect(
+              container.read(headlessTrayUnloadProvider).unloading,
+              isFalse,
+            );
+            expect(container.read(headlessTrayUnloadProvider).armed, isTrue);
+            expect(liveSession.eventsCalls, 2);
+
+            final warningLogs = talker.history
+                .whereType<StructuredTalkerLog>()
+                .where((entry) => entry.logLevel == LogLevel.warning)
+                .toList();
+            expect(
+              warningLogs.any(
+                (entry) =>
+                    entry.message ==
+                        'timed out waiting for event stream cancel before headless unload' &&
+                    entry.fields?['operation'] ==
+                        'suspendEventsForEngineUnload',
+              ),
+              isTrue,
+            );
+
+            // Resubscribed stream delivers events normally.
+            liveSession.emitEvent(
+              const CoreEvent.voice(
+                state: CoreVoiceState(
+                  muted: true,
+                  deafened: false,
+                  away: false,
+                  pttMode: false,
+                  pttActive: false,
+                  inputReady: true,
+                  outputReady: true,
+                ),
+              ),
+            );
+            async.flushMicrotasks();
+            expect(container.read(sessionViewProvider).muted, isTrue);
+
+            // Late error from the timed-out cancel future must not become an uncaught Zone error.
+            lateCancel.completeError(StateError('late cancel boom'));
+            async.flushMicrotasks();
+          });
+        },
+        (error, _) {
+          uncaughtErrors.add(error);
+        },
+      );
+      expect(uncaughtErrors, isEmpty);
+    });
+
+    test('aborts hung cancel immediately (0 ms) and recovers events, logging, and _inFlight when window reopens', () {
+      final uncaughtErrors = <Object>[];
+      runZonedGuarded(
+        () {
+          fakeAsync((async) {
+            final hungCancel = Completer<void>();
+            final trayGateway = _FakeTrayGateway(
+              canUnloadResult: true,
+              unloadResult: true,
+            );
+            final liveSession = _FrbLikeCoreSession(
+              closeBackingOnDetach: false,
+              onCancel: (generation) =>
+                  generation == 1 ? hungCancel.future : null,
+            );
+            final store = _RecordingPreferencesStore();
+
+            final container = ProviderContainer(
+              overrides: [
+                coreSessionProvider.overrideWithValue(liveSession),
+                desktopTrayGatewayProvider.overrideWithValue(trayGateway),
+                preferencesStoreProvider.overrideWithValue(store),
+                headlessUnloadEnabledProvider.overrideWithValue(true),
+                initialAppLifecycleStateProvider.overrideWithValue(
+                  AppLifecycleState.resumed,
+                ),
+              ],
+            );
+            addTearDown(() {
+              unawaited(liveSession.closeAllControllers());
+              container.dispose();
+            });
+
+            container.read(desktopTrayProvider);
+            container.read(sessionViewProvider);
+            container.read(headlessTrayUnloadProvider);
+            async.flushMicrotasks();
+
+            trayGateway.emitTrayHidden(true);
+            async.elapse(const Duration(seconds: 30));
+            async.flushMicrotasks();
+            expect(
+              container.read(headlessTrayUnloadProvider).unloading,
+              isTrue,
+            );
+            expect(trayGateway.unloadCalls, 0);
+
+            // Reopen window while cancel() hangs forever: must recover at 0 ms elapsed.
+            trayGateway.emitTrayHidden(false);
+            async.flushMicrotasks();
+
+            expect(trayGateway.unloadCalls, 0);
+            expect(
+              container.read(headlessTrayUnloadProvider).unloading,
+              isFalse,
+            );
+            expect(container.read(headlessTrayUnloadProvider).armed, isFalse);
+            expect(liveSession.eventsCalls, 2);
+
+            // Resubscribed stream is live immediately.
+            liveSession.emitEvent(
+              const CoreEvent.voice(
+                state: CoreVoiceState(
+                  muted: true,
+                  deafened: false,
+                  away: false,
+                  pttMode: false,
+                  pttActive: false,
+                  inputReady: true,
+                  outputReady: true,
+                ),
+              ),
+            );
+            async.flushMicrotasks();
+            expect(container.read(sessionViewProvider).muted, isTrue);
+
+            // No timeout warning was emitted since abort won at 0 ms.
+            expect(
+              talker.history.whereType<StructuredTalkerLog>().where(
+                (entry) => entry.message == 'timed out waiting for event stream cancel before headless unload',
+              ),
+              isEmpty,
+            );
+
+            // Late error from the aborted cancel future must not leak out of the Zone.
+            hungCancel.completeError(StateError('aborted cancel failed later'));
+            async.flushMicrotasks();
+
+            // Hiding again unloads cleanly (proves _inFlight was reset).
+            liveSession.closeBackingOnDetach = true;
+            trayGateway.emitTrayHidden(true);
+            async.elapse(const Duration(seconds: 30));
+            async.flushMicrotasks();
+            expect(trayGateway.unloadCalls, 1);
+            expect(
+              container.read(headlessTrayUnloadProvider).unloading,
+              isTrue,
+            );
+          });
+        },
+        (error, _) {
+          uncaughtErrors.add(error);
+        },
+      );
+      expect(uncaughtErrors, isEmpty);
+    });
+
+    test('reopens frontend log file after immediate abort during hung suspendEventsForEngineUnload', () async {
+      final tempDir = await Directory.systemTemp.createTemp(
+        'flspeak_headless_interrupt_suspend_',
+      );
+      addTearDown(() async {
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      });
+
+      await initLoggingPipeline(
+        overrideLogDir: tempDir,
+        minimumLevel: LogLevel.info,
+        initRust: (_) async {},
+      );
+
+      final detachReached = Completer<void>();
+      final secondCanUnloadStarted = Completer<void>();
+      final allowSecondUnload = Completer<bool>();
+      final secondUnloadReached = Completer<void>();
+      final mutedReceived = Completer<void>();
+      final hungCancel = Completer<void>();
+      final trayGateway = _FakeTrayGateway(
+        canUnloadResult: true,
+        unloadResult: true,
+        canUnloadImpl: () {
+          if (!secondCanUnloadStarted.isCompleted &&
+              detachReached.isCompleted) {
+            secondCanUnloadStarted.complete();
+            return allowSecondUnload.future;
+          }
+          return Future<bool>.value(true);
+        },
+        onUnload: () {
+          if (!secondUnloadReached.isCompleted) {
+            secondUnloadReached.complete();
+          }
+        },
+      );
+      final liveSession = _FrbLikeCoreSession(
+        closeBackingOnDetach: false,
+        onDetachView: (generation) {
+          if (generation == 1 && !detachReached.isCompleted) {
+            detachReached.complete();
+          }
+        },
+        onCancel: (generation) => generation == 1 ? hungCancel.future : null,
+      );
+      final store = _RecordingPreferencesStore();
+
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(liveSession),
+          desktopTrayGatewayProvider.overrideWithValue(trayGateway),
+          preferencesStoreProvider.overrideWithValue(store),
+          headlessUnloadEnabledProvider.overrideWithValue(true),
+          headlessUnloadDelayProvider.overrideWithValue(Duration.zero),
+          initialAppLifecycleStateProvider.overrideWithValue(
+            AppLifecycleState.resumed,
+          ),
+        ],
+      );
+      addTearDown(() async {
+        await liveSession.closeAllControllers();
+        container.dispose();
+      });
+
+      container.read(desktopTrayProvider);
+      container.read(sessionViewProvider);
+      container.read(headlessTrayUnloadProvider);
+      container.listen<SessionView>(sessionViewProvider, (_, next) {
+        if (next.muted && !mutedReceived.isCompleted) {
+          mutedReceived.complete();
+        }
+      });
+
+      expect(liveSession.eventsCalls, 1);
+
+      trayGateway.emitTrayHidden(true);
+      await detachReached.future;
+      expect(container.read(headlessTrayUnloadProvider).unloading, isTrue);
+      expect(trayGateway.unloadCalls, 0);
+
+      // Reopen and immediately re-hide while cancel() stays hung:
+      // Attempt 1 aborts without closing stream #1, reopens logging, then Attempt 2 pauses at canUnloadEngine.
+      trayGateway.emitTrayHidden(false);
+      trayGateway.emitTrayHidden(true);
+      await secondCanUnloadStarted.future;
+
+      expect(trayGateway.unloadCalls, 0);
+      expect(container.read(headlessTrayUnloadProvider).unloading, isFalse);
+      expect(liveSession.eventsCalls, 2);
+
+      liveSession.emitEvent(
+        const CoreEvent.voice(
+          state: CoreVoiceState(
+            muted: true,
+            deafened: false,
+            away: false,
+            pttMode: false,
+            pttActive: false,
+            inputReady: true,
+            outputReady: true,
+          ),
+        ),
+      );
+      await mutedReceived.future;
+      expect(container.read(sessionViewProvider).muted, isTrue);
+
+      // Frontend logging observer was reopened and captures new logs.
+      logInfo('after-interrupt-suspend-reopened', target: 'app');
+      await shutdownLoggingPipeline(shutdownRust: false);
+      final files = _frontendLogFiles(tempDir);
+      expect(files, isNotEmpty);
+      expect(
+        files.single.readAsStringSync(),
+        contains('after-interrupt-suspend-reopened'),
+      );
+
+      // Attempt 2 proceeds cleanly, proving _inFlight was reset.
+      liveSession.closeBackingOnDetach = true;
+      allowSecondUnload.complete(true);
+      await secondUnloadReached.future;
+      expect(trayGateway.unloadCalls, 1);
+      expect(container.read(headlessTrayUnloadProvider).unloading, isTrue);
+    });
+
+    test('re-arms timer after reopen-and-rehide during suspendEventsForEngineUnload', () {
+      fakeAsync((async) {
+        final trayGateway = _FakeTrayGateway(
+          canUnloadResult: true,
+          unloadResult: true,
+        );
+        final liveSession = _FrbLikeCoreSession(closeBackingOnDetach: false);
+        final store = _RecordingPreferencesStore();
+
+        final container = ProviderContainer(
+          overrides: [
+            coreSessionProvider.overrideWithValue(liveSession),
+            desktopTrayGatewayProvider.overrideWithValue(trayGateway),
+            preferencesStoreProvider.overrideWithValue(store),
+            headlessUnloadEnabledProvider.overrideWithValue(true),
+            initialAppLifecycleStateProvider.overrideWithValue(
+              AppLifecycleState.resumed,
+            ),
+          ],
+        );
+        addTearDown(() {
+          unawaited(liveSession.closeAllControllers());
+          container.dispose();
+        });
+
+        container.read(desktopTrayProvider);
+        container.read(sessionViewProvider);
+        container.read(headlessTrayUnloadProvider);
+        async.flushMicrotasks();
+
+        trayGateway.emitTrayHidden(true);
+        async.elapse(const Duration(seconds: 30));
+        async.flushMicrotasks();
+        expect(container.read(headlessTrayUnloadProvider).unloading, isTrue);
+        expect(trayGateway.unloadCalls, 0);
+
+        // User briefly restores and immediately hides again while suspend is still in flight.
+        // Aborts at 0 ms without closing the old stream and re-arms a fresh 30s cycle.
+        liveSession.closeBackingOnDetach = true;
+        trayGateway.emitTrayHidden(false);
+        trayGateway.emitTrayHidden(true);
+        async.flushMicrotasks();
+
+        expect(trayGateway.unloadCalls, 0);
+        expect(container.read(headlessTrayUnloadProvider).unloading, isFalse);
+        expect(container.read(headlessTrayUnloadProvider).armed, isTrue);
+        expect(liveSession.eventsCalls, 2);
+
+        async.elapse(const Duration(seconds: 30));
+        async.flushMicrotasks();
+        expect(trayGateway.unloadCalls, 1);
+        expect(container.read(headlessTrayUnloadProvider).unloading, isTrue);
+      });
+    });
+
+    test('rolls back events, logging, unloading, and _inFlight when suspendEventsForEngineUnload throws', () async {
+      final tempDir = await Directory.systemTemp.createTemp(
+        'flspeak_headless_suspend_throw_',
+      );
+      addTearDown(() async {
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      });
+
+      await initLoggingPipeline(
+        overrideLogDir: tempDir,
+        minimumLevel: LogLevel.info,
+        initRust: (_) async {},
+      );
+
+      final secondCanUnloadStarted = Completer<void>();
+      final allowSecondUnload = Completer<bool>();
+      final secondUnloadReached = Completer<void>();
+      final mutedReceived = Completer<void>();
+      var canUnloadCalls = 0;
+      final trayGateway = _FakeTrayGateway(
+        canUnloadResult: true,
+        unloadResult: true,
+        canUnloadImpl: () {
+          canUnloadCalls++;
+          if (canUnloadCalls == 2) {
+            secondCanUnloadStarted.complete();
+            return allowSecondUnload.future;
+          }
+          return Future<bool>.value(true);
+        },
+        onUnload: () {
+          if (!secondUnloadReached.isCompleted) {
+            secondUnloadReached.complete();
+          }
+        },
+      );
+      final liveSession = _FrbLikeCoreSession(throwOnCancelOnce: true);
+      final store = _RecordingPreferencesStore();
+
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(liveSession),
+          desktopTrayGatewayProvider.overrideWithValue(trayGateway),
+          preferencesStoreProvider.overrideWithValue(store),
+          headlessUnloadEnabledProvider.overrideWithValue(true),
+          headlessUnloadDelayProvider.overrideWithValue(Duration.zero),
+          initialAppLifecycleStateProvider.overrideWithValue(
+            AppLifecycleState.resumed,
+          ),
+        ],
+      );
+      addTearDown(() async {
+        await liveSession.closeAllControllers();
+        container.dispose();
+      });
+
+      container.read(desktopTrayProvider);
+      container.read(sessionViewProvider);
+      container.read(headlessTrayUnloadProvider);
+      container.listen<SessionView>(sessionViewProvider, (_, next) {
+        if (next.muted && !mutedReceived.isCompleted) {
+          mutedReceived.complete();
+        }
+      });
+
+      trayGateway.emitTrayHidden(true);
+      await secondCanUnloadStarted.future;
+
+      expect(trayGateway.unloadCalls, 0);
+      expect(container.read(headlessTrayUnloadProvider).unloading, isFalse);
+      expect(liveSession.eventsCalls, 2);
+
+      // Resumed event stream receives subsequent events.
+      liveSession.emitEvent(
+        const CoreEvent.voice(
+          state: CoreVoiceState(
+            muted: true,
+            deafened: false,
+            away: false,
+            pttMode: false,
+            pttActive: false,
+            inputReady: true,
+            outputReady: true,
+          ),
+        ),
+      );
+      await mutedReceived.future;
+      expect(container.read(sessionViewProvider).muted, isTrue);
+
+      // Frontend logging observer was reopened and captured both the suspend failure and new logs.
+      logInfo('after-suspend-throw-reopened', target: 'app');
+      await shutdownLoggingPipeline(shutdownRust: false);
+      final files = _frontendLogFiles(tempDir);
+      expect(files, isNotEmpty);
+      final logContent = files.single.readAsStringSync();
+      expect(
+        logContent,
+        contains(
+          'failed to suspend event stream before headless engine unload',
+        ),
+      );
+      expect(logContent, contains('after-suspend-throw-reopened'));
+
+      // Allowing attempt 2 succeeds, proving _inFlight was reset in finally.
+      allowSecondUnload.complete(true);
+      await secondUnloadReached.future;
+      expect(trayGateway.unloadCalls, 1);
+      expect(container.read(headlessTrayUnloadProvider).unloading, isTrue);
+    });
+
+    test('rolls back without resubscribing or leaking subscription when detachView throws synchronously', () {
+      fakeAsync((async) {
+        final trayGateway = _FakeTrayGateway(
+          canUnloadResult: true,
+          unloadResult: true,
+        );
+        final liveSession = _FrbLikeCoreSession(throwOnDetachOnce: true);
+        final store = _RecordingPreferencesStore();
+
+        final container = ProviderContainer(
+          overrides: [
+            coreSessionProvider.overrideWithValue(liveSession),
+            desktopTrayGatewayProvider.overrideWithValue(trayGateway),
+            preferencesStoreProvider.overrideWithValue(store),
+            headlessUnloadEnabledProvider.overrideWithValue(true),
+            initialAppLifecycleStateProvider.overrideWithValue(
+              AppLifecycleState.resumed,
+            ),
+          ],
+        );
+        addTearDown(() {
+          unawaited(liveSession.closeAllControllers());
+          container.dispose();
+        });
+
+        container.read(desktopTrayProvider);
+        container.read(sessionViewProvider);
+        container.read(headlessTrayUnloadProvider);
+        async.flushMicrotasks();
+
+        trayGateway.emitTrayHidden(true);
+        async.elapse(const Duration(seconds: 30));
+        async.flushMicrotasks();
+
+        expect(trayGateway.unloadCalls, 0);
+        expect(container.read(headlessTrayUnloadProvider).unloading, isFalse);
+        expect(container.read(headlessTrayUnloadProvider).armed, isTrue);
+        // Existing subscription stays intact: no resubscribe and no cancel.
+        expect(liveSession.eventsCalls, 1);
+        expect(liveSession.cancelCalls, 0);
+
+        liveSession.emitEvent(
+          const CoreEvent.voice(
+            state: CoreVoiceState(
+              muted: true,
+              deafened: false,
+              away: false,
+              pttMode: false,
+              pttActive: false,
+              inputReady: true,
+              outputReady: true,
+            ),
+          ),
+        );
+        async.flushMicrotasks();
+        expect(container.read(sessionViewProvider).muted, isTrue);
+
+        expect(
+          talker.history.whereType<StructuredTalkerLog>().any(
+            (entry) =>
+                entry.logLevel == LogLevel.error &&
+                entry.message ==
+                    'failed to suspend event stream before headless engine unload' &&
+                entry.fields?['operation'] == 'suspendEventsForEngineUnload',
+          ),
+          isTrue,
+        );
+
+        // Next cycle succeeds cleanly.
+        async.elapse(const Duration(seconds: 30));
+        async.flushMicrotasks();
+        expect(trayGateway.unloadCalls, 1);
+        expect(container.read(headlessTrayUnloadProvider).unloading, isTrue);
+      });
+    });
+
+    test(
+      'ignores concurrent onEngineUnloadCancelled while attempt is in flight',
+      () {
+        fakeAsync((async) {
+          final hungCancel = Completer<void>();
+          final trayGateway = _FakeTrayGateway(
+            canUnloadResult: true,
+            unloadResult: true,
+          );
+          final liveSession = _FrbLikeCoreSession(
+            closeBackingOnDetach: false,
+            onCancel: (generation) =>
+                generation == 1 ? hungCancel.future : Future<void>.value(),
+          );
+          final store = _RecordingPreferencesStore();
+
+          final container = ProviderContainer(
+            overrides: [
+              coreSessionProvider.overrideWithValue(liveSession),
+              desktopTrayGatewayProvider.overrideWithValue(trayGateway),
+              preferencesStoreProvider.overrideWithValue(store),
+              headlessUnloadEnabledProvider.overrideWithValue(true),
+              initialAppLifecycleStateProvider.overrideWithValue(
+                AppLifecycleState.resumed,
+              ),
+            ],
+          );
+          addTearDown(() {
+            unawaited(liveSession.closeAllControllers());
+            container.dispose();
+          });
+
+          container.read(desktopTrayProvider);
+          container.read(sessionViewProvider);
+          container.read(headlessTrayUnloadProvider);
+          async.flushMicrotasks();
+
+          trayGateway.emitTrayHidden(true);
+          async.elapse(const Duration(seconds: 30));
+          async.flushMicrotasks();
+          expect(container.read(headlessTrayUnloadProvider).unloading, isTrue);
+          expect(liveSession.eventsCalls, 1);
+
+          // Multiple cancellation callbacks during in-flight suspend wake the active attempt
+          // once and never trigger a concurrent rollback/resubscription.
+          trayGateway.emitEngineUnloadCancelled();
+          trayGateway.emitEngineUnloadCancelled();
+          async.flushMicrotasks();
+
+          expect(trayGateway.unloadCalls, 0);
+          expect(liveSession.eventsCalls, 2);
+          expect(container.read(headlessTrayUnloadProvider).unloading, isFalse);
+          expect(container.read(headlessTrayUnloadProvider).armed, isTrue);
+
+          // Now verify cancellation arriving while unloadEngine() is in flight waits for
+          // the active attempt to exit before running recovery once.
+          final unloadCompleter = Completer<bool>();
+          final secondGateway = _FakeTrayGateway(
+            canUnloadResult: true,
+            unloadImpl: () => unloadCompleter.future,
+          );
+          final secondSession = _FrbLikeCoreSession();
+          final secondContainer = ProviderContainer(
+            overrides: [
+              coreSessionProvider.overrideWithValue(secondSession),
+              desktopTrayGatewayProvider.overrideWithValue(secondGateway),
+              preferencesStoreProvider.overrideWithValue(store),
+              headlessUnloadEnabledProvider.overrideWithValue(true),
+              initialAppLifecycleStateProvider.overrideWithValue(
+                AppLifecycleState.resumed,
+              ),
+            ],
+          );
+          addTearDown(() {
+            unawaited(secondSession.closeAllControllers());
+            secondContainer.dispose();
+          });
+
+          secondContainer.read(desktopTrayProvider);
+          secondContainer.read(sessionViewProvider);
+          secondContainer.read(headlessTrayUnloadProvider);
+          async.flushMicrotasks();
+
+          secondGateway.emitTrayHidden(true);
+          async.elapse(const Duration(seconds: 30));
+          async.flushMicrotasks();
+          expect(secondGateway.unloadCalls, 1);
+          expect(secondSession.eventsCalls, 1);
+
+          secondGateway.emitEngineUnloadCancelled();
+          async.flushMicrotasks();
+          expect(secondSession.eventsCalls, 1);
+          expect(
+            secondContainer.read(headlessTrayUnloadProvider).unloading,
+            isTrue,
+          );
+
+          unloadCompleter.complete(true);
+          async.flushMicrotasks();
+          expect(secondSession.eventsCalls, 2);
+          expect(
+            secondContainer.read(headlessTrayUnloadProvider).unloading,
+            isFalse,
+          );
+          expect(
+            talker.history.whereType<StructuredTalkerLog>().any(
+              (entry) =>
+                  entry.message ==
+                  'recovered from cancelled headless engine unload',
+            ),
+            isTrue,
+          );
+        });
+      },
+    );
+
+    test('rolls back, reopens log file, records error, and allows subsequent unload after resumeEvents throws', () async {
+      final tempDir = await Directory.systemTemp.createTemp(
+        'flspeak_headless_resume_throw_',
+      );
+      addTearDown(() async {
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      });
+
+      await initLoggingPipeline(
+        overrideLogDir: tempDir,
+        minimumLevel: LogLevel.info,
+        initRust: (_) async {},
+      );
+
+      final secondCanUnloadStarted = Completer<void>();
+      final allowSecondUnload = Completer<bool>();
+      final secondUnloadReached = Completer<void>();
+      var canUnloadCalls = 0;
+      final liveSession = _FrbLikeCoreSession(throwOnEventsOnce: false);
+      final trayGateway = _FakeTrayGateway(
+        canUnloadResult: true,
+        unloadResult: false,
+        canUnloadImpl: () {
+          canUnloadCalls++;
+          if (canUnloadCalls == 2) {
+            secondCanUnloadStarted.complete();
+            return allowSecondUnload.future;
+          }
+          return Future<bool>.value(true);
+        },
+        onUnload: () {
+          if (canUnloadCalls == 1) {
+            liveSession.throwOnEventsOnce = true;
+          } else if (!secondUnloadReached.isCompleted) {
+            secondUnloadReached.complete();
+          }
+        },
+      );
+      final store = _RecordingPreferencesStore();
+
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(liveSession),
+          desktopTrayGatewayProvider.overrideWithValue(trayGateway),
+          preferencesStoreProvider.overrideWithValue(store),
+          headlessUnloadEnabledProvider.overrideWithValue(true),
+          headlessUnloadDelayProvider.overrideWithValue(Duration.zero),
+          initialAppLifecycleStateProvider.overrideWithValue(
+            AppLifecycleState.resumed,
+          ),
+        ],
+      );
+      addTearDown(() async {
+        await liveSession.closeAllControllers();
+        container.dispose();
+      });
+
+      container.read(desktopTrayProvider);
+      container.read(sessionViewProvider);
+      container.read(headlessTrayUnloadProvider);
+
+      trayGateway.emitTrayHidden(true);
+      await secondCanUnloadStarted.future;
+
+      expect(trayGateway.unloadCalls, 1);
+      expect(container.read(headlessTrayUnloadProvider).unloading, isFalse);
+
+      // Logging observer was reopened and recorded the resume error with the real method name.
+      logInfo('after-resume-throw-reopened', target: 'app');
+      await shutdownLoggingPipeline(shutdownRust: false);
+      final files = _frontendLogFiles(tempDir);
+      expect(files, isNotEmpty);
+      final logContent = files.single.readAsStringSync();
+      expect(
+        logContent,
+        contains(
+          'failed to resume event stream after headless unload rollback',
+        ),
+      );
+      expect(logContent, contains('resumeEventsAfterEngineUnloadRejected'));
+      expect(logContent, contains('after-resume-throw-reopened'));
+
+      // Next attempt succeeds once native accepts unload.
+      trayGateway.unloadResult = true;
+      allowSecondUnload.complete(true);
+      await secondUnloadReached.future;
+
+      expect(trayGateway.unloadCalls, 2);
+      expect(container.read(headlessTrayUnloadProvider).unloading, isTrue);
     });
   });
 }

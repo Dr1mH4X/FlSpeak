@@ -8,6 +8,8 @@ fn channel_info(id: u64, parent_id: u64, order: u64, name: &str) -> ChannelInfo 
         parent_id,
         order,
         name: name.to_string(),
+        max_clients: -1,
+        max_family_clients: -1,
         ..ChannelInfo::default()
     }
 }
@@ -95,6 +97,9 @@ fn directory_snapshot_merges_channels_codecs_and_skips_unchanged_diff() {
     // 等价的 ViewStore 快照（保留既有图标；TS6 自身 cid=0）：合并后仅频道 99 被删触发一次通道列表更新。
     let lobby_with_icon = ChannelInfo {
         icon_id: Some(77),
+        max_clients: 12,
+        is_max_clients_unlimited: Some(false),
+        has_password: true,
         ..channel_info(5, 0, 0, "Lobby")
     };
     actor.handle_view_snapshot(
@@ -139,11 +144,14 @@ fn directory_snapshot_merges_channels_codecs_and_skips_unchanged_diff() {
         vec![
             ChannelInfo {
                 icon_id: Some(77),
+                max_clients: 12,
+                is_max_clients_unlimited: Some(false),
+                has_password: true,
                 ..channel_info(5, 0, 0, "Main Lobby")
             },
             ChannelInfo {
-                codec: Some(5),
-                password_protected: Some(true),
+                codec: 5,
+                has_password: true,
                 ..channel_info(8, 5, 0, "Sub")
             },
         ],
@@ -258,7 +266,7 @@ impl tsclient_rs::LineMiddleware for SelectiveErrorMiddleware {
                 Box::pin(async move {
                     if denied {
                         Err(tsclient_rs::Error::ServerError {
-                            id: "2568".into(),
+                            code: 2568,
                             server_message: "insufficient client permissions".into(),
                             extra_message: None,
                             failed_permission_id: None,
@@ -267,7 +275,7 @@ impl tsclient_rs::LineMiddleware for SelectiveErrorMiddleware {
                     } else {
                         // 用 ServerError 模拟服务器已应答但无数据行的探针，避免 5s 超时等待。
                         Err(tsclient_rs::Error::ServerError {
-                            id: "0".into(),
+                            code: 0,
                             server_message: "ok".into(),
                             extra_message: None,
                             failed_permission_id: None,
@@ -285,10 +293,8 @@ async fn permission_flags_skip_repeated_2568_queries_and_whoami_keeps_rtt_alive(
     tokio::task::LocalSet::new()
         .run_until(async {
             let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
-            let client = Client::new(
-                tsclient_rs::generateIdentity(0),
-                "127.0.0.1:9987".into(),
-                "test".into(),
+            let client = connected_test_client(
+                "test",
                 tsclient_rs::ClientOptions {
                     line_middleware: vec![Box::new(SelectiveErrorMiddleware {
                         calls: Arc::clone(&calls),
@@ -296,8 +302,8 @@ async fn permission_flags_skip_repeated_2568_queries_and_whoami_keeps_rtt_alive(
                     })],
                     ..Default::default()
                 },
-            );
-            client.mark_connected();
+            )
+            .await;
             let mut actor = audio_actor();
             actor.client = Some(Arc::new(client));
             actor.self_client_id = Some(1);
@@ -580,12 +586,12 @@ async fn on_demand_channel_subscription_handles_lru_eviction_and_2568_blacklist(
         .run_until(async {
             let mut actor = audio_actor();
             let client = Client::new(
-                tsclient_rs::generateIdentity(0),
+                tsclient_rs::generate_identity_sync(0).unwrap(),
                 "127.0.0.1:9987".into(),
                 "Self".into(),
                 tsclient_rs::ClientOptions::default(),
-            );
-            client.mark_connected();
+            )
+            .unwrap();
             actor.client = Some(Arc::new(client));
             actor.self_channel_id = 5;
             actor.directory.set_subscribed_all_channels(false);
@@ -602,7 +608,7 @@ async fn on_demand_channel_subscription_handles_lru_eviction_and_2568_blacklist(
                     SubscribeTestOp::Subscribe => {
                         if cid == 99 {
                             return Err(tsclient_rs::Error::ServerError {
-                                id: "2568".into(),
+                                code: 2568,
                                 server_message: "insufficient client permissions".into(),
                                 extra_message: None,
                                 failed_permission_id: None,
@@ -611,7 +617,7 @@ async fn on_demand_channel_subscription_handles_lru_eviction_and_2568_blacklist(
                         }
                         if !live.contains(&cid) && live.len() >= 2 {
                             return Err(tsclient_rs::Error::ServerError {
-                                id: "3331".into(),
+                                code: 3331,
                                 server_message: "max channel subscriptions reached".into(),
                                 extra_message: None,
                                 failed_permission_id: None,
@@ -691,10 +697,8 @@ async fn subscribe_all_channels_falls_back_on_2568_and_limit_errors() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
-            let client = Client::new(
-                tsclient_rs::generateIdentity(0),
-                "127.0.0.1:9987".into(),
-                "Self".into(),
+            let client = connected_test_client(
+                "Self",
                 tsclient_rs::ClientOptions {
                     line_middleware: vec![Box::new(SelectiveErrorMiddleware {
                         calls: Arc::clone(&calls),
@@ -702,8 +706,8 @@ async fn subscribe_all_channels_falls_back_on_2568_and_limit_errors() {
                     })],
                     ..Default::default()
                 },
-            );
-            client.mark_connected();
+            )
+            .await;
             let mut actor = audio_actor();
             actor.client = Some(Arc::new(client));
             let mut events = actor.events.subscribe();
@@ -736,10 +740,8 @@ async fn realtime_channel_events_cover_all_six_notifications_cascade_delete_and_
     tokio::task::LocalSet::new()
         .run_until(async {
             let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
-            let client = Client::new(
-                tsclient_rs::generateIdentity(0),
-                "127.0.0.1:9987".into(),
-                "Self".into(),
+            let client = connected_test_client(
+                "Self",
                 tsclient_rs::ClientOptions {
                     line_middleware: vec![Box::new(SelectiveErrorMiddleware {
                         calls: Arc::clone(&calls),
@@ -747,8 +749,8 @@ async fn realtime_channel_events_cover_all_six_notifications_cascade_delete_and_
                     })],
                     ..Default::default()
                 },
-            );
-            client.mark_connected();
+            )
+            .await;
 
             let mut actor = audio_actor();
             actor.client = Some(Arc::new(client));
@@ -829,15 +831,12 @@ async fn realtime_channel_events_cover_all_six_notifications_cascade_delete_and_
                     event: Box::new(tsclient_rs::ChannelCreatedEvent {
                         channel_id: 15,
                         parent_id: 0,
-                        channel: ChannelInfo {
-                            id: 15,
-                            parent_id: 0,
-                            order: 10,
-                            name: "Mid".into(),
-                            password_protected: Some(false),
-                            ..ChannelInfo::default()
+                        changes: tsclient_rs::ChannelChanges {
+                            order: Some(10),
+                            name: Some("Mid".into()),
+                            has_password: Some(false),
+                            ..Default::default()
                         },
-                        changes: tsclient_rs::ChannelChanges::default(),
                         invoker_id: 2,
                         invoker_name: "Admin".into(),
                         invoker_uid: "admin".into(),
@@ -860,16 +859,15 @@ async fn realtime_channel_events_cover_all_six_notifications_cascade_delete_and_
                         changes: tsclient_rs::ChannelChanges {
                             name: Some("Main Hall".into()),
                             icon_id: tsclient_rs::Patch::Clear,
-                            max_clients: tsclient_rs::Patch::Set(-1),
+                            max_clients: Some(-1),
                             is_max_clients_unlimited: tsclient_rs::Patch::Set(true),
-                            password_protected: tsclient_rs::Patch::Clear,
-                            codec_quality: tsclient_rs::Patch::Set(9),
+                            has_password: Some(false),
+                            codec_quality: Some(9),
                             ..Default::default()
                         },
                         invoker_id: 2,
                         invoker_name: "Admin".into(),
                         invoker_uid: "admin".into(),
-                        current: None,
                     }),
                 })
                 .await;
@@ -898,7 +896,6 @@ async fn realtime_channel_events_cover_all_six_notifications_cascade_delete_and_
                         invoker_id: 2,
                         invoker_name: "Admin".into(),
                         invoker_uid: "admin".into(),
-                        current: None,
                     }),
                 })
                 .await;
@@ -1042,7 +1039,7 @@ fn mock_row(pairs: &[(&str, &str)]) -> HashMap<String, String> {
 
 fn permission_denied_error() -> tsclient_rs::Error {
     tsclient_rs::Error::ServerError {
-        id: "2568".into(),
+        code: 2568,
         server_message: "insufficient client permissions".into(),
         extra_message: None,
         failed_permission_id: None,
@@ -1050,17 +1047,15 @@ fn permission_denied_error() -> tsclient_rs::Error {
     }
 }
 
-fn mock_connected_client(
+async fn mock_connected_client(
     calls: Arc<std::sync::Mutex<Vec<String>>>,
     handler: impl Fn(&str) -> Result<Vec<HashMap<String, String>>, tsclient_rs::Error>
     + Send
     + Sync
     + 'static,
 ) -> Arc<Client> {
-    let client = Client::new(
-        tsclient_rs::generateIdentity(0),
-        "127.0.0.1:9987".into(),
-        "Self".into(),
+    let client = connected_test_client(
+        "Self",
         tsclient_rs::ClientOptions {
             line_middleware: vec![Box::new(MockCommandMiddleware {
                 calls,
@@ -1068,8 +1063,8 @@ fn mock_connected_client(
             })],
             ..Default::default()
         },
-    );
-    client.mark_connected();
+    )
+    .await;
     Arc::new(client)
 }
 
@@ -1098,7 +1093,8 @@ async fn refresh_snapshot_resolves_codec_for_discovered_channel_when_self_channe
                 } else {
                     Err(permission_denied_error())
                 }
-            });
+            })
+            .await;
 
             let mut actor = audio_actor();
             actor.audio_enabled = true;
@@ -1166,7 +1162,8 @@ async fn refresh_snapshot_falls_back_to_channelinfo_for_discovered_channel_when_
                 } else {
                     Err(permission_denied_error())
                 }
-            });
+            })
+            .await;
 
             let mut actor = audio_actor();
             actor.audio_enabled = true;
@@ -1233,7 +1230,8 @@ async fn refresh_snapshot_reads_target_channel_codec_after_move_when_previous_ch
                 } else {
                     Err(permission_denied_error())
                 }
-            });
+            })
+            .await;
 
             let mut actor = audio_actor();
             actor.audio_enabled = true;
@@ -1301,7 +1299,8 @@ async fn refresh_snapshot_skips_codec_unavailable_when_self_channel_is_still_unk
                 } else {
                     Err(permission_denied_error())
                 }
-            });
+            })
+            .await;
 
             let mut actor = audio_actor();
             actor.audio_enabled = true;
@@ -1338,4 +1337,677 @@ async fn refresh_snapshot_skips_codec_unavailable_when_self_channel_is_still_unk
             assert!(voice_notices.is_empty());
         })
         .await;
+}
+
+#[tokio::test]
+async fn group_signals_invalidate_caches_and_clear_moved_channel_groups() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let mut actor = audio_actor();
+            actor.connection_epoch = 1;
+            actor.epoch.store(1, Ordering::SeqCst);
+            actor.self_client_id = Some(1);
+            actor.self_channel_id = 10;
+            actor.state = SessionState::Connected {
+                client_id: 1,
+                channel_id: 10,
+                screen_share_supported: false,
+            };
+
+            let ch10 = ChannelView {
+                icon_id: None,
+                id: 10,
+                parent_id: 0,
+                order: Some(0),
+                name: "Lobby".into(),
+                description: String::new(),
+                max_clients: None,
+                max_clients_limited: None,
+                password_protected: Some(false),
+            };
+            let me = ClientView {
+                id: 1,
+                uid: "self-uid".into(),
+                nickname: "Self".into(),
+                channel_id: 10,
+                server_groups: vec![6, 8],
+                channel_group_id: Some(5),
+                channel_group_inherited_channel_id: Some(2),
+                ..Default::default()
+            };
+            let peer = ClientView {
+                id: 2,
+                uid: "peer-uid".into(),
+                nickname: "Peer".into(),
+                channel_id: 10,
+                server_groups: vec![8],
+                channel_group_id: Some(5),
+                channel_group_inherited_channel_id: Some(2),
+                ..Default::default()
+            };
+            actor.directory.set_self_server_groups(&[6, 8]);
+            actor.directory.set_self_channel_group(Some(5));
+            actor.commit_snapshot(vec![ch10], vec![me, peer], true);
+
+            let mut events = actor.events.subscribe();
+
+            // 1. AccessChanged resets cached permissions and emits AccessChanged; stale epoch ignored.
+            actor.directory.set_channel_list_allowed(false);
+            actor
+                .handle_signal(SessionSignal::AccessChanged { epoch: 99 })
+                .await;
+            assert_eq!(actor.directory.channel_list_allowed(), Some(false));
+            assert!(events.try_recv().is_err());
+
+            actor
+                .handle_signal(SessionSignal::AccessChanged { epoch: 1 })
+                .await;
+            assert_eq!(actor.directory.channel_list_allowed(), None);
+            assert!(matches!(events.try_recv(), Ok(SessionEvent::AccessChanged)));
+
+            // 2. ClientServerGroupChanged updates peer row, emits ClientUpdated, and survives stale ViewStore.
+            actor
+                .handle_signal(SessionSignal::ClientServerGroupChanged {
+                    epoch: 1,
+                    client_id: 2,
+                    uid: "peer-uid".into(),
+                    group_id: 6,
+                    added: true,
+                })
+                .await;
+            assert_eq!(
+                actor.directory.known_client_row(2).unwrap().server_groups,
+                vec![6, 8]
+            );
+            assert!(matches!(
+                events.try_recv(),
+                Ok(SessionEvent::ClientUpdated(ref row))
+                    if row.id == 2 && row.server_groups == vec![6, 8]
+            ));
+
+            // Stale ViewStore snapshot still carrying server_groups=[8] must NOT revert peer's [6, 8].
+            actor.handle_view_snapshot(
+                Vec::new(),
+                vec![
+                    ClientInfo {
+                        id: 1,
+                        uid: Some("self-uid".into()),
+                        nickname: "Self".into(),
+                        channel_id: 10,
+                        server_groups: Some(vec![6, 8]),
+                        channel_group_id: Some(5),
+                        ..Default::default()
+                    },
+                    ClientInfo {
+                        id: 2,
+                        uid: Some("peer-uid".into()),
+                        nickname: "Peer".into(),
+                        channel_id: 10,
+                        server_groups: Some(vec![8]),
+                        channel_group_id: Some(5),
+                        ..Default::default()
+                    },
+                ],
+            );
+            assert_eq!(
+                actor.directory.known_client_row(2).unwrap().server_groups,
+                vec![6, 8]
+            );
+            while events.try_recv().is_ok() {}
+
+            // 3. handle_view_snapshot emits AccessChanged when self_channel_group_id changes.
+            actor.handle_view_snapshot(
+                Vec::new(),
+                vec![ClientInfo {
+                    id: 1,
+                    uid: Some("self-uid".into()),
+                    nickname: "Self".into(),
+                    channel_id: 10,
+                    server_groups: Some(vec![6, 8]),
+                    channel_group_id: Some(9),
+                    ..Default::default()
+                }],
+            );
+            let view_events: Vec<SessionEvent> =
+                std::iter::from_fn(|| events.try_recv().ok()).collect();
+            assert!(
+                view_events
+                    .iter()
+                    .any(|e| matches!(e, SessionEvent::AccessChanged))
+            );
+
+            // 4. ClientServerGroupChanged for self updates self_server_groups & emits AccessChanged.
+            actor
+                .handle_signal(SessionSignal::ClientServerGroupChanged {
+                    epoch: 1,
+                    client_id: 1,
+                    uid: "self-uid".into(),
+                    group_id: 6,
+                    added: false,
+                })
+                .await;
+            assert_eq!(actor.directory.self_server_groups(), &[8]);
+            let self_sg_events: Vec<SessionEvent> =
+                std::iter::from_fn(|| events.try_recv().ok()).collect();
+            assert!(
+                self_sg_events
+                    .iter()
+                    .any(|e| matches!(e, SessionEvent::AccessChanged))
+            );
+            assert!(self_sg_events.iter().any(|e| matches!(
+                e,
+                SessionEvent::ClientUpdated(row) if row.id == 1 && row.server_groups == vec![8]
+            )));
+
+            // 5. ClientChannelGroupChanged updates channel_group_id & inherited_channel_id on matching
+            //    channel, and emits AccessChanged for self.
+            actor
+                .handle_signal(SessionSignal::ClientChannelGroupChanged {
+                    epoch: 1,
+                    client_id: 1,
+                    channel_id: 10,
+                    channel_group_id: 8,
+                    inherited_channel_id: 0,
+                })
+                .await;
+            let updated_self = actor.directory.known_client_row(1).unwrap();
+            assert_eq!(updated_self.channel_group_id, Some(8));
+            assert_eq!(updated_self.channel_group_inherited_channel_id, None);
+            let self_cg_events: Vec<SessionEvent> =
+                std::iter::from_fn(|| events.try_recv().ok()).collect();
+            assert!(
+                self_cg_events
+                    .iter()
+                    .any(|e| matches!(e, SessionEvent::AccessChanged))
+            );
+
+            // 6. Cross-channel move clears channel_group_id & inherited_channel_id, and suppresses
+            //    stale ViewStore channel_group_id until a new ClientChannelGroupChanged arrives.
+            actor.directory.upsert_client(ClientView {
+                id: 2,
+                uid: "peer-uid".into(),
+                nickname: "Peer".into(),
+                channel_id: 10,
+                server_groups: vec![6, 8],
+                channel_group_id: Some(5),
+                channel_group_inherited_channel_id: Some(2),
+                ..Default::default()
+            });
+            actor
+                .handle_signal(SessionSignal::ClientMoved {
+                    epoch: 1,
+                    id: 2,
+                    channel_id: 20,
+                })
+                .await;
+            let moved_peer = actor.directory.known_client_row(2).unwrap();
+            assert_eq!(moved_peer.channel_id, 20);
+            assert_eq!(moved_peer.channel_group_id, None);
+            assert_eq!(moved_peer.channel_group_inherited_channel_id, None);
+
+            actor.handle_view_snapshot(
+                Vec::new(),
+                vec![
+                    ClientInfo {
+                        id: 1,
+                        uid: Some("self-uid".into()),
+                        nickname: "Self".into(),
+                        channel_id: 10,
+                        server_groups: Some(vec![8]),
+                        channel_group_id: Some(8),
+                        ..Default::default()
+                    },
+                    ClientInfo {
+                        id: 2,
+                        uid: Some("peer-uid".into()),
+                        nickname: "Peer".into(),
+                        channel_id: 20,
+                        server_groups: Some(vec![8]),
+                        channel_group_id: Some(5),
+                        channel_group_inherited_channel_id: Some(2),
+                        ..Default::default()
+                    },
+                ],
+            );
+            let peer_after_view = actor.directory.known_client_row(2).unwrap();
+            assert_eq!(peer_after_view.channel_group_id, None);
+            assert_eq!(peer_after_view.channel_group_inherited_channel_id, None);
+            while events.try_recv().is_ok() {}
+
+            // 7. ClientUpdated changing self channel_group_id emits AccessChanged.
+            actor
+                .handle_signal(SessionSignal::ClientUpdated {
+                    epoch: 1,
+                    event: Box::new(tsclient_rs::ClientUpdatedEvent {
+                        id: 1,
+                        changes: tsclient_rs::ClientChanges {
+                            channel_group_id: tsclient_rs::Patch::Set(5),
+                            ..Default::default()
+                        },
+                        invoker_id: 0,
+                        invoker_name: String::new(),
+                        invoker_uid: String::new(),
+                    }),
+                })
+                .await;
+            let updated_events: Vec<SessionEvent> =
+                std::iter::from_fn(|| events.try_recv().ok()).collect();
+            assert!(
+                updated_events
+                    .iter()
+                    .any(|e| matches!(e, SessionEvent::AccessChanged))
+            );
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn group_override_and_channel_group_edge_cases() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            // 1. ClientJoined with direct (cgid=5, inh=None) or changed (cgid=9, inh=None) must
+            //    NOT resurrect prev.channel_group_inherited_channel_id = Some(2).
+            let mut actor = audio_actor();
+            actor.connection_epoch = 2;
+            actor.epoch.store(2, Ordering::SeqCst);
+            actor.self_client_id = Some(1);
+            actor.self_uid = Some("self-uid".into());
+            actor.self_channel_id = 10;
+            actor.directory.set_self_server_groups(&[6, 8]);
+            actor.directory.upsert_client(ClientView {
+                id: 2,
+                uid: "peer-a".into(),
+                nickname: "PeerA".into(),
+                channel_id: 10,
+                server_groups: vec![8],
+                channel_group_id: Some(5),
+                channel_group_inherited_channel_id: Some(2),
+                ..Default::default()
+            });
+            actor
+                .handle_signal(SessionSignal::ClientJoined {
+                    epoch: 2,
+                    client: Box::new(ClientView {
+                        id: 2,
+                        uid: "peer-a".into(),
+                        nickname: "PeerA".into(),
+                        channel_id: 10,
+                        server_groups: vec![8],
+                        channel_group_id: Some(5),
+                        channel_group_inherited_channel_id: None,
+                        ..Default::default()
+                    }),
+                    avatar_hash: None,
+                })
+                .await;
+            let joined_pinned = actor.directory.known_client_row(2).unwrap();
+            assert_eq!(joined_pinned.channel_group_id, Some(5));
+            assert_eq!(joined_pinned.channel_group_inherited_channel_id, None);
+
+            // 2. ClientServerGroupChanged with group_id == 0 is a no-op (no AccessChanged).
+            let mut events = actor.events.subscribe();
+            actor
+                .handle_signal(SessionSignal::ClientServerGroupChanged {
+                    epoch: 2,
+                    client_id: 1,
+                    uid: "self-uid".into(),
+                    group_id: 0,
+                    added: true,
+                })
+                .await;
+            assert!(events.try_recv().is_err());
+
+            // 3. ClientServerGroupChanged for self when self is absent from known_clients/ViewStore
+            //    falls back to self_server_groups cleanly.
+            actor
+                .handle_signal(SessionSignal::ClientServerGroupChanged {
+                    epoch: 2,
+                    client_id: 1,
+                    uid: "self-uid".into(),
+                    group_id: 6,
+                    added: false,
+                })
+                .await;
+            assert_eq!(actor.directory.self_server_groups(), &[8]);
+            assert_eq!(
+                actor.directory.server_group_override(1, "self-uid"),
+                Some(&[8_u64][..])
+            );
+            assert!(matches!(events.try_recv(), Ok(SessionEvent::AccessChanged)));
+
+            // 4. UID-bound server_group_overrides are dropped if clid is reused by another UID.
+            actor
+                .handle_signal(SessionSignal::ClientServerGroupChanged {
+                    epoch: 2,
+                    client_id: 2,
+                    uid: "peer-a".into(),
+                    group_id: 6,
+                    added: true,
+                })
+                .await;
+            assert_eq!(
+                actor.directory.server_group_override(2, "peer-a"),
+                Some(&[6_u64, 8][..])
+            );
+            assert_eq!(actor.directory.server_group_override(2, "peer-b"), None);
+            let mut reused_rows = vec![ClientView {
+                id: 2,
+                uid: "peer-b".into(),
+                nickname: "PeerB".into(),
+                channel_id: 10,
+                server_groups: vec![9],
+                ..Default::default()
+            }];
+            actor
+                .directory
+                .overlay_view_store_overrides(&mut reused_rows);
+            assert_eq!(reused_rows[0].server_groups, vec![9]);
+            assert_eq!(actor.directory.server_group_override(2, "peer-a"), None);
+
+            // 5. read_clients preserves moved_channel_group_cleared when `clientlist` omits cgid.
+            struct StaticClientListMiddleware;
+            impl tsclient_rs::LineMiddleware for StaticClientListMiddleware {
+                fn wrap(&self, _: tsclient_rs::LineSender) -> tsclient_rs::LineSender {
+                    Arc::new(
+                        move |line: tsclient_rs::CommandLine, _opts: tsclient_rs::LineOptions| {
+                            Box::pin(async move {
+                                if line.text.starts_with("clientlist ") {
+                                    let row: HashMap<String, String> = [
+                                        ("clid", "2"),
+                                        ("cid", "20"),
+                                        ("client_nickname", "PeerA"),
+                                        ("client_unique_identifier", "peer-a"),
+                                        ("client_servergroups", "8"),
+                                    ]
+                                    .into_iter()
+                                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                                    .collect();
+                                    Ok(vec![row])
+                                } else {
+                                    Ok(Vec::new())
+                                }
+                            })
+                        },
+                    )
+                }
+            }
+            let client = Arc::new(
+                connected_test_client(
+                    "Self",
+                    tsclient_rs::ClientOptions {
+                        line_middleware: vec![Box::new(StaticClientListMiddleware)],
+                        ..Default::default()
+                    },
+                )
+                .await,
+            );
+            actor.client = Some(Arc::clone(&client));
+            actor.directory.set_subscribed_all_channels(false);
+            actor.directory.note_client_moved_channel_cleared(2, 20);
+            let (rows, from_dir_only) = actor.read_clients(&client).await.unwrap();
+            assert!(!from_dir_only);
+            assert!(actor.directory.is_channel_group_cleared(2, 20));
+            let listed_peer = rows.iter().find(|r| r.id == 2).unwrap();
+            assert_eq!(listed_peer.channel_group_id, None);
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn client_channel_group_changed_emits_structured_debug_log() {
+    use std::collections::BTreeMap;
+    use std::sync::Mutex;
+    use tracing::field::{Field, Visit};
+    use tracing::instrument::WithSubscriber;
+    use tracing_subscriber::layer::{Context, SubscriberExt};
+
+    #[derive(Default)]
+    struct FieldCollector(BTreeMap<String, String>);
+
+    impl Visit for FieldCollector {
+        fn record_str(&mut self, field: &Field, value: &str) {
+            self.0.insert(field.name().to_string(), value.to_string());
+        }
+
+        fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+            self.0
+                .insert(field.name().to_string(), format!("{value:?}"));
+        }
+    }
+
+    struct CapturedEvent {
+        target: &'static str,
+        level: tracing::Level,
+        fields: BTreeMap<String, String>,
+    }
+
+    struct CaptureLayer {
+        events: Arc<Mutex<Vec<CapturedEvent>>>,
+    }
+
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for CaptureLayer {
+        fn on_event(&self, event: &tracing::Event<'_>, _ctx: Context<'_, S>) {
+            let mut collector = FieldCollector::default();
+            event.record(&mut collector);
+            self.events.lock().unwrap().push(CapturedEvent {
+                target: event.metadata().target(),
+                level: *event.metadata().level(),
+                fields: collector.0,
+            });
+        }
+    }
+
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let subscriber = tracing_subscriber::registry().with(CaptureLayer {
+        events: Arc::clone(&captured),
+    });
+
+    tokio::task::LocalSet::new()
+        .run_until(
+            async {
+                let mut actor = audio_actor();
+                actor.connection_epoch = 1;
+                actor.epoch.store(1, Ordering::SeqCst);
+                actor.directory.upsert_client(ClientView {
+                    id: 2,
+                    uid: "peer-2".into(),
+                    nickname: "Peer".into(),
+                    channel_id: 15,
+                    ..Default::default()
+                });
+
+                // 1. Inherited from parent channel 10 into child channel 15 -> inherited = true, stored as Some(10).
+                actor
+                    .handle_signal(SessionSignal::ClientChannelGroupChanged {
+                        epoch: 1,
+                        client_id: 2,
+                        channel_id: 15,
+                        channel_group_id: 5,
+                        inherited_channel_id: 10,
+                    })
+                    .await;
+                let row = actor.directory.known_client_row(2).unwrap();
+                assert_eq!(row.channel_group_id, Some(5));
+                assert_eq!(row.channel_group_inherited_channel_id, Some(10));
+
+                // 2. Directly assigned on channel 15 (inherited_channel_id == channel_id) -> inherited = false, normalized to None.
+                actor
+                    .handle_signal(SessionSignal::ClientChannelGroupChanged {
+                        epoch: 1,
+                        client_id: 2,
+                        channel_id: 15,
+                        channel_group_id: 5,
+                        inherited_channel_id: 15,
+                    })
+                    .await;
+                let row = actor.directory.known_client_row(2).unwrap();
+                assert_eq!(row.channel_group_id, Some(5));
+                assert_eq!(row.channel_group_inherited_channel_id, None);
+
+                // 3. Zero inherited_channel_id -> inherited = false, normalized to None.
+                actor
+                    .handle_signal(SessionSignal::ClientChannelGroupChanged {
+                        epoch: 1,
+                        client_id: 2,
+                        channel_id: 15,
+                        channel_group_id: 8,
+                        inherited_channel_id: 0,
+                    })
+                    .await;
+                let row = actor.directory.known_client_row(2).unwrap();
+                assert_eq!(row.channel_group_id, Some(8));
+                assert_eq!(row.channel_group_inherited_channel_id, None);
+
+                // 4. Zero channel_group_id with non-zero inherited_channel_id -> inherited = false, normalized to None.
+                actor
+                    .handle_signal(SessionSignal::ClientChannelGroupChanged {
+                        epoch: 1,
+                        client_id: 2,
+                        channel_id: 15,
+                        channel_group_id: 0,
+                        inherited_channel_id: 10,
+                    })
+                    .await;
+                let row = actor.directory.known_client_row(2).unwrap();
+                assert_eq!(row.channel_group_id, None);
+                assert_eq!(row.channel_group_inherited_channel_id, None);
+
+                // 5. Zero channel_id with non-zero inherited_channel_id -> signal log reports inherited = false.
+                actor
+                    .handle_signal(SessionSignal::ClientChannelGroupChanged {
+                        epoch: 1,
+                        client_id: 2,
+                        channel_id: 0,
+                        channel_group_id: 5,
+                        inherited_channel_id: 10,
+                    })
+                    .await;
+                let row = actor.directory.known_client_row(2).unwrap();
+                assert_eq!(row.channel_group_id, Some(5));
+                assert_eq!(row.channel_group_inherited_channel_id, Some(10));
+
+                // 6. Zero channel_id with inherited_channel_id matching row.channel_id -> normalized to None.
+                actor
+                    .handle_signal(SessionSignal::ClientChannelGroupChanged {
+                        epoch: 1,
+                        client_id: 2,
+                        channel_id: 0,
+                        channel_group_id: 5,
+                        inherited_channel_id: 15,
+                    })
+                    .await;
+                let row = actor.directory.known_client_row(2).unwrap();
+                assert_eq!(row.channel_group_id, Some(5));
+                assert_eq!(row.channel_group_inherited_channel_id, None);
+
+                // Stale epoch is ignored without logging.
+                actor
+                    .handle_signal(SessionSignal::ClientChannelGroupChanged {
+                        epoch: 99,
+                        client_id: 2,
+                        channel_id: 15,
+                        channel_group_id: 5,
+                        inherited_channel_id: 10,
+                    })
+                    .await;
+            }
+            .with_subscriber(subscriber),
+        )
+        .await;
+
+    let events = captured.lock().unwrap();
+    let cg_logs: Vec<&CapturedEvent> = events
+        .iter()
+        .filter(|ev| {
+            ev.target == "session"
+                && ev.level == tracing::Level::DEBUG
+                && ev.fields.get("message").map(String::as_str)
+                    == Some("client channel group changed")
+        })
+        .collect();
+    assert_eq!(cg_logs.len(), 6);
+
+    assert_eq!(
+        cg_logs[0].fields.get("client_id").map(String::as_str),
+        Some("2")
+    );
+    assert_eq!(
+        cg_logs[0].fields.get("channel_id").map(String::as_str),
+        Some("15")
+    );
+    assert_eq!(
+        cg_logs[0]
+            .fields
+            .get("channel_group_id")
+            .map(String::as_str),
+        Some("5")
+    );
+    assert_eq!(
+        cg_logs[0]
+            .fields
+            .get("inherited_channel_id")
+            .map(String::as_str),
+        Some("10")
+    );
+    assert_eq!(
+        cg_logs[0].fields.get("inherited").map(String::as_str),
+        Some("true")
+    );
+
+    assert_eq!(
+        cg_logs[1]
+            .fields
+            .get("inherited_channel_id")
+            .map(String::as_str),
+        Some("15")
+    );
+    assert_eq!(
+        cg_logs[1].fields.get("inherited").map(String::as_str),
+        Some("false")
+    );
+
+    assert_eq!(
+        cg_logs[2]
+            .fields
+            .get("inherited_channel_id")
+            .map(String::as_str),
+        Some("0")
+    );
+    assert_eq!(
+        cg_logs[2].fields.get("inherited").map(String::as_str),
+        Some("false")
+    );
+
+    assert_eq!(
+        cg_logs[3]
+            .fields
+            .get("channel_group_id")
+            .map(String::as_str),
+        Some("0")
+    );
+    assert_eq!(
+        cg_logs[3].fields.get("inherited").map(String::as_str),
+        Some("false")
+    );
+
+    assert_eq!(
+        cg_logs[4].fields.get("channel_id").map(String::as_str),
+        Some("0")
+    );
+    assert_eq!(
+        cg_logs[4].fields.get("inherited").map(String::as_str),
+        Some("false")
+    );
+
+    assert_eq!(
+        cg_logs[5]
+            .fields
+            .get("inherited_channel_id")
+            .map(String::as_str),
+        Some("15")
+    );
+    assert_eq!(
+        cg_logs[5].fields.get("inherited").map(String::as_str),
+        Some("false")
+    );
 }

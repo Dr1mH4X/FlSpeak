@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -10,6 +9,7 @@ import 'app.dart';
 import 'core/identity/identity.dart';
 import 'core/logging/logger.dart';
 import 'core/models.dart';
+import 'core/platform/android_app_lifecycle.dart';
 import 'core/platform/android_dns_sync.dart';
 import 'core/platform/desktop_tray.dart';
 import 'core/platform/desktop_window.dart';
@@ -18,13 +18,30 @@ import 'core/providers.dart';
 import 'core/session_bootstrap.dart';
 import 'core/stream_viewer.dart';
 
+/// 桌面端解码图像内存缓存字节上限（32 MiB）。
+const int desktopImageCacheMaxBytes = 32 * 1024 * 1024;
+
+/// 桌面端解码图像内存缓存条目上限。
+const int desktopImageCacheMaxEntries = 200;
+
+/// 收紧桌面端 `PaintingBinding.instance.imageCache` 上限，移动端保留框架默认值。
+void configureDesktopImageCache({ImageCache? imageCache, bool? isDesktop}) {
+  if (!(isDesktop ?? isDesktopWindowPlatform())) {
+    return;
+  }
+  final cache = imageCache ?? PaintingBinding.instance.imageCache;
+  cache.maximumSizeBytes = desktopImageCacheMaxBytes;
+  cache.maximumSize = desktopImageCacheMaxEntries;
+}
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  configureDesktopImageCache();
   WindowChrome.attach();
   if (isDesktopWindowPlatform()) {
     unawaited(WindowChrome.setMinimumSize(desktopMinWindowSize));
   }
-  if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+  if (isAndroidPlatform()) {
     unawaited(ensureWebRtcInitialized().catchError((Object _) {}));
     // Android 15 起系统强制 edge-to-edge；旧版本也统一成同一套 inset 行为，
     // 页面里的 SafeArea 才能在所有版本上对齐。
@@ -39,7 +56,7 @@ Future<void> main() async {
   final logDir = logDirectoryFor(storePath);
   final logging = await initLoggingPipeline(overrideLogDir: logDir);
   await AndroidDnsSync.initialize();
-  final version = appVersion();
+  final version = resolveDisplayVersion();
   final versionLabel = version.startsWith('v') ? version : 'v$version';
   logInfo(
     'FlSpeak $versionLabel started',

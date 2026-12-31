@@ -43,6 +43,7 @@ pub(crate) use images::{
     clear_remote_image_cache, shrink_idle_on_deep_sleep as shrink_remote_images_on_deep_sleep,
 };
 pub(crate) use progress::{ProgressThrottle, chunked_upload_body};
+pub(crate) use self_avatar::migrate_legacy as migrate_legacy_self_avatar;
 
 #[cfg(test)]
 pub(crate) use avatars::{load_hit as load_avatar_hit, save as save_avatar};

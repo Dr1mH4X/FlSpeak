@@ -1276,3 +1276,551 @@ fn ptt_release_flushes_df3_30ms_lookahead_tail_with_fadeout_before_eos() {
     );
     assert!(final_frame[480..].iter().all(|&s| s == 0.0));
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StubCall {
+    Process,
+    ResetAll,
+}
+
+struct RecordingDenoiserStub {
+    warmup: usize,
+    calls: Arc<Mutex<Vec<StubCall>>>,
+    drop_tx: Option<crossbeam_channel::Sender<()>>,
+}
+
+impl Drop for RecordingDenoiserStub {
+    fn drop(&mut self) {
+        if let Some(tx) = self.drop_tx.take() {
+            let _ = tx.send(());
+        }
+    }
+}
+
+impl crate::denoise::DenoiseBackend for RecordingDenoiserStub {
+    fn warmup_subframes(&self) -> usize {
+        self.warmup
+    }
+
+    fn process_subframe(
+        &mut self,
+        input: &[f32],
+        output: &mut [f32],
+        _stage: crate::denoise::DenoiseStage,
+    ) -> Result<f32, crate::denoise::DenoiseError> {
+        self.calls.lock().unwrap().push(StubCall::Process);
+        output.copy_from_slice(input);
+        Ok(12.0)
+    }
+
+    fn reset_df_decoder(&mut self) -> Result<(), crate::denoise::DenoiseError> {
+        Ok(())
+    }
+
+    fn reset_all(&mut self) -> Result<(), crate::denoise::DenoiseError> {
+        self.calls.lock().unwrap().push(StubCall::ResetAll);
+        Ok(())
+    }
+}
+
+struct StubPipelineHarness {
+    pipeline: CapturePipeline,
+    build_count: Arc<std::sync::atomic::AtomicUsize>,
+    calls: Arc<Mutex<Vec<StubCall>>>,
+    drop_rx: crossbeam_channel::Receiver<()>,
+}
+
+fn pipeline_with_stub_denoiser(warmup: usize) -> StubPipelineHarness {
+    let build_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let (drop_tx, drop_rx) = crossbeam_channel::unbounded();
+    let factory: Arc<crate::denoise::BackendFactory> = {
+        let build_count = Arc::clone(&build_count);
+        let calls = Arc::clone(&calls);
+        Arc::new(Box::new(move || {
+            build_count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(Box::new(RecordingDenoiserStub {
+                warmup,
+                calls: Arc::clone(&calls),
+                drop_tx: Some(drop_tx.clone()),
+            }) as Box<dyn crate::denoise::DenoiseBackend>)
+        }))
+    };
+    let mut pipeline = CapturePipeline::new(VOICE_CODEC).unwrap();
+    pipeline.denoiser = DenoiserSlot::with_factory(
+        false,
+        factory,
+        crate::denoise::OVERLOAD_BUDGET,
+        crate::denoise::OVERLOAD_STRIKE_LIMIT,
+    );
+    StubPipelineHarness {
+        pipeline,
+        build_count,
+        calls,
+        drop_rx,
+    }
+}
+
+#[test]
+fn muted_or_deafened_capture_lazy_loads_and_immediately_releases_denoiser() {
+    use std::sync::atomic::Ordering;
+
+    let StubPipelineHarness {
+        mut pipeline,
+        build_count,
+        drop_rx,
+        ..
+    } = pipeline_with_stub_denoiser(3);
+
+    // 闭麦状态下启动采集不得触发 DF3 加载。
+    pipeline.set_muted(true);
+    pipeline.begin();
+    assert_eq!(
+        pipeline.denoiser_runtime_mode(),
+        DenoiserRuntimeMode::Disabled
+    );
+    assert_eq!(build_count.load(Ordering::SeqCst), 0);
+
+    // 取消闭麦后正常异步加载进入 Full。
+    pipeline.set_muted(false);
+    assert_eq!(
+        pipeline.denoiser_runtime_mode(),
+        DenoiserRuntimeMode::Loading
+    );
+    assert!(pipeline.wait_for_denoiser_ready(Duration::from_secs(2)));
+    assert_eq!(pipeline.denoiser_runtime_mode(), DenoiserRuntimeMode::Full);
+    assert_eq!(build_count.load(Ordering::SeqCst), 1);
+
+    // 再次闭麦应立即回到 Disabled 并释放后端，不等待音频帧触发交叉淡化。
+    pipeline.set_muted(true);
+    assert_eq!(
+        pipeline.denoiser_runtime_mode(),
+        DenoiserRuntimeMode::Disabled
+    );
+    assert!(
+        drop_rx.recv_timeout(Duration::from_secs(2)).is_ok(),
+        "muting must release the active denoiser immediately"
+    );
+
+    // 同时禁听时仅解除闭麦仍保持 Disabled。
+    pipeline.set_deafened(true);
+    pipeline.set_muted(false);
+    assert_eq!(
+        pipeline.denoiser_runtime_mode(),
+        DenoiserRuntimeMode::Disabled
+    );
+    assert_eq!(build_count.load(Ordering::SeqCst), 1);
+
+    // 解除禁听后恢复加载进入 Full；再次禁听立即释放。
+    pipeline.set_deafened(false);
+    assert!(pipeline.wait_for_denoiser_ready(Duration::from_secs(2)));
+    assert_eq!(pipeline.denoiser_runtime_mode(), DenoiserRuntimeMode::Full);
+    assert_eq!(build_count.load(Ordering::SeqCst), 2);
+    pipeline.set_deafened(true);
+    assert_eq!(
+        pipeline.denoiser_runtime_mode(),
+        DenoiserRuntimeMode::Disabled
+    );
+    assert!(
+        drop_rx.recv_timeout(Duration::from_secs(2)).is_ok(),
+        "deafening must release the active denoiser immediately"
+    );
+
+    // 闭麦与禁听状态下启动默认工厂采集同样保持 Disabled。
+    let mut muted_default = CapturePipeline::new(VOICE_CODEC).unwrap();
+    muted_default.set_muted(true);
+    muted_default.begin();
+    assert_eq!(
+        muted_default.denoiser_runtime_mode(),
+        DenoiserRuntimeMode::Disabled
+    );
+    let mut real_pipe = CapturePipeline::new(VOICE_CODEC).unwrap();
+    real_pipe.set_deafened(true);
+    real_pipe.begin();
+    assert_eq!(
+        real_pipe.denoiser_runtime_mode(),
+        DenoiserRuntimeMode::Disabled
+    );
+}
+
+#[test]
+fn unmuting_warms_up_30ms_and_crossfades_10ms() {
+    struct GainStub {
+        warmup: usize,
+        gain: f32,
+    }
+
+    impl crate::denoise::DenoiseBackend for GainStub {
+        fn warmup_subframes(&self) -> usize {
+            self.warmup
+        }
+
+        fn process_subframe(
+            &mut self,
+            input: &[f32],
+            output: &mut [f32],
+            _stage: crate::denoise::DenoiseStage,
+        ) -> Result<f32, crate::denoise::DenoiseError> {
+            for (dst, &src) in output.iter_mut().zip(input.iter()) {
+                *dst = src * self.gain;
+            }
+            Ok(12.0)
+        }
+
+        fn reset_df_decoder(&mut self) -> Result<(), crate::denoise::DenoiseError> {
+            Ok(())
+        }
+
+        fn reset_all(&mut self) -> Result<(), crate::denoise::DenoiseError> {
+            Ok(())
+        }
+    }
+
+    let factory: Arc<crate::denoise::BackendFactory> = Arc::new(Box::new(|| {
+        Ok(Box::new(GainStub {
+            warmup: 3,
+            gain: 0.2,
+        }) as Box<dyn crate::denoise::DenoiseBackend>)
+    }));
+    let mut pipeline = CapturePipeline::new(VOICE_CODEC).unwrap();
+    pipeline.denoiser = DenoiserSlot::with_factory(
+        false,
+        factory,
+        crate::denoise::OVERLOAD_BUDGET,
+        crate::denoise::OVERLOAD_STRIKE_LIMIT,
+    );
+    pipeline.set_ptt_mode(true);
+    pipeline.set_muted(true);
+    pipeline.begin();
+    assert_eq!(
+        pipeline.denoiser_runtime_mode(),
+        DenoiserRuntimeMode::Disabled
+    );
+
+    pipeline.set_muted(false);
+    assert_eq!(
+        pipeline.denoiser_runtime_mode(),
+        DenoiserRuntimeMode::Loading
+    );
+    assert!(pipeline.wait_for_denoiser_ready(Duration::from_secs(2)));
+    assert_eq!(pipeline.denoiser_runtime_mode(), DenoiserRuntimeMode::Full);
+    assert_eq!(pipeline.denoiser.active_lookahead_samples(), 0);
+    pipeline.set_ptt_active(true);
+
+    let mut bypassed = passthrough_voice_pipeline();
+    bypassed.set_ptt_mode(true);
+    bypassed.begin();
+    bypassed.set_ptt_active(true);
+
+    let tone: Vec<f32> = (0..FRAME_SAMPLES_PER_CHANNEL)
+        .map(|i| (std::f32::consts::TAU * 400.0 * i as f32 / 48_000.0).sin() * 0.5)
+        .collect();
+
+    // 第 1 帧（子帧 0、1）：完全处于 30 ms 预热透传期间。
+    pipeline.push_capture(&tone, OPUS_MONO);
+    bypassed.push_capture(&tone, OPUS_MONO);
+    assert!(pipeline.take_packet().unwrap().is_some());
+    assert!(bypassed.take_packet().unwrap().is_some());
+    assert_eq!(pipeline.denoiser.active_lookahead_samples(), 0);
+    for (&a, &b) in pipeline
+        .last_encoded_pcm()
+        .iter()
+        .zip(bypassed.last_encoded_pcm().iter())
+    {
+        assert!((a - b).abs() < 1e-5, "warmup frame must pass through");
+    }
+
+    // 第 2 帧：前 10 ms（子帧 2）继续预热透传，后 10 ms（子帧 3）从透传 1.0 交叉淡化至 0.2。
+    pipeline.push_capture(&tone, OPUS_MONO);
+    bypassed.push_capture(&tone, OPUS_MONO);
+    assert!(pipeline.take_packet().unwrap().is_some());
+    assert!(bypassed.take_packet().unwrap().is_some());
+    let denoised_pcm = pipeline.last_encoded_pcm();
+    let ref_pcm = bypassed.last_encoded_pcm();
+    for i in 0..DF3_HOP_SAMPLES {
+        assert!(
+            (denoised_pcm[i] - ref_pcm[i]).abs() < 1e-5,
+            "third warmup subframe must remain passthrough at sample {i}"
+        );
+    }
+    let ratio = |start: usize, end: usize| -> f32 {
+        let num: f32 = denoised_pcm[start..end].iter().map(|s| s * s).sum();
+        let den: f32 = ref_pcm[start..end].iter().map(|s| s * s).sum();
+        (num / den.max(1e-12)).sqrt()
+    };
+    let head_ratio = ratio(DF3_HOP_SAMPLES, DF3_HOP_SAMPLES + 120);
+    let tail_ratio = ratio(FRAME_SAMPLES_PER_CHANNEL - 120, FRAME_SAMPLES_PER_CHANNEL);
+    assert!(
+        head_ratio > 0.8 && tail_ratio < 0.4,
+        "10 ms crossfade should ramp from passthrough to denoised gain: head={head_ratio}, tail={tail_ratio}"
+    );
+    assert_eq!(
+        pipeline.denoiser.active_lookahead_samples(),
+        3 * DF3_HOP_SAMPLES
+    );
+}
+
+#[test]
+fn ptt_idle_reset_preserves_erb_only_stage_and_skips_passthrough_reload() {
+    use std::sync::atomic::Ordering;
+
+    let build_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let factory: Arc<crate::denoise::BackendFactory> = {
+        let build_count = Arc::clone(&build_count);
+        let calls = Arc::clone(&calls);
+        Arc::new(Box::new(move || {
+            build_count.fetch_add(1, Ordering::SeqCst);
+            Ok(Box::new(RecordingDenoiserStub {
+                warmup: 3,
+                calls: Arc::clone(&calls),
+                drop_tx: None,
+            }) as Box<dyn crate::denoise::DenoiseBackend>)
+        }))
+    };
+
+    let mut pipeline = CapturePipeline::new(VOICE_CODEC).unwrap();
+    pipeline.denoiser = DenoiserSlot::with_factory_and_recovery(
+        false,
+        factory,
+        crate::denoise::OVERLOAD_BUDGET,
+        3,
+        10,
+    );
+    pipeline.begin();
+    assert!(pipeline.wait_for_denoiser_ready(Duration::from_secs(2)));
+    assert_eq!(pipeline.denoiser_runtime_mode(), DenoiserRuntimeMode::Full);
+
+    let overload = crate::denoise::OVERLOAD_BUDGET + Duration::from_millis(5);
+    let under_half = crate::denoise::OVERLOAD_BUDGET / 2;
+
+    // 连续 3 帧超时进入 ErbOnly，再累计 9 帧半预算（差 1 帧恢复）。
+    for _ in 0..3 {
+        pipeline.denoiser.record_frame_elapsed(overload);
+    }
+    assert_eq!(
+        pipeline.denoiser_runtime_mode(),
+        DenoiserRuntimeMode::ErbOnly
+    );
+    for _ in 0..9 {
+        pipeline.denoiser.record_frame_elapsed(under_half);
+    }
+
+    // set_ptt_mode(true) 必须保留 ErbOnly 与 recovery_streak，并仅执行 reset_all。
+    calls.lock().unwrap().clear();
+    pipeline.set_ptt_mode(true);
+    assert_eq!(
+        pipeline.denoiser_runtime_mode(),
+        DenoiserRuntimeMode::ErbOnly
+    );
+    assert!(calls.lock().unwrap().contains(&StubCall::ResetAll));
+    assert_eq!(pipeline.denoiser.active_lookahead_samples(), 0);
+    // 再给 1 帧半预算即可恢复 Full，证明 recovery_streak 未被清零。
+    pipeline.denoiser.record_frame_elapsed(under_half);
+    assert_eq!(pipeline.denoiser_runtime_mode(), DenoiserRuntimeMode::Full);
+
+    // 再次进入 ErbOnly 后完成一次 PTT 发言并松手：必须保持 ErbOnly 而非倒回 Full。
+    for _ in 0..3 {
+        pipeline.denoiser.record_frame_elapsed(overload);
+    }
+    assert_eq!(
+        pipeline.denoiser_runtime_mode(),
+        DenoiserRuntimeMode::ErbOnly
+    );
+    pipeline.set_ptt_active(true);
+    for _ in 0..3 {
+        pipeline.push_capture(&loud_frame(1), OPUS_MONO);
+        assert!(pipeline.take_packet().unwrap().is_some());
+    }
+    calls.lock().unwrap().clear();
+    pipeline.set_ptt_active(false);
+    while pipeline.take_packet().unwrap().is_some() {}
+    assert_eq!(
+        pipeline.denoiser_runtime_mode(),
+        DenoiserRuntimeMode::ErbOnly
+    );
+    assert!(calls.lock().unwrap().contains(&StubCall::ResetAll));
+
+    // 在 ErbOnly 累计 2 次过载后切换 PTT 模式：overload_strikes 保留，再过载 1 帧即进入 DegradedPassthrough。
+    for _ in 0..2 {
+        pipeline.denoiser.record_frame_elapsed(overload);
+    }
+    pipeline.set_ptt_mode(false);
+    pipeline.set_ptt_mode(true);
+    assert_eq!(
+        pipeline.denoiser_runtime_mode(),
+        DenoiserRuntimeMode::ErbOnly
+    );
+    pipeline.denoiser.record_frame_elapsed(overload);
+    assert_eq!(
+        pipeline.denoiser_runtime_mode(),
+        DenoiserRuntimeMode::DegradedPassthrough
+    );
+    assert_eq!(build_count.load(Ordering::SeqCst), 1);
+
+    // DegradedPassthrough 下切换 PTT 模式与松手均不得重载模型。
+    pipeline.set_ptt_mode(false);
+    pipeline.set_ptt_mode(true);
+    pipeline.set_ptt_active(true);
+    pipeline.push_capture(&loud_frame(1), OPUS_MONO);
+    assert!(pipeline.take_packet().unwrap().is_some());
+    pipeline.set_ptt_active(false);
+    while pipeline.take_packet().unwrap().is_some() {}
+    assert_eq!(
+        pipeline.denoiser_runtime_mode(),
+        DenoiserRuntimeMode::DegradedPassthrough
+    );
+    assert_eq!(build_count.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn ptt_idle_polls_loader_to_full_and_resets_encoder_after_silence_threshold() {
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let (gate_tx, gate_rx) = crossbeam_channel::bounded::<()>(1);
+    let factory: Arc<crate::denoise::BackendFactory> = {
+        let calls = Arc::clone(&calls);
+        Arc::new(Box::new(move || {
+            let _ = gate_rx.recv_timeout(Duration::from_secs(2));
+            Ok(Box::new(RecordingDenoiserStub {
+                warmup: 3,
+                calls: Arc::clone(&calls),
+                drop_tx: None,
+            }) as Box<dyn crate::denoise::DenoiseBackend>)
+        }))
+    };
+
+    let mut pipeline = CapturePipeline::new(VOICE_CODEC).unwrap();
+    pipeline.denoiser = DenoiserSlot::with_factory(
+        false,
+        factory,
+        crate::denoise::OVERLOAD_BUDGET,
+        crate::denoise::OVERLOAD_STRIKE_LIMIT,
+    );
+    pipeline.set_ptt_mode(true);
+    pipeline.begin();
+    assert_eq!(
+        pipeline.denoiser_runtime_mode(),
+        DenoiserRuntimeMode::Loading
+    );
+
+    // 放行加载线程后仅依赖 PTT 空闲喂帧里的 poll_loader() 推进至 Full，且不触发推理。
+    gate_tx.send(()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while pipeline.denoiser_runtime_mode() == DenoiserRuntimeMode::Loading {
+        assert!(
+            Instant::now() < deadline,
+            "idle PTT frames must poll loader to Full"
+        );
+        pipeline.push_capture(&loud_frame(1), OPUS_MONO);
+        assert!(pipeline.take_packet().unwrap().is_none());
+        std::thread::yield_now();
+    }
+    assert_eq!(pipeline.denoiser_runtime_mode(), DenoiserRuntimeMode::Full);
+    assert!(calls.lock().unwrap().is_empty());
+
+    // 先发言一帧使编码器进入 dirty 状态。
+    pipeline.set_ptt_active(true);
+    pipeline.push_capture(&loud_frame(1), OPUS_MONO);
+    assert!(pipeline.take_packet().unwrap().is_some());
+    assert_eq!(pipeline.encoder_reset_count(), 0);
+    pipeline.set_ptt_active(false);
+    while pipeline.take_packet().unwrap().is_some() {}
+
+    // 恰好 SILENCE_RESET_FRAMES 帧不触发重置；超过阈值后再次按下 PTT 触发一次重置。
+    for _ in 0..SILENCE_RESET_FRAMES {
+        pipeline.push_capture(&loud_frame(1), OPUS_MONO);
+        assert!(pipeline.take_packet().unwrap().is_none());
+    }
+    pipeline.set_ptt_active(true);
+    pipeline.push_capture(&loud_frame(1), OPUS_MONO);
+    assert!(pipeline.take_packet().unwrap().is_some());
+    assert_eq!(pipeline.encoder_reset_count(), 0);
+    pipeline.set_ptt_active(false);
+    while pipeline.take_packet().unwrap().is_some() {}
+
+    for _ in 0..=SILENCE_RESET_FRAMES {
+        pipeline.push_capture(&loud_frame(1), OPUS_MONO);
+        assert!(pipeline.take_packet().unwrap().is_none());
+    }
+    pipeline.set_ptt_active(true);
+    pipeline.push_capture(&loud_frame(1), OPUS_MONO);
+    assert!(pipeline.take_packet().unwrap().is_some());
+    assert_eq!(pipeline.encoder_reset_count(), 1);
+}
+
+#[test]
+fn ptt_idle_skips_denoiser_inference_and_resets_only_after_tail_flush() {
+    let StubPipelineHarness {
+        mut pipeline,
+        calls,
+        ..
+    } = pipeline_with_stub_denoiser(3);
+    pipeline.set_ptt_mode(true);
+    pipeline.begin();
+    assert!(pipeline.wait_for_denoiser_ready(Duration::from_secs(2)));
+    assert_eq!(pipeline.denoiser_runtime_mode(), DenoiserRuntimeMode::Full);
+
+    // PTT 未按下时喂入多帧音频：必须跳过降噪推理且不发包。
+    for _ in 0..5 {
+        pipeline.push_capture(&loud_frame(1), OPUS_MONO);
+        assert!(pipeline.take_packet().unwrap().is_none());
+    }
+    assert!(
+        calls.lock().unwrap().is_empty(),
+        "idle PTT frames must not invoke denoiser process_subframe"
+    );
+
+    // 按下 PTT 并喂入 3 帧（6 个 10 ms 子帧）：穿过 30 ms 预热与 10 ms 交叉淡化进入稳态 Full。
+    pipeline.set_ptt_active(true);
+    for _ in 0..3 {
+        pipeline.push_capture(&loud_frame(1), OPUS_MONO);
+        let pkt = pipeline.take_packet().unwrap().expect("active PTT frame");
+        assert!(!pkt.data.is_empty());
+    }
+    assert_eq!(*calls.lock().unwrap(), vec![StubCall::Process; 6]);
+
+    // 松手后先用活跃后端冲刷 30 ms 前瞻尾音（20 ms 2 个子帧 + 10 ms 1 个子帧），随后才调用 reset_all。
+    calls.lock().unwrap().clear();
+    pipeline.set_ptt_active(false);
+    assert_eq!(
+        *calls.lock().unwrap(),
+        vec![
+            StubCall::Process,
+            StubCall::Process,
+            StubCall::Process,
+            StubCall::ResetAll,
+        ],
+        "DF3 lookahead tail flush must finish before resetting denoiser state"
+    );
+    let mut emitted = Vec::new();
+    while let Some(pkt) = pipeline.take_packet().unwrap() {
+        emitted.push(pkt);
+    }
+    assert_eq!(emitted.len(), 3);
+    assert!(emitted[..2].iter().all(|p| !p.data.is_empty()));
+    assert!(emitted[2].data.is_empty());
+
+    // 松手后继续喂入多帧空闲音频：不得再调用 process_subframe。
+    calls.lock().unwrap().clear();
+    for _ in 0..5 {
+        pipeline.push_capture(&loud_frame(1), OPUS_MONO);
+        assert!(pipeline.take_packet().unwrap().is_none());
+    }
+    assert!(
+        calls.lock().unwrap().is_empty(),
+        "idle PTT frames after release must not invoke denoiser process_subframe"
+    );
+
+    // 再次按下仅说 1 帧后松手：由于前次松手已重置进入预热透传，只补发 1 个淡出尾帧而非 2 帧前瞻尾音。
+    pipeline.set_ptt_active(true);
+    pipeline.push_capture(&loud_frame(1), OPUS_MONO);
+    assert!(pipeline.take_packet().unwrap().is_some());
+    pipeline.set_ptt_active(false);
+    let mut second_tail = Vec::new();
+    while let Some(pkt) = pipeline.take_packet().unwrap() {
+        second_tail.push(pkt);
+    }
+    assert_eq!(second_tail.len(), 2);
+    assert!(!second_tail[0].data.is_empty());
+    assert!(second_tail[1].data.is_empty());
+}

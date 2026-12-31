@@ -311,12 +311,6 @@ abstract class AppLocalizations {
   /// **'Servers'**
   String get serversTitle;
 
-  /// No description provided for @serversUsedBy.
-  ///
-  /// In en, this message translates to:
-  /// **'{count, plural, =1{Used by 1 server} other{Used by {count} servers}}'**
-  String serversUsedBy(int count);
-
   /// No description provided for @sessionConnected.
   ///
   /// In en, this message translates to:
@@ -400,12 +394,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Save'**
   String get identitySave;
-
-  /// No description provided for @identityNicknameEmpty.
-  ///
-  /// In en, this message translates to:
-  /// **'Nickname cannot be empty.'**
-  String get identityNicknameEmpty;
 
   /// No description provided for @identityCancel.
   ///
@@ -658,12 +646,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Media'**
   String get chatTabMedia;
-
-  /// No description provided for @chatWelcomeTitle.
-  ///
-  /// In en, this message translates to:
-  /// **'Welcome to {channel}'**
-  String chatWelcomeTitle(String channel);
 
   /// No description provided for @chatComposerHintTo.
   ///
@@ -1205,6 +1187,12 @@ abstract class AppLocalizations {
   /// **'Channel'**
   String get memberChannel;
 
+  /// No description provided for @memberGroups.
+  ///
+  /// In en, this message translates to:
+  /// **'Groups'**
+  String get memberGroups;
+
   /// No description provided for @memberUnavailable.
   ///
   /// In en, this message translates to:
@@ -1637,17 +1625,23 @@ abstract class AppLocalizations {
   /// **'Channel groups'**
   String get channelGroups;
 
-  /// No description provided for @groupCurrent.
+  /// No description provided for @groupInherited.
   ///
   /// In en, this message translates to:
-  /// **'Current'**
-  String get groupCurrent;
+  /// **'Inherited'**
+  String get groupInherited;
 
-  /// No description provided for @groupAssign.
+  /// No description provided for @groupInheritedFrom.
   ///
   /// In en, this message translates to:
-  /// **'Assign'**
-  String get groupAssign;
+  /// **'Inherited from {channel}'**
+  String groupInheritedFrom(String channel);
+
+  /// No description provided for @groupActionUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'This group cannot be modified'**
+  String get groupActionUnavailable;
 
   /// No description provided for @chatTabFiles.
   ///
@@ -1972,6 +1966,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'An internal error occurred'**
   String get errorInternal;
+
+  /// No description provided for @errorPermissionDenied.
+  ///
+  /// In en, this message translates to:
+  /// **'Permission denied'**
+  String get errorPermissionDenied;
 
   /// No description provided for @fileConnectionChanged.
   ///
@@ -2525,10 +2525,16 @@ abstract class AppLocalizations {
   /// **'FlSpeak client'**
   String get clientTypeFlSpeak;
 
+  /// No description provided for @clientTypeServerQuery.
+  ///
+  /// In en, this message translates to:
+  /// **'ServerQuery client'**
+  String get clientTypeServerQuery;
+
   /// No description provided for @memberClientSoftware.
   ///
   /// In en, this message translates to:
-  /// **'Client software'**
+  /// **'Client'**
   String get memberClientSoftware;
 
   /// No description provided for @settingsLiquidGlass.
@@ -2866,6 +2872,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Close to tray'**
   String get settingsCloseToTray;
+
+  /// No description provided for @settingsShowServerQueryClients.
+  ///
+  /// In en, this message translates to:
+  /// **'Show ServerQuery clients'**
+  String get settingsShowServerQueryClients;
 
   /// No description provided for @trayShowWindow.
   ///
@@ -4090,6 +4102,276 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Cache cleared'**
   String get settingsCacheCleared;
+
+  /// No description provided for @errorIdentityStoreLocked.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not read identity data; restore it before editing'**
+  String get errorIdentityStoreLocked;
+
+  /// No description provided for @errorIdentityNotFound.
+  ///
+  /// In en, this message translates to:
+  /// **'Identity not found'**
+  String get errorIdentityNotFound;
+
+  /// No description provided for @errorIdentityCorrupted.
+  ///
+  /// In en, this message translates to:
+  /// **'This identity is corrupted'**
+  String get errorIdentityCorrupted;
+
+  /// No description provided for @errorIdentityAlreadyExists.
+  ///
+  /// In en, this message translates to:
+  /// **'This identity already exists locally'**
+  String get errorIdentityAlreadyExists;
+
+  /// No description provided for @errorIdentityInUse.
+  ///
+  /// In en, this message translates to:
+  /// **'Cannot delete an identity while it is connected or reconnecting'**
+  String get errorIdentityInUse;
+
+  /// No description provided for @errorIdentityIsLast.
+  ///
+  /// In en, this message translates to:
+  /// **'At least one identity must be kept'**
+  String get errorIdentityIsLast;
+
+  /// No description provided for @errorIdentityUpgrading.
+  ///
+  /// In en, this message translates to:
+  /// **'Cannot delete an identity while its security level is upgrading'**
+  String get errorIdentityUpgrading;
+
+  /// No description provided for @errorIdentityImportTooLarge.
+  ///
+  /// In en, this message translates to:
+  /// **'The identity file exceeds the {limit} limit'**
+  String errorIdentityImportTooLarge(String limit);
+
+  /// No description provided for @errorIdentityImportInvalid.
+  ///
+  /// In en, this message translates to:
+  /// **'Invalid or corrupted TeamSpeak 3 identity file'**
+  String get errorIdentityImportInvalid;
+
+  /// No description provided for @errorIdentityImportReadFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not read the selected identity file'**
+  String get errorIdentityImportReadFailed;
+
+  /// No description provided for @noticeIdentityStoreLocked.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not read identity data; editing is locked'**
+  String get noticeIdentityStoreLocked;
+
+  /// No description provided for @identityStoreLockedBanner.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not read identity data'**
+  String get identityStoreLockedBanner;
+
+  /// No description provided for @identityStoreLockedHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Editing is paused until identity data is restored'**
+  String get identityStoreLockedHint;
+
+  /// No description provided for @identityActions.
+  ///
+  /// In en, this message translates to:
+  /// **'Actions for {nickname}'**
+  String identityActions(String nickname);
+
+  /// No description provided for @identityCreate.
+  ///
+  /// In en, this message translates to:
+  /// **'New identity'**
+  String get identityCreate;
+
+  /// No description provided for @identityCreateButton.
+  ///
+  /// In en, this message translates to:
+  /// **'New'**
+  String get identityCreateButton;
+
+  /// No description provided for @identityCreateAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Create'**
+  String get identityCreateAction;
+
+  /// No description provided for @identitySetAsActive.
+  ///
+  /// In en, this message translates to:
+  /// **'Set as active identity'**
+  String get identitySetAsActive;
+
+  /// No description provided for @identityImportTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Import identity'**
+  String get identityImportTitle;
+
+  /// No description provided for @identityImportAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Import'**
+  String get identityImportAction;
+
+  /// No description provided for @identityImportDuplicate.
+  ///
+  /// In en, this message translates to:
+  /// **'Already exists as “{nickname}”'**
+  String identityImportDuplicate(String nickname);
+
+  /// No description provided for @identityImportSwitchExisting.
+  ///
+  /// In en, this message translates to:
+  /// **'Switch to existing'**
+  String get identityImportSwitchExisting;
+
+  /// No description provided for @identityImportPickFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not select the identity file'**
+  String get identityImportPickFailed;
+
+  /// No description provided for @identityDetailsShow.
+  ///
+  /// In en, this message translates to:
+  /// **'Show details'**
+  String get identityDetailsShow;
+
+  /// No description provided for @identityDetailsHide.
+  ///
+  /// In en, this message translates to:
+  /// **'Hide details'**
+  String get identityDetailsHide;
+
+  /// No description provided for @identitySecurityLevel.
+  ///
+  /// In en, this message translates to:
+  /// **'Security level'**
+  String get identitySecurityLevel;
+
+  /// No description provided for @identityTs3Uid.
+  ///
+  /// In en, this message translates to:
+  /// **'TS3 UID'**
+  String get identityTs3Uid;
+
+  /// No description provided for @identityTs6Uid.
+  ///
+  /// In en, this message translates to:
+  /// **'TS6 UID'**
+  String get identityTs6Uid;
+
+  /// No description provided for @identityDelete.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete identity'**
+  String get identityDelete;
+
+  /// No description provided for @identityDeleteTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete “{nickname}”?'**
+  String identityDeleteTitle(String nickname);
+
+  /// No description provided for @identityDeleteBody.
+  ///
+  /// In en, this message translates to:
+  /// **'This cannot be undone.'**
+  String get identityDeleteBody;
+
+  /// No description provided for @identityDeleteBodyWithServers.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{This cannot be undone, and 1 bound server will switch to the active identity.} other{This cannot be undone, and {count} bound servers will switch to the active identity.}}'**
+  String identityDeleteBodyWithServers(int count);
+
+  /// No description provided for @identityDeleteConfirm.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete'**
+  String get identityDeleteConfirm;
+
+  /// No description provided for @identityDeleted.
+  ///
+  /// In en, this message translates to:
+  /// **'Identity deleted'**
+  String get identityDeleted;
+
+  /// No description provided for @identityCreated.
+  ///
+  /// In en, this message translates to:
+  /// **'Identity created'**
+  String get identityCreated;
+
+  /// No description provided for @identityImported.
+  ///
+  /// In en, this message translates to:
+  /// **'Identity imported'**
+  String get identityImported;
+
+  /// No description provided for @serverIdentityLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Identity'**
+  String get serverIdentityLabel;
+
+  /// No description provided for @serverIdentityFollowActive.
+  ///
+  /// In en, this message translates to:
+  /// **'Follow active identity'**
+  String get serverIdentityFollowActive;
+
+  /// No description provided for @serverIdentityUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Bound identity unavailable'**
+  String get serverIdentityUnavailable;
+
+  /// No description provided for @memberWebPanel.
+  ///
+  /// In en, this message translates to:
+  /// **'Web panel'**
+  String get memberWebPanel;
+
+  /// No description provided for @webPanelOpenAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Open panel'**
+  String get webPanelOpenAction;
+
+  /// No description provided for @webPanelConfirmTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Open external panel'**
+  String get webPanelConfirmTitle;
+
+  /// No description provided for @webPanelConfirmOpen.
+  ///
+  /// In en, this message translates to:
+  /// **'Open'**
+  String get webPanelConfirmOpen;
+
+  /// No description provided for @webPanelUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Panel link is unavailable'**
+  String get webPanelUnavailable;
+
+  /// No description provided for @webPanelOpenFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not open the external panel'**
+  String get webPanelOpenFailed;
 }
 
 class _AppLocalizationsDelegate

@@ -70,6 +70,7 @@ impl Actor {
                 &tsclient_rs::S3FileOptions {
                     password: clean_password.clone(),
                     timeout_ms: Some(15_000),
+                    ..Default::default()
                 },
             )
             .await
@@ -128,6 +129,7 @@ impl Actor {
                     password: clean_password,
                     etag,
                     timeout_ms: Some(15_000),
+                    ..Default::default()
                 },
             )
             .await
@@ -140,12 +142,13 @@ impl Actor {
                 Some(cached) => cached,
                 None => {
                     let mkdir_res = tsclient_rs::create_directory(
-                        &client,
+                        &*client,
                         channel_id,
                         crate::media::CHANNEL_IMAGES_SUBDIR,
                         &tsclient_rs::FileOptions {
                             password: clean_password.clone(),
                             timeout_ms: Some(10_000),
+                            ..Default::default()
                         },
                     )
                     .await;
@@ -207,7 +210,7 @@ impl Actor {
             };
 
             let info = tsclient_rs::init_file_upload(
-                &client,
+                &*client,
                 channel_id,
                 &remote_path,
                 size,
@@ -216,6 +219,7 @@ impl Actor {
                     overwrite: false,
                     resume: false,
                     timeout_ms: Some(15_000),
+                    ..Default::default()
                 },
             )
             .await
@@ -231,23 +235,24 @@ impl Actor {
                 .record_channel_password(channel_id, clean_password.as_deref());
 
             let abort = AbortSignal::new();
-            let tcp_progress = on_progress.map(|cb| {
+            let tcp_trace = on_progress.map(|cb| {
                 let throttle = parking_lot::Mutex::new(crate::media::ProgressThrottle::new());
-                Arc::new(move |progress: tsclient_rs::FileTransferProgress| {
-                    let mut guard = throttle.lock();
-                    if guard.should_emit(
-                        progress.transferred_bytes,
-                        Some(progress.total_bytes),
-                        false,
-                    ) {
-                        drop(guard);
-                        cb(progress.transferred_bytes, Some(progress.total_bytes));
-                    }
-                }) as tsclient_rs::TransferProgressCallback
+                tsclient_rs::FileTransferTrace {
+                    progress: Some(Arc::new(
+                        move |progress: &tsclient_rs::FileTransferProgressInfo| {
+                            let mut guard = throttle.lock();
+                            if guard.should_emit(progress.bytes, Some(progress.total), false) {
+                                drop(guard);
+                                cb(progress.bytes, Some(progress.total));
+                            }
+                        },
+                    )),
+                    ..Default::default()
+                }
             });
             let options = tsclient_rs::FileTransferOptions {
                 signal: Some(abort.clone()),
-                on_progress: tcp_progress,
+                trace: tcp_trace,
                 ..Default::default()
             };
             let epoch = self.connection_epoch;
@@ -261,7 +266,7 @@ impl Actor {
                 }
                 res = tokio::time::timeout(
                     Duration::from_secs(60),
-                    tsclient_rs::upload_file_data_with_options(&host, &info, cursor, &options),
+                    tsclient_rs::upload_file_data(&host, &info, cursor, &options),
                 ) => match res {
                     Ok(Ok(())) => {}
                     Ok(Err(err)) => return Err(crate::channel_tools::file_protocol_error(err)),
@@ -472,6 +477,7 @@ impl Actor {
                     &tsclient_rs::S3FileOptions {
                         password,
                         timeout_ms: Some(10_000),
+                        ..Default::default()
                     },
                 )
                 .await
@@ -495,13 +501,14 @@ impl Actor {
                     Ok(host) => {
                         self.media.pacer.record_dispatch(now);
                         match tsclient_rs::init_file_download(
-                            &client,
+                            &*client,
                             request.channel_id,
                             &request.remote_path,
                             &tsclient_rs::FileDownloadOptions {
                                 password,
                                 seek_position: 0,
                                 timeout_ms: Some(10_000),
+                                ..Default::default()
                             },
                         )
                         .await
@@ -512,11 +519,12 @@ impl Actor {
                                     || info.size > crate::media::MAX_IMAGE_BYTES as u64
                                 {
                                     let _ = tsclient_rs::stop_file_transfer(
-                                        &client,
+                                        &*client,
                                         info.server_file_transfer_id,
                                         &tsclient_rs::FileTransferStopOptions {
                                             remove_partial_file: false,
                                             timeout_ms: Some(2_000),
+                                            ..Default::default()
                                         },
                                     )
                                     .await;
@@ -602,9 +610,11 @@ impl Actor {
                             Some(info.size),
                             Some(Arc::clone(&fanout)),
                         ),
-                        NegotiatedImage::S3 { .. } => {
-                            LimitedVecWriter::new(crate::media::MAX_IMAGE_BYTES)
-                        }
+                        NegotiatedImage::S3 { .. } => LimitedVecWriter::with_progress(
+                            crate::media::MAX_IMAGE_BYTES,
+                            None,
+                            Some(Arc::clone(&fanout)),
+                        ),
                     };
                     match negotiated {
                         NegotiatedImage::Tcp { host, info } => {
@@ -612,41 +622,19 @@ impl Actor {
                                 signal: Some(abort.clone()),
                                 ..Default::default()
                             };
-                            tsclient_rs::download_file_data_with_options(
-                                &host,
-                                &info,
-                                &mut writer,
-                                &options,
-                            )
-                            .await
-                            .map_err(|err| {
-                                if writer.buf.len() >= crate::media::MAX_IMAGE_BYTES {
-                                    SessionError::ImageTooLarge {
-                                        max_bytes: crate::media::MAX_IMAGE_BYTES as u64,
+                            tsclient_rs::download_file_data(&host, &info, &mut writer, &options)
+                                .await
+                                .map_err(|err| {
+                                    if writer.buf.len() >= crate::media::MAX_IMAGE_BYTES {
+                                        SessionError::ImageTooLarge {
+                                            max_bytes: crate::media::MAX_IMAGE_BYTES as u64,
+                                        }
+                                    } else {
+                                        crate::channel_tools::file_protocol_error(err)
                                     }
-                                } else {
-                                    crate::channel_tools::file_protocol_error(err)
-                                }
-                            })?;
+                                })?;
                         }
                         NegotiatedImage::S3 { info } => {
-                            let s3_throttle =
-                                parking_lot::Mutex::new(crate::media::ProgressThrottle::new());
-                            let s3_progress: tsclient_rs::TransferProgressCallback =
-                                Arc::new(move |progress: tsclient_rs::FileTransferProgress| {
-                                    let mut guard = s3_throttle.lock();
-                                    if guard.should_emit(
-                                        progress.transferred_bytes,
-                                        Some(progress.total_bytes),
-                                        false,
-                                    ) {
-                                        drop(guard);
-                                        fanout(
-                                            progress.transferred_bytes,
-                                            Some(progress.total_bytes),
-                                        );
-                                    }
-                                });
                             let options = tsclient_rs::S3DownloadDataOptions {
                                 seek_position: 0,
                                 transfer: tsclient_rs::S3TransferOptions {
@@ -654,7 +642,6 @@ impl Actor {
                                     // URL 已由 validate_s3_presigned_url 校验协议与非空主机，允许局域网或自建 HTTP S3。
                                     allow_insecure_http: Some(true),
                                     signal: Some(abort.clone()),
-                                    on_progress: Some(s3_progress),
                                 },
                             };
                             tsclient_rs::download_s3_file_data(&info, &mut writer, &options)

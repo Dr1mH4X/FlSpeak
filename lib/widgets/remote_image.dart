@@ -9,18 +9,16 @@ import 'package:flutter/foundation.dart'
         SynchronousFuture,
         Uint8List,
         immutable;
-import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart'
-    hide AlertDialog, ButtonStyle, SelectableText, TextButton;
+    hide ButtonStyle, SelectableText, TextButton;
 
 import '../core/image_host.dart';
 import '../core/models.dart';
-import '../core/notices.dart';
 import '../core/providers.dart';
 import '../l10n/app_localizations.dart';
 import '../theme/app_theme.dart';
-import 'common.dart';
+import 'external_url_confirm_dialog.dart';
 import 'prism.dart';
 import 'progress_ring.dart';
 
@@ -66,104 +64,21 @@ class ExternalImageApprovalsController extends Notifier<Set<String>> {
   }
 }
 
-/// 弹出外部图片加载确认对话框：展示完整可选择 URL，提供取消、复制链接与加载图片操作。
+/// 弹出外部图片加载确认对话框：展示完整 URL（点击链接即复制），提供取消与加载图片操作。
 Future<bool> showExternalImageConfirmDialog(
   BuildContext context, {
   required String url,
-}) async {
+}) {
   final l10n = AppLocalizations.of(context);
-  final scheme = Theme.of(context).colorScheme;
-  final texts = Theme.of(context).textTheme;
-  final result = await showFloatingDialog<bool>(
-    context: context,
-    child: Consumer(
-      builder: (dialogContext, ref, _) {
-        Widget actionLabel(String text) => FittedBox(
-          fit: BoxFit.scaleDown,
-          child: Text(text, maxLines: 1, softWrap: false),
-        );
-
-        final isCompact = dialogContext.isCompact;
-        final cancelButton = TextButton(
-          key: const ValueKey('external-image-cancel'),
-          style: modalActionButtonStyle(
-            dialogContext,
-            tone: ModalActionTone.secondary,
-          ),
-          onPressed: () => Navigator.of(dialogContext).pop(false),
-          child: actionLabel(l10n.commonCancel),
-        );
-        final copyButton = TextButton(
-          key: const ValueKey('external-image-copy'),
-          style: modalActionButtonStyle(
-            dialogContext,
-            tone: ModalActionTone.secondary,
-          ),
-          onPressed: () {
-            unawaited(Clipboard.setData(ClipboardData(text: url)));
-            ref
-                .read(noticeCenterProvider.notifier)
-                .show(l10n.aboutCopySuccess, tone: NoticeTone.info);
-          },
-          child: actionLabel(l10n.chatExternalImageCopyLink),
-        );
-        final loadButton = TextButton(
-          key: const ValueKey('external-image-load'),
-          style: modalActionButtonStyle(
-            dialogContext,
-            tone: ModalActionTone.primary,
-          ),
-          onPressed: () => Navigator.of(dialogContext).pop(true),
-          child: actionLabel(l10n.chatExternalImageConfirmLoad),
-        );
-
-        return AlertDialog(
-          title: l10n.chatExternalImageConfirmTitle,
-          padding: const EdgeInsets.fromLTRB(13, 6, 13, 13),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 17),
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxHeight: 240),
-                  child: SingleChildScrollView(
-                    child: SelectableText(
-                      url,
-                      style: texts.bodyMedium?.copyWith(
-                        color: scheme.onSurface,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 17),
-              Padding(
-                padding: const EdgeInsets.all(3),
-                child: isCompact
-                    ? Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        spacing: 8,
-                        children: [loadButton, copyButton, cancelButton],
-                      )
-                    : Row(
-                        spacing: 8,
-                        children: [
-                          Expanded(child: cancelButton),
-                          Expanded(child: copyButton),
-                          Expanded(child: loadButton),
-                        ],
-                      ),
-              ),
-            ],
-          ),
-        );
-      },
-    ),
+  return showExternalUrlConfirmDialog(
+    context,
+    title: l10n.chatExternalImageConfirmTitle,
+    url: url,
+    confirmLabel: l10n.chatExternalImageConfirmLoad,
+    urlKey: const ValueKey('external-image-url'),
+    cancelKey: const ValueKey('external-image-cancel'),
+    confirmKey: const ValueKey('external-image-load'),
   );
-  return result ?? false;
 }
 
 class _SharedImageTransfer {

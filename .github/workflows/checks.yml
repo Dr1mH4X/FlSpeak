@@ -61,7 +61,7 @@ jobs:
         run: flutter pub get
 
       - name: Check format
-        run: dart format --output=none --set-exit-if-changed lib setup.dart
+        run: dart format --output=none --set-exit-if-changed lib tool/setup.dart
 
       - name: Analyze
         run: flutter analyze --no-fatal-infos

@@ -1,8 +1,11 @@
 import 'dart:math' as math;
 
+import 'package:flspeak/localization.dart';
+import 'package:flspeak/l10n/app_localizations.dart';
 import 'package:flspeak/theme/app_theme.dart';
-import 'package:flspeak/widgets/prism.dart' show SurfaceLevel;
-import 'package:material_ui/material_ui.dart';
+import 'package:flspeak/widgets/prism.dart'
+    show ElevatedSurfaceExt, InputDecorationTheme, PrismRootScope, SurfaceLevel;
+import 'package:material_ui/material_ui.dart' hide InputDecorationTheme;
 import 'package:flutter_test/flutter_test.dart';
 
 double _contrastRatio(Color a, Color b) {
@@ -114,17 +117,116 @@ void main() {
             greaterThanOrEqualTo(3.0),
           );
 
-          final inputBorder =
-              theme.inputDecorationTheme.border as AppInputBorder;
-          final enabledInputBorder =
-              theme.inputDecorationTheme.enabledBorder as AppInputBorder;
-          expect(inputBorder.borderSide.color, scheme.outline);
-          expect(enabledInputBorder.borderSide.color, scheme.outline);
-
           final outlinedSide = theme.outlinedButtonTheme.style?.side?.resolve(
             const {},
           );
           expect(outlinedSide?.color, scheme.outline);
+        },
+      );
+    }
+
+    for (final (label, brightness, pureBlack) in const [
+      ('light', Brightness.light, false),
+      ('dark', Brightness.dark, false),
+      ('pureBlack', Brightness.dark, true),
+    ]) {
+      testWidgets(
+        'InputDecorationTheme is borderless at rest with distinct fill surface in $label mode',
+        (tester) async {
+          final theme = buildAppTheme(brightness, pureBlack: pureBlack);
+          final prismScheme = buildPrismColorScheme(
+            brightness: brightness,
+            pureBlack: pureBlack,
+          );
+          final scheme = theme.colorScheme;
+          final inputTheme = theme.inputDecorationTheme;
+
+          final border = inputTheme.border as AppInputBorder;
+          final enabledBorder = inputTheme.enabledBorder as AppInputBorder;
+          final disabledBorder = inputTheme.disabledBorder as AppInputBorder;
+          final focusedBorder = inputTheme.focusedBorder as AppInputBorder;
+          final errorBorder = inputTheme.errorBorder as AppInputBorder;
+          final focusedErrorBorder =
+              inputTheme.focusedErrorBorder as AppInputBorder;
+
+          expect(border.borderSide, BorderSide.none);
+          expect(enabledBorder.borderSide, BorderSide.none);
+          expect(disabledBorder.borderSide, BorderSide.none);
+          expect(focusedBorder.borderSide.color, scheme.primary);
+          expect(focusedBorder.borderSide.width, 2);
+          expect(errorBorder.borderSide.color, scheme.error);
+          expect(errorBorder.borderSide.width, greaterThanOrEqualTo(1.5));
+          expect(focusedErrorBorder.borderSide.color, scheme.error);
+          expect(focusedErrorBorder.borderSide.width, 2);
+
+          // Ensure withAppShapes preserves BorderSide.none and never restores outline.
+          final reshaped = theme.withAppShapes.inputDecorationTheme;
+          expect(reshaped.border?.borderSide, BorderSide.none);
+
+          final fillColor = inputTheme.fillColor!;
+          final floatingSurface = surfaceColorFor(
+            floatingSurfaceLevelFor(prismScheme),
+            prismScheme,
+          );
+          final cardSurface = surfaceColorFor(SurfaceLevel.card, prismScheme);
+          final pageSurface = surfaceColorFor(SurfaceLevel.page, prismScheme);
+          final sheetSurface = surfaceColorFor(
+            SurfaceLevel.page,
+            prismScheme.elevated,
+          );
+
+          expect(fillColor, isNot(floatingSurface));
+          expect(fillColor, isNot(cardSurface));
+          expect(fillColor, isNot(pageSurface));
+          expect(fillColor, isNot(sheetSurface));
+          expect(
+            _contrastRatio(scheme.onSurface, fillColor),
+            greaterThanOrEqualTo(4.5),
+          );
+          expect(
+            _contrastRatio(scheme.onSurfaceVariant, fillColor),
+            greaterThanOrEqualTo(4.5),
+          );
+
+          late Color? prismFillColor;
+          late BorderSide? prismBorderSide;
+          late BorderSide? prismEnabledSide;
+          late BorderSide? prismDisabledSide;
+          late BorderSide? prismFocusedSide;
+          late BorderSide? prismErrorSide;
+
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: theme,
+              localizationsDelegates: appLocalizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              builder: (context, child) => PrismRootScope(
+                brightness: brightness,
+                pureBlack: pureBlack,
+                child: child!,
+              ),
+              home: Builder(
+                builder: (context) {
+                  final data = InputDecorationTheme.of(context);
+                  prismFillColor = data.fillColor;
+                  prismBorderSide = data.border?.borderSide;
+                  prismEnabledSide = data.enabledBorder?.borderSide;
+                  prismDisabledSide = data.disabledBorder?.borderSide;
+                  prismFocusedSide = data.focusedBorder?.borderSide;
+                  prismErrorSide = data.errorBorder?.borderSide;
+                  return const SizedBox.shrink();
+                },
+              ),
+            ),
+          );
+
+          expect(prismFillColor, fillColor);
+          expect(prismBorderSide, BorderSide.none);
+          expect(prismEnabledSide, BorderSide.none);
+          expect(prismDisabledSide, BorderSide.none);
+          expect(prismFocusedSide?.color, prismScheme.primary);
+          expect(prismFocusedSide?.width, 2);
+          expect(prismErrorSide?.color, prismScheme.error);
         },
       );
     }

@@ -1009,6 +1009,36 @@ void main() {
     expect(container.read(preferencesProvider).nickname, 'Bob');
   });
 
+  test('syncMirroredNickname invalidates in-flight async saves so stale nickname cannot roll back memory state', () async {
+    final inFlightSave = Completer<SessionPreferences>();
+    final store = _OutOfOrderPreferencesStore(
+      (_) => inFlightSave.future,
+      initial: const SessionPreferences(nickname: 'OldNick'),
+    );
+    final container = ProviderContainer(
+      overrides: [preferencesStoreProvider.overrideWithValue(store)],
+    );
+    addTearDown(container.dispose);
+
+    final notifier = container.read(preferencesProvider.notifier);
+    // Trigger an async persistence write carrying OldNick.
+    notifier.setTheme(AppThemePreference.dark);
+    // Rust mirrors a new active identity nickname before the disk save returns.
+    notifier.syncMirroredNickname('MirroredNick');
+    expect(container.read(preferencesProvider).nickname, 'MirroredNick');
+
+    // The stale save resolves with OldNick: must NOT overwrite MirroredNick.
+    inFlightSave.complete(
+      const SessionPreferences(
+        nickname: 'OldNick',
+        theme: AppThemePreference.dark,
+      ),
+    );
+    await Future<void>.delayed(Duration.zero);
+    expect(container.read(preferencesProvider).nickname, 'MirroredNick');
+    expect(container.read(preferencesProvider).theme, AppThemePreference.dark);
+  });
+
   test('FFI preference save invokes a single async write and skips audio updates when only UI changes', () async {
     final ffiCalls = <({String uiJson, bool? noiseSuppression})>[];
     var persistedAudioNoise = true;
@@ -1046,74 +1076,127 @@ void main() {
     expect(ffiCalls.last.noiseSuppression, isNull);
   });
 
-  test(
-    'collapsedChannels defaults empty, sanitizes malformed json, round-trips, and migrates across server rename',
-    () async {
-      const defaults = SessionPreferences(nickname: 'TreeUser');
-      expect(defaults.collapsedChannels, isEmpty);
-      expect(defaults.collapsedChannelsFor('srv-a:9987'), isEmpty);
+  test('collapsedChannels defaults empty, sanitizes malformed json, round-trips, and migrates across server rename', () async {
+    const defaults = SessionPreferences(nickname: 'TreeUser');
+    expect(defaults.collapsedChannels, isEmpty);
+    expect(defaults.collapsedChannelsFor('srv-a:9987'), isEmpty);
 
-      final parsed = SessionPreferences.fromJson(const <String, Object?>{
-        'schemaVersion': 6,
-        'ui': <String, Object?>{
-          'nickname': 'TreeUser',
-          'collapsedChannels': <String, Object?>{
-            'srv-a:9987': <Object?>[10, 0, 5, 10, -3, 'bad'],
-            '   ': <Object?>[1, 2],
-            'srv-empty': <Object?>[0, -1],
-            'srv-bad': 'not-a-list',
-          },
+    final parsed = SessionPreferences.fromJson(const <String, Object?>{
+      'schemaVersion': 6,
+      'ui': <String, Object?>{
+        'nickname': 'TreeUser',
+        'collapsedChannels': <String, Object?>{
+          'srv-a:9987': <Object?>[10, 0, 5, 10, -3, 'bad'],
+          '   ': <Object?>[1, 2],
+          'srv-empty': <Object?>[0, -1],
+          'srv-bad': 'not-a-list',
         },
-      });
-      expect(parsed.collapsedChannelsFor('srv-a:9987'), equals({5, 10}));
-      expect(parsed.collapsedChannels.containsKey('srv-empty'), isFalse);
-      expect(parsed.collapsedChannels.containsKey('srv-bad'), isFalse);
-      expect(parsed.toJson()['collapsedChannels'], equals({'srv-a:9987': [5, 10]}));
+      },
+    });
+    expect(parsed.collapsedChannelsFor('srv-a:9987'), equals({5, 10}));
+    expect(parsed.collapsedChannels.containsKey('srv-empty'), isFalse);
+    expect(parsed.collapsedChannels.containsKey('srv-bad'), isFalse);
+    expect(
+      parsed.toJson()['collapsedChannels'],
+      equals({
+        'srv-a:9987': [5, 10],
+      }),
+    );
 
-      final directory = await Directory.systemTemp.createTemp(
-        'flspeak-collapsed-channels-',
-      );
-      addTearDown(() => _deleteTempDir(directory));
-      final path = '${directory.path}/preferences.json';
-      final store = await PreferencesStore.load(path);
-      final container = ProviderContainer(
-        overrides: [preferencesStoreProvider.overrideWithValue(store)],
-      );
-      addTearDown(container.dispose);
+    final directory = await Directory.systemTemp.createTemp(
+      'flspeak-collapsed-channels-',
+    );
+    addTearDown(() => _deleteTempDir(directory));
+    final path = '${directory.path}/preferences.json';
+    final store = await PreferencesStore.load(path);
+    final container = ProviderContainer(
+      overrides: [preferencesStoreProvider.overrideWithValue(store)],
+    );
+    addTearDown(container.dispose);
 
-      final controller = container.read(preferencesProvider.notifier);
-      controller.toggleCollapsedChannel('srv-a:9987', 7);
-      controller.setChannelCollapsed('srv-a:9987', 3, true);
-      expect(
-        container.read(preferencesProvider).collapsedChannelsFor('srv-a:9987'),
-        equals({3, 7}),
-      );
+    final controller = container.read(preferencesProvider.notifier);
+    controller.toggleCollapsedChannel('srv-a:9987', 7);
+    controller.setChannelCollapsed('srv-a:9987', 3, true);
+    expect(
+      container.read(preferencesProvider).collapsedChannelsFor('srv-a:9987'),
+      equals({3, 7}),
+    );
 
-      controller.moveServerPreferences('srv-a:9987', 'srv-b:9999');
-      expect(
-        container.read(preferencesProvider).collapsedChannelsFor('srv-a:9987'),
-        isEmpty,
-      );
-      expect(
-        container.read(preferencesProvider).collapsedChannelsFor('srv-b:9999'),
-        equals({3, 7}),
-      );
+    controller.moveServerPreferences('srv-a:9987', 'srv-b:9999');
+    expect(
+      container.read(preferencesProvider).collapsedChannelsFor('srv-a:9987'),
+      isEmpty,
+    );
+    expect(
+      container.read(preferencesProvider).collapsedChannelsFor('srv-b:9999'),
+      equals({3, 7}),
+    );
 
-      controller.toggleCollapsedChannel('srv-b:9999', 7);
-      expect(
-        container.read(preferencesProvider).collapsedChannelsFor('srv-b:9999'),
-        equals({3}),
-      );
+    controller.toggleCollapsedChannel('srv-b:9999', 7);
+    expect(
+      container.read(preferencesProvider).collapsedChannelsFor('srv-b:9999'),
+      equals({3}),
+    );
 
-      await store.flush();
-      final reopened = await PreferencesStore.load(path);
-      expect(reopened.current.collapsedChannelsFor('srv-b:9999'), equals({3}));
-    },
-  );
+    await store.flush();
+    final reopened = await PreferencesStore.load(path);
+    expect(reopened.current.collapsedChannelsFor('srv-b:9999'), equals({3}));
+  });
+
+  test('showServerQueryClients defaults false, serializes under showServerQueryClients, and persists', () async {
+    const defaults = SessionPreferences(nickname: 'QueryPrefUser');
+    expect(defaults.showServerQueryClients, isFalse);
+    expect(defaults.toJson()['showServerQueryClients'], isFalse);
+
+    expect(
+      SessionPreferences.fromJson(const <String, Object?>{
+        'nickname': 'LegacyUser',
+      }).showServerQueryClients,
+      isFalse,
+    );
+    expect(
+      SessionPreferences.fromJson(const <String, Object?>{
+        'ui': <String, Object?>{
+          'nickname': 'EnabledUser',
+          'showServerQueryClients': true,
+        },
+      }).showServerQueryClients,
+      isTrue,
+    );
+    expect(
+      SessionPreferences.fromJson(const <String, Object?>{
+        'ui': <String, Object?>{
+          'nickname': 'MalformedUser',
+          'showServerQueryClients': 'yes',
+        },
+      }).showServerQueryClients,
+      isFalse,
+    );
+
+    final directory = await Directory.systemTemp.createTemp('flspeak-show-sq-');
+    addTearDown(() => _deleteTempDir(directory));
+    final path = '${directory.path}/preferences.json';
+    final store = await PreferencesStore.load(path);
+    final container = ProviderContainer(
+      overrides: [preferencesStoreProvider.overrideWithValue(store)],
+    );
+    addTearDown(container.dispose);
+
+    expect(container.read(preferencesProvider).showServerQueryClients, isFalse);
+    container
+        .read(preferencesProvider.notifier)
+        .setShowServerQueryClients(true);
+    expect(container.read(preferencesProvider).showServerQueryClients, isTrue);
+
+    await store.flush();
+    final reopened = await PreferencesStore.load(path);
+    expect(reopened.current.showServerQueryClients, isTrue);
+  });
 }
 
 class _OutOfOrderPreferencesStore extends PreferencesStore {
-  _OutOfOrderPreferencesStore(this._onSave) : super.inMemory();
+  _OutOfOrderPreferencesStore(this._onSave, {SessionPreferences? initial})
+    : super.inMemory(preferences: initial);
 
   final Future<SessionPreferences> Function(SessionPreferences) _onSave;
 

@@ -12,7 +12,7 @@ mod sound_cues;
 mod streams;
 mod telemetry;
 #[cfg(test)]
-pub(super) mod test_support;
+pub(crate) mod test_support;
 #[cfg(test)]
 mod tests_integration;
 mod transfers;
@@ -40,7 +40,7 @@ use tsclient_rs::{
     PluginCommandEvent,
 };
 
-use crate::store::{self, identity_path};
+use crate::store;
 use crate::streams::{StreamEndReason, StreamView};
 use crate::{
     AudioDeviceView, AudioDevicesView, AudioSettings, BotCommandView, ChannelView, ClientType,
@@ -65,6 +65,8 @@ pub(crate) struct HydrationMirrorState {
     pub(crate) connection_epoch: u64,
     pub(crate) active_server_id: Option<String>,
     pub(crate) servers: Vec<ServerProfile>,
+    pub(crate) identities: crate::IdentityListView,
+    pub(crate) connected_identity_id: Option<String>,
     pub(crate) server_icons: Vec<(String, Arc<[u8]>)>,
     pub(crate) channels: Option<Arc<Vec<ChannelView>>>,
     pub(crate) clients: Vec<Arc<ClientView>>,
@@ -80,6 +82,7 @@ pub(crate) struct HydrationMirrorState {
     pub(crate) watching_stream_id: Option<String>,
     pub(crate) network: Option<crate::NetworkTelemetry>,
     pub(crate) identity_upgrade_target: Option<i32>,
+    pub(crate) identity_upgrade_identity_id: Option<String>,
     pub(crate) power_mode: PowerMode,
     pub(crate) member_audio: Vec<MemberAudioOverride>,
     pub(crate) sound_cues: SoundCuesSettings,
@@ -93,6 +96,8 @@ impl HydrationMirrorState {
             active_server_id: self.active_server_id.clone(),
             servers: self.servers.clone(),
             secrets_locked: SettingsManager::is_secrets_locked(),
+            identities: self.identities.clone(),
+            connected_identity_id: self.connected_identity_id.clone(),
             server_icons: self
                 .server_icons
                 .iter()
@@ -115,6 +120,7 @@ impl HydrationMirrorState {
             watching_stream_id: self.watching_stream_id.clone(),
             network: self.network.clone(),
             identity_upgrade_target: self.identity_upgrade_target,
+            identity_upgrade_identity_id: self.identity_upgrade_identity_id.clone(),
             power_mode: self.power_mode,
             active_transfer_count,
             member_audio: self.member_audio.clone(),
@@ -202,6 +208,12 @@ impl HydrationMirror {
         Some(state.to_headless_tray_snapshot())
     }
 
+    fn read_active_identity_id_live(&self) -> Option<String> {
+        let guard = self.snapshot.read();
+        let state = guard.as_ref()?;
+        Some(state.identities.active_identity_id.clone())
+    }
+
     async fn read_or_wait_with<T>(
         &self,
         commands: &mpsc::UnboundedSender<SessionCommand>,
@@ -249,6 +261,14 @@ impl HydrationMirror {
         commands: &mpsc::UnboundedSender<SessionCommand>,
     ) -> Result<crate::HeadlessTraySnapshot, SessionError> {
         self.read_or_wait_with(commands, Self::read_tray_live).await
+    }
+
+    pub(crate) async fn read_active_identity_id_or_wait(
+        &self,
+        commands: &mpsc::UnboundedSender<SessionCommand>,
+    ) -> Result<String, SessionError> {
+        self.read_or_wait_with(commands, Self::read_active_identity_id_live)
+            .await
     }
 }
 
@@ -346,6 +366,9 @@ impl ConnectAbortControl {
 /// 音频线程到 actor 的事件队列，溢出时丢的是语音包而不是协议命令。
 pub(crate) const AUDIO_EVENT_CAPACITY: usize = 64;
 
+/// 音频设备拓扑变更通知的防抖窗口，合并短时间内的连续热插拔与默认设备切换事件。
+const AUDIO_TOPOLOGY_DEBOUNCE: Duration = Duration::from_millis(250);
+
 #[derive(Debug)]
 pub(crate) struct StreamJoinResponse {
     pub(super) epoch: u64,
@@ -375,7 +398,7 @@ pub(crate) enum SessionSignal {
     },
     ClientJoined {
         epoch: u64,
-        client: ClientView,
+        client: Box<ClientView>,
         avatar_hash: Option<String>,
     },
     ClientMoved {
@@ -384,15 +407,9 @@ pub(crate) enum SessionSignal {
         channel_id: u64,
     },
     /// ViewStore 就绪或版本推进：触发 Actor 从 `Client::channels()` / `Client::clients()` 同步视图。
-    ViewUpdated {
-        epoch: u64,
-        revision: u64,
-    },
+    ViewUpdated { epoch: u64, revision: u64 },
     /// 服务端取消了某个频道的订阅（`notifychannelunsubscribed`）。
-    ChannelUnsubscribed {
-        epoch: u64,
-        channel_id: u64,
-    },
+    ChannelUnsubscribed { epoch: u64, channel_id: u64 },
     /// 服务端实时频道创建通知（`notifychannelcreated`）。
     ChannelCreated {
         epoch: u64,
@@ -414,15 +431,9 @@ pub(crate) enum SessionSignal {
         event: Box<tsclient_rs::ChannelDeletedEvent>,
     },
     /// 服务端频道描述变更通知（`notifychanneldescriptionchanged`）。
-    ChannelDescriptionChanged {
-        epoch: u64,
-        channel_id: u64,
-    },
+    ChannelDescriptionChanged { epoch: u64, channel_id: u64 },
     /// 服务端频道密码状态变更通知（`notifychannelpasswordchanged`）。
-    ChannelPasswordChanged {
-        epoch: u64,
-        channel_id: u64,
-    },
+    ChannelPasswordChanged { epoch: u64, channel_id: u64 },
     /// 私聊对端正在输入通知（`notifyclientchatcomposing`）。
     ClientChatComposing {
         epoch: u64,
@@ -430,14 +441,27 @@ pub(crate) enum SessionSignal {
         uid: String,
     },
     /// 私聊对端关闭私聊通知（`notifyclientchatclosed`）。
-    ClientChatClosed {
-        epoch: u64,
-        client_id: i32,
-    },
+    ClientChatClosed { epoch: u64, client_id: i32 },
     /// 成员属性差量或合并快照变更：经 Actor 统一处理头像三态补丁、自身权限组与语音标志。
     ClientUpdated {
         epoch: u64,
         event: Box<tsclient_rs::ClientUpdatedEvent>,
+    },
+    /// 成员服务器组增删通知（`notifyservergroupclientadded` / `notifyservergroupclientdeleted`）。
+    ClientServerGroupChanged {
+        epoch: u64,
+        client_id: i32,
+        uid: String,
+        group_id: u64,
+        added: bool,
+    },
+    /// 成员频道组变更通知（`notifyclientchannelgroupchanged`）。
+    ClientChannelGroupChanged {
+        epoch: u64,
+        client_id: i32,
+        channel_id: u64,
+        channel_group_id: u64,
+        inherited_channel_id: u64,
     },
     Disconnected {
         epoch: u64,
@@ -453,6 +477,7 @@ pub(crate) enum SessionSignal {
     ClientLeft {
         epoch: u64,
         id: i32,
+        previous_is_server_query: Option<bool>,
     },
     PluginCommand {
         epoch: u64,
@@ -522,10 +547,7 @@ pub(crate) enum SessionSignal {
         items: Vec<HashMap<String, String>>,
     },
     /// `initserver` / `notifyserveredited` / `notifyserverupdated` 带来的服务器图标变化。
-    ServerInfoUpdated {
-        epoch: u64,
-        icon_id: Option<u32>,
-    },
+    ServerInfoUpdated { epoch: u64, icon_id: Option<u32> },
     /// 当前连接的服务器自定义图标下载完成。
     ServerIconFetched {
         epoch: u64,
@@ -600,9 +622,7 @@ pub(crate) enum SessionSignal {
         abort: AbortSignal,
     },
     /// 单次 TCP 传输任务结束后，回交 Actor 清理服务端传输 ID 映射。
-    TransferFinishedCleanup {
-        id: u64,
-    },
+    TransferFinishedCleanup { id: u64 },
     /// 频道聊天图片磁盘缓存读取完成。
     ChannelImageDiskLoaded {
         epoch: u64,
@@ -620,10 +640,7 @@ pub(crate) enum SessionSignal {
         result: Result<Vec<u8>, SessionError>,
     },
     /// 开放协议延迟定时器触发（去抖尾随广播或失败单次重试）。
-    OpenProtocolTimer {
-        epoch: u64,
-        token: TimerToken,
-    },
+    OpenProtocolTimer { epoch: u64, token: TimerToken },
     /// 开放协议非阻塞发送结果回传，用于确认成功、防洪熔断或回滚限流状态。
     OpenProtocolSendResult {
         epoch: u64,
@@ -634,18 +651,17 @@ pub(crate) enum SessionSignal {
         error: Option<String>,
     },
     /// 节流/退避延迟后的自身语音状态上报。
-    ReportVoiceFlags {
-        epoch: u64,
-        seq: u64,
-    },
+    ReportVoiceFlags { epoch: u64, seq: u64 },
     /// 权限变更通知，经 actor 串行化以支持低占用休眠合并。
-    AccessChanged {
+    #[cfg(test)]
+    AccessChanged { epoch: u64 },
+    /// `notifyclientneededpermissions` 推送的单条自身权限更新。
+    OwnPermissionUpdated {
         epoch: u64,
+        params: HashMap<String, String>,
     },
     /// 休眠期间跳过了周期目录轮询，唤醒前台后执行一次确定性权威快照同步。
-    WakeupDirectorySync {
-        epoch: u64,
-    },
+    WakeupDirectorySync { epoch: u64 },
     /// 来自音频线程的非上行控制事件（状态/说话人/错误）。
     AudioControl(AudioEvent),
 }
@@ -659,6 +675,7 @@ pub(crate) struct SessionAudio {
 
 pub(crate) struct Actor {
     registry: ServerRegistry,
+    identities: crate::identity::IdentityStore,
     store_path: PathBuf,
     events: broadcast::Sender<SessionEvent>,
     commands: mpsc::UnboundedSender<SessionCommand>,
@@ -674,6 +691,7 @@ pub(crate) struct Actor {
     self_uid: Option<String>,
     self_channel_id: u64,
     active_server_id: Option<String>,
+    active_connection_identity_id: Option<String>,
     transfer_target: Option<ServerTarget>,
     reconnect: ReconnectState,
     voice_state: VoiceStateView,
@@ -690,6 +708,7 @@ pub(crate) struct Actor {
     sound_cues: SoundCuesSettings,
     sound_cues_dirty: bool,
     sound_cue_store: crate::sound_cues::SoundCueStore,
+    show_server_query_clients: bool,
     channel_roster_channel_id: u64,
     channel_peers_snapshot: HashSet<i32>,
     #[cfg(test)]
@@ -698,6 +717,8 @@ pub(crate) struct Actor {
     default_input_stable_key: Option<String>,
     active_input_stable_key: String,
     input_keys_refresh_gen: u64,
+    audio_topology_debounce_until: Option<tokio::time::Instant>,
+    audio_topology_notify_engine: bool,
     mic_gain_dirty: bool,
     capture_active: bool,
     playback_active: bool,
@@ -755,6 +776,7 @@ impl Actor {
         Self::new_with_shared(
             store_path,
             registry,
+            crate::identity::IdentityStore::in_memory_ephemeral(),
             events,
             commands,
             audio,
@@ -768,6 +790,7 @@ impl Actor {
     pub(crate) fn new_with_shared(
         store_path: PathBuf,
         registry: ServerRegistry,
+        identities: crate::identity::IdentityStore,
         events: broadcast::Sender<SessionEvent>,
         commands: mpsc::UnboundedSender<SessionCommand>,
         audio: SessionAudio,
@@ -793,10 +816,35 @@ impl Actor {
             .collect();
         let media =
             MediaTransferState::new_with_avatar_disk(&store_path, &active_server_ids, avatar_disk);
-        let mut initial_audio = if store_path.as_os_str().is_empty() {
-            AudioSettings::default()
+        let audio_sync_tx = commands.clone();
+        SettingsManager::subscribe_audio(move |audio| {
+            audio_sync_tx
+                .send(SessionCommand::SyncAudioSettings(audio.clone()))
+                .is_ok()
+        });
+        let query_sync_tx = commands.clone();
+        SettingsManager::subscribe_show_server_query_clients(move |enabled| {
+            query_sync_tx
+                .send(SessionCommand::ShowServerQueryClientsChanged(enabled))
+                .is_ok()
+        });
+        let (mut initial_audio, initial_show_server_query_clients) = if store_path
+            .as_os_str()
+            .is_empty()
+        {
+            (AudioSettings::default(), false)
         } else {
-            SettingsManager::with(|s| s.audio.clone()).unwrap_or_default()
+            match SettingsManager::with(|s| (s.audio.clone(), s.ui.show_server_query_clients)) {
+                Ok(snapshot) => snapshot,
+                Err(err) => {
+                    tracing::debug!(
+                        target: "session",
+                        error = %err,
+                        "settings manager unavailable during actor init; falling back to defaults"
+                    );
+                    (AudioSettings::default(), false)
+                }
+            }
         };
         initial_audio.normalize_mic_gains();
         initial_audio.normalize_member_audio();
@@ -817,18 +865,13 @@ impl Actor {
         );
         let _ = voice.set_noise_suppression(initial_audio.noise_suppression);
         let _ = voice.set_mic_gain_db(initial_mic_gain_db);
-        let audio_sync_tx = commands.clone();
-        SettingsManager::subscribe_audio(move |audio| {
-            audio_sync_tx
-                .send(SessionCommand::SyncAudioSettings(audio.clone()))
-                .is_ok()
-        });
         let initial_voice_state = VoiceStateView {
             mic_gain_db: initial_mic_gain_db,
             ..VoiceStateView::default()
         };
         let actor = Self {
             registry,
+            identities,
             store_path,
             events,
             commands,
@@ -844,6 +887,7 @@ impl Actor {
             self_uid: None,
             self_channel_id: 0,
             active_server_id: None,
+            active_connection_identity_id: None,
             transfer_target: None,
             reconnect: ReconnectState::default(),
             voice_state: initial_voice_state,
@@ -858,6 +902,7 @@ impl Actor {
             sound_cues: initial_sound_cues,
             sound_cues_dirty: false,
             sound_cue_store: crate::sound_cues::SoundCueStore::new(),
+            show_server_query_clients: initial_show_server_query_clients,
             channel_roster_channel_id: 0,
             channel_peers_snapshot: HashSet::new(),
             #[cfg(test)]
@@ -866,6 +911,8 @@ impl Actor {
             default_input_stable_key: None,
             active_input_stable_key: initial_active_input_key,
             input_keys_refresh_gen: 0,
+            audio_topology_debounce_until: None,
+            audio_topology_notify_engine: false,
             mic_gain_dirty: false,
             capture_active: false,
             playback_active: false,
@@ -977,6 +1024,7 @@ impl Actor {
                 self.start_next_image();
             }
             let pacer_deadline = self.media.next_pacer_deadline(now);
+            let audio_topology_deadline = self.audio_topology_debounce_until;
 
             tokio::select! {
                 command = commands.recv() => {
@@ -986,13 +1034,14 @@ impl Actor {
                             break;
                         }
                         Some(command) => {
-                            let is_image_request = matches!(
+                            let skip_image_interrupt = matches!(
                                 command,
                                 SessionCommand::FetchAvatar { .. }
                                     | SessionCommand::FetchIcon { .. }
                                     | SessionCommand::FetchChannelImage { .. }
+                                    | SessionCommand::NotifyAudioDevicesChanged
                             );
-                            if !is_image_request {
+                            if !skip_image_interrupt {
                                 self.media.interrupt_active_image();
                                 self.media.pacer.defer_for_interactive(tokio::time::Instant::now());
                             }
@@ -1032,6 +1081,15 @@ impl Actor {
                 } => {
                     self.pump_channel_image_downloads().await;
                 }
+                _ = async {
+                    match audio_topology_deadline {
+                        Some(deadline) => tokio::time::sleep_until(deadline).await,
+                        None => std::future::pending::<()>().await,
+                    }
+                } => {
+                    self.audio_topology_debounce_until = None;
+                    self.handle_audio_devices_topology_changed();
+                }
             }
         }
         let _ = stop_audio_tx.send(());
@@ -1053,7 +1111,7 @@ impl Actor {
         let view_live = self
             .client
             .as_ref()
-            .is_some_and(|client| client.view_status() == tsclient_rs::ViewStatus::Live);
+            .is_some_and(|client| client.view().status() == tsclient_rs::ViewStatus::Live);
         if view_live {
             let now = Instant::now();
             if let Some(last) = self.last_directory_sync
@@ -1081,6 +1139,7 @@ impl Actor {
         self.emit(SessionEvent::State {
             state,
             connection_epoch: self.connection_epoch,
+            connected_identity_id: self.active_connection_identity_id.clone(),
         });
         // 测试麦克风期间连上或断开服务器时，对外有效的离开状态随之切换。
         if self.refresh_effective_away() {
@@ -1101,6 +1160,66 @@ impl Actor {
         self.hydration.replace(self.build_hydration_mirror_state());
     }
 
+    pub(in crate::actor) fn is_client_visible(&self, client: &ClientView) -> bool {
+        self.show_server_query_clients || !client.is_server_query
+    }
+
+    pub(in crate::actor) fn visible_clients(&self, clients: &[ClientView]) -> Vec<ClientView> {
+        if self.show_server_query_clients {
+            return clients.to_vec();
+        }
+        clients
+            .iter()
+            .filter(|client| self.is_client_visible(client))
+            .cloned()
+            .collect()
+    }
+
+    pub(in crate::actor) fn visible_client_arcs(
+        &self,
+        clients: &[Arc<ClientView>],
+    ) -> Vec<Arc<ClientView>> {
+        if self.show_server_query_clients {
+            return clients.to_vec();
+        }
+        clients
+            .iter()
+            .filter(|client| self.is_client_visible(client))
+            .cloned()
+            .collect()
+    }
+
+    pub(in crate::actor) fn visible_clients_equal(
+        &self,
+        prev: &[Arc<ClientView>],
+        next: &[ClientView],
+    ) -> bool {
+        prev.iter()
+            .map(Arc::as_ref)
+            .filter(|client| self.is_client_visible(client))
+            .eq(next.iter().filter(|client| self.is_client_visible(client)))
+    }
+
+    pub(in crate::actor) fn set_show_server_query_clients(&mut self, enabled: bool) {
+        if self.show_server_query_clients == enabled {
+            return;
+        }
+        self.show_server_query_clients = enabled;
+        tracing::info!(
+            target: "session",
+            enabled,
+            "updated show_server_query_clients"
+        );
+        if self.self_channel_id != 0 && self.channel_roster_channel_id == self.self_channel_id {
+            self.rebuild_channel_peers_silently(self.self_channel_id);
+        }
+        if matches!(self.state, SessionState::Connected { .. })
+            && let Some((channels, clients)) = self.directory.snapshot_clone()
+        {
+            self.emit_ui_snapshot(channels, clients, false);
+        }
+    }
+
     pub(super) fn sync_hydration_directory(&self) {
         if !matches!(self.state, SessionState::Connected { .. }) {
             self.hydration.update(|snap| {
@@ -1111,9 +1230,10 @@ impl Actor {
             return;
         }
         if let Some((channels, clients)) = self.directory.snapshot_arcs() {
+            let visible = self.visible_client_arcs(&clients);
             self.hydration.update(|snap| {
                 snap.channels = Some(channels);
-                snap.clients = clients;
+                snap.clients = visible;
             });
         }
     }
@@ -1145,14 +1265,22 @@ impl Actor {
         }
         match event {
             SessionEvent::ClientJoined(client) | SessionEvent::ClientMoved(client) => {
-                if let Some(shared) = self.directory.snapshot_client_arc(client.id) {
+                if !self.is_client_visible(client) {
+                    self.hydration.update(|snap| {
+                        snap.clients.retain(|existing| existing.id != client.id);
+                    });
+                } else if let Some(shared) = self.directory.snapshot_client_arc(client.id) {
                     self.hydration.update(|snap| {
                         snapshot::upsert_sorted_client_arc(&mut snap.clients, shared);
                     });
                 }
             }
             SessionEvent::ClientUpdated(client) => {
-                if let Some(shared) = self.directory.snapshot_client_arc(client.id) {
+                if !self.is_client_visible(client) {
+                    self.hydration.update(|snap| {
+                        snap.clients.retain(|existing| existing.id != client.id);
+                    });
+                } else if let Some(shared) = self.directory.snapshot_client_arc(client.id) {
                     let mut updated = false;
                     self.hydration.update(|snap| {
                         updated = snapshot::update_existing_sorted_client_arc(
@@ -1190,6 +1318,12 @@ impl Actor {
                 self.hydration.update(|snap| {
                     snap.servers = servers;
                     snap.server_icons = server_icons;
+                });
+            }
+            SessionEvent::Identities(identities) => {
+                let identities = identities.clone();
+                self.hydration.update(|snap| {
+                    snap.identities = identities;
                 });
             }
             SessionEvent::ServerIconUpdated { .. } => {
@@ -1310,8 +1444,13 @@ impl Actor {
             }
             SessionEvent::IdentityUpgrade { .. } | SessionEvent::IdentityUpgraded { .. } => {
                 let target = self.reconnect.identity_upgrade_target();
+                let identity_id = self
+                    .reconnect
+                    .identity_upgrade_identity_id()
+                    .map(str::to_string);
                 self.hydration.update(|snap| {
                     snap.identity_upgrade_target = target;
+                    snap.identity_upgrade_identity_id = identity_id;
                 });
             }
             SessionEvent::SecretsStoreState { .. }
@@ -1321,6 +1460,7 @@ impl Actor {
             | SessionEvent::Poked { .. }
             | SessionEvent::Kicked { .. }
             | SessionEvent::AudioDevicesReset { .. }
+            | SessionEvent::AudioDevicesChanged
             | SessionEvent::Levels { .. }
             | SessionEvent::TransferStarted { .. }
             | SessionEvent::TransferProgress { .. }
@@ -1344,7 +1484,7 @@ impl Actor {
         let connected = matches!(self.state, SessionState::Connected { .. });
         let (channels, clients) = if connected {
             match self.directory.snapshot_arcs() {
-                Some((channels, clients)) => (Some(channels), clients),
+                Some((channels, clients)) => (Some(channels), self.visible_client_arcs(&clients)),
                 None => (None, Vec::new()),
             }
         } else {
@@ -1360,6 +1500,8 @@ impl Actor {
             connection_epoch: self.connection_epoch,
             active_server_id: self.active_server_id.clone(),
             servers: self.registry.profiles().to_vec(),
+            identities: self.identities.view(),
+            connected_identity_id: self.active_connection_identity_id.clone(),
             server_icons: self.media.list_server_icon_arcs(),
             channels,
             clients,
@@ -1389,6 +1531,10 @@ impl Actor {
                 None
             },
             identity_upgrade_target: self.reconnect.identity_upgrade_target(),
+            identity_upgrade_identity_id: self
+                .reconnect
+                .identity_upgrade_identity_id()
+                .map(str::to_string),
             power_mode: self.power.mode(),
             member_audio: self.member_audio.clone(),
             sound_cues: self.sound_cues.clone(),
@@ -1426,7 +1572,7 @@ impl Actor {
             .or_else(|| {
                 self.client
                     .as_ref()
-                    .and_then(|client| client.client(id))
+                    .and_then(|client| client.view().client(id))
                     .map(ClientView::from)
             })
             .unwrap_or_else(|| ClientView {
@@ -1447,6 +1593,12 @@ impl Actor {
                 channel_id,
                 ..ClientView::default()
             });
+        if client.channel_id != channel_id {
+            client.channel_group_id = None;
+            client.channel_group_inherited_channel_id = None;
+            self.directory
+                .note_client_moved_channel_cleared(id, channel_id);
+        }
         client.channel_id = channel_id;
         if Some(id) == self.self_client_id {
             self.apply_self_voice_flags_to_row(&mut client);
@@ -1459,28 +1611,42 @@ pub(super) fn protocol_error(err: tsclient_rs::Error) -> SessionError {
     crate::channel_tools::protocol_error(err)
 }
 
-/// 协议库错误的稳定日志错误码：服务器错误取其数字 id，其余按类别归并。
+/// 协议库错误的稳定日志错误码：服务器错误取其数字 code，其余按类别归并。
 pub(super) fn tsclient_error_code(err: &tsclient_rs::Error) -> String {
     match err {
-        tsclient_rs::Error::ServerError { id, .. } => id.clone(),
+        tsclient_rs::Error::ServerError { code, .. } => code.to_string(),
         tsclient_rs::Error::CommandTimeout { .. } => "timeout".into(),
-        tsclient_rs::Error::NotConnected => "not_connected".into(),
+        tsclient_rs::Error::NotConnected(_) => "not_connected".into(),
         _ => "protocol".into(),
     }
 }
 
 /// `SessionError` 的稳定日志错误码：已归一化的变体映射回服务器错误号，
 /// `Protocol` 文本中带有 `(id=NNNN)` 时提取服务器错误号。
-pub(super) fn command_error_code(err: &SessionError) -> String {
+pub(crate) fn command_error_code(err: &SessionError) -> String {
     match err {
         SessionError::ChannelPasswordRequired => "781".into(),
         SessionError::ServerPasswordRequired => "1028".into(),
         SessionError::PrivilegeKeyInvalid => "3840".into(),
         SessionError::PrivilegeKeyPermissionDenied => "2568".into(),
+        SessionError::PermissionDenied { .. } => "2568".into(),
+        SessionError::MemberUnavailable => "member_unavailable".into(),
+        SessionError::CannotKickSelf => "cannot_kick_self".into(),
+        SessionError::GroupUnavailable => "group_unavailable".into(),
         SessionError::Timeout => "timeout".into(),
         SessionError::ConnectCancelled => "cancelled".into(),
         SessionError::ConnectRejected => "rejected".into(),
         SessionError::IdentityUpgradeStarted => "identity_upgrade_started".into(),
+        SessionError::IdentityStoreLocked(_) => "identity_store_locked".into(),
+        SessionError::IdentityNotFound(_) => "identity_not_found".into(),
+        SessionError::IdentityCorrupted(_) => "identity_corrupted".into(),
+        SessionError::IdentityAlreadyExists { .. } => "identity_already_exists".into(),
+        SessionError::IdentityInUse => "identity_in_use".into(),
+        SessionError::IdentityIsLast => "identity_is_last".into(),
+        SessionError::IdentityUpgrading => "identity_upgrading".into(),
+        SessionError::IdentityImportTooLarge { .. } => "identity_import_too_large".into(),
+        SessionError::IdentityImportInvalid => "identity_import_invalid".into(),
+        SessionError::IdentityImportReadFailed => "identity_import_read_failed".into(),
         SessionError::InvalidParameterSize => "1541".into(),
         SessionError::NotConnected => "not_connected".into(),
         SessionError::Closed => "closed".into(),

@@ -310,6 +310,24 @@ abstract final class AppGlyphs {
     ], role: GlyphRole.line),
   ]);
 
+  static const upload = Glyph([
+    GlyphPolyline([
+      GlyphVertex(12, 15.2),
+      GlyphVertex(12, 4.5),
+    ], role: GlyphRole.line),
+    GlyphPolyline([
+      GlyphVertex(8.2, 8.3),
+      GlyphVertex(12, 4.5, 0.4),
+      GlyphVertex(15.8, 8.3),
+    ], role: GlyphRole.line),
+    GlyphPolyline([
+      GlyphVertex(4.5, 14.5),
+      GlyphVertex(4.5, 19.2, 2.2),
+      GlyphVertex(19.5, 19.2, 2.2),
+      GlyphVertex(19.5, 14.5),
+    ], role: GlyphRole.line),
+  ]);
+
   static const layers = Glyph([
     GlyphPolyline([
       GlyphVertex(12, 3, 1.5),
@@ -604,6 +622,13 @@ abstract final class AppGlyphs {
       GlyphVertex(20.5, 12),
       GlyphVertex(20.5, 14.8),
     ], role: GlyphRole.detail),
+  ]);
+
+  static const server = Glyph([
+    GlyphBox(3.5, 4.5, 20.5, 10.75, 2),
+    GlyphBox(3.5, 13.25, 20.5, 19.5, 2),
+    GlyphCircle(7.5, 7.625, 1.15, role: GlyphRole.detail, solid: true),
+    GlyphCircle(7.5, 16.375, 1.15, role: GlyphRole.detail, solid: true),
   ]);
 
   static const volumeUp = Glyph([

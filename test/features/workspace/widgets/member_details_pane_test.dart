@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:convert';
+
 import 'package:flspeak_ffi/flspeak_ffi.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/semantics.dart';
@@ -16,6 +19,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:flspeak/core/models.dart';
 import 'package:flspeak/core/notices.dart';
 import 'package:flspeak/core/providers.dart';
+import 'package:flspeak/core/web_panel.dart';
 import 'package:flspeak/features/workspace/widgets/channel_pane.dart';
 import 'package:flspeak/features/workspace/widgets/member_details_pane.dart';
 import 'package:flspeak/features/workspace/widgets/channel_details_pane.dart';
@@ -57,6 +61,10 @@ class _Controller extends SessionController {
     state = state.copyWith(clients: clients);
   }
 
+  void updateMemberAudio(Map<String, CoreMemberAudioOverride> overrides) {
+    state = state.copyWith(memberAudioByUid: overrides);
+  }
+
   void updateSpeaking(Set<int> speaking) {
     state = state.copyWith(speaking: speaking);
   }
@@ -67,21 +75,51 @@ class _Controller extends SessionController {
 }
 
 class _FakeCore extends Fake implements CoreSession {
+  Future<List<MemberGroupView>> Function(String uid, int clientId)?
+  memberGroupsHandler;
+  Future<Uint8List> Function(int iconId)? fetchIconHandler;
+  int memberGroupsCalls = 0;
+  final List<int> fetchedIconIds = <int>[];
+
   @override
   Future<void> queryPeerIdentity({required int targetClid}) async {}
   @override
   Future<Uint8List> fetchAvatar({required String uid}) async => Uint8List(0);
   @override
   Future<String> channelDescription({required int channelId}) async => '';
+  @override
+  Future<Uint8List> fetchIcon({required int iconId}) async {
+    fetchedIconIds.add(iconId);
+    final handler = fetchIconHandler;
+    if (handler != null) {
+      return handler(iconId);
+    }
+    return Uint8List(0);
+  }
+
+  @override
+  Future<List<MemberGroupView>> memberGroups({
+    required String uid,
+    required int clientId,
+  }) async {
+    memberGroupsCalls++;
+    final handler = memberGroupsHandler;
+    if (handler != null) {
+      return handler(uid, clientId);
+    }
+    return const [];
+  }
 }
 
 Future<ProviderContainer> _mountWorkspace(
   WidgetTester tester, {
   Widget? sidePanel,
+  _FakeCore? core,
 }) async {
+  final fakeCore = core ?? _FakeCore();
   final container = ProviderContainer(
     overrides: [
-      coreSessionProvider.overrideWithValue(_FakeCore()),
+      coreSessionProvider.overrideWithValue(fakeCore),
       sessionViewProvider.overrideWith(_Controller.new),
       sessionAccessProvider.overrideWith((ref) async => const AccessView()),
     ],
@@ -646,6 +684,739 @@ void main() {
       } finally {
         semantics.dispose();
       }
+    },
+  );
+
+  testWidgets(
+    'member details pane shows web panel row for ui:web_panel bot, keeps single divider, and confirms before launch',
+    (tester) async {
+      const bot = ClientView(
+        id: 10,
+        nickname: 'MusicBot',
+        uid: 'bot-uid',
+        channelId: 1,
+        clientType: ClientType.bot,
+        appName: 'NeteaseTSBot',
+        appVersion: '1.4.7',
+        capabilities: [kWebPanelCapability],
+        webPanel: WebPanelView(
+          url: 'https://panel.example.com/tsbot',
+          title: 'TSBot Music',
+        ),
+      );
+      final openedUrls = <String>[];
+      final container = await _mountWorkspace(
+        tester,
+        sidePanel: const SizedBox(width: 320, child: ChannelPanel()),
+      );
+      (container.read(sessionViewProvider.notifier) as _Controller)
+          .updateClients([bot]);
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('MusicBot'));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.descendant(
+          of: find.byType(MemberDetailsPane),
+          matching: find.byType(Divider),
+        ),
+        findsOneWidget,
+      );
+      final panelRow = find.byKey(const ValueKey('member-details-web-panel'));
+      expect(panelRow, findsOneWidget);
+      expect(find.text('TSBot Music'), findsOneWidget);
+
+      await tester.tap(panelRow);
+      await tester.pumpAndSettle();
+      expect(find.text(_zh.webPanelConfirmTitle), findsOneWidget);
+      expect(find.text('https://panel.example.com/tsbot'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('web-panel-cancel')));
+      await tester.pumpAndSettle();
+      expect(openedUrls, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'ServerQuery client displays terminal badge in channel tree and members pane and shows type without local volume in details',
+    (tester) async {
+      const queryPeer = ClientView(
+        id: 30,
+        nickname: 'serveradmin',
+        uid: 'serveradmin',
+        channelId: 1,
+        isServerQuery: true,
+      );
+      final container = await _mountWorkspace(
+        tester,
+        sidePanel: const SizedBox(
+          width: 320,
+          child: Column(
+            children: [
+              Expanded(child: ChannelPanel()),
+              Expanded(child: MembersPane(channelId: 1)),
+            ],
+          ),
+        ),
+      );
+      (container.read(sessionViewProvider.notifier) as _Controller)
+          .updateClients([queryPeer]);
+      await tester.pumpAndSettle();
+
+      expect(
+        find.descendant(
+          of: find.byType(ChannelPanel),
+          matching: find.byIcon(Icons.terminal_rounded),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byType(ChannelPanel),
+          matching: find.bySemanticsLabel(
+            RegExp(RegExp.escape(_zh.clientTypeServerQuery)),
+          ),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byType(MembersPane),
+          matching: find.byIcon(Icons.terminal_rounded),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byType(MembersPane),
+          matching: find.text(_zh.clientTypeServerQuery),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byType(MembersPane),
+          matching: find.text(_zh.memberListening),
+        ),
+        findsNothing,
+      );
+
+      await tester.tap(
+        find.descendant(
+          of: find.byType(ChannelPanel),
+          matching: find.text('serveradmin'),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final softwareRow = find.byKey(
+        const ValueKey('member-details-client-software'),
+      );
+      expect(softwareRow, findsOneWidget);
+      expect(
+        find.descendant(
+          of: softwareRow,
+          matching: find.text(_zh.clientTypeServerQuery),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byType(MemberDetailsPane),
+          matching: find.text(_zh.memberLocalVolume),
+        ),
+        findsNothing,
+      );
+    },
+  );
+
+  testWidgets(
+    'ServerQuery details pane hides voice hardware, priority speaker, and local mute chips while keeping away chip',
+    (tester) async {
+      const queryPeer = ClientView(
+        id: 31,
+        nickname: 'query-probe',
+        uid: 'query-probe-uid',
+        channelId: 1,
+        isServerQuery: true,
+        hasInputHardware: false,
+        hasOutputHardware: false,
+        inputMuted: true,
+        outputMuted: true,
+        outputOnlyMuted: true,
+        isPrioritySpeaker: true,
+        away: true,
+        awayMessage: 'Bot',
+      );
+      final container = await _mountWorkspace(
+        tester,
+        sidePanel: const SizedBox(width: 320, child: ChannelPanel()),
+      );
+      final controller =
+          container.read(sessionViewProvider.notifier) as _Controller;
+      controller.updateMemberAudio({
+        queryPeer.uid: const CoreMemberAudioOverride(
+          uid: 'query-probe-uid',
+          volumeOffsetPercent: -50,
+          muted: true,
+        ),
+      });
+      controller.updateClients([queryPeer]);
+      await tester.pumpAndSettle();
+
+      await tester.tap(
+        find.descendant(
+          of: find.byType(ChannelPanel),
+          matching: find.text('query-probe'),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final details = find.byType(MemberDetailsPane);
+      expect(
+        find.descendant(
+          of: details,
+          matching: find.byKey(const ValueKey('member-details-away-chip')),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: details,
+          matching: find.byKey(
+            const ValueKey('member-details-client-software'),
+          ),
+        ),
+        findsOneWidget,
+      );
+      for (final forbiddenLabel in [
+        _zh.memberLocallyMuted,
+        _zh.memberStatusPrioritySpeaker,
+        _zh.memberNoMicHardware,
+        _zh.memberMicMuted,
+        _zh.memberNoSpeakerHardware,
+        _zh.memberOutputOnlyMuted,
+        _zh.memberSpeakerMuted,
+        _zh.memberLocalVolume,
+      ]) {
+        expect(
+          find.descendant(of: details, matching: find.text(forbiddenLabel)),
+          findsNothing,
+        );
+      }
+    },
+  );
+
+  testWidgets(
+    'member details pane renders unified groups row with server and channel capsules, skips fetch for built-in iconIds, and preserves single divider',
+    (tester) async {
+      final core = _FakeCore()
+        ..memberGroupsHandler = (uid, clientId) async => const [
+          MemberGroupView(
+            channelId: 1,
+            id: 6,
+            name: 'Server Admin',
+            kind: GroupKind.server,
+            member: true,
+            canAdd: true,
+            canRemove: true,
+            iconId: 300,
+          ),
+          MemberGroupView(
+            channelId: 1,
+            id: 7,
+            name: 'Normal',
+            kind: GroupKind.server,
+            member: false,
+            canAdd: true,
+            canRemove: true,
+          ),
+          MemberGroupView(
+            channelId: 1,
+            id: 11,
+            name: 'VIP',
+            kind: GroupKind.server,
+            member: true,
+            canAdd: true,
+            canRemove: true,
+            iconId: 0,
+          ),
+          MemberGroupView(
+            channelId: 1,
+            id: 8,
+            name: 'Channel Admin',
+            kind: GroupKind.channel,
+            member: true,
+            canAdd: true,
+            canRemove: true,
+            inherited: false,
+            iconId: 100,
+          ),
+          MemberGroupView(
+            channelId: 1,
+            id: 9,
+            name: 'Guest',
+            kind: GroupKind.channel,
+            member: false,
+            canAdd: true,
+            canRemove: true,
+          ),
+        ];
+      final container = await _mountWorkspace(
+        tester,
+        sidePanel: const SizedBox(width: 320, child: ChannelPanel()),
+        core: core,
+      );
+
+      await tester.tap(find.text('Peer'));
+      await tester.pumpAndSettle();
+
+      final details = find.byType(MemberDetailsPane);
+      final groupsRow = find.byKey(const ValueKey('member-details-groups'));
+      expect(details, findsOneWidget);
+      expect(groupsRow, findsOneWidget);
+      expect(
+        find.descendant(of: groupsRow, matching: find.text(_zh.memberGroups)),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: groupsRow, matching: find.byType(Wrap)),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: details, matching: find.byType(Divider)),
+        findsOneWidget,
+      );
+
+      // Both owned server groups and owned channel group sit inside the single Wrap.
+      final groupsWrap = find.descendant(
+        of: groupsRow,
+        matching: find.byType(Wrap),
+      );
+      expect(
+        find.descendant(
+          of: groupsWrap,
+          matching: find.byKey(const ValueKey('member-details-server-group-6')),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: groupsWrap,
+          matching: find.byKey(
+            const ValueKey('member-details-server-group-11'),
+          ),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: groupsWrap,
+          matching: find.byKey(
+            const ValueKey('member-details-channel-group-8'),
+          ),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('member-details-server-group-7')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('member-details-channel-group-inherited-8')),
+        findsNothing,
+      );
+      expect(find.text('Server Admin'), findsOneWidget);
+      expect(find.text('VIP'), findsOneWidget);
+      expect(find.text('Channel Admin'), findsOneWidget);
+      expect(find.text('Normal'), findsNothing);
+      expect(find.text('Guest'), findsNothing);
+
+      // Built-in iconIds (<= 600) must not trigger remote fetchIcon calls.
+      expect(core.fetchedIconIds, isEmpty);
+
+      // Capsules use borderless AppShape.full with elevated block surface distinct from SurfaceCard.
+      final prismScheme = buildPrismColorScheme(brightness: Brightness.light);
+      final serverCapsuleBox = tester.widget<DecoratedBox>(
+        find
+            .descendant(
+              of: find.byKey(const ValueKey('member-details-server-group-6')),
+              matching: find.byType(DecoratedBox),
+            )
+            .first,
+      );
+      final serverCapsuleDecoration =
+          serverCapsuleBox.decoration as ShapeDecoration;
+      expect(serverCapsuleDecoration.shape, AppShape.full);
+      expect(
+        serverCapsuleDecoration.color,
+        surfaceColorFor(SurfaceLevel.block, prismScheme),
+      );
+      expect(
+        serverCapsuleDecoration.color,
+        isNot(surfaceColorFor(SurfaceLevel.card, prismScheme)),
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('member-details-server-group-6')),
+          matching: find.byWidgetPredicate(
+            (w) =>
+                w is GlyphIcon &&
+                w.glyph == AppGlyphs.server &&
+                w.size == IconSizes.state,
+          ),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('member-details-server-group-11')),
+          matching: find.byWidgetPredicate(
+            (w) =>
+                w is GlyphIcon &&
+                w.glyph == AppGlyphs.server &&
+                w.size == IconSizes.state,
+          ),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('member-details-channel-group-8')),
+          matching: find.byWidgetPredicate(
+            (w) =>
+                w is GlyphIcon &&
+                w.glyph == AppGlyphs.volumeUp &&
+                w.size == IconSizes.state,
+          ),
+        ),
+        findsOneWidget,
+      );
+      expect(container.read(noticeCenterProvider), isEmpty);
+    },
+  );
+
+  testWidgets(
+    'member details pane loads custom remote group icons (> 600) and falls back silently on error or corrupt bytes',
+    (tester) async {
+      const validCustomIconId = 3763318035;
+      const failedCustomIconId = 3763318036;
+      const corruptCustomIconId = 3763318037;
+      final validPng = base64Decode(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNIcznzHwAFAAJ2x7r4FgAAAABJRU5ErkJggg==',
+      );
+      final core = _FakeCore();
+      core.memberGroupsHandler = (uid, clientId) async => const [
+        MemberGroupView(
+          channelId: 1,
+          id: 6,
+          name: 'Custom Server',
+          kind: GroupKind.server,
+          member: true,
+          canAdd: true,
+          canRemove: true,
+          iconId: validCustomIconId,
+        ),
+        MemberGroupView(
+          channelId: 1,
+          id: 7,
+          name: 'Failed Icon',
+          kind: GroupKind.server,
+          member: true,
+          canAdd: true,
+          canRemove: true,
+          iconId: failedCustomIconId,
+        ),
+        MemberGroupView(
+          channelId: 1,
+          id: 8,
+          name: 'Corrupt Channel',
+          kind: GroupKind.channel,
+          member: true,
+          canAdd: true,
+          canRemove: true,
+          iconId: corruptCustomIconId,
+        ),
+      ];
+      core.fetchIconHandler = (iconId) async {
+        if (iconId == validCustomIconId) return validPng;
+        if (iconId == corruptCustomIconId) {
+          return Uint8List.fromList([0, 1, 2, 3]);
+        }
+        throw const CoreError.fileNotFound();
+      };
+
+      await _mountWorkspace(
+        tester,
+        sidePanel: const SizedBox(width: 320, child: ChannelPanel()),
+        core: core,
+      );
+
+      await tester.tap(find.text('Peer'));
+      for (var frame = 0; frame < 15; frame++) {
+        await tester.pump();
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 15)),
+        );
+      }
+
+      expect(
+        core.fetchedIconIds,
+        containsAll([
+          validCustomIconId,
+          failedCustomIconId,
+          corruptCustomIconId,
+        ]),
+      );
+
+      // Valid custom icon renders Image.memory inside ClipRSuperellipse at 14×14.
+      final validCapsule = find.byKey(
+        const ValueKey('member-details-server-group-6'),
+      );
+      final imageFinder = find.descendant(
+        of: validCapsule,
+        matching: find.byType(Image),
+      );
+      expect(imageFinder, findsOneWidget);
+      expect(
+        find.descendant(
+          of: validCapsule,
+          matching: find.byType(ClipRSuperellipse),
+        ),
+        findsOneWidget,
+      );
+      expect(tester.getSize(imageFinder), const Size.square(IconSizes.state));
+
+      // Failed remote icon falls back silently to AppGlyphs.server (zero spinner/refresh icon).
+      final failedCapsule = find.byKey(
+        const ValueKey('member-details-server-group-7'),
+      );
+      expect(
+        find.descendant(
+          of: failedCapsule,
+          matching: find.byWidgetPredicate(
+            (w) =>
+                w is GlyphIcon &&
+                w.glyph == AppGlyphs.server &&
+                w.size == IconSizes.state,
+          ),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: failedCapsule,
+          matching: find.byIcon(Icons.refresh_rounded),
+        ),
+        findsNothing,
+      );
+
+      // Corrupt image bytes fall back silently to AppGlyphs.volumeUp.
+      final corruptCapsule = find.byKey(
+        const ValueKey('member-details-channel-group-8'),
+      );
+      expect(
+        find.descendant(
+          of: corruptCapsule,
+          matching: find.byWidgetPredicate(
+            (w) =>
+                w is GlyphIcon &&
+                w.glyph == AppGlyphs.volumeUp &&
+                w.size == IconSizes.state,
+          ),
+        ),
+        findsOneWidget,
+      );
+    },
+  );
+
+  testWidgets(
+    'member details pane appends async groups row after static attributes without shifting UID row vertically',
+    (tester) async {
+      final completer = Completer<List<MemberGroupView>>();
+      final core = _FakeCore()
+        ..memberGroupsHandler = (uid, clientId) => completer.future;
+      await _mountWorkspace(
+        tester,
+        sidePanel: const SizedBox(width: 320, child: ChannelPanel()),
+        core: core,
+      );
+
+      await tester.tap(find.text('Peer'));
+      await tester.pump();
+      await tester.pump();
+
+      final uidFinder = find.byKey(const ValueKey('member-details-uid'));
+      expect(uidFinder, findsOneWidget);
+      final beforePos = tester.getTopLeft(uidFinder);
+      expect(find.byKey(const ValueKey('member-details-groups')), findsNothing);
+
+      completer.complete(const [
+        MemberGroupView(
+          channelId: 1,
+          id: 6,
+          name: 'Server Admin',
+          kind: GroupKind.server,
+          member: true,
+          canAdd: true,
+          canRemove: true,
+        ),
+        MemberGroupView(
+          channelId: 1,
+          id: 8,
+          name: 'Channel Admin',
+          kind: GroupKind.channel,
+          member: true,
+          canAdd: true,
+          canRemove: true,
+        ),
+      ]);
+      await tester.pumpAndSettle();
+
+      final afterPos = tester.getTopLeft(uidFinder);
+      expect(afterPos, beforePos);
+      final groupsTop = tester
+          .getTopLeft(find.byKey(const ValueKey('member-details-groups')))
+          .dy;
+      expect(groupsTop, greaterThan(afterPos.dy));
+    },
+  );
+
+  testWidgets(
+    'member details pane shows inherited channel group source name below Wrap and fallback without notifying NoticeCenter',
+    (tester) async {
+      final core = _FakeCore()
+        ..memberGroupsHandler = (uid, clientId) async => const [
+          MemberGroupView(
+            channelId: 1,
+            id: 6,
+            name: 'Server Admin',
+            kind: GroupKind.server,
+            member: true,
+            canAdd: true,
+            canRemove: true,
+          ),
+          MemberGroupView(
+            channelId: 1,
+            id: 8,
+            name: 'Channel Admin',
+            kind: GroupKind.channel,
+            member: true,
+            canAdd: true,
+            canRemove: true,
+            inherited: true,
+            inheritedChannelId: 2,
+          ),
+        ];
+      final container = await _mountWorkspace(
+        tester,
+        sidePanel: const SizedBox(width: 320, child: ChannelPanel()),
+        core: core,
+      );
+
+      await tester.tap(find.text('Peer'));
+      await tester.pumpAndSettle();
+
+      final groupsRow = find.byKey(const ValueKey('member-details-groups'));
+      expect(groupsRow, findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('member-details-channel-group-8')),
+        findsOneWidget,
+      );
+      final inheritedFinder = find.byKey(
+        const ValueKey('member-details-channel-group-inherited-8'),
+      );
+      expect(
+        find.descendant(
+          of: inheritedFinder,
+          matching: find.text(_zh.groupInheritedFrom('Lobby')),
+        ),
+        findsOneWidget,
+      );
+      final wrapBottom = tester
+          .getBottomLeft(
+            find.descendant(of: groupsRow, matching: find.byType(Wrap)),
+          )
+          .dy;
+      expect(
+        tester.getTopLeft(inheritedFinder).dy,
+        greaterThanOrEqualTo(wrapBottom),
+      );
+      expect(container.read(noticeCenterProvider), isEmpty);
+      expect(
+        find.descendant(
+          of: find.byType(MemberDetailsPane),
+          matching: find.byType(Divider),
+        ),
+        findsOneWidget,
+      );
+
+      // Unknown inherited channel falls back to generic inherited label.
+      core.memberGroupsHandler = (uid, clientId) async => const [
+        MemberGroupView(
+          channelId: 1,
+          id: 9,
+          name: 'Operator',
+          kind: GroupKind.channel,
+          member: true,
+          canAdd: true,
+          canRemove: true,
+          inherited: true,
+          inheritedChannelId: 999,
+        ),
+      ];
+      container.invalidate(
+        memberGroupsProvider((clientId: 2, uid: 'peer-uid')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.descendant(
+          of: find.byKey(
+            const ValueKey('member-details-channel-group-inherited-9'),
+          ),
+          matching: find.text(_zh.groupInherited),
+        ),
+        findsOneWidget,
+      );
+      expect(container.read(noticeCenterProvider), isEmpty);
+    },
+  );
+
+  testWidgets(
+    'member details pane hides groups row while loading, on error, when empty, or when offline without spinners or errors',
+    (tester) async {
+      final core = _FakeCore()
+        ..memberGroupsHandler = (uid, clientId) =>
+            Future<List<MemberGroupView>>.error(
+              const CoreError.permissionDenied(),
+            );
+      final container = await _mountWorkspace(
+        tester,
+        sidePanel: const SizedBox(width: 320, child: ChannelPanel()),
+        core: core,
+      );
+
+      await tester.tap(find.text('Peer'));
+      await tester.pumpAndSettle();
+
+      final details = find.byType(MemberDetailsPane);
+      expect(find.byKey(const ValueKey('member-details-groups')), findsNothing);
+      expect(
+        find.descendant(of: details, matching: find.byType(ActivityIndicator)),
+        findsNothing,
+      );
+      expect(find.text(_zh.errorPermissionDenied), findsNothing);
+      expect(find.text(_zh.permissionsUnavailable), findsNothing);
+      expect(core.memberGroupsCalls, 1);
+
+      // Member goes offline -> groups row stays hidden and no new RPC is issued.
+      (container.read(sessionViewProvider.notifier) as _Controller)
+          .updateClients([]);
+      await tester.pumpAndSettle();
+      expect(find.text(_zh.memberUnavailable), findsOneWidget);
+      expect(find.byKey(const ValueKey('member-details-groups')), findsNothing);
+      expect(core.memberGroupsCalls, 1);
     },
   );
 }

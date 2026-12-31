@@ -202,7 +202,7 @@ class _TsClientAppState extends ConsumerState<TsClientApp>
         context: navContext,
         ref: ref,
         profile: profile,
-        nickname: ref.read(activeIdentityProvider).nickname,
+        nickname: resolveNicknameForServer(ref, profile),
         initialPromptKind: request.kind,
       );
       if (ok && mounted) {
@@ -966,7 +966,19 @@ class _IdentityAvatarSync extends ConsumerWidget {
     ref.watch(selfAvatarBytesProvider);
     ref.listen<Uint8List?>(selfAvatarBytesProvider, (_, bytes) {
       if (bytes != null) {
-        unawaited(ref.read(identityAvatarPreviewProvider.notifier).refresh());
+        final view = ref.read(sessionViewProvider);
+        final targetId = view.connectedIdentityId ?? view.activeIdentityId;
+        if (targetId != null && targetId.isNotEmpty) {
+          ref.invalidate(identityAvatarSnapshotProvider(targetId));
+        }
+        final activeId = ref.read(activeIdentityProvider).id;
+        if (targetId == null || targetId == activeId) {
+          unawaited(
+            ref
+                .read(identityAvatarPreviewProvider.notifier)
+                .refresh(identityId: targetId),
+          );
+        }
       }
     });
     return child;

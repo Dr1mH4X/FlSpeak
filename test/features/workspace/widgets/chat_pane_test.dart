@@ -104,6 +104,24 @@ Future<void> _pickImageViaMenu(WidgetTester tester) async {
   await tester.tap(find.byIcon(Icons.add_photo_alternate_outlined));
 }
 
+Future<void> _dragSelectMouse(
+  WidgetTester tester,
+  Offset start,
+  Offset end, {
+  int steps = 6,
+}) async {
+  final gesture = await tester.startGesture(
+    start,
+    kind: PointerDeviceKind.mouse,
+  );
+  for (var i = 1; i <= steps; i++) {
+    await gesture.moveTo(Offset.lerp(start, end, i / steps)!);
+    await tester.pump(const Duration(milliseconds: 16));
+  }
+  await gesture.up();
+  await tester.pumpAndSettle();
+}
+
 void main() {
   testWidgets('private recipients keep separate drafts', (tester) async {
     final key = GlobalKey<_ChatHarnessState>();
@@ -394,7 +412,7 @@ void main() {
         ),
       );
       expect(find.text('Channel introduction'), findsNothing);
-      expect(find.text('Peer'), findsOneWidget);
+      expect(find.text('Peer'), findsNothing);
       final composerField = tester.widget<TextField>(
         find.byKey(const ValueKey('chat-composer-field')),
       );
@@ -1948,6 +1966,7 @@ void main() {
           home: Scaffold(
             body: ChatPane(
               channelName: 'Lobby',
+              description: 'Channel introduction',
               messages: const [],
               scope: ChatScope.channel,
               canSendChannel: true,
@@ -1963,17 +1982,15 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      final welcomeFinder = find.text(_zh.chatWelcomeTitle('Lobby'));
-      expect(welcomeFinder, findsOneWidget);
-      final rect = tester.getRect(welcomeFinder);
+      final introFinder = find.text('Channel introduction');
+      expect(introFinder, findsOneWidget);
+      final rect = tester.getRect(introFinder);
 
-      final drag = await tester.startGesture(
+      await _dragSelectMouse(
+        tester,
         Offset(rect.left + 4, rect.center.dy),
-        kind: PointerDeviceKind.mouse,
+        Offset(rect.right - 4, rect.center.dy),
       );
-      await drag.moveTo(Offset(rect.right - 4, rect.center.dy));
-      await drag.up();
-      await tester.pumpAndSettle();
 
       final secondary = await tester.createGesture(
         kind: PointerDeviceKind.mouse,
@@ -2070,28 +2087,26 @@ void main() {
       // 鼠标在单条消息内拖选（从头部附近拉到正文末尾）：不选中昵称/时间，不加前缀。
       final firstHeaderRect = tester.getRect(find.text('Alice'));
       final firstBodyRect = tester.getRect(find.text('hello world'));
-      final singleDrag = await tester.startGesture(
+      // Focus the SelectableRegion before starting the drag; wait past the
+      // double-tap window so the drag begins with consecutiveTapCount == 1.
+      await tester.tapAt(firstHeaderRect.centerLeft);
+      await tester.pump(const Duration(milliseconds: 500));
+      await _dragSelectMouse(
+        tester,
         firstHeaderRect.centerLeft,
-        kind: PointerDeviceKind.mouse,
+        firstBodyRect.centerRight + const Offset(20, 0),
       );
-      await singleDrag.moveTo(firstBodyRect.centerRight + const Offset(20, 0));
-      await singleDrag.up();
-      await tester.pumpAndSettle();
 
       await triggerCopyShortcut();
       expect(copied, 'hello world');
 
       // 鼠标跨两条消息拖选：按各条实际拖选片段添加时间与昵称前缀，不重复消息头。
       final secondBodyRect = tester.getRect(find.text('second message'));
-      final multiDrag = await tester.startGesture(
+      await _dragSelectMouse(
+        tester,
         Offset(firstBodyRect.center.dx, firstBodyRect.center.dy),
-        kind: PointerDeviceKind.mouse,
-      );
-      await multiDrag.moveTo(
         Offset(secondBodyRect.center.dx, secondBodyRect.center.dy),
       );
-      await multiDrag.up();
-      await tester.pumpAndSettle();
 
       copied = null;
       await triggerCopyShortcut();

@@ -415,6 +415,16 @@ fn clone_image_error(error: &SessionError) -> SessionError {
         SessionError::NotConnected => SessionError::NotConnected,
         SessionError::Closed => SessionError::Closed,
         SessionError::ChannelPasswordRequired => SessionError::ChannelPasswordRequired,
+        SessionError::PermissionDenied {
+            permission,
+            permission_id,
+        } => SessionError::PermissionDenied {
+            permission: permission.clone(),
+            permission_id: *permission_id,
+        },
+        SessionError::MemberUnavailable => SessionError::MemberUnavailable,
+        SessionError::CannotKickSelf => SessionError::CannotKickSelf,
+        SessionError::GroupUnavailable => SessionError::GroupUnavailable,
         SessionError::NotInChannel => SessionError::NotInChannel,
         SessionError::FileAlreadyExists => SessionError::FileAlreadyExists,
         SessionError::FileNotFound => SessionError::FileNotFound,
@@ -455,7 +465,7 @@ pub(super) struct MediaTransferState {
     active_channel_image_downloads: usize,
     pub(in crate::actor) pacer: MediaPacer,
     transfer_aborts: Arc<parking_lot::Mutex<HashMap<u64, AbortSignal>>>,
-    tcp_transfer_ids: HashMap<u64, i32>,
+    tcp_transfer_ids: HashMap<u64, u16>,
 }
 
 impl MediaTransferState {
@@ -543,7 +553,7 @@ impl MediaTransferState {
     pub(super) fn register_transfer_abort(
         &mut self,
         id: u64,
-        server_transfer_id: Option<i32>,
+        server_transfer_id: Option<u16>,
     ) -> (AbortSignal, TransferAbortGuard) {
         if let Some(sftid) = server_transfer_id {
             self.tcp_transfer_ids.insert(id, sftid);
@@ -555,7 +565,7 @@ impl MediaTransferState {
         self.tcp_transfer_ids.remove(&id);
     }
 
-    pub(super) fn abort_transfer(&mut self, id: u64) -> Option<i32> {
+    pub(super) fn abort_transfer(&mut self, id: u64) -> Option<u16> {
         if let Some(signal) = self.transfer_aborts.lock().get(&id) {
             signal.abort();
         }
@@ -792,13 +802,29 @@ impl MediaTransferState {
     pub(super) fn load_self_avatar_snapshot(
         &self,
         store_path: PathBuf,
+        identity_id: String,
         callback: impl FnOnce(Option<Vec<u8>>) + Send + 'static,
     ) {
-        self.avatar_disk.load_self_snapshot(store_path, callback);
+        self.avatar_disk
+            .load_self_snapshot(store_path, identity_id, callback);
+    }
+
+    pub(in crate::actor) fn clear_self_avatar_snapshot(
+        &self,
+        store_path: PathBuf,
+        identity_id: String,
+    ) {
+        self.avatar_disk
+            .clear_self_snapshot(store_path, identity_id);
+    }
+
+    #[cfg(test)]
+    pub(in crate::actor) async fn flush_avatar_disk(&self) {
+        self.avatar_disk.flush().await;
     }
 
     /// 清理可重建的媒体缓存（头像、频道图标、频道图片与第三方图片）及负缓存/冷却表，
-    /// 不触碰 `server-icons/`、`self-avatar.bin`、日志或聊天历史。
+    /// 不触碰 `server-icons/`、`identities/`、`identity-avatars/`、日志或聊天历史。
     pub(super) async fn clear_media_cache(
         &mut self,
         store_path: &std::path::Path,

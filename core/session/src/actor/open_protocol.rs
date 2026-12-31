@@ -1,7 +1,9 @@
 use tsclient_rs::open_protocol::{
     CAP_CHAT_SLASH_COMMANDS, ClientKind, EngineEffects, OpenProtocolConfig, OpenProtocolEngine,
-    OpenProtocolEvent, PeerIdentity, SendOutcome, SendReceipt, TimerToken,
+    OpenProtocolEvent, PANEL_PLUGIN, PeerIdentity, SendOutcome, SendReceipt, TimerToken,
 };
+
+use crate::WebPanelView;
 
 use super::*;
 
@@ -38,6 +40,7 @@ impl Actor {
             client.bot_commands.clear();
             client.bot_commands_loaded = false;
             client.bot_command_prefix = None;
+            client.web_panel = None;
             return;
         }
         if client.uid.is_empty() {
@@ -66,12 +69,23 @@ impl Actor {
             client.bot_commands_loaded = false;
             client.bot_command_prefix = None;
         }
+        if let Some(panel) = self.open_protocol.peer_web_panel(&client.uid) {
+            client.web_panel = Some(WebPanelView {
+                url: panel.url.clone(),
+                title: panel.title.clone(),
+            });
+        } else if self.open_protocol.peer_identity(&client.uid).is_some() {
+            client.web_panel = None;
+        }
     }
 
     fn sync_peer_metadata_to_snapshot(&mut self) {
         let Some((_, mut clients)) = self.directory.snapshot_clone() else {
             return;
         };
+        let prev_clients = (!self.show_server_query_clients)
+            .then(|| self.directory.snapshot_arcs().map(|(_, clients)| clients))
+            .flatten();
         self.enrich_clients(&mut clients);
         let commit = self
             .directory
@@ -81,7 +95,12 @@ impl Actor {
         }
         match commit.emitted {
             Some(super::directory::SnapshotDiff::Full(channels, clients)) => {
-                self.emit_ui_snapshot(channels, clients, false);
+                if prev_clients
+                    .as_deref()
+                    .is_none_or(|prev| !self.visible_clients_equal(prev, &clients))
+                {
+                    self.emit_ui_snapshot(channels, clients, false);
+                }
             }
             Some(super::directory::SnapshotDiff::ChannelsOnly(channels)) => {
                 self.emit_ui_channels(channels, false);
@@ -99,6 +118,7 @@ impl Actor {
             .or_else(|| {
                 self.client
                     .as_ref()?
+                    .view()
                     .client(invoker_id)?
                     .uid
                     .filter(|uid| !uid.is_empty())
@@ -153,7 +173,8 @@ impl Actor {
                         peers_to_fetch.push((*clid, peer_uid.clone()));
                     }
                 }
-                OpenProtocolEvent::PeerCommandsUpdated { .. } => metadata_changed = true,
+                OpenProtocolEvent::PeerCommandsUpdated { .. }
+                | OpenProtocolEvent::PeerWebPanelUpdated { .. } => metadata_changed = true,
                 OpenProtocolEvent::ProbeHaltedByFlood => flood_halted = true,
                 OpenProtocolEvent::SendFailed { .. } => {}
             }
@@ -193,17 +214,17 @@ impl Actor {
                     .on_send_outcome(cmd.receipt, SendOutcome::Failed { flood: false });
                 continue;
             };
+            let target_id = match cmd.target {
+                tsclient_rs::PluginCommandTarget::Client(id) => Some(id),
+                _ => None,
+            };
             #[cfg(test)]
             self.open_protocol_outbound_log
-                .push((cmd.plugin, cmd.target_id, cmd.data.clone()));
+                .push((cmd.plugin, target_id, cmd.data.clone()));
             let signals = self.signals.clone();
             tokio::task::spawn_local(async move {
                 let result = tsclient_rs::send_plugin_command(
-                    &client,
-                    cmd.plugin,
-                    &cmd.data,
-                    cmd.target,
-                    cmd.target_id,
+                    &*client, cmd.plugin, &cmd.data, cmd.target, None,
                 )
                 .await;
                 let outcome = SendOutcome::from_result(&result);
@@ -211,7 +232,7 @@ impl Actor {
                 let _ = signals.send(SessionSignal::OpenProtocolSendResult {
                     epoch,
                     plugin: cmd.plugin,
-                    target_id: cmd.target_id,
+                    target_id,
                     receipt: cmd.receipt,
                     outcome,
                     error,
@@ -243,10 +264,11 @@ impl Actor {
         let now = Instant::now();
         let peers: Vec<(i32, &str, u64)> = clients
             .iter()
+            .filter(|c| !c.is_server_query)
             .map(|c| (c.id, c.uid.as_str(), c.channel_id))
             .collect();
         let mut effects = self.open_protocol.sync_directory_peers(&peers, now);
-        for client in clients {
+        for client in clients.iter().filter(|c| !c.is_server_query) {
             self.maybe_enqueue_bot_commands_fetch(client.id, &client.uid, now, &mut effects);
         }
         self.apply_open_protocol_effects(effects);
@@ -276,6 +298,7 @@ impl Actor {
                 event.name.as_str(),
                 tsclient_rs::open_protocol::IDENTITY_PLUGIN
                     | tsclient_rs::open_protocol::COMMANDS_PLUGIN
+                    | PANEL_PLUGIN
             )
             && tsclient_rs::open_protocol::parse_inbound_message(&event.name, &event.data).is_none()
         {
@@ -381,6 +404,35 @@ impl Actor {
                 target_clid,
                 error = %err,
                 "failed to fetch bot commands"
+            );
+            return Err(err);
+        }
+        self.apply_open_protocol_effects(effects);
+        Ok(())
+    }
+
+    pub(super) fn fetch_web_panel(
+        &mut self,
+        target_clid: i32,
+        target_uid: &str,
+    ) -> Result<(), SessionError> {
+        let effects =
+            self.open_protocol
+                .request_fetch_web_panel(target_clid, target_uid, Instant::now());
+        if effects.outbound.is_empty() {
+            return Ok(());
+        }
+        if let Err(err) = self.connected() {
+            for cmd in effects.outbound {
+                let _ = self
+                    .open_protocol
+                    .on_send_outcome(cmd.receipt, SendOutcome::Failed { flood: false });
+            }
+            tracing::debug!(
+                target: "session",
+                target_clid,
+                error = %err,
+                "failed to fetch bot web panel"
             );
             return Err(err);
         }
@@ -637,13 +689,15 @@ mod tests {
         tokio::task::LocalSet::new()
             .run_until(async {
                 let mut actor = audio_actor();
-                let client = Arc::new(Client::new(
-                    tsclient_rs::generateIdentity(0),
-                    "127.0.0.1:9987".into(),
-                    "Self".into(),
-                    ClientOptions::default(),
-                ));
-                client.mark_connected();
+                let client = Arc::new(
+                    Client::new(
+                        tsclient_rs::generate_identity_sync(0).unwrap(),
+                        "127.0.0.1:9987".into(),
+                        "Self".into(),
+                        ClientOptions::default(),
+                    )
+                    .unwrap(),
+                );
                 actor.client = Some(client);
                 actor.self_client_id = Some(7);
                 actor.open_protocol.on_connected(7, 5, Instant::now());
@@ -806,6 +860,178 @@ mod tests {
                         .count(),
                     2
                 );
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn web_panel_is_pure_on_demand_validates_payload_and_invalidates_on_identity_change() {
+        use tsclient_rs::open_protocol::CAP_UI_WEB_PANEL;
+        use tsclient_rs::{Client, ClientOptions};
+
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let mut actor = audio_actor();
+                actor.self_client_id = Some(7);
+                actor.open_protocol.on_connected(7, 5, Instant::now());
+                actor.directory.set_snapshot_for_test(
+                    Vec::new(),
+                    vec![ClientView::from(ClientInfo {
+                        id: 12,
+                        nickname: "MusicBot".into(),
+                        uid: Some("bot-uid".into()),
+                        ..client_info(12, 5, "MusicBot")
+                    })],
+                );
+                let mut events = actor.events.subscribe();
+
+                // Peer announces ui:web_panel -> Actor must NOT auto-fetch tsclient:panel.
+                actor.handle_open_protocol_command(PluginCommandEvent {
+                    name: IDENTITY_PLUGIN.into(),
+                    data: serde_json::json!({
+                        "v": 1,
+                        "action": "announce_ack",
+                        "client_type": "bot",
+                        "app_name": "MusicBot",
+                        "app_version": "1.0.0",
+                        "capabilities": [CAP_UI_WEB_PANEL],
+                    })
+                    .to_string(),
+                    invoker_id: 12,
+                    invoker_name: "MusicBot".into(),
+                    invoker_uid: "bot-uid".into(),
+                });
+                assert_eq!(
+                    actor
+                        .open_protocol_outbound_log
+                        .iter()
+                        .filter(|(plugin, _, _)| *plugin == PANEL_PLUGIN)
+                        .count(),
+                    0
+                );
+
+                // Disconnected fetch_web_panel returns NotConnected and rolls back inflight state.
+                assert!(matches!(
+                    actor.fetch_web_panel(12, "bot-uid"),
+                    Err(SessionError::NotConnected)
+                ));
+
+                // Connect client and perform on-demand fetch_web_panel.
+                let client = Arc::new(
+                    Client::new(
+                        tsclient_rs::generate_identity_sync(0).unwrap(),
+                        "127.0.0.1:9987".into(),
+                        "Self".into(),
+                        ClientOptions::default(),
+                    )
+                    .unwrap(),
+                );
+                actor.client = Some(client);
+
+                assert!(actor.fetch_web_panel(12, "bot-uid").is_ok());
+                assert_eq!(
+                    actor
+                        .open_protocol_outbound_log
+                        .iter()
+                        .filter(|(plugin, _, _)| *plugin == PANEL_PLUGIN)
+                        .count(),
+                    1
+                );
+                // In-flight deduplication prevents duplicate get_req.
+                assert!(actor.fetch_web_panel(12, "bot-uid").is_ok());
+                assert_eq!(
+                    actor
+                        .open_protocol_outbound_log
+                        .iter()
+                        .filter(|(plugin, _, _)| *plugin == PANEL_PLUGIN)
+                        .count(),
+                    1
+                );
+
+                // Invalid / credentialed / non-http panel payloads are dropped.
+                for bad_url in [
+                    "javascript:alert(1)",
+                    "https://user:pass@panel.example.com",
+                    "file:///etc/passwd",
+                ] {
+                    actor.handle_open_protocol_command(PluginCommandEvent {
+                        name: PANEL_PLUGIN.into(),
+                        data: serde_json::json!({
+                            "v": 1,
+                            "action": "get_ack",
+                            "url": bad_url,
+                            "title": "Bad",
+                        })
+                        .to_string(),
+                        invoker_id: 12,
+                        invoker_name: "MusicBot".into(),
+                        invoker_uid: "bot-uid".into(),
+                    });
+                }
+                assert!(actor.open_protocol.peer_web_panel("bot-uid").is_none());
+
+                // Drain identity snapshot before checking panel update snapshot.
+                while events.try_recv().is_ok() {}
+
+                actor.handle_open_protocol_command(PluginCommandEvent {
+                    name: PANEL_PLUGIN.into(),
+                    data: serde_json::json!({
+                        "v": 1,
+                        "action": "get_ack",
+                        "url": "HTTPS://panel.example.com/music",
+                        "title": "TSBot Music",
+                    })
+                    .to_string(),
+                    invoker_id: 12,
+                    invoker_name: "MusicBot".into(),
+                    invoker_uid: "bot-uid".into(),
+                });
+
+                let Some(SessionEvent::Snapshot { clients, .. }) = events.try_recv().ok() else {
+                    panic!("expected Snapshot event after web panel update");
+                };
+                let bot = clients.iter().find(|c| c.id == 12).expect("bot row");
+                assert_eq!(
+                    bot.web_panel,
+                    Some(WebPanelView {
+                        url: "https://panel.example.com/music".into(),
+                        title: Some("TSBot Music".into()),
+                    })
+                );
+
+                // Cache hit short-circuits subsequent fetch_web_panel without outbound traffic.
+                assert!(actor.fetch_web_panel(12, "bot-uid").is_ok());
+                assert_eq!(
+                    actor
+                        .open_protocol_outbound_log
+                        .iter()
+                        .filter(|(plugin, _, _)| *plugin == PANEL_PLUGIN)
+                        .count(),
+                    1
+                );
+
+                // Dropping ui:web_panel capability invalidates cached panel in snapshot.
+                actor.handle_open_protocol_command(PluginCommandEvent {
+                    name: IDENTITY_PLUGIN.into(),
+                    data: serde_json::json!({
+                        "v": 1,
+                        "action": "announce",
+                        "client_type": "bot",
+                        "app_name": "MusicBot",
+                        "app_version": "1.0.1",
+                        "capabilities": [],
+                        "noreply": true,
+                    })
+                    .to_string(),
+                    invoker_id: 12,
+                    invoker_name: "MusicBot".into(),
+                    invoker_uid: "bot-uid".into(),
+                });
+                let Some(SessionEvent::Snapshot { clients, .. }) = events.try_recv().ok() else {
+                    panic!("expected Snapshot event after capability removal");
+                };
+                let bot = clients.iter().find(|c| c.id == 12).expect("bot row");
+                assert!(bot.web_panel.is_none());
             })
             .await;
     }

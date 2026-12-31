@@ -51,7 +51,9 @@ class ChannelPanel extends StatelessWidget {
     this.onDisconnect,
     this.showHeader = true,
     this.showUserFooter = true,
+    this.topInset = 0,
     this.bottomInset = 0,
+    this.header,
     this.onCompactDirectChat,
     this.onCompactWatchStream,
     this.onShowChannelDetails,
@@ -65,7 +67,9 @@ class ChannelPanel extends StatelessWidget {
   final VoidCallback? onDisconnect;
   final bool showHeader;
   final bool showUserFooter;
+  final double topInset;
   final double bottomInset;
+  final Widget? header;
   final VoidCallback? onCompactDirectChat;
   final ValueChanged<StreamView>? onCompactWatchStream;
   final ValueChanged<ChannelView>? onShowChannelDetails;
@@ -75,9 +79,16 @@ class ChannelPanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = context.scheme;
+    final surfaceColor = showHeader
+        ? scheme.surfaceContainerLow
+        : context.pageColor;
+    final safeTop = MediaQuery.paddingOf(context).top;
+    final headerHeight = safeTop + Sizes.header;
     Widget buildTree(double extraBottomInset) => _ChannelTree(
       onChannelSelected: onChannelSelected,
+      topInset: topInset + (showHeader ? headerHeight : 0.0),
       bottomInset: bottomInset + extraBottomInset,
+      header: header,
       onCompactDirectChat: onCompactDirectChat,
       onCompactWatchStream: onCompactWatchStream,
       onShowChannelDetails: onShowChannelDetails,
@@ -85,27 +96,40 @@ class ChannelPanel extends StatelessWidget {
       onShowMemberDetails: onShowMemberDetails,
     );
 
+    final tree = showUserFooter
+        ? _FloatingFooterHost(
+            treeBuilder: buildTree,
+            footer: SafeArea(
+              top: false,
+              left: false,
+              right: false,
+              child: _UserFooter(onDisconnect: onDisconnect),
+            ),
+          )
+        : buildTree(0);
+
     return Surface(
-      color: showHeader ? scheme.surfaceContainerLow : context.pageColor,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          if (showHeader) const _ChannelHeader(),
-          Expanded(
-            child: showUserFooter
-                ? _FloatingFooterHost(
-                    treeBuilder: buildTree,
-                    footer: SafeArea(
-                      top: false,
-                      left: false,
-                      right: false,
-                      child: _UserFooter(onDisconnect: onDisconnect),
+      color: surfaceColor,
+      child: showHeader
+          ? Stack(
+              children: [
+                Positioned.fill(child: tree),
+                Positioned(
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  child: RepaintBoundary(
+                    child: FloatingHeader(
+                      backgroundColor: surfaceColor,
+                      fadeStart: safeTop / headerHeight,
+                      overhang: 16,
+                      child: const _ChannelHeader(),
                     ),
-                  )
-                : buildTree(0),
-          ),
-        ],
-      ),
+                  ),
+                ),
+              ],
+            )
+          : tree,
     );
   }
 }
@@ -163,7 +187,9 @@ class _ChannelHeader extends ConsumerWidget {
 class _ChannelTree extends ConsumerStatefulWidget {
   const _ChannelTree({
     this.onChannelSelected,
+    this.topInset = 0,
     this.bottomInset = 0,
+    this.header,
     this.onCompactDirectChat,
     this.onCompactWatchStream,
     this.onShowChannelDetails,
@@ -172,7 +198,9 @@ class _ChannelTree extends ConsumerStatefulWidget {
   });
 
   final VoidCallback? onChannelSelected;
+  final double topInset;
   final double bottomInset;
+  final Widget? header;
   final VoidCallback? onCompactDirectChat;
   final ValueChanged<StreamView>? onCompactWatchStream;
   final ValueChanged<ChannelView>? onShowChannelDetails;
@@ -386,8 +414,13 @@ class _ChannelTreeState extends ConsumerState<_ChannelTree> {
       if (!connected) {
         return const SizedBox.shrink();
       }
-      return Padding(
-        padding: const EdgeInsets.fromLTRB(20, 8, 20, 16),
+      final emptyMessage = Padding(
+        padding: EdgeInsets.fromLTRB(
+          20,
+          widget.header == null ? 8 + widget.topInset : 8,
+          20,
+          16 + widget.bottomInset,
+        ),
         child: Text(
           l10n.workspaceNoChannels,
           style: context.texts.bodySmall?.copyWith(
@@ -395,97 +428,133 @@ class _ChannelTreeState extends ConsumerState<_ChannelTree> {
           ),
         ),
       );
+      if (widget.header == null) {
+        return emptyMessage;
+      }
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (widget.topInset > 0) SizedBox(height: widget.topInset),
+          widget.header!,
+          emptyMessage,
+        ],
+      );
     }
 
     final compact = context.isCompact;
     final dividerColor = dividerColorOf(context);
     final reduceMotion = MediaQuery.disableAnimationsOf(context);
-    return PrismListView(
-      padding: EdgeInsets.fromLTRB(12, 8, 12, 12 + widget.bottomInset),
-      estimatedItemExtent: 40,
-      itemCount: rows.length,
-      itemBuilder: (context, index) {
-        final row = rows[index];
-        return switch (row) {
-          ChannelTreeChannelRow(
-            :final channel,
-            :final depth,
-            :final hasChildren,
-            :final collapsed,
-            :final spacer,
-          ) =>
-            () {
-              final rowUnread = visibleUnread[channel.id] ?? 0;
-              final isSelected = !hasSelectedMember && channel.id == activeId;
-              final rowCanJoin = canJoinChannel(channel);
-              return MemoBuilder(
-                inputs: [
-                  channel,
-                  depth,
-                  hasChildren,
-                  collapsed,
-                  rowUnread,
-                  isSelected,
-                  rowCanJoin,
-                  spacer?.align,
-                  spacer?.text,
-                  scheme.primary,
-                  scheme.primaryContainer,
-                  scheme.onPrimaryContainer,
-                  scheme.onSurfaceVariant,
-                  dividerColor,
-                  reduceMotion,
-                  compact,
-                  widget.onShowChannelDetails != null,
-                  widget.onShowChannelFiles != null,
-                ],
-                builder: (context) => _ChannelTile(
-                  channel: channel,
-                  depth: depth,
-                  selected: isSelected,
-                  hasChildren: hasChildren,
-                  collapsed: collapsed,
-                  unreadCount: rowUnread,
-                  onToggleCollapse: activeServerId == null || !hasChildren
-                      ? null
-                      : () => ref
-                            .read(preferencesProvider.notifier)
-                            .toggleCollapsedChannel(activeServerId, channel.id),
-                  onTap: () => tap(channel),
-                  onJoin: () => joinFromMenu(channel),
-                  canJoin: rowCanJoin,
-                  spacer: spacer,
-                  onShowDetails: compact && widget.onShowChannelDetails != null
-                      ? () => widget.onShowChannelDetails!(channel)
-                      : null,
-                  onShowFiles: compact && widget.onShowChannelFiles != null
-                      ? () => widget.onShowChannelFiles!(channel)
-                      : null,
-                ),
-              );
-            }(),
-          ChannelTreeMemberRow(:final client, :final depth) => MemoBuilder(
-            inputs: [
-              client,
-              depth,
-              compact,
-              widget.onShowMemberDetails != null,
-              widget.onCompactDirectChat != null,
-              widget.onCompactWatchStream != null,
-            ],
-            builder: (context) => _MemberTile(
-              client: client,
-              depth: depth,
-              compactMenuOnTap: compact,
-              onShowDetails: widget.onShowMemberDetails == null
-                  ? null
-                  : () => widget.onShowMemberDetails!(client),
-              onDirectChat: widget.onCompactDirectChat,
-              onWatchStream: widget.onCompactWatchStream,
-            ),
+    Widget buildRow(BuildContext context, int index) {
+      final row = rows[index];
+      return switch (row) {
+        ChannelTreeChannelRow(
+          :final channel,
+          :final depth,
+          :final hasChildren,
+          :final collapsed,
+          :final spacer,
+        ) =>
+          () {
+            final rowUnread = visibleUnread[channel.id] ?? 0;
+            final isSelected = !hasSelectedMember && channel.id == activeId;
+            final rowCanJoin = canJoinChannel(channel);
+            return MemoBuilder(
+              inputs: [
+                channel,
+                depth,
+                hasChildren,
+                collapsed,
+                rowUnread,
+                isSelected,
+                rowCanJoin,
+                spacer?.align,
+                spacer?.text,
+                scheme.primary,
+                scheme.primaryContainer,
+                scheme.onPrimaryContainer,
+                scheme.onSurfaceVariant,
+                dividerColor,
+                reduceMotion,
+                compact,
+                widget.onShowChannelDetails != null,
+                widget.onShowChannelFiles != null,
+              ],
+              builder: (context) => _ChannelTile(
+                channel: channel,
+                depth: depth,
+                selected: isSelected,
+                hasChildren: hasChildren,
+                collapsed: collapsed,
+                unreadCount: rowUnread,
+                onToggleCollapse: activeServerId == null || !hasChildren
+                    ? null
+                    : () => ref
+                          .read(preferencesProvider.notifier)
+                          .toggleCollapsedChannel(activeServerId, channel.id),
+                onTap: () => tap(channel),
+                onJoin: () => joinFromMenu(channel),
+                canJoin: rowCanJoin,
+                spacer: spacer,
+                onShowDetails: compact && widget.onShowChannelDetails != null
+                    ? () => widget.onShowChannelDetails!(channel)
+                    : null,
+                onShowFiles: compact && widget.onShowChannelFiles != null
+                    ? () => widget.onShowChannelFiles!(channel)
+                    : null,
+              ),
+            );
+          }(),
+        ChannelTreeMemberRow(:final client, :final depth) => MemoBuilder(
+          inputs: [
+            client,
+            depth,
+            compact,
+            widget.onShowMemberDetails != null,
+            widget.onCompactDirectChat != null,
+            widget.onCompactWatchStream != null,
+          ],
+          builder: (context) => _MemberTile(
+            client: client,
+            depth: depth,
+            compactMenuOnTap: compact,
+            onShowDetails: widget.onShowMemberDetails == null
+                ? null
+                : () => widget.onShowMemberDetails!(client),
+            onDirectChat: widget.onCompactDirectChat,
+            onWatchStream: widget.onCompactWatchStream,
           ),
-        };
-      },
+        ),
+      };
+    }
+
+    if (widget.header == null) {
+      return PrismListView(
+        padding: EdgeInsets.fromLTRB(
+          12,
+          8 + widget.topInset,
+          12,
+          12 + widget.bottomInset,
+        ),
+        estimatedItemExtent: 40,
+        itemCount: rows.length,
+        itemBuilder: buildRow,
+      );
+    }
+
+    return CustomScrollView(
+      slivers: [
+        if (widget.topInset > 0)
+          SliverToBoxAdapter(child: SizedBox(height: widget.topInset)),
+        SliverToBoxAdapter(child: widget.header),
+        SliverPadding(
+          padding: EdgeInsets.fromLTRB(12, 8, 12, 12 + widget.bottomInset),
+          sliver: SliverPrismList(
+            estimatedItemExtent: 40,
+            itemCount: rows.length,
+            itemBuilder: buildRow,
+          ),
+        ),
+      ],
     );
   }
 }
@@ -805,8 +874,7 @@ class _MemberTile extends ConsumerWidget {
     );
     final locallyMuted = ref.watch(
       sessionViewProvider.select(
-        (view) =>
-            client.id != view.selfClientId && view.isLocallyMuted(client.uid),
+        (view) => view.isClientLocallyMutedVisible(client),
       ),
     );
     // 服务器不回显自己的声音，自己说话由 SelfSpeaking 事件单独表达。
@@ -834,7 +902,9 @@ class _MemberTile extends ConsumerWidget {
     final memberLabels = <String>[
       client.nickname,
       if (speaking) l10n.memberSpeaking,
-      if (isAi)
+      if (client.isServerQuery)
+        l10n.clientTypeServerQuery
+      else if (isAi)
         l10n.clientTypeAiAssistant
       else if (client.clientType == ClientType.bot)
         l10n.clientTypeBot
@@ -880,7 +950,19 @@ class _MemberTile extends ConsumerWidget {
                         ),
                       ),
                     ),
-                    if (isAi) ...[
+                    if (client.isServerQuery) ...[
+                      const SizedBox(width: 4),
+                      Semantics(
+                        label: l10n.clientTypeServerQuery,
+                        child: Icon(
+                          Icons.terminal_rounded,
+                          size: 13,
+                          color: selected
+                              ? scheme.onPrimaryContainer
+                              : scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ] else if (isAi) ...[
                       const SizedBox(width: 4),
                       Semantics(
                         label: l10n.clientTypeAiAssistant,

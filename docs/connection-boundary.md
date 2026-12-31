@@ -10,6 +10,7 @@ FlSpeak 保持连接中立，支持连接用户录入的任意 TeamSpeak 服务�
 - **媒体与文件传输**：第三方图片抓取强制执行 SSRF 防护（禁止非 http/https、含凭据 URL、环回与私网地址及重定向绕过，见 [images.md](images.md)）；TS3 TCP 文件/头像/图标传输主机必须经 `proto::check_transfer_host` 校验等于建连后的 `client.remote_host()`（支持 IPv6 规范化比对）；TS6 S3 预签名 URL 必须经 `validate_s3_presigned_url` 校验 `http`/`https` 协议与非空主机。
 - **版本更新检查例外**：仅允许无重定向请求固定的 `https://api.github.com/repos/Dr1mH4X/FlSpeak/releases`（无内置 token、超时与体积受限、失败静默不覆盖缓存）。
 - **可选云图床例外**：`flspeakCloud` 为默认图片上传模式，但在用户填入非空兑换码前不会向 `https://api.146514.xyz` 发起任何请求（聊天选图、粘贴与上传均在本地经 `NoticeCenter` 引导前往设置）；填入兑换码后才允许请求固定的 `https://api.146514.xyz`（额度查询与上传）并接受固定公开源 `https://i.146514.xyz/` 的图片地址；不设注册登录、不携带 Cookie、遵循系统代理并强制 `Policy::none()` 拒绝任何重定向，返回地址必须精确匹配公开源协议、主机与端口且不含凭据、查询串、片段与路径穿越，相关决策与相似域名/重定向回归要求见 [.agents/notes/implemented/architecture/2026-12-21-flspeak-cloud-image-host.md](../.agents/notes/implemented/architecture/2026-12-21-flspeak-cloud-image-host.md)。
+- **Bot 外部 Web 面板链接**：通过 OpenProtocol `ui:web_panel` 能力与 `tsclient:panel` 按需单播获取的外部面板地址仅接受无凭据、无控制字符的 `http`/`https` 链接且绝不截断；FlSpeak 绝不在后台预抓取也不在进程内加载 WebView，必须先弹窗展示来源 Bot 与完整 URL 经人工确认，再由 Android Chrome Custom Tabs（无支持浏览器时显式回退系统默认浏览器）或桌面系统默认浏览器在独立进程打开，相关决策见 [.agents/notes/implemented/feature/2026-12-29-bot-web-panel-open-protocol.md](../.agents/notes/implemented/feature/2026-12-29-bot-web-panel-open-protocol.md)。
 
 ## 变更治理
 

@@ -1,9 +1,8 @@
 part of 'chat_pane.dart';
 
-class _Welcome extends StatelessWidget {
-  const _Welcome({required this.title, required this.body});
+class _ChannelDescription extends StatelessWidget {
+  const _ChannelDescription({required this.body});
 
-  final String title;
   final String body;
 
   @override
@@ -15,33 +14,17 @@ class _Welcome extends StatelessWidget {
       width: double.infinity,
       child: Padding(
         padding: const EdgeInsets.only(bottom: 20),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              title,
-              style: texts.headlineSmall?.copyWith(
-                fontSize: 24,
-                fontWeight: FontWeight.w500,
-              ),
-            ),
-            if (body.isNotEmpty) ...[
-              const SizedBox(height: 4),
-              MessageContent(
-                text: body,
-                selectable: false,
-                onImageSave: (url) => unawaited(
-                  saveMediaImage(context, MediaImageItem(url: url)),
-                ),
-                style:
-                    texts.bodyMedium?.copyWith(
-                      fontSize: 14,
-                      color: scheme.onSurfaceVariant,
-                    ) ??
-                    const TextStyle(),
-              ),
-            ],
-          ],
+        child: MessageContent(
+          text: body,
+          selectable: false,
+          onImageSave: (url) =>
+              unawaited(saveMediaImage(context, MediaImageItem(url: url))),
+          style:
+              texts.bodyMedium?.copyWith(
+                fontSize: 14,
+                color: scheme.onSurfaceVariant,
+              ) ??
+              const TextStyle(),
         ),
       ),
     );

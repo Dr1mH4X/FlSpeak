@@ -74,6 +74,7 @@ impl Actor {
                     &tsclient_rs::S3FileOptions {
                         password: clean_password.clone(),
                         timeout_ms: Some(10_000),
+                        ..Default::default()
                     },
                 )
                 .await
@@ -90,6 +91,7 @@ impl Actor {
                 &tsclient_rs::S3FileOptions {
                     password: clean_password.clone(),
                     timeout_ms: None,
+                    ..Default::default()
                 },
             )
             .await
@@ -197,7 +199,7 @@ impl Actor {
 
         let host = tcp_host.ok_or(SessionError::NotConnected)?;
         let info = tsclient_rs::init_file_upload(
-            &client,
+            &*client,
             channel_id,
             &remote_path,
             size,
@@ -206,6 +208,7 @@ impl Actor {
                 overwrite,
                 resume: false,
                 timeout_ms: None,
+                ..Default::default()
             },
         )
         .await
@@ -336,6 +339,7 @@ impl Actor {
                     password,
                     etag,
                     timeout_ms: None,
+                    ..Default::default()
                 },
             )
             .await
@@ -423,6 +427,7 @@ impl Actor {
                 &tsclient_rs::S3FileOptions {
                     password: clean_password.clone(),
                     timeout_ms: None,
+                    ..Default::default()
                 },
             )
             .await
@@ -487,13 +492,14 @@ impl Actor {
         let host = self.verified_tcp_transfer_host(&client)?;
 
         let info: FileDownloadInfo = tsclient_rs::init_file_download(
-            &client,
+            &*client,
             channel_id,
             &remote_path,
             &tsclient_rs::FileDownloadOptions {
                 password: clean_password.clone(),
                 seek_position: 0,
                 timeout_ms: None,
+                ..Default::default()
             },
         )
         .await
@@ -567,11 +573,12 @@ impl Actor {
         if let Some(sftid) = server_transfer_id
             && let Ok(client) = self.connected()
             && let Err(error) = tsclient_rs::stop_file_transfer(
-                &client,
+                &*client,
                 sftid,
                 &tsclient_rs::FileTransferStopOptions {
                     remove_partial_file: true,
                     timeout_ms: Some(3_000),
+                    ..Default::default()
                 },
             )
             .await
@@ -1047,7 +1054,7 @@ pub(super) async fn run_tcp_upload(
             Err(SessionError::NotConnected)
         }
         () = abort.wait_for_abort() => Err(SessionError::TransferCancelled),
-        res = tsclient_rs::upload_file_data_with_options(host, info, reader, &options) => {
+        res = tsclient_rs::upload_file_data(host, info, reader, &options) => {
             res.map_err(|err| {
                 if abort.is_aborted() {
                     SessionError::TransferCancelled

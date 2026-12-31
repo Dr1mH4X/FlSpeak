@@ -169,15 +169,11 @@ pub(super) fn apply_channel_changes_to_view(
         Patch::Clear => row.icon_id = None,
         Patch::Unchanged => {}
     }
-    match changes.password_protected {
-        Patch::Set(protected) => row.password_protected = Some(protected),
-        Patch::Clear => row.password_protected = Some(false),
-        Patch::Unchanged => {}
+    if let Some(protected) = changes.has_password {
+        row.password_protected = Some(protected);
     }
-    match changes.max_clients {
-        Patch::Set(limit) => row.max_clients = u16::try_from(limit).ok(),
-        Patch::Clear => row.max_clients = None,
-        Patch::Unchanged => {}
+    if let Some(limit) = changes.max_clients {
+        row.max_clients = u16::try_from(limit).ok();
     }
     match changes.is_max_clients_unlimited {
         Patch::Set(unlimited) => {
@@ -189,23 +185,18 @@ pub(super) fn apply_channel_changes_to_view(
         Patch::Clear => row.max_clients_limited = None,
         Patch::Unchanged => {}
     }
-    match (&changes.description, &changes.topic) {
+    match (&changes.description, changes.topic.as_deref()) {
         (Patch::Set(desc), _) if !desc.is_empty() => {
             row.description = crate::text_format::bbcode_to_markdown(desc);
         }
-        (Patch::Clear, Patch::Set(topic)) | (Patch::Unchanged, Patch::Set(topic)) => {
+        (_, Some(topic)) if !topic.is_empty() => {
             row.description = crate::text_format::bbcode_to_markdown(topic);
         }
-        (Patch::Clear, Patch::Clear | Patch::Unchanged) | (Patch::Unchanged, Patch::Clear) => {
+        (Patch::Clear | Patch::Set(_), _) | (Patch::Unchanged, Some("")) => {
             row.description.clear();
         }
-        (Patch::Set(_), Patch::Set(topic)) => {
-            row.description = crate::text_format::bbcode_to_markdown(topic);
-        }
-        (Patch::Set(_), Patch::Clear | Patch::Unchanged) => {
-            row.description.clear();
-        }
-        (Patch::Unchanged, Patch::Unchanged) => {}
+        (Patch::Unchanged, None) => {}
+        (Patch::Unchanged, Some(_)) => unreachable!(),
     }
 }
 
@@ -249,6 +240,10 @@ pub(super) fn update_existing_sorted_client_arc(
     }
 }
 
+pub(super) fn is_server_query_type(client_type: i32) -> bool {
+    tsclient_rs::ClientType::from_code(client_type) == Some(tsclient_rs::ClientType::Query)
+}
+
 pub(super) fn apply_changes_to_client_view(
     row: &mut ClientView,
     changes: &tsclient_rs::ClientChanges,
@@ -257,6 +252,9 @@ pub(super) fn apply_changes_to_client_view(
 
     if let Some(ref nickname) = changes.nickname {
         row.nickname = nickname.clone();
+    }
+    if let Some(client_type) = changes.r#type {
+        row.is_server_query = is_server_query_type(client_type);
     }
     match &changes.uid {
         Patch::Set(uid) => row.uid = uid.clone(),
@@ -284,7 +282,24 @@ pub(super) fn apply_changes_to_client_view(
         .apply_to(&mut row.is_priority_speaker);
     changes.is_recording.apply_to(&mut row.is_recording);
     changes.icon_id.apply_to(&mut row.icon_id);
+    let prev_cgid = row.channel_group_id;
     changes.channel_group_id.apply_to(&mut row.channel_group_id);
+    if row.channel_group_id == Some(0) {
+        row.channel_group_id = None;
+    }
+    if changes.channel_group_inherited_channel_id.is_unchanged()
+        && !changes.channel_group_id.is_unchanged()
+        && row.channel_group_id != prev_cgid
+    {
+        row.channel_group_inherited_channel_id = None;
+    } else {
+        changes
+            .channel_group_inherited_channel_id
+            .apply_to(&mut row.channel_group_inherited_channel_id);
+        if row.channel_group_inherited_channel_id == Some(0) {
+            row.channel_group_inherited_channel_id = None;
+        }
+    }
     match &changes.server_groups {
         Patch::Set(groups) => row.server_groups = groups.clone(),
         Patch::Clear => row.server_groups.clear(),
@@ -310,6 +325,10 @@ pub(super) fn merge_client_from_current(
     if row.uid.is_empty() && !prev.uid.is_empty() {
         row.uid = prev.uid.clone();
     }
+    let channel_changed = !is_self
+        && row.channel_id != 0
+        && prev.channel_id != 0
+        && row.channel_id != prev.channel_id;
     if (row.channel_id == 0 || is_self) && prev.channel_id != 0 {
         row.channel_id = prev.channel_id;
     }
@@ -346,8 +365,31 @@ pub(super) fn merge_client_from_current(
     if changes.icon_id.is_unchanged() {
         row.icon_id = row.icon_id.or(prev.icon_id);
     }
-    if changes.channel_group_id.is_unchanged() {
-        row.channel_group_id = row.channel_group_id.or(prev.channel_group_id);
+    if !channel_changed {
+        match (
+            &changes.channel_group_id,
+            &changes.channel_group_inherited_channel_id,
+        ) {
+            (tsclient_rs::Patch::Unchanged, tsclient_rs::Patch::Unchanged) => {
+                if row.channel_group_id.is_none() {
+                    row.channel_group_id = prev.channel_group_id;
+                    row.channel_group_inherited_channel_id =
+                        prev.channel_group_inherited_channel_id;
+                }
+            }
+            (tsclient_rs::Patch::Clear, tsclient_rs::Patch::Unchanged) => {
+                row.channel_group_id = None;
+                row.channel_group_inherited_channel_id = None;
+            }
+            (tsclient_rs::Patch::Set(new_id), tsclient_rs::Patch::Unchanged) => {
+                let normalized = (*new_id != 0).then_some(*new_id);
+                row.channel_group_id = normalized;
+                if normalized != prev.channel_group_id {
+                    row.channel_group_inherited_channel_id = None;
+                }
+            }
+            _ => {}
+        }
     }
     if changes.server_groups.is_unchanged() && row.server_groups.is_empty() {
         row.server_groups = prev.server_groups.clone();
@@ -357,6 +399,11 @@ pub(super) fn merge_client_from_current(
     }
     if changes.is_streaming.is_unchanged() {
         row.is_streaming = row.is_streaming || prev.is_streaming;
+    }
+    if let Some(client_type) = changes.r#type {
+        row.is_server_query = is_server_query_type(client_type);
+    } else {
+        row.is_server_query = row.is_server_query || prev.is_server_query;
     }
     row
 }
@@ -377,12 +424,23 @@ pub(super) fn merge_clients(
     for mut client in incoming_clients {
         seen.insert(client.id);
         if let Some(prev) = prev_by_id.get(&client.id) {
+            let same_identity = (!client.uid.is_empty() && client.uid == prev.uid)
+                || (client.uid.is_empty()
+                    && prev.uid.is_empty()
+                    && !client.nickname.is_empty()
+                    && client.nickname == prev.nickname);
+            if same_identity && !client.is_server_query && prev.is_server_query {
+                client.is_server_query = true;
+            }
             if client.nickname.is_empty() && !prev.nickname.is_empty() {
                 client.nickname = prev.nickname.clone();
             }
             if client.uid.is_empty() && !prev.uid.is_empty() {
                 client.uid = prev.uid.clone();
             }
+            let channel_changed = client.channel_id != 0
+                && prev.channel_id != 0
+                && client.channel_id != prev.channel_id;
             if client.channel_id == 0 && prev.channel_id != 0 {
                 client.channel_id = prev.channel_id;
             }
@@ -398,9 +456,9 @@ pub(super) fn merge_clients(
             client.is_priority_speaker = client.is_priority_speaker.or(prev.is_priority_speaker);
             client.is_recording = client.is_recording.or(prev.is_recording);
             client.icon_id = client.icon_id.or(prev.icon_id);
-            client.channel_group_id = client.channel_group_id.or(prev.channel_group_id);
-            if client.server_groups.is_empty() && !prev.server_groups.is_empty() {
-                client.server_groups = prev.server_groups.clone();
+            if same_identity && !channel_changed && client.channel_group_id.is_none() {
+                client.channel_group_id = prev.channel_group_id;
+                client.channel_group_inherited_channel_id = prev.channel_group_inherited_channel_id;
             }
             client.country = client.country.or_else(|| prev.country.clone());
         }
@@ -434,10 +492,9 @@ pub(super) fn channel_summary_text<'a>(
 }
 
 pub(super) fn channel_view(channel: ChannelInfo) -> ChannelView {
-    let summary = channel_summary_text(channel.description.as_deref(), channel.topic.as_deref());
-    let max_clients = channel
-        .max_clients
-        .and_then(|value| u16::try_from(value).ok());
+    let topic = (!channel.topic.is_empty()).then_some(channel.topic.as_str());
+    let summary = channel_summary_text(channel.description.as_deref(), topic);
+    let max_clients = u16::try_from(channel.max_clients).ok();
     let max_clients_limited = channel.is_max_clients_unlimited.map(|unlimited| !unlimited);
     ChannelView {
         icon_id: channel.icon_id,
@@ -448,7 +505,7 @@ pub(super) fn channel_view(channel: ChannelInfo) -> ChannelView {
         description: crate::text_format::bbcode_to_markdown(summary),
         max_clients,
         max_clients_limited,
-        password_protected: channel.password_protected,
+        password_protected: Some(channel.has_password),
     }
 }
 
@@ -466,6 +523,8 @@ pub(super) fn merged_clients(
             if info.nickname.is_empty() && !dir.nickname.is_empty() {
                 info.nickname = dir.nickname;
             }
+            let same_channel =
+                info.channel_id == 0 || dir.channel_id == 0 || info.channel_id == dir.channel_id;
             if info.channel_id == 0 && dir.channel_id != 0 {
                 info.channel_id = dir.channel_id;
             }
@@ -483,10 +542,34 @@ pub(super) fn merged_clients(
             info.is_priority_speaker = info.is_priority_speaker.or(dir.is_priority_speaker);
             info.is_recording = info.is_recording.or(dir.is_recording);
             info.icon_id = info.icon_id.or(dir.icon_id);
-            info.channel_group_id = info.channel_group_id.or(dir.channel_group_id);
+            if same_channel {
+                let info_cgid = info.channel_group_id.filter(|&id| id != 0);
+                let dir_cgid = dir.channel_group_id.filter(|&id| id != 0);
+                match info_cgid {
+                    None => {
+                        info.channel_group_id = dir_cgid;
+                        info.channel_group_inherited_channel_id = dir_cgid.and_then(|_| {
+                            dir.channel_group_inherited_channel_id
+                                .filter(|&cid| cid != 0)
+                        });
+                    }
+                    Some(cgid) => {
+                        info.channel_group_id = Some(cgid);
+                        if info.channel_group_inherited_channel_id.is_none()
+                            && dir_cgid == Some(cgid)
+                        {
+                            info.channel_group_inherited_channel_id =
+                                dir.channel_group_inherited_channel_id;
+                        }
+                    }
+                }
+            }
             info.server_groups = info.server_groups.or(dir.server_groups);
             info.country = info.country.or(dir.country);
             info.is_streaming = dir.is_streaming.or(info.is_streaming);
+            if !is_server_query_type(info.r#type) && is_server_query_type(dir.r#type) {
+                info.r#type = dir.r#type;
+            }
         }
         rows.push(ClientView::from(info));
     }
@@ -538,10 +621,14 @@ impl From<ClientInfo> for ClientView {
             is_priority_speaker: info.is_priority_speaker,
             is_recording: info.is_recording,
             icon_id: info.icon_id,
-            channel_group_id: info.channel_group_id,
+            channel_group_id: info.channel_group_id.filter(|&id| id != 0),
+            channel_group_inherited_channel_id: info
+                .channel_group_inherited_channel_id
+                .filter(|&cid| cid != 0),
             server_groups: info.server_groups.unwrap_or_default(),
             country: info.country,
             is_streaming: info.is_streaming.unwrap_or(false),
+            is_server_query: is_server_query_type(info.r#type),
             client_type: ClientType::Standard,
             app_name: None,
             app_version: None,
@@ -549,6 +636,7 @@ impl From<ClientInfo> for ClientView {
             bot_commands: Vec::new(),
             bot_commands_loaded: false,
             bot_command_prefix: None,
+            web_panel: None,
         }
     }
 }
@@ -609,12 +697,12 @@ mod tests {
             parent_id: 2,
             order: 12,
             name: "Lobby".to_string(),
-            topic: Some("Public topic".to_string()),
+            topic: "Public topic".to_string(),
             description: Some("Full description".to_string()),
-            password_protected: Some(false),
-            max_clients: Some(10),
+            has_password: false,
+            max_clients: 10,
             is_max_clients_unlimited: Some(false),
-            codec: Some(5),
+            codec: 5,
             ..ChannelInfo::default()
         };
 
@@ -631,9 +719,9 @@ mod tests {
             parent_id: 0,
             order: 1,
             name: "TopicRoom".to_string(),
-            topic: Some("Topic summary".to_string()),
+            topic: "Topic summary".to_string(),
             description: None,
-            max_clients: Some(-1),
+            max_clients: -1,
             is_max_clients_unlimited: Some(true),
             ..ChannelInfo::default()
         };
@@ -642,7 +730,7 @@ mod tests {
         assert_eq!(fallback.description, "Topic summary");
         assert_eq!(fallback.max_clients, None);
         assert_eq!(fallback.max_clients_limited, Some(false));
-        assert_eq!(fallback.password_protected, None);
+        assert_eq!(fallback.password_protected, Some(false));
     }
 
     fn channel_stub(id: u64, parent_id: u64, order: Option<u64>, name: &str) -> ChannelView {
@@ -796,10 +884,10 @@ mod tests {
         let changes = tsclient_rs::ChannelChanges {
             name: Some("Beta".into()),
             icon_id: tsclient_rs::Patch::Clear,
-            max_clients: tsclient_rs::Patch::Set(-1),
+            max_clients: Some(-1),
             is_max_clients_unlimited: tsclient_rs::Patch::Set(true),
-            password_protected: tsclient_rs::Patch::Clear,
-            topic: tsclient_rs::Patch::Clear,
+            has_password: Some(false),
+            topic: Some(String::new()),
             ..Default::default()
         };
         apply_channel_changes_to_view(&mut row, &changes);
@@ -838,5 +926,431 @@ mod tests {
         assert_eq!(merged[0].max_clients, None);
         assert_eq!(merged[0].max_clients_limited, Some(false));
         assert_eq!(merged[0].password_protected, Some(false));
+    }
+
+    #[test]
+    fn server_query_flag_maps_from_client_info_and_survives_updates_and_merges() {
+        let query = ClientView::from(ClientInfo {
+            r#type: tsclient_rs::ClientType::Query as i32,
+            uid: Some("serveradmin".into()),
+            ..client_info(20, 5, "serveradmin")
+        });
+        assert!(query.is_server_query);
+        assert_eq!(query.client_type, ClientType::Standard);
+
+        let voice = ClientView::from(ClientInfo {
+            r#type: tsclient_rs::ClientType::Voice as i32,
+            uid: Some("voice-uid".into()),
+            ..client_info(21, 5, "Alice")
+        });
+        assert!(!voice.is_server_query);
+
+        // apply_changes_to_client_view updates only when changes.r#type is Some.
+        let mut updated = query.clone();
+        apply_changes_to_client_view(
+            &mut updated,
+            &tsclient_rs::ClientChanges {
+                nickname: Some("QueryRenamed".into()),
+                ..Default::default()
+            },
+        );
+        assert!(updated.is_server_query);
+        assert_eq!(updated.nickname, "QueryRenamed");
+
+        apply_changes_to_client_view(
+            &mut updated,
+            &tsclient_rs::ClientChanges {
+                r#type: Some(tsclient_rs::ClientType::Voice as i32),
+                ..Default::default()
+            },
+        );
+        assert!(!updated.is_server_query);
+
+        // merge_client_from_current preserves prev.is_server_query when changes.r#type is None,
+        // even if current.r#type defaulted to 0.
+        let merged_from_current = merge_client_from_current(
+            ClientView::from(ClientInfo {
+                r#type: 0,
+                uid: Some("serveradmin".into()),
+                ..client_info(20, 5, "serveradmin2")
+            }),
+            &query,
+            &tsclient_rs::ClientChanges {
+                nickname: Some("serveradmin2".into()),
+                r#type: None,
+                ..Default::default()
+            },
+            false,
+        );
+        assert!(merged_from_current.is_server_query);
+
+        // When changes.r#type is None and prev.is_server_query is false, current's Query flag is kept.
+        let current_query_preserved = merge_client_from_current(
+            ClientView::from(ClientInfo {
+                r#type: tsclient_rs::ClientType::Query as i32,
+                uid: Some("serveradmin".into()),
+                ..client_info(20, 5, "serveradmin")
+            }),
+            &ClientView {
+                id: 20,
+                nickname: "serveradmin".into(),
+                uid: "serveradmin".into(),
+                channel_id: 5,
+                is_server_query: false,
+                ..ClientView::default()
+            },
+            &tsclient_rs::ClientChanges {
+                nickname: Some("serveradmin".into()),
+                r#type: None,
+                ..Default::default()
+            },
+            false,
+        );
+        assert!(current_query_preserved.is_server_query);
+
+        // Explicit changes.r#type overrides prev.is_server_query.
+        let demoted = merge_client_from_current(
+            ClientView::from(ClientInfo {
+                r#type: 0,
+                uid: Some("serveradmin".into()),
+                ..client_info(20, 5, "serveradmin2")
+            }),
+            &query,
+            &tsclient_rs::ClientChanges {
+                r#type: Some(0),
+                ..Default::default()
+            },
+            false,
+        );
+        assert!(!demoted.is_server_query);
+
+        // merge_clients preserves is_server_query for same identity, but does not leak across UID reuse.
+        let same_uid_incoming = vec![ClientView {
+            id: 20,
+            nickname: "serveradmin".into(),
+            uid: "serveradmin".into(),
+            channel_id: 5,
+            is_server_query: false,
+            ..ClientView::default()
+        }];
+        let merged_same = merge_clients(same_uid_incoming, std::slice::from_ref(&query), true, 5);
+        assert!(merged_same[0].is_server_query);
+
+        let reused_clid_incoming = vec![ClientView {
+            id: 20,
+            nickname: "Bob".into(),
+            uid: "bob-uid".into(),
+            channel_id: 5,
+            is_server_query: false,
+            ..ClientView::default()
+        }];
+        let merged_reused =
+            merge_clients(reused_clid_incoming, std::slice::from_ref(&query), true, 5);
+        assert!(!merged_reused[0].is_server_query);
+
+        // Empty UID on either side must not contaminate a different voice client reusing the clid.
+        let query_without_uid = ClientView {
+            id: 20,
+            nickname: "serveradmin".into(),
+            uid: String::new(),
+            channel_id: 5,
+            is_server_query: true,
+            ..ClientView::default()
+        };
+        let voice_with_uid = vec![ClientView {
+            id: 20,
+            nickname: "Bob".into(),
+            uid: "bob-uid".into(),
+            channel_id: 5,
+            is_server_query: false,
+            ..ClientView::default()
+        }];
+        assert!(
+            !merge_clients(
+                voice_with_uid,
+                std::slice::from_ref(&query_without_uid),
+                true,
+                5
+            )[0]
+            .is_server_query
+        );
+
+        let voice_without_uid_different_nick = vec![ClientView {
+            id: 20,
+            nickname: "Bob".into(),
+            uid: String::new(),
+            channel_id: 5,
+            is_server_query: false,
+            ..ClientView::default()
+        }];
+        assert!(
+            !merge_clients(
+                voice_without_uid_different_nick.clone(),
+                std::slice::from_ref(&query),
+                true,
+                5
+            )[0]
+            .is_server_query
+        );
+        assert!(
+            !merge_clients(
+                voice_without_uid_different_nick,
+                std::slice::from_ref(&query_without_uid),
+                true,
+                5
+            )[0]
+            .is_server_query
+        );
+
+        // Both empty UIDs with identical non-empty nickname still preserve is_server_query.
+        let same_nick_empty_uid = vec![ClientView {
+            id: 20,
+            nickname: "serveradmin".into(),
+            uid: String::new(),
+            channel_id: 5,
+            is_server_query: false,
+            ..ClientView::default()
+        }];
+        assert!(
+            merge_clients(
+                same_nick_empty_uid,
+                std::slice::from_ref(&query_without_uid),
+                true,
+                5
+            )[0]
+            .is_server_query
+        );
+
+        // merged_clients retains Query type if either listed or directory reports Query.
+        let listed = vec![ClientInfo {
+            r#type: 0,
+            uid: Some("serveradmin".into()),
+            ..client_info(20, 5, "serveradmin")
+        }];
+        let directory = vec![ClientInfo {
+            r#type: tsclient_rs::ClientType::Query as i32,
+            uid: Some("serveradmin".into()),
+            ..client_info(20, 5, "serveradmin")
+        }];
+        let rows = merged_clients(listed, directory);
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].is_server_query);
+    }
+
+    #[test]
+    fn client_merges_do_not_resurrect_empty_server_groups_or_stale_channel_groups() {
+        let prev = ClientView {
+            id: 7,
+            uid: "u7".into(),
+            nickname: "Alice".into(),
+            channel_id: 5,
+            server_groups: vec![6, 8],
+            channel_group_id: Some(5),
+            channel_group_inherited_channel_id: Some(2),
+            ..ClientView::default()
+        };
+
+        // 1. merge_clients: empty server_groups on fresh authoritative row must not resurrect prev,
+        //    and cross-channel move must not carry over channel_group_id / inherited_channel_id.
+        let moved_incoming = vec![ClientView {
+            id: 7,
+            uid: "u7".into(),
+            nickname: "Alice".into(),
+            channel_id: 10,
+            server_groups: Vec::new(),
+            channel_group_id: None,
+            channel_group_inherited_channel_id: None,
+            ..ClientView::default()
+        }];
+        let merged = merge_clients(moved_incoming, std::slice::from_ref(&prev), true, 5);
+        assert!(merged[0].server_groups.is_empty());
+        assert_eq!(merged[0].channel_group_id, None);
+        assert_eq!(merged[0].channel_group_inherited_channel_id, None);
+
+        // 2. merged_clients: different channel_id between list_clients and ViewStore must not copy
+        //    stale channel_group_id or inherited_channel_id from ViewStore.
+        let listed = vec![ClientInfo {
+            id: 7,
+            uid: Some("u7".into()),
+            nickname: "Alice".into(),
+            channel_id: 10,
+            server_groups: Some(Vec::new()),
+            channel_group_id: None,
+            channel_group_inherited_channel_id: None,
+            ..Default::default()
+        }];
+        let directory = vec![ClientInfo {
+            id: 7,
+            uid: Some("u7".into()),
+            nickname: "Alice".into(),
+            channel_id: 5,
+            server_groups: Some(vec![6, 8]),
+            channel_group_id: Some(5),
+            channel_group_inherited_channel_id: Some(2),
+            ..Default::default()
+        }];
+        let combined = merged_clients(listed, directory);
+        assert!(combined[0].server_groups.is_empty());
+        assert_eq!(combined[0].channel_group_id, None);
+        assert_eq!(combined[0].channel_group_inherited_channel_id, None);
+
+        // 3. merge_client_from_current: channel change does not carry over channel group, and
+        //    explicit Patch::Clear does not resurrect prev.server_groups.
+        let updated = merge_client_from_current(
+            ClientView {
+                id: 7,
+                uid: "u7".into(),
+                nickname: "Alice".into(),
+                channel_id: 10,
+                server_groups: Vec::new(),
+                channel_group_id: None,
+                channel_group_inherited_channel_id: None,
+                ..ClientView::default()
+            },
+            &prev,
+            &tsclient_rs::ClientChanges {
+                server_groups: tsclient_rs::Patch::Clear,
+                ..Default::default()
+            },
+            false,
+        );
+        assert!(updated.server_groups.is_empty());
+        assert_eq!(updated.channel_group_id, None);
+        assert_eq!(updated.channel_group_inherited_channel_id, None);
+    }
+
+    #[test]
+    fn channel_group_and_inherited_channel_id_merge_atomically_across_all_paths() {
+        let prev = ClientView {
+            id: 7,
+            uid: "u7".into(),
+            nickname: "Alice".into(),
+            channel_id: 5,
+            channel_group_id: Some(5),
+            channel_group_inherited_channel_id: Some(2),
+            ..ClientView::default()
+        };
+
+        // 1. merge_clients: pinning (cgid=5, inh=Some(2)) -> (cgid=5, inh=None) and
+        //    changing (cgid=5, inh=Some(2)) -> (cgid=9, inh=None) must NOT resurrect Some(2).
+        let pinned = merge_clients(
+            vec![ClientView {
+                channel_group_id: Some(5),
+                channel_group_inherited_channel_id: None,
+                ..prev.clone()
+            }],
+            std::slice::from_ref(&prev),
+            true,
+            5,
+        );
+        assert_eq!(pinned[0].channel_group_id, Some(5));
+        assert_eq!(pinned[0].channel_group_inherited_channel_id, None);
+
+        let changed = merge_clients(
+            vec![ClientView {
+                channel_group_id: Some(9),
+                channel_group_inherited_channel_id: None,
+                ..prev.clone()
+            }],
+            std::slice::from_ref(&prev),
+            true,
+            5,
+        );
+        assert_eq!(changed[0].channel_group_id, Some(9));
+        assert_eq!(changed[0].channel_group_inherited_channel_id, None);
+
+        // 2. merged_clients: explicit direct cgid=5 with inh=Some(0) or changed cgid=9 with inh=None
+        //    must NOT resurrect stale dir inh=Some(2).
+        let dir = vec![ClientInfo {
+            id: 7,
+            uid: Some("u7".into()),
+            nickname: "Alice".into(),
+            channel_id: 5,
+            channel_group_id: Some(5),
+            channel_group_inherited_channel_id: Some(2),
+            ..Default::default()
+        }];
+        let pinned_listed = vec![ClientInfo {
+            id: 7,
+            uid: Some("u7".into()),
+            nickname: "Alice".into(),
+            channel_id: 5,
+            channel_group_id: Some(5),
+            channel_group_inherited_channel_id: Some(0),
+            ..Default::default()
+        }];
+        let merged_pinned = merged_clients(pinned_listed, dir.clone());
+        assert_eq!(merged_pinned[0].channel_group_id, Some(5));
+        assert_eq!(merged_pinned[0].channel_group_inherited_channel_id, None);
+
+        let changed_listed = vec![ClientInfo {
+            id: 7,
+            uid: Some("u7".into()),
+            nickname: "Alice".into(),
+            channel_id: 5,
+            channel_group_id: Some(9),
+            channel_group_inherited_channel_id: None,
+            ..Default::default()
+        }];
+        let merged_changed = merged_clients(changed_listed, dir);
+        assert_eq!(merged_changed[0].channel_group_id, Some(9));
+        assert_eq!(merged_changed[0].channel_group_inherited_channel_id, None);
+
+        // 3. merge_client_from_current: changing channel_group_id (Set(9) or Clear) while
+        //    channel_group_inherited_channel_id is Unchanged must clear stale Some(2).
+        let current_with_stale_inh = ClientView {
+            channel_group_id: Some(9),
+            channel_group_inherited_channel_id: Some(2),
+            ..prev.clone()
+        };
+        let from_set = merge_client_from_current(
+            current_with_stale_inh.clone(),
+            &prev,
+            &tsclient_rs::ClientChanges {
+                channel_group_id: tsclient_rs::Patch::Set(9),
+                ..Default::default()
+            },
+            false,
+        );
+        assert_eq!(from_set.channel_group_id, Some(9));
+        assert_eq!(from_set.channel_group_inherited_channel_id, None);
+
+        let from_clear = merge_client_from_current(
+            current_with_stale_inh,
+            &prev,
+            &tsclient_rs::ClientChanges {
+                channel_group_id: tsclient_rs::Patch::Clear,
+                ..Default::default()
+            },
+            false,
+        );
+        assert_eq!(from_clear.channel_group_id, None);
+        assert_eq!(from_clear.channel_group_inherited_channel_id, None);
+
+        // Pinning via current=(cgid=5, inh=None) with Unchanged patches must NOT resurrect prev Some(2).
+        let from_pin = merge_client_from_current(
+            ClientView {
+                channel_group_id: Some(5),
+                channel_group_inherited_channel_id: None,
+                ..prev.clone()
+            },
+            &prev,
+            &tsclient_rs::ClientChanges::default(),
+            false,
+        );
+        assert_eq!(from_pin.channel_group_id, Some(5));
+        assert_eq!(from_pin.channel_group_inherited_channel_id, None);
+
+        // 4. apply_changes_to_client_view: changing cgid clears stale inherited_channel_id.
+        let mut applied = prev;
+        apply_changes_to_client_view(
+            &mut applied,
+            &tsclient_rs::ClientChanges {
+                channel_group_id: tsclient_rs::Patch::Set(9),
+                ..Default::default()
+            },
+        );
+        assert_eq!(applied.channel_group_id, Some(9));
+        assert_eq!(applied.channel_group_inherited_channel_id, None);
     }
 }

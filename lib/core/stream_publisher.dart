@@ -12,6 +12,7 @@ import 'notices.dart';
 import 'power_mode.dart';
 import 'preferences.dart';
 import 'providers.dart';
+import 'stream_quality_stats.dart';
 import 'webrtc_bindings.dart';
 import 'webrtc_sdp.dart';
 
@@ -195,6 +196,60 @@ bool _looksLikeUserDenial(String text) {
       lower.contains('notallowed') ||
       lower.contains('not allowed') ||
       lower.contains('cancel');
+}
+
+void _logNativeCapturePipeline(MediaStreamTrack track, SourceType sourceType) {
+  Map<String, dynamic> settings;
+  try {
+    settings = track.getSettings();
+  } catch (e) {
+    _logIgnoredPublisherError('read_video_track_settings', e);
+    return;
+  }
+  final capturePath = settings['hdrCapturePath'];
+  if (capturePath is! String || capturePath.isEmpty) {
+    return;
+  }
+  final fields = <String, dynamic>{
+    'source_type': sourceType == SourceType.Window ? 'window' : 'screen',
+    'capture_path': capturePath,
+  };
+  final colorSpace = settings['hdrColorSpace'];
+  if (colorSpace is num) {
+    fields['color_space'] = colorSpace.toInt();
+  }
+  final sdrWhiteLevel = settings['hdrSdrWhiteLevel'];
+  if (sdrWhiteLevel is num && sdrWhiteLevel > 0) {
+    fields['sdr_white_level'] = sdrWhiteLevel.toInt();
+  }
+  final borderless = settings['hdrBorderless'];
+  if (borderless is bool) {
+    fields['borderless'] = borderless;
+  }
+  final reason = settings['hdrCaptureReason'];
+  if (reason is String && reason.isNotEmpty) {
+    fields['reason'] = reason;
+  }
+  final error = settings['hdrCaptureError'];
+  final hasError = error is String && error.isNotEmpty;
+  if (hasError) {
+    fields['error'] = error;
+  }
+  if (capturePath == 'default_fallback' ||
+      capturePath == 'default_probe_failed' ||
+      hasError) {
+    logWarn(
+      'Screen capture HDR pipeline degraded or fell back',
+      target: 'stream',
+      fields: fields,
+    );
+  } else {
+    logInfo(
+      'Screen capture pipeline selected',
+      target: 'stream',
+      fields: fields,
+    );
+  }
 }
 
 /// Manages local desktop media capture and 1-to-N viewer `RTCPeerConnection`s
@@ -471,6 +526,7 @@ class StreamPublisherController extends _StreamPublisherControllerBase
 
       _localStream = stream;
       final videoTrack = videoTracks.first;
+      _logNativeCapturePipeline(videoTrack, effectiveSourceType);
       final trackDimensions = _readVideoTrackDimensions(videoTrack);
       if (trackDimensions != null) {
         _lastKnownSourceWidth = trackDimensions.$1;
@@ -755,6 +811,7 @@ class StreamPublisherController extends _StreamPublisherControllerBase
     _viewerSessions.clear();
     for (final session in sessions) {
       _clearViewerNegotiationTimer(session);
+      _clearViewerDiagnosticsTimer(session);
       session.pendingLocalCandidates.clear();
       session.pendingRemoteCandidates.clear();
     }

@@ -53,14 +53,6 @@
   "serverEmptyTitle": "还没有服务器",
   "serverEmptyAction": "添加第一台服务器",
   "serversTitle": "服务器",
-  "serversUsedBy": "{count, plural, other{用于 {count} 台服务器}}",
-  "@serversUsedBy": {
-    "placeholders": {
-      "count": {
-        "type": "int"
-      }
-    }
-  },
   "sessionConnected": "已连接",
   "sessionConnecting": "正在连接…",
   "sessionLastConnectedNever": "还没连接过",
@@ -96,7 +88,6 @@
   "identityTitle": "身份",
   "identityRename": "修改昵称",
   "identitySave": "保存",
-  "identityNicknameEmpty": "昵称不能为空。",
   "identityCancel": "取消",
   "identityUpgrading": "正在把身份等级提升到 {target}…",
   "@identityUpgrading": {
@@ -167,14 +158,6 @@
   },
   "chatTabMessages": "消息",
   "chatTabMedia": "媒体",
-  "chatWelcomeTitle": "欢迎来到 {channel}",
-  "@chatWelcomeTitle": {
-    "placeholders": {
-      "channel": {
-        "type": "String"
-      }
-    }
-  },
   "chatComposerHintTo": "发送到 {target}",
   "@chatComposerHintTo": {
     "placeholders": {
@@ -300,6 +283,7 @@
   "memberNickname": "昵称",
   "memberUid": "唯一标识",
   "memberChannel": "所在频道",
+  "memberGroups": "权限组",
   "memberUnavailable": "该用户已离线",
   "serverEdit": "编辑服务器",
   "commonSave": "保存",
@@ -425,8 +409,16 @@
   "permissionsUnavailable": "暂时无法读取权限",
   "serverGroups": "服务器权限组",
   "channelGroups": "频道权限组",
-  "groupCurrent": "当前",
-  "groupAssign": "设置",
+  "groupInherited": "已继承",
+  "groupInheritedFrom": "继承自 {channel}",
+  "@groupInheritedFrom": {
+    "placeholders": {
+      "channel": {
+        "type": "String"
+      }
+    }
+  },
+  "groupActionUnavailable": "无法修改该权限组",
   "chatTabFiles": "文件",
   "chatTabDetails": "详情",
   "fileParent": "上级目录",
@@ -537,6 +529,7 @@
   "errorBlockedAddress": "该地址已被阻止",
   "errorConnectionFailed": "无法连接到服务器",
   "errorInternal": "发生内部错误",
+  "errorPermissionDenied": "权限不足",
   "fileConnectionChanged": "连接已变化，请重新下载",
   "fileCleanupFailed": "临时下载文件未能清理",
   "kickChannel": "踢出频道",
@@ -671,6 +664,7 @@
   "clientTypeBot": "机器人",
   "clientTypeAiAssistant": "AI 助手",
   "clientTypeFlSpeak": "FlSpeak 客户端",
+  "clientTypeServerQuery": "ServerQuery 客户端",
   "memberClientSoftware": "客户端",
   "settingsLiquidGlass": "液态玻璃",
   "settingsLiquidGlassNone": "无",
@@ -748,6 +742,7 @@
   },
   "sessionNotificationDisconnect": "断开连接",
   "settingsCloseToTray": "关闭至托盘",
+  "settingsShowServerQueryClients": "显示 ServerQuery 客户端",
   "trayShowWindow": "显示 FlSpeak",
   "trayMuteMic": "关闭麦克风",
   "trayUnmuteMic": "开启麦克风",
@@ -1113,5 +1108,85 @@
   "settingsExportLogsFailed": "导出日志失败",
   "settingsStorageCleanup": "清理",
   "settingsClearCache": "清理缓存",
-  "settingsCacheCleared": "已清理缓存"
+  "settingsCacheCleared": "已清理缓存",
+  "errorIdentityStoreLocked": "无法读取身份数据，恢复后再修改",
+  "errorIdentityNotFound": "未找到该身份",
+  "errorIdentityCorrupted": "该身份已损坏",
+  "errorIdentityAlreadyExists": "该身份已存在于本地",
+  "errorIdentityInUse": "该身份正在连接或重连中，无法删除",
+  "errorIdentityIsLast": "至少需保留一份本地身份",
+  "errorIdentityUpgrading": "该身份正在提升安全等级，无法删除",
+  "errorIdentityImportTooLarge": "身份文件超过 {limit} 上限",
+  "@errorIdentityImportTooLarge": {
+    "placeholders": {
+      "limit": {
+        "type": "String"
+      }
+    }
+  },
+  "errorIdentityImportInvalid": "无效或已损坏的 TeamSpeak 3 身份文件",
+  "errorIdentityImportReadFailed": "无法读取所选身份文件",
+  "noticeIdentityStoreLocked": "无法读取身份数据，已暂时锁定修改",
+  "identityStoreLockedBanner": "无法读取身份数据",
+  "identityStoreLockedHint": "已暂停修改，恢复数据后再操作",
+  "identityActions": "{nickname} 的操作",
+  "@identityActions": {
+    "placeholders": {
+      "nickname": {
+        "type": "String"
+      }
+    }
+  },
+  "identityCreate": "新建身份",
+  "identityCreateButton": "新建",
+  "identityCreateAction": "创建",
+  "identitySetAsActive": "设为激活身份",
+  "identityImportTitle": "导入身份",
+  "identityImportAction": "导入",
+  "identityImportDuplicate": "已存在相同身份“{nickname}”",
+  "@identityImportDuplicate": {
+    "placeholders": {
+      "nickname": {
+        "type": "String"
+      }
+    }
+  },
+  "identityImportSwitchExisting": "切换至已有身份",
+  "identityImportPickFailed": "无法选择身份文件",
+  "identityDetailsShow": "展开详情",
+  "identityDetailsHide": "收起详情",
+  "identitySecurityLevel": "安全等级",
+  "identityTs3Uid": "TS3 UID",
+  "identityTs6Uid": "TS6 UID",
+  "identityDelete": "删除身份",
+  "identityDeleteTitle": "删除“{nickname}”？",
+  "@identityDeleteTitle": {
+    "placeholders": {
+      "nickname": {
+        "type": "String"
+      }
+    }
+  },
+  "identityDeleteBody": "删除后无法恢复。",
+  "identityDeleteBodyWithServers": "删除后无法恢复，{count} 台绑定服务器将改为跟随激活身份。",
+  "@identityDeleteBodyWithServers": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "identityDeleteConfirm": "删除",
+  "identityDeleted": "已删除身份",
+  "identityCreated": "已创建身份",
+  "identityImported": "已导入身份",
+  "serverIdentityLabel": "身份",
+  "serverIdentityFollowActive": "跟随激活身份",
+  "serverIdentityUnavailable": "已绑定身份不可用",
+  "memberWebPanel": "外部面板",
+  "webPanelOpenAction": "打开面板",
+  "webPanelConfirmTitle": "打开外部面板",
+  "webPanelConfirmOpen": "打开",
+  "webPanelUnavailable": "未获取到面板地址",
+  "webPanelOpenFailed": "无法打开外部面板，请重试"
 }

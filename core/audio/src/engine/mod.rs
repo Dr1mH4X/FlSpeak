@@ -6,7 +6,7 @@ mod playback_loop;
 mod tests;
 
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -20,6 +20,7 @@ use crate::level::{LevelReading, SharedMeter};
 use crate::member_audio::MemberAudioParams;
 use crate::playback::VoiceFrame;
 use crate::recovery::{RecoveryFailure, RecoveryState, StreamError, StreamErrorKind};
+use crate::watcher::{DeviceFlow, DeviceWatcher};
 
 use capture_loop::capture_loop;
 #[cfg(test)]
@@ -32,6 +33,8 @@ const CONTROL_CAPACITY: usize = 64;
 const INCOMING_CAPACITY: usize = 256;
 const CAPTURE_POLL_MS: u64 = 5;
 const PLAYBACK_POLL_MS: u64 = 5;
+/// 设备拓扑变化触发失败流唤醒或缩短退避的防抖窗口。
+pub const DEVICE_CHANGE_DEBOUNCE: Duration = Duration::from_millis(150);
 /// 播放管线排空并推完静音后触发硬件流挂起的连续静默时长。
 pub const PLAYBACK_SILENCE_SUSPEND: Duration = Duration::from_secs(12);
 /// 电平归零后继续按 50Hz 推送零值的尾帧数（覆盖前端 24 格历史波形并留出合并余量），推平后彻底停表。
@@ -95,6 +98,8 @@ pub enum AudioEvent {
     DeviceFallback {
         stage: AudioStage,
     },
+    /// 宿主音频设备拓扑变化，通知上层刷新设备列表。
+    DeviceTopologyChanged,
     Error {
         stage: AudioStage,
         message: String,
@@ -132,6 +137,7 @@ enum CaptureCommand {
     GetVad(Sender<(f32, usize)>),
     SetLoopback(bool),
     GetLoopback(Sender<bool>),
+    DeviceChanged,
     Rescope(u64),
     Shutdown,
 }
@@ -156,6 +162,7 @@ enum PlaybackCommand {
         gain: f32,
         bypass_deafen: bool,
     },
+    DeviceChanged,
     Rescope(u64),
     SyncMeter,
     Shutdown,
@@ -177,6 +184,87 @@ type EventSink = Arc<dyn Fn(AudioEvent) + Send + Sync>;
 type LevelSink = Arc<dyn Fn(LevelReading) + Send + Sync>;
 type OpenCaptureFn = Box<dyn FnMut(Option<&str>) -> Result<CaptureStream, AudioError> + Send>;
 type OpenPlaybackFn = Box<dyn FnMut(Option<&str>) -> Result<PlaybackStream, AudioError> + Send>;
+type DeviceExistsFn = Box<dyn Fn(&str) -> bool + Send>;
+
+const CAPTURE_FLAG_INPUT_CHANGE: u8 = 1 << 0;
+const CAPTURE_FLAG_TOPOLOGY: u8 = 1 << 1;
+
+pub(super) struct CaptureDeviceChangeSignal {
+    pub(super) flags: Arc<AtomicU8>,
+    pub(super) drops: Arc<AtomicUsize>,
+}
+
+impl From<Arc<AtomicU8>> for CaptureDeviceChangeSignal {
+    fn from(flags: Arc<AtomicU8>) -> Self {
+        Self {
+            flags,
+            drops: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+}
+
+pub(super) struct PlaybackDeviceChangeSignal {
+    pub(super) queued: Arc<AtomicBool>,
+    pub(super) drops: Arc<AtomicUsize>,
+}
+
+impl From<Arc<AtomicBool>> for PlaybackDeviceChangeSignal {
+    fn from(queued: Arc<AtomicBool>) -> Self {
+        Self {
+            queued,
+            drops: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+}
+
+fn enqueue_capture_device_signal(
+    sender: &Sender<CaptureCommand>,
+    pending: &AtomicU8,
+    bits: u8,
+) -> bool {
+    if bits == 0 {
+        return false;
+    }
+    let prev = pending.fetch_or(bits, Ordering::AcqRel);
+    if prev == 0 && sender.try_send(CaptureCommand::DeviceChanged).is_err() {
+        pending.store(0, Ordering::Release);
+        return true;
+    }
+    false
+}
+
+fn enqueue_device_change<T>(sender: &Sender<T>, queued: &AtomicBool, command: T) -> bool {
+    if !queued.swap(true, Ordering::AcqRel) && sender.try_send(command).is_err() {
+        queued.store(false, Ordering::Release);
+        return true;
+    }
+    false
+}
+
+fn dispatch_device_change(
+    flow: DeviceFlow,
+    notify_topology: bool,
+    capture: &Sender<CaptureCommand>,
+    capture_flags: &AtomicU8,
+    playback: &Sender<PlaybackCommand>,
+    playback_queued: &AtomicBool,
+) -> (bool, bool) {
+    let mut capture_bits = 0u8;
+    if notify_topology {
+        capture_bits |= CAPTURE_FLAG_TOPOLOGY;
+    }
+    if matches!(flow, DeviceFlow::Input | DeviceFlow::All) {
+        capture_bits |= CAPTURE_FLAG_INPUT_CHANGE;
+    }
+    let capture_dropped = enqueue_capture_device_signal(capture, capture_flags, capture_bits);
+
+    let playback_dropped = if matches!(flow, DeviceFlow::Output | DeviceFlow::All) {
+        enqueue_device_change(playback, playback_queued, PlaybackCommand::DeviceChanged)
+    } else {
+        false
+    };
+    (capture_dropped, playback_dropped)
+}
 
 /// 音频引擎句柄。Drop 时关闭两条线程并等待 cpal 流释放。
 pub struct VoiceEngine {
@@ -184,6 +272,11 @@ pub struct VoiceEngine {
     playback: Sender<PlaybackCommand>,
     incoming: IncomingVoiceSender,
     meter: Arc<SharedMeter>,
+    watcher: Option<DeviceWatcher>,
+    capture_device_change_flags: Arc<AtomicU8>,
+    capture_device_change_drops: Arc<AtomicUsize>,
+    playback_device_change_queued: Arc<AtomicBool>,
+    playback_device_change_drops: Arc<AtomicUsize>,
     capture_thread: Option<JoinHandle<()>>,
     playback_thread: Option<JoinHandle<()>>,
 }
@@ -203,6 +296,10 @@ impl VoiceEngine {
             sender: incoming_tx,
         };
         let meter_wake_queued = Arc::new(AtomicBool::new(false));
+        let capture_device_change_flags = Arc::new(AtomicU8::new(0));
+        let capture_device_change_drops = Arc::new(AtomicUsize::new(0));
+        let playback_device_change_queued = Arc::new(AtomicBool::new(false));
+        let playback_device_change_drops = Arc::new(AtomicUsize::new(0));
 
         let capture_thread = thread::Builder::new()
             .name("voice-capture".into())
@@ -212,7 +309,21 @@ impl VoiceEngine {
                 let loopback = incoming.clone();
                 let playback_wake = playback.clone();
                 let meter_wake = Arc::clone(&meter_wake_queued);
-                move || capture_loop(capture_rx, sink, meter, loopback, playback_wake, meter_wake)
+                let device_change = CaptureDeviceChangeSignal {
+                    flags: Arc::clone(&capture_device_change_flags),
+                    drops: Arc::clone(&capture_device_change_drops),
+                };
+                move || {
+                    capture_loop(
+                        capture_rx,
+                        sink,
+                        meter,
+                        loopback,
+                        playback_wake,
+                        meter_wake,
+                        device_change,
+                    )
+                }
             })
             .map_err(|err| {
                 crate::log_error!(error = err.to_string(); "failed to spawn capture thread");
@@ -223,6 +334,10 @@ impl VoiceEngine {
             .spawn({
                 let sink = Arc::clone(&sink);
                 let meter = Arc::clone(&meter);
+                let device_change = PlaybackDeviceChangeSignal {
+                    queued: Arc::clone(&playback_device_change_queued),
+                    drops: Arc::clone(&playback_device_change_drops),
+                };
                 move || {
                     playback_loop(
                         playback_rx,
@@ -231,6 +346,7 @@ impl VoiceEngine {
                         levels,
                         meter,
                         meter_wake_queued,
+                        device_change,
                     )
                 }
             })
@@ -239,14 +355,72 @@ impl VoiceEngine {
                 AudioError::Engine(err.to_string())
             })?;
 
+        let watcher = match DeviceWatcher::start({
+            let capture = capture.clone();
+            let capture_flags = Arc::clone(&capture_device_change_flags);
+            let capture_drops = Arc::clone(&capture_device_change_drops);
+            let playback = playback.clone();
+            let playback_queued = Arc::clone(&playback_device_change_queued);
+            let playback_drops = Arc::clone(&playback_device_change_drops);
+            move |flow| {
+                let (capture_dropped, playback_dropped) = dispatch_device_change(
+                    flow,
+                    true,
+                    &capture,
+                    &capture_flags,
+                    &playback,
+                    &playback_queued,
+                );
+                if capture_dropped {
+                    capture_drops.fetch_add(1, Ordering::Relaxed);
+                }
+                if playback_dropped {
+                    playback_drops.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        }) {
+            Ok(watcher) => Some(watcher),
+            Err(err) => {
+                crate::log_warn!(
+                    error = err.to_string();
+                    "failed to start audio device watcher, continuing without hotplug notifications"
+                );
+                None
+            }
+        };
+
         Ok(Self {
             capture,
             playback,
             incoming,
             meter,
+            watcher,
+            capture_device_change_flags,
+            capture_device_change_drops,
+            playback_device_change_queued,
+            playback_device_change_drops,
             capture_thread: Some(capture_thread),
             playback_thread: Some(playback_thread),
         })
+    }
+
+    pub fn notify_device_change(&self, flow: DeviceFlow) {
+        let (capture_dropped, playback_dropped) = dispatch_device_change(
+            flow,
+            false,
+            &self.capture,
+            &self.capture_device_change_flags,
+            &self.playback,
+            &self.playback_device_change_queued,
+        );
+        if capture_dropped {
+            self.capture_device_change_drops
+                .fetch_add(1, Ordering::Relaxed);
+        }
+        if playback_dropped {
+            self.playback_device_change_drops
+                .fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     pub fn incoming_sender(&self) -> IncomingVoiceSender {
@@ -499,6 +673,7 @@ impl VoiceEngine {
 
 impl Drop for VoiceEngine {
     fn drop(&mut self) {
+        self.watcher = None;
         let _ = self.capture.try_send(CaptureCommand::Shutdown);
         let _ = self.playback.try_send(PlaybackCommand::Shutdown);
         if let Some(thread) = self.capture_thread.take() {
@@ -560,6 +735,12 @@ fn classify_active_stream_error(stage: AudioStage, error: StreamError) -> Active
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum OpenOutcome<S> {
+    Opened(S),
+    Failed { permission_denied: bool },
+}
+
 fn attempt_open_stream<S, F>(
     device: &mut Option<String>,
     stage: AudioStage,
@@ -567,7 +748,7 @@ fn attempt_open_stream<S, F>(
     sink: &EventSink,
     now: Instant,
     mut open: F,
-) -> Option<S>
+) -> OpenOutcome<S>
 where
     F: FnMut(Option<&str>) -> Result<S, AudioError>,
 {
@@ -592,11 +773,12 @@ where
                 default_device = device.is_none();
                 "audio stream opened"
             );
-            Some(stream)
+            OpenOutcome::Opened(stream)
         }
         Err(err) => {
-            let retryable = !matches!(err, AudioError::PermissionDenied(_));
-            if !retryable {
+            let permission_denied = matches!(err, AudioError::PermissionDenied(_));
+            let retryable = !permission_denied;
+            if permission_denied {
                 crate::log_warn!(
                     stage = stage_label(stage),
                     error = err.to_string();
@@ -625,8 +807,52 @@ where
                     });
                 }
             }
-            None
+            OpenOutcome::Failed { permission_denied }
         }
+    }
+}
+
+enum DeviceChangeAction {
+    None,
+    HandleError(StreamError),
+    FallbackSuspendedStream,
+    FallbackSuspendedDetached,
+    ScheduleRetry,
+}
+
+fn evaluate_device_change<E, F>(
+    want_active: bool,
+    permission_denied: bool,
+    suspended: bool,
+    has_stream: bool,
+    take_stream_error: E,
+    device: Option<&str>,
+    device_exists: F,
+) -> DeviceChangeAction
+where
+    E: FnOnce() -> Option<StreamError>,
+    F: FnOnce(&str) -> bool,
+{
+    if !want_active || permission_denied {
+        return DeviceChangeAction::None;
+    }
+    if has_stream {
+        if let Some(error) = take_stream_error() {
+            return DeviceChangeAction::HandleError(error);
+        }
+        if suspended && device.is_some_and(|id| !device_exists(id)) {
+            DeviceChangeAction::FallbackSuspendedStream
+        } else {
+            DeviceChangeAction::None
+        }
+    } else if suspended {
+        if device.is_some_and(|id| !device_exists(id)) {
+            DeviceChangeAction::FallbackSuspendedDetached
+        } else {
+            DeviceChangeAction::None
+        }
+    } else {
+        DeviceChangeAction::ScheduleRetry
     }
 }
 

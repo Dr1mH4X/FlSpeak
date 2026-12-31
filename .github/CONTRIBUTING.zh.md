@@ -54,7 +54,7 @@ just run
 just check
 ```
 
-更多关于 Rust 工具链、FFI 生成、只读 CI 检查与测试约定的细节，请参阅 [docs/development.md](docs/development.md)。
+更多关于 Rust 工具链、FFI 生成、只读 CI 检查与测试约定的细节，请参阅 [docs/development.md](../docs/development.md)。
 
 ## 提交与 PR 规范
 

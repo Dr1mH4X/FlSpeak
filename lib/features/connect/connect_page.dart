@@ -4,8 +4,6 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' show lerpDouble;
 
-import 'package:flutter/foundation.dart'
-    show TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:material_ui/material_ui.dart'
     hide
         ButtonStyle,
@@ -25,6 +23,7 @@ import 'package:go_router/go_router.dart';
 
 import '../../core/identity/identity.dart';
 import '../../core/notices.dart';
+import '../../core/platform/android_app_lifecycle.dart';
 import '../../core/preferences.dart';
 import '../../core/providers.dart';
 import '../../l10n/app_localizations.dart';
@@ -104,7 +103,7 @@ class _ConnectPageState extends ConsumerState<ConnectPage> {
         context: context,
         ref: ref,
         profile: profile,
-        nickname: ref.read(activeIdentityProvider).nickname,
+        nickname: resolveNicknameForServer(ref, profile),
       );
     } catch (_) {
       _setPendingServerId(null);
@@ -145,7 +144,10 @@ class _ConnectPageState extends ConsumerState<ConnectPage> {
   Future<void> _openAvatar() async {
     final view = ref.read(sessionViewProvider);
     final self = view.selfClient;
-    if (!view.connected || self == null || self.uid.isEmpty) {
+    if (!view.connected ||
+        view.connectedIdentityId != view.activeIdentityId ||
+        self == null ||
+        self.uid.isEmpty) {
       ref
           .read(noticeCenterProvider.notifier)
           .show(
@@ -175,6 +177,7 @@ class _ConnectPageState extends ConsumerState<ConnectPage> {
       :activeServerId,
       :sessionBusy,
       :secretsLocked,
+      :identityStoreLocked,
       :identityUpgradeTarget,
     ) = ref.watch(
       sessionViewProvider.select(
@@ -186,6 +189,7 @@ class _ConnectPageState extends ConsumerState<ConnectPage> {
           activeServerId: view.activeServerId,
           sessionBusy: view.busy,
           secretsLocked: view.secretsLocked,
+          identityStoreLocked: view.identityStoreLocked,
           identityUpgradeTarget: view.identityUpgradeTarget,
         ),
       ),
@@ -302,7 +306,6 @@ class _ConnectPageState extends ConsumerState<ConnectPage> {
           )
         : IdentityStrip(
             nickname: nickname,
-            serverCount: servers.length,
             onManage: _openIdentity,
             avatarBytes: avatarBytes,
             onAvatarTap: _openAvatar,
@@ -351,6 +354,14 @@ class _ConnectPageState extends ConsumerState<ConnectPage> {
                                       .cancelIdentityUpgrade,
                                 ),
                               ],
+                              if (identityStoreLocked) ...[
+                                const SizedBox(height: 20),
+                                const IdentityStoreLockedBanner(
+                                  key: ValueKey(
+                                    'connect-identity-store-locked-banner',
+                                  ),
+                                ),
+                              ],
                               if (secretsLocked) ...[
                                 const SizedBox(height: 20),
                                 const SecretsLockedBanner(),
@@ -379,6 +390,14 @@ class _ConnectPageState extends ConsumerState<ConnectPage> {
                             onCancel: ref
                                 .read(sessionViewProvider.notifier)
                                 .cancelIdentityUpgrade,
+                          ),
+                        ],
+                        if (identityStoreLocked) ...[
+                          const SizedBox(height: 16),
+                          const IdentityStoreLockedBanner(
+                            key: ValueKey(
+                              'connect-identity-store-locked-banner',
+                            ),
                           ),
                         ],
                         if (secretsLocked) ...[
@@ -463,8 +482,7 @@ class _ConnectPageState extends ConsumerState<ConnectPage> {
     if (!isActiveTab) {
       _lastBackPressedAt = null;
     }
-    final isAndroid =
-        !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+    final isAndroid = isAndroidPlatform();
     final hasRouteBack =
         (GoRouter.maybeOf(context)?.canPop() ?? false) ||
         Navigator.of(context).canPop();

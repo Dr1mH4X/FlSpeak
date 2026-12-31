@@ -5,6 +5,7 @@ mod actor;
 mod atomic_fs;
 mod downloads;
 mod events;
+pub mod identity;
 pub mod logging;
 mod media;
 mod network;
@@ -16,6 +17,11 @@ pub mod sound_cues;
 mod store;
 mod streams;
 mod updates;
+
+pub use identity::{
+    IdentityListView, IdentityView, MAX_TS3_INI_BYTES, Ts3IdentityImportPreview,
+    is_safe_identity_id,
+};
 
 pub use settings::{
     AppSettings, AudioSettings, HotkeyBinding, ImageHostSecrets, ImageUploadMode,
@@ -174,6 +180,13 @@ pub struct BotCommandView {
     pub desc: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebPanelView {
+    pub url: String,
+    #[serde(default)]
+    pub title: Option<String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KickKind {
     Channel,
@@ -213,12 +226,16 @@ pub struct ClientView {
     pub icon_id: Option<u32>,
     /// 当前所在频道的频道组 ID（`client_channel_group_id`）。
     pub channel_group_id: Option<u64>,
+    /// 频道组继承来源频道 ID（`client_channel_group_inherited_channel_id`）；未继承或为 0 时为空。
+    pub channel_group_inherited_channel_id: Option<u64>,
     /// 客户端所属服务器组 ID 列表（`client_servergroups`）。
     pub server_groups: Vec<u64>,
     /// 客户端国家/地区代码（`client_country`）。
     pub country: Option<String>,
     /// 该成员当前是否在开播屏幕共享（服务端 `client_is_streaming`）。
     pub is_streaming: bool,
+    /// 是否为 TeamSpeak ServerQuery 客户端（`client_type == 1`）。
+    pub is_server_query: bool,
     pub client_type: ClientType,
     pub app_name: Option<String>,
     pub app_version: Option<String>,
@@ -226,6 +243,7 @@ pub struct ClientView {
     pub bot_commands: Vec<BotCommandView>,
     pub bot_commands_loaded: bool,
     pub bot_command_prefix: Option<String>,
+    pub web_panel: Option<WebPanelView>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -335,6 +353,8 @@ pub struct SessionHydrationSnapshot {
     pub active_server_id: Option<String>,
     pub servers: Vec<ServerProfile>,
     pub secrets_locked: bool,
+    pub identities: IdentityListView,
+    pub connected_identity_id: Option<String>,
     pub server_icons: Vec<ServerIconView>,
     pub channels: Vec<ChannelView>,
     pub clients: Vec<ClientView>,
@@ -350,6 +370,7 @@ pub struct SessionHydrationSnapshot {
     pub watching_stream_id: Option<String>,
     pub network: Option<NetworkTelemetry>,
     pub identity_upgrade_target: Option<i32>,
+    pub identity_upgrade_identity_id: Option<String>,
     pub power_mode: PowerMode,
     pub active_transfer_count: u32,
     pub member_audio: Vec<MemberAudioOverride>,
@@ -393,8 +414,11 @@ pub enum SessionEvent {
     State {
         state: SessionState,
         connection_epoch: u64,
+        connected_identity_id: Option<String>,
     },
     Servers(Vec<ServerProfile>),
+    /// 本地多身份列表权威快照变更（创建、导入、切换、改名、删除、升级或锁定）。
+    Identities(IdentityListView),
     /// 本地加密凭据库锁定状态变更（启动解密失败为 `true`，归档重置解锁后为 `false`）。
     SecretsStoreState {
         locked: bool,
@@ -462,6 +486,8 @@ pub enum SessionEvent {
         input: bool,
         output: bool,
     },
+    /// 系统音频设备列表或默认路由发生拓扑变化，前端按需刷新设备列表。
+    AudioDevicesChanged,
     Speaking {
         client_ids: Vec<i32>,
     },
@@ -474,10 +500,12 @@ pub enum SessionEvent {
         received: f32,
     },
     IdentityUpgrade {
+        identity_id: String,
         from: i32,
         to: i32,
     },
     IdentityUpgraded {
+        identity_id: String,
         level: i32,
     },
     TransferStarted {
@@ -582,7 +610,39 @@ pub enum SessionCommand {
         reply: oneshot::Sender<Vec<ServerIconView>>,
     },
     LoadSelfAvatarSnapshot {
+        identity_id: Option<String>,
         reply: oneshot::Sender<Result<Option<Vec<u8>>, SessionError>>,
+    },
+    ListIdentities {
+        reply: oneshot::Sender<IdentityListView>,
+    },
+    CreateIdentity {
+        nickname: String,
+        set_active: bool,
+        reply: oneshot::Sender<Result<IdentityView, SessionError>>,
+    },
+    RenameIdentity {
+        id: String,
+        nickname: String,
+        reply: oneshot::Sender<Result<IdentityView, SessionError>>,
+    },
+    SetActiveIdentity {
+        id: String,
+        reply: oneshot::Sender<Result<(), SessionError>>,
+    },
+    DeleteIdentity {
+        id: String,
+        reply: oneshot::Sender<Result<(), SessionError>>,
+    },
+    PreviewTs3IdentityImport {
+        path: String,
+        reply: oneshot::Sender<Result<Ts3IdentityImportPreview, SessionError>>,
+    },
+    ImportTs3Identity {
+        path: String,
+        nickname: Option<String>,
+        set_active: bool,
+        reply: oneshot::Sender<Result<IdentityView, SessionError>>,
     },
     State {
         reply: oneshot::Sender<SessionState>,
@@ -679,7 +739,8 @@ pub enum SessionCommand {
     },
     IdentityUpgradeFinished {
         generation: u64,
-        level: Option<i32>,
+        identity_id: String,
+        upgraded: Option<tsclient_rs::Identity>,
         error: Option<String>,
     },
     SetAutoReconnect {
@@ -694,6 +755,7 @@ pub enum SessionCommand {
         output: Option<String>,
         reply: oneshot::Sender<Result<(), SessionError>>,
     },
+    NotifyAudioDevicesChanged,
     SetMicGain {
         gain_db: i32,
         persist: bool,
@@ -901,11 +963,17 @@ pub enum SessionCommand {
         target_uid: String,
         reply: oneshot::Sender<Result<(), SessionError>>,
     },
+    FetchWebPanel {
+        target_clid: i32,
+        target_uid: String,
+        reply: oneshot::Sender<Result<(), SessionError>>,
+    },
     SetPowerMode {
         mode: PowerMode,
         reply: oneshot::Sender<Result<(), SessionError>>,
     },
     SyncAudioSettings(AudioSettings),
+    ShowServerQueryClientsChanged(bool),
     Hydrate {
         reply: oneshot::Sender<SessionHydrationSnapshot>,
     },
@@ -981,6 +1049,21 @@ pub enum SessionError {
     #[error("not connected to a server")]
     NotConnected,
 
+    #[error("insufficient permission (permission={permission:?}, permid={permission_id:?})")]
+    PermissionDenied {
+        permission: Option<String>,
+        permission_id: Option<u32>,
+    },
+
+    #[error("member is unavailable or changed channel")]
+    MemberUnavailable,
+
+    #[error("cannot kick yourself")]
+    CannotKickSelf,
+
+    #[error("group is unavailable")]
+    GroupUnavailable,
+
     #[error("incorrect server password or password required")]
     ServerPasswordRequired,
 
@@ -995,6 +1078,36 @@ pub enum SessionError {
 
     #[error("local secret store is locked: {0}")]
     SecretsLocked(String),
+
+    #[error("local identity store is locked: {0}")]
+    IdentityStoreLocked(String),
+
+    #[error("identity {0} not found")]
+    IdentityNotFound(String),
+
+    #[error("identity {0} key file is missing or corrupted")]
+    IdentityCorrupted(String),
+
+    #[error("identity already exists locally as {existing_id}")]
+    IdentityAlreadyExists { existing_id: String },
+
+    #[error("identity is currently in use by an active or reconnecting session")]
+    IdentityInUse,
+
+    #[error("cannot delete the last remaining local identity")]
+    IdentityIsLast,
+
+    #[error("identity security level upgrade is currently in progress")]
+    IdentityUpgrading,
+
+    #[error("TS3 identity file exceeds size limit ({max_bytes} bytes)")]
+    IdentityImportTooLarge { max_bytes: u64 },
+
+    #[error("TS3 identity file is invalid or corrupted")]
+    IdentityImportInvalid,
+
+    #[error("failed to read TS3 identity file")]
+    IdentityImportReadFailed,
 
     #[error("not in a channel")]
     NotInChannel,
@@ -1073,6 +1186,20 @@ pub enum SessionError {
 
     #[error("actor thread failed to start: {0}")]
     Spawn(String),
+}
+
+impl From<identity::Ts3IniError> for SessionError {
+    fn from(err: identity::Ts3IniError) -> Self {
+        match err {
+            identity::Ts3IniError::TooLarge { max_bytes } => SessionError::IdentityImportTooLarge {
+                max_bytes: max_bytes as u64,
+            },
+            identity::Ts3IniError::UnreadableFile => SessionError::IdentityImportReadFailed,
+            identity::Ts3IniError::InvalidUtf8
+            | identity::Ts3IniError::InvalidFormat
+            | identity::Ts3IniError::InvalidKey => SessionError::IdentityImportInvalid,
+        }
+    }
 }
 
 /// 会话启动选项。集成测试可以关掉音频或关闭定时兜底轮询以独立验证实时事件。
@@ -1192,8 +1319,32 @@ impl SessionHandle {
                     }
                     let servers =
                         SettingsManager::with(|s| s.network.servers.clone()).unwrap_or_default();
+                    let legacy_nickname = SettingsManager::with(|s| s.ui.nickname.clone())
+                        .unwrap_or_else(|_| UiSettings::DEFAULT_NICKNAME.to_string());
+                    let identities = identity::IdentityStore::open(&store_path, &legacy_nickname);
+                    if !identities.is_locked()
+                        && let Some(active_nick) = identities.active_nickname()
+                        && active_nick != legacy_nickname
+                    {
+                        let mirrored = active_nick.to_string();
+                        if let Err(err) = SettingsManager::update_ui(|ui| {
+                            ui.nickname = mirrored;
+                        }) {
+                            tracing::warn!(
+                                target: "session",
+                                error = %err,
+                                "failed to mirror active identity nickname to preferences on startup"
+                            );
+                        }
+                    }
                     let registry = server::ServerRegistry::from_profiles(servers);
                     let _ = events.send(SessionEvent::Servers(registry.profiles().to_vec()));
+                    let _ = events.send(SessionEvent::Identities(identities.view()));
+                    if identities.is_locked() {
+                        let _ = events.send(SessionEvent::Failed {
+                            message: notices::SESSION_IDENTITY_STORE_LOCKED.into(),
+                        });
+                    }
                     if SettingsManager::is_secrets_locked() {
                         let _ = events.send(SessionEvent::SecretsStoreState { locked: true });
                         let _ = events.send(SessionEvent::Failed {
@@ -1203,6 +1354,7 @@ impl SessionHandle {
                     let mut actor = actor::Actor::new_with_shared(
                         store_path,
                         registry,
+                        identities,
                         events,
                         commands,
                         actor::SessionAudio {
@@ -1285,18 +1437,16 @@ impl SessionHandle {
         label: String,
         address: String,
     ) -> Result<ServerProfile, SessionError> {
-        let existing_channel = self
-            .list_servers()
-            .await?
-            .into_iter()
-            .find(|p| p.id == id)
-            .and_then(|p| p.default_channel);
+        let existing = self.list_servers().await?.into_iter().find(|p| p.id == id);
+        let existing_channel = existing.as_ref().and_then(|p| p.default_channel.clone());
+        let existing_identity_id = existing.and_then(|p| p.identity_id);
         self.update_server_with_options(
             id,
             label,
             address,
             ServerProfileOptions {
                 default_channel: existing_channel,
+                identity_id: existing_identity_id,
                 ..ServerProfileOptions::default()
             },
         )
@@ -1339,16 +1489,128 @@ impl SessionHandle {
         rx.await.map_err(|_| SessionError::Closed)
     }
 
-    pub async fn load_self_avatar_snapshot(&self) -> Result<Option<Vec<u8>>, SessionError> {
+    pub async fn load_self_avatar_snapshot(
+        &self,
+        identity_id: Option<String>,
+    ) -> Result<Option<Vec<u8>>, SessionError> {
+        let log_failure = |reason: &str, err: &SessionError| {
+            tracing::warn!(
+                target: "session",
+                op = "load_self_avatar_snapshot",
+                identity_id = ?identity_id,
+                code = actor::command_error_code(err),
+                reason,
+                error = %err,
+                "failed to load self avatar snapshot"
+            );
+        };
         if self.commands.is_closed() {
-            return Err(SessionError::Closed);
+            let err = SessionError::Closed;
+            log_failure("command channel closed", &err);
+            return Err(err);
+        }
+        let resolved_id = match identity_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        {
+            Some(id) => id.to_string(),
+            None => match self
+                .hydration
+                .read_active_identity_id_or_wait(&self.commands)
+                .await
+            {
+                Ok(id) => id,
+                Err(err) => {
+                    log_failure("active identity lookup failed", &err);
+                    return Err(err);
+                }
+            },
+        };
+        if !identity::is_safe_identity_id(&resolved_id) {
+            return Ok(None);
         }
         let (tx, rx) = oneshot::channel();
         self.avatar_disk
-            .load_self_snapshot(self.store_path.clone(), move |bytes| {
+            .load_self_snapshot(self.store_path.clone(), resolved_id, move |bytes| {
                 let _ = tx.send(bytes);
             });
+        rx.await.map_err(|_| {
+            let err = SessionError::Closed;
+            log_failure("avatar disk worker dropped reply", &err);
+            err
+        })
+    }
+
+    pub async fn list_identities(&self) -> Result<IdentityListView, SessionError> {
+        let (reply, rx) = oneshot::channel();
+        self.send(SessionCommand::ListIdentities { reply })?;
         rx.await.map_err(|_| SessionError::Closed)
+    }
+
+    pub async fn create_identity(
+        &self,
+        nickname: String,
+        set_active: bool,
+    ) -> Result<IdentityView, SessionError> {
+        let (reply, rx) = oneshot::channel();
+        self.send(SessionCommand::CreateIdentity {
+            nickname,
+            set_active,
+            reply,
+        })?;
+        rx.await.map_err(|_| SessionError::Closed)?
+    }
+
+    pub async fn rename_identity(
+        &self,
+        id: String,
+        nickname: String,
+    ) -> Result<IdentityView, SessionError> {
+        let (reply, rx) = oneshot::channel();
+        self.send(SessionCommand::RenameIdentity {
+            id,
+            nickname,
+            reply,
+        })?;
+        rx.await.map_err(|_| SessionError::Closed)?
+    }
+
+    pub async fn set_active_identity(&self, id: String) -> Result<(), SessionError> {
+        let (reply, rx) = oneshot::channel();
+        self.send(SessionCommand::SetActiveIdentity { id, reply })?;
+        rx.await.map_err(|_| SessionError::Closed)?
+    }
+
+    pub async fn delete_identity(&self, id: String) -> Result<(), SessionError> {
+        let (reply, rx) = oneshot::channel();
+        self.send(SessionCommand::DeleteIdentity { id, reply })?;
+        rx.await.map_err(|_| SessionError::Closed)?
+    }
+
+    pub async fn preview_ts3_identity_import(
+        &self,
+        path: String,
+    ) -> Result<Ts3IdentityImportPreview, SessionError> {
+        let (reply, rx) = oneshot::channel();
+        self.send(SessionCommand::PreviewTs3IdentityImport { path, reply })?;
+        rx.await.map_err(|_| SessionError::Closed)?
+    }
+
+    pub async fn import_ts3_identity(
+        &self,
+        path: String,
+        nickname: Option<String>,
+        set_active: bool,
+    ) -> Result<IdentityView, SessionError> {
+        let (reply, rx) = oneshot::channel();
+        self.send(SessionCommand::ImportTs3Identity {
+            path,
+            nickname,
+            set_active,
+            reply,
+        })?;
+        rx.await.map_err(|_| SessionError::Closed)?
     }
 
     pub async fn state(&self) -> Result<SessionState, SessionError> {
@@ -1556,6 +1818,13 @@ impl SessionHandle {
             reply,
         })?;
         rx.await.map_err(|_| SessionError::Closed)?
+    }
+
+    /// 通知后端系统音频设备拓扑已变化（非阻塞，忽略已关闭的命令通道）。
+    pub fn notify_audio_devices_changed(&self) {
+        let _ = self
+            .commands
+            .send(SessionCommand::NotifyAudioDevicesChanged);
     }
 
     pub async fn set_mic_gain(&self, gain_db: i32, persist: bool) -> Result<(), SessionError> {
@@ -2061,6 +2330,20 @@ impl SessionHandle {
         rx.await.map_err(|_| SessionError::Closed)?
     }
 
+    pub async fn fetch_web_panel(
+        &self,
+        target_clid: i32,
+        target_uid: String,
+    ) -> Result<(), SessionError> {
+        let (reply, rx) = oneshot::channel();
+        self.send(SessionCommand::FetchWebPanel {
+            target_clid,
+            target_uid,
+            reply,
+        })?;
+        rx.await.map_err(|_| SessionError::Closed)?
+    }
+
     /// 切换后端运行档位：进入浅/深休眠后关停高频视觉事件与非必要后台轮询，
     /// 恢复前台后由 actor 确定性补齐权威快照与说话状态。
     pub async fn set_power_mode(&self, mode: PowerMode) -> Result<(), SessionError> {
@@ -2294,7 +2577,7 @@ mod tests {
             0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
             0x44, 0x52,
         ];
-        media::save_self_avatar_snapshot(&store_path, &png_bytes).unwrap();
+        media::save_self_avatar_snapshot(&store_path, "default", &png_bytes).unwrap();
 
         // Local silent UDP socket: accepts UDP packets and never replies, holding Actor::connect
         // inside its 8s handshake timeout.
@@ -2353,7 +2636,7 @@ mod tests {
 
         let loaded_avatar = tokio::time::timeout(
             Duration::from_millis(500),
-            handle.load_self_avatar_snapshot(),
+            handle.load_self_avatar_snapshot(None),
         )
         .await
         .expect("load_self_avatar_snapshot must not block behind in-flight connect")

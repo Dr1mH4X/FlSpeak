@@ -29,7 +29,6 @@ const IGNORE_DIRS = new Set([
   'build',
   'dist',
   '.delta',
-  '.cargo',
   'target',
 ])
 

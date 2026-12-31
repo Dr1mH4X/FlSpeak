@@ -4,7 +4,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
-import '../setup.dart' as setup;
+import '../tool/setup.dart' as setup;
 
 void main() {
   group('parseSetupArgs', () {
@@ -26,19 +26,29 @@ void main() {
       expect(androidParsed.targets, ['apk']);
     });
 
-    test('parses explicit arch, --version, and --targets', () {
+    test('parses explicit arch, --version, --display-version, and --targets', () {
       final parsed = setup.parseSetupArgs([
         'windows',
         'amd64',
         '--version',
         '0.2.0+3',
+        '--display-version',
+        '0.2.0-nightly.20261231.abc1234',
         '--targets=exe',
       ]);
 
       expect(parsed.platform, 'windows');
       expect(parsed.arch, 'amd64');
       expect(parsed.version, '0.2.0+3');
+      expect(parsed.displayVersion, '0.2.0-nightly.20261231.abc1234');
       expect(parsed.targets, ['exe']);
+
+      final inline = setup.parseSetupArgs([
+        'linux',
+        'amd64',
+        '--display-version=0.2.0-nightly.20261231.abc1234',
+      ]);
+      expect(inline.displayVersion, '0.2.0-nightly.20261231.abc1234');
 
       for (final abi in const ['all', 'armeabi-v7a', 'arm64-v8a', 'x86_64']) {
         final android = setup.parseSetupArgs(['android', abi]);
@@ -59,6 +69,14 @@ void main() {
       );
       expect(
         () => setup.parseSetupArgs(['windows', '--version']),
+        throwsFormatException,
+      );
+      expect(
+        () => setup.parseSetupArgs(['windows', '--display-version']),
+        throwsFormatException,
+      );
+      expect(
+        () => setup.parseSetupArgs(['windows', '--display-version', '  ']),
         throwsFormatException,
       );
     });
@@ -290,6 +308,34 @@ void main() {
         );
         expect(args, isNot(contains('--obfuscate')));
       }
+    });
+
+    test('forwards --display-version as APP_DISPLAY_VERSION dart-define', () {
+      final withDisplay = setup.buildFlutterReleaseArgs(
+        platform: 'linux',
+        arch: 'amd64',
+        buildName: '0.2.15',
+        buildNumber: '1',
+        displayVersion: ' 0.2.15-nightly.20261231.abc1234 ',
+      );
+      expect(
+        withDisplay,
+        contains(
+          '--dart-define=APP_DISPLAY_VERSION=0.2.15-nightly.20261231.abc1234',
+        ),
+      );
+
+      final withoutDisplay = setup.buildFlutterReleaseArgs(
+        platform: 'linux',
+        arch: 'amd64',
+        buildName: '0.2.15',
+        buildNumber: '1',
+        displayVersion: '   ',
+      );
+      expect(
+        withoutDisplay.any((arg) => arg.startsWith('--dart-define=')),
+        isFalse,
+      );
     });
   });
 

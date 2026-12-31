@@ -388,6 +388,33 @@ impl Actor {
         let _ = reply.send(view);
     }
 
+    pub(in crate::actor) fn schedule_audio_topology_changed(&mut self, notify_engine: bool) {
+        self.audio_topology_debounce_until =
+            Some(tokio::time::Instant::now() + AUDIO_TOPOLOGY_DEBOUNCE);
+        self.audio_topology_notify_engine |= notify_engine;
+    }
+
+    pub(in crate::actor) fn handle_audio_devices_topology_changed(&mut self) {
+        let notify_engine = std::mem::take(&mut self.audio_topology_notify_engine);
+        self.audio_topology_debounce_until = None;
+        if !self.audio_enabled {
+            return;
+        }
+        let engine_active = self.voice_engine_active();
+        tracing::info!(
+            target: "session",
+            notify_engine,
+            engine_active,
+            "audio device topology changed"
+        );
+        if notify_engine && engine_active {
+            self.voice
+                .notify_device_change(audio::watcher::DeviceFlow::All);
+        }
+        self.schedule_refresh_known_input_keys(true, true);
+        self.emit(SessionEvent::AudioDevicesChanged);
+    }
+
     pub(in crate::actor) fn apply_self_channel(
         &mut self,
         channel_id: u64,
@@ -495,6 +522,7 @@ impl Actor {
                 .filter(|client| {
                     client.channel_id == self.self_channel_id
                         && Some(client.id) != self.self_client_id
+                        && !client.is_server_query
                         && client.is_priority_speaker == Some(true)
                 })
                 .map(|client| client.id)

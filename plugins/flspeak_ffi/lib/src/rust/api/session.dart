@@ -9,7 +9,7 @@ import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 part 'session.freezed.dart';
 
 // These functions are ignored because they are not marked as `pub`: `cancel_events`, `from_snapshot`, `image_progress_callback`, `map_avatar_error`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
 
 /// 仅从本地磁盘缓存读取第三方图片字节，未命中或无效时返回 `None`，不发起任何网络请求。
 Future<Uint8List?> loadCachedImage({required String url}) =>
@@ -165,6 +165,10 @@ bool streamOfferFitsCommand({required String sdp}) =>
 /// 客户端头像大小安全上限（字节）。
 int maxAvatarBytes() => RustLib.instance.api.crateApiSessionMaxAvatarBytes();
 
+/// 待导入的 TS3 `.ini` 身份文件大小上限（字节）。
+int maxTs3IdentityImportBytes() =>
+    RustLib.instance.api.crateApiSessionMaxTs3IdentityImportBytes();
+
 /// 聊天图片大小安全上限（字节）。
 int maxChatImageBytes() =>
     RustLib.instance.api.crateApiSessionMaxChatImageBytes();
@@ -222,6 +226,11 @@ abstract class CoreSession implements RustOpaqueInterface {
     String? password,
   });
 
+  Future<IdentityView> createIdentity({
+    required String nickname,
+    required bool setActive,
+  });
+
   Future<void> deleteAvatar();
 
   Future<BatchFileOperationView> deleteFile({
@@ -230,6 +239,8 @@ abstract class CoreSession implements RustOpaqueInterface {
     required bool isDirectory,
     String? password,
   });
+
+  Future<void> deleteIdentity({required String id});
 
   /// 主动解除当前前端视图事件转发，不停止后台持久化会话。
   void detachView();
@@ -268,8 +279,19 @@ abstract class CoreSession implements RustOpaqueInterface {
 
   Future<Uint8List> fetchIcon({required int iconId});
 
+  Future<void> fetchWebPanel({
+    required int targetClid,
+    required String targetUid,
+  });
+
   /// 单次往返拉取完整会话快照并消费暂存的 UI 瞬态上下文。
   Future<SessionHydrationView> hydrate();
+
+  Future<IdentityView> importTs3Identity({
+    required String path,
+    String? nickname,
+    required bool setActive,
+  });
 
   Future<DirectorySummaryView> inspectDirectory({
     required int channelId,
@@ -304,6 +326,8 @@ abstract class CoreSession implements RustOpaqueInterface {
     String? password,
   });
 
+  Future<IdentityListView> listIdentities();
+
   Future<List<ServerIconView>> listServerIcons();
 
   Future<List<ServerProfileView>> listServers();
@@ -316,7 +340,7 @@ abstract class CoreSession implements RustOpaqueInterface {
     required int limit,
   });
 
-  Future<Uint8List?> loadSelfAvatarSnapshot();
+  Future<Uint8List?> loadSelfAvatarSnapshot({String? identityId});
 
   Future<List<MemberGroupView>> memberGroups({
     required String uid,
@@ -335,9 +359,16 @@ abstract class CoreSession implements RustOpaqueInterface {
         audioEnabled: audioEnabled,
       );
 
+  /// 通知后端系统音频设备拓扑已变化（如 Android 音频路由或外设热插拔回调）。
+  void notifyAudioDevicesChanged();
+
   Future<void> poke({required int clientId, required String message});
 
   Future<void> previewSoundCue({required String cueId});
+
+  Future<Ts3IdentityImportPreviewView> previewTs3IdentityImport({
+    required String path,
+  });
 
   Future<void> queryPeerIdentity({required int targetClid});
 
@@ -360,6 +391,11 @@ abstract class CoreSession implements RustOpaqueInterface {
     required String newPath,
     required bool isDirectory,
     String? password,
+  });
+
+  Future<IdentityView> renameIdentity({
+    required String id,
+    required String nickname,
   });
 
   /// 主动拉一次频道/成员快照；平时由实时频道通知与 5 分钟低频校对同步。
@@ -409,6 +445,8 @@ abstract class CoreSession implements RustOpaqueInterface {
     required int targetId,
     required String message,
   });
+
+  Future<void> setActiveIdentity({required String id});
 
   Future<void> setAudioDevices({String? input, String? output});
 
@@ -891,12 +929,18 @@ class ClientView {
   /// 当前所在频道的频道组 ID。
   final int? channelGroupId;
 
+  /// 频道组继承来源频道 ID；未继承时为空。
+  final int? channelGroupInheritedChannelId;
+
   /// 客户端所属服务器组 ID 列表。
   final List<int> serverGroups;
 
   /// 客户端国家/地区代码。
   final String? country;
   final bool isStreaming;
+
+  /// 是否为 TeamSpeak ServerQuery 客户端（`client_type == 1`）。
+  final bool isServerQuery;
   final ClientType clientType;
   final String? appName;
   final String? appVersion;
@@ -904,6 +948,7 @@ class ClientView {
   final List<BotCommandView> botCommands;
   final bool botCommandsLoaded;
   final String? botCommandPrefix;
+  final WebPanelView? webPanel;
 
   const ClientView({
     required this.id,
@@ -922,9 +967,11 @@ class ClientView {
     this.isRecording,
     this.iconId,
     this.channelGroupId,
+    this.channelGroupInheritedChannelId,
     this.serverGroups = const [],
     this.country,
     this.isStreaming = false,
+    this.isServerQuery = false,
     this.clientType = ClientType.standard,
     this.appName,
     this.appVersion,
@@ -932,6 +979,7 @@ class ClientView {
     this.botCommands = const [],
     this.botCommandsLoaded = false,
     this.botCommandPrefix,
+    this.webPanel,
   });
 
   @override
@@ -952,16 +1000,19 @@ class ClientView {
       isRecording.hashCode ^
       iconId.hashCode ^
       channelGroupId.hashCode ^
+      channelGroupInheritedChannelId.hashCode ^
       serverGroups.hashCode ^
       country.hashCode ^
       isStreaming.hashCode ^
+      isServerQuery.hashCode ^
       clientType.hashCode ^
       appName.hashCode ^
       appVersion.hashCode ^
       capabilities.hashCode ^
       botCommands.hashCode ^
       botCommandsLoaded.hashCode ^
-      botCommandPrefix.hashCode;
+      botCommandPrefix.hashCode ^
+      webPanel.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -984,16 +1035,20 @@ class ClientView {
           isRecording == other.isRecording &&
           iconId == other.iconId &&
           channelGroupId == other.channelGroupId &&
+          channelGroupInheritedChannelId ==
+              other.channelGroupInheritedChannelId &&
           serverGroups == other.serverGroups &&
           country == other.country &&
           isStreaming == other.isStreaming &&
+          isServerQuery == other.isServerQuery &&
           clientType == other.clientType &&
           appName == other.appName &&
           appVersion == other.appVersion &&
           capabilities == other.capabilities &&
           botCommands == other.botCommands &&
           botCommandsLoaded == other.botCommandsLoaded &&
-          botCommandPrefix == other.botCommandPrefix;
+          botCommandPrefix == other.botCommandPrefix &&
+          webPanel == other.webPanel;
 }
 
 class CloudImageQuotaView {
@@ -1195,6 +1250,41 @@ sealed class CoreError with _$CoreError implements FrbException {
   const factory CoreError.secretsLocked({required String message}) =
       CoreError_SecretsLocked;
 
+  /// 本地身份目录或旧版身份文件损坏，已锁定写入并保留原文件供恢复。
+  const factory CoreError.identityStoreLocked({required String message}) =
+      CoreError_IdentityStoreLocked;
+
+  /// 指定的本地身份不存在。
+  const factory CoreError.identityNotFound() = CoreError_IdentityNotFound;
+
+  /// 指定的本地身份密钥文件缺失或损坏。
+  const factory CoreError.identityCorrupted() = CoreError_IdentityCorrupted;
+
+  /// 导入的 TS3 身份公钥已存在于本地，拒绝覆盖。
+  const factory CoreError.identityAlreadyExists({required String existingId}) =
+      CoreError_IdentityAlreadyExists;
+
+  /// 该身份正在被当前连接或重连会话使用，无法删除。
+  const factory CoreError.identityInUse() = CoreError_IdentityInUse;
+
+  /// 至少保留一份本地身份，无法删除唯一身份。
+  const factory CoreError.identityIsLast() = CoreError_IdentityIsLast;
+
+  /// 该身份正在提升安全等级，无法删除。
+  const factory CoreError.identityUpgrading() = CoreError_IdentityUpgrading;
+
+  /// 待导入的 TS3 `.ini` 文件超过单文件字节上限。
+  const factory CoreError.identityImportTooLarge({required int maxBytes}) =
+      CoreError_IdentityImportTooLarge;
+
+  /// 待导入的 TS3 `.ini` 文件格式无效、密钥损坏或公钥校验不通过。
+  const factory CoreError.identityImportInvalid() =
+      CoreError_IdentityImportInvalid;
+
+  /// 待导入的 TS3 `.ini` 文件无法读取或不是常规文件。
+  const factory CoreError.identityImportReadFailed() =
+      CoreError_IdentityImportReadFailed;
+
   /// 头像超过客户端或服务器上限。
   const factory CoreError.avatarTooLarge({int? maxBytes}) =
       CoreError_AvatarTooLarge;
@@ -1266,6 +1356,18 @@ sealed class CoreError with _$CoreError implements FrbException {
   const factory CoreError.operationUnsupported() =
       CoreError_OperationUnsupported;
 
+  /// 当前无权限执行该操作（TS 错误码 `2568` 或本地权限校验拒绝）。
+  const factory CoreError.permissionDenied() = CoreError_PermissionDenied;
+
+  /// 目标成员已离线、频道已变更或身份不再匹配。
+  const factory CoreError.memberUnavailable() = CoreError_MemberUnavailable;
+
+  /// 目标权限组不可用或不可直接修改。
+  const factory CoreError.groupUnavailable() = CoreError_GroupUnavailable;
+
+  /// 已连接状态下协议操作失败（非建连或断连错误）。
+  const factory CoreError.operationFailed() = CoreError_OperationFailed;
+
   /// 文件传输已被用户主动取消。
   const factory CoreError.transferCancelled() = CoreError_TransferCancelled;
 
@@ -1293,10 +1395,16 @@ sealed class CoreEvent with _$CoreEvent {
   const factory CoreEvent.network({required NetworkTelemetry telemetry}) =
       CoreEvent_Network;
   const factory CoreEvent.accessChanged() = CoreEvent_AccessChanged;
-  const factory CoreEvent.state({required CoreSessionState state}) =
-      CoreEvent_State;
+  const factory CoreEvent.state({
+    required CoreSessionState state,
+    String? connectedIdentityId,
+  }) = CoreEvent_State;
   const factory CoreEvent.servers({required List<ServerProfileView> profiles}) =
       CoreEvent_Servers;
+
+  /// 本地多身份列表快照更新（切换、新建、导入、改名、删除、升级或锁定）。
+  const factory CoreEvent.identities({required IdentityListView list}) =
+      CoreEvent_Identities;
 
   /// 本地凭据库锁定状态（密钥不可用或解密失败时为 `true`，阻断凭据写入直到用户重置）。
   const factory CoreEvent.secretsStoreState({required bool locked}) =
@@ -1389,6 +1497,9 @@ sealed class CoreEvent with _$CoreEvent {
     required bool input,
     required bool output,
   }) = CoreEvent_AudioDevicesReset;
+
+  /// 系统音频设备列表或默认路由发生拓扑变化，前端按需刷新设备列表。
+  const factory CoreEvent.audioDevicesChanged() = CoreEvent_AudioDevicesChanged;
   const factory CoreEvent.speaking({required Int32List clientIds}) =
       CoreEvent_Speaking;
   const factory CoreEvent.selfSpeaking({required bool speaking}) =
@@ -1400,11 +1511,14 @@ sealed class CoreEvent with _$CoreEvent {
     required double received,
   }) = CoreEvent_Levels;
   const factory CoreEvent.identityUpgrade({
+    required String identityId,
     required int from,
     required int to,
   }) = CoreEvent_IdentityUpgrade;
-  const factory CoreEvent.identityUpgraded({required int level}) =
-      CoreEvent_IdentityUpgraded;
+  const factory CoreEvent.identityUpgraded({
+    required String identityId,
+    required int level,
+  }) = CoreEvent_IdentityUpgraded;
   const factory CoreEvent.transferStarted({
     required int id,
     required CoreTransferDirection direction,
@@ -1837,6 +1951,74 @@ class DirectorySummaryView {
 
 enum GroupKind { server, channel }
 
+class IdentityListView {
+  final String activeIdentityId;
+  final List<IdentityView> identities;
+  final bool locked;
+
+  const IdentityListView({
+    required this.activeIdentityId,
+    required this.identities,
+    this.locked = false,
+  });
+
+  @override
+  int get hashCode =>
+      activeIdentityId.hashCode ^ identities.hashCode ^ locked.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is IdentityListView &&
+          runtimeType == other.runtimeType &&
+          activeIdentityId == other.activeIdentityId &&
+          identities == other.identities &&
+          locked == other.locked;
+}
+
+class IdentityView {
+  final String id;
+  final String nickname;
+  final String sha1Uid;
+  final String sha256Uid;
+  final int securityLevel;
+  final int createdAt;
+  final bool corrupted;
+
+  const IdentityView({
+    required this.id,
+    required this.nickname,
+    required this.sha1Uid,
+    required this.sha256Uid,
+    required this.securityLevel,
+    required this.createdAt,
+    this.corrupted = false,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^
+      nickname.hashCode ^
+      sha1Uid.hashCode ^
+      sha256Uid.hashCode ^
+      securityLevel.hashCode ^
+      createdAt.hashCode ^
+      corrupted.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is IdentityView &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          nickname == other.nickname &&
+          sha1Uid == other.sha1Uid &&
+          sha256Uid == other.sha256Uid &&
+          securityLevel == other.securityLevel &&
+          createdAt == other.createdAt &&
+          corrupted == other.corrupted;
+}
+
 enum KickTarget { channel, server }
 
 class MemberGroupView {
@@ -1847,6 +2029,11 @@ class MemberGroupView {
   final bool member;
   final bool canAdd;
   final bool canRemove;
+  final bool persistent;
+  final bool inherited;
+  final int? inheritedChannelId;
+  final int sortId;
+  final int iconId;
 
   const MemberGroupView({
     required this.channelId,
@@ -1856,6 +2043,11 @@ class MemberGroupView {
     required this.member,
     required this.canAdd,
     required this.canRemove,
+    this.persistent = true,
+    this.inherited = false,
+    this.inheritedChannelId,
+    this.sortId = 0,
+    this.iconId = 0,
   });
 
   @override
@@ -1866,7 +2058,12 @@ class MemberGroupView {
       kind.hashCode ^
       member.hashCode ^
       canAdd.hashCode ^
-      canRemove.hashCode;
+      canRemove.hashCode ^
+      persistent.hashCode ^
+      inherited.hashCode ^
+      inheritedChannelId.hashCode ^
+      sortId.hashCode ^
+      iconId.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1879,7 +2076,12 @@ class MemberGroupView {
           kind == other.kind &&
           member == other.member &&
           canAdd == other.canAdd &&
-          canRemove == other.canRemove;
+          canRemove == other.canRemove &&
+          persistent == other.persistent &&
+          inherited == other.inherited &&
+          inheritedChannelId == other.inheritedChannelId &&
+          sortId == other.sortId &&
+          iconId == other.iconId;
 }
 
 class NetworkTelemetry {
@@ -2011,12 +2213,14 @@ class ServerIconView {
 
 class ServerProfileOptionsView {
   final String? defaultChannel;
+  final String? identityId;
   final SecretUpdateView? serverPassword;
   final SecretUpdateView? defaultChannelPassword;
   final SecretUpdateView? privilegeKey;
 
   const ServerProfileOptionsView({
     this.defaultChannel,
+    this.identityId,
     this.serverPassword,
     this.defaultChannelPassword,
     this.privilegeKey,
@@ -2025,6 +2229,7 @@ class ServerProfileOptionsView {
   @override
   int get hashCode =>
       defaultChannel.hashCode ^
+      identityId.hashCode ^
       serverPassword.hashCode ^
       defaultChannelPassword.hashCode ^
       privilegeKey.hashCode;
@@ -2035,6 +2240,7 @@ class ServerProfileOptionsView {
       other is ServerProfileOptionsView &&
           runtimeType == other.runtimeType &&
           defaultChannel == other.defaultChannel &&
+          identityId == other.identityId &&
           serverPassword == other.serverPassword &&
           defaultChannelPassword == other.defaultChannelPassword &&
           privilegeKey == other.privilegeKey;
@@ -2046,6 +2252,7 @@ class ServerProfileView {
   final String host;
   final int port;
   final bool explicitPort;
+  final String? identityId;
   final String? defaultChannel;
   final bool hasServerPassword;
   final bool hasDefaultChannelPassword;
@@ -2057,6 +2264,7 @@ class ServerProfileView {
     required this.host,
     required this.port,
     this.explicitPort = false,
+    this.identityId,
     this.defaultChannel,
     this.hasServerPassword = false,
     this.hasDefaultChannelPassword = false,
@@ -2070,6 +2278,7 @@ class ServerProfileView {
       host.hashCode ^
       port.hashCode ^
       explicitPort.hashCode ^
+      identityId.hashCode ^
       defaultChannel.hashCode ^
       hasServerPassword.hashCode ^
       hasDefaultChannelPassword.hashCode ^
@@ -2085,6 +2294,7 @@ class ServerProfileView {
           host == other.host &&
           port == other.port &&
           explicitPort == other.explicitPort &&
+          identityId == other.identityId &&
           defaultChannel == other.defaultChannel &&
           hasServerPassword == other.hasServerPassword &&
           hasDefaultChannelPassword == other.hasDefaultChannelPassword &&
@@ -2097,6 +2307,8 @@ class SessionHydrationView {
   final String? activeServerId;
   final List<ServerProfileView> servers;
   final bool secretsLocked;
+  final IdentityListView identities;
+  final String? connectedIdentityId;
   final List<ServerIconView> serverIcons;
   final List<ChannelView> channels;
   final List<ClientView> clients;
@@ -2112,6 +2324,7 @@ class SessionHydrationView {
   final String? watchingStreamId;
   final NetworkTelemetry? network;
   final int? identityUpgradeTarget;
+  final String? identityUpgradeIdentityId;
   final CorePowerMode powerMode;
   final int activeTransferCount;
   final UiTransientContextView? uiContext;
@@ -2124,6 +2337,8 @@ class SessionHydrationView {
     this.activeServerId,
     required this.servers,
     this.secretsLocked = false,
+    required this.identities,
+    this.connectedIdentityId,
     required this.serverIcons,
     required this.channels,
     required this.clients,
@@ -2139,6 +2354,7 @@ class SessionHydrationView {
     this.watchingStreamId,
     this.network,
     this.identityUpgradeTarget,
+    this.identityUpgradeIdentityId,
     required this.powerMode,
     required this.activeTransferCount,
     this.uiContext,
@@ -2153,6 +2369,8 @@ class SessionHydrationView {
       activeServerId.hashCode ^
       servers.hashCode ^
       secretsLocked.hashCode ^
+      identities.hashCode ^
+      connectedIdentityId.hashCode ^
       serverIcons.hashCode ^
       channels.hashCode ^
       clients.hashCode ^
@@ -2168,6 +2386,7 @@ class SessionHydrationView {
       watchingStreamId.hashCode ^
       network.hashCode ^
       identityUpgradeTarget.hashCode ^
+      identityUpgradeIdentityId.hashCode ^
       powerMode.hashCode ^
       activeTransferCount.hashCode ^
       uiContext.hashCode ^
@@ -2184,6 +2403,8 @@ class SessionHydrationView {
           activeServerId == other.activeServerId &&
           servers == other.servers &&
           secretsLocked == other.secretsLocked &&
+          identities == other.identities &&
+          connectedIdentityId == other.connectedIdentityId &&
           serverIcons == other.serverIcons &&
           channels == other.channels &&
           clients == other.clients &&
@@ -2199,6 +2420,7 @@ class SessionHydrationView {
           watchingStreamId == other.watchingStreamId &&
           network == other.network &&
           identityUpgradeTarget == other.identityUpgradeTarget &&
+          identityUpgradeIdentityId == other.identityUpgradeIdentityId &&
           powerMode == other.powerMode &&
           activeTransferCount == other.activeTransferCount &&
           uiContext == other.uiContext &&
@@ -2243,6 +2465,41 @@ class StreamView {
           clientId == other.clientId &&
           name == other.name &&
           hasAudio == other.hasAudio;
+}
+
+class Ts3IdentityImportPreviewView {
+  final String sha1Uid;
+  final String sha256Uid;
+  final int securityLevel;
+  final String? suggestedNickname;
+  final String? duplicateIdentityId;
+
+  const Ts3IdentityImportPreviewView({
+    required this.sha1Uid,
+    required this.sha256Uid,
+    required this.securityLevel,
+    this.suggestedNickname,
+    this.duplicateIdentityId,
+  });
+
+  @override
+  int get hashCode =>
+      sha1Uid.hashCode ^
+      sha256Uid.hashCode ^
+      securityLevel.hashCode ^
+      suggestedNickname.hashCode ^
+      duplicateIdentityId.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is Ts3IdentityImportPreviewView &&
+          runtimeType == other.runtimeType &&
+          sha1Uid == other.sha1Uid &&
+          sha256Uid == other.sha256Uid &&
+          securityLevel == other.securityLevel &&
+          suggestedNickname == other.suggestedNickname &&
+          duplicateIdentityId == other.duplicateIdentityId;
 }
 
 class TypingPeerView {
@@ -2332,4 +2589,22 @@ class UiTransientContextView {
           lastSeenMessageSeq == other.lastSeenMessageSeq &&
           textDrafts == other.textDrafts &&
           networkPanelPinned == other.networkPanelPinned;
+}
+
+class WebPanelView {
+  final String url;
+  final String? title;
+
+  const WebPanelView({required this.url, this.title});
+
+  @override
+  int get hashCode => url.hashCode ^ title.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is WebPanelView &&
+          runtimeType == other.runtimeType &&
+          url == other.url &&
+          title == other.title;
 }

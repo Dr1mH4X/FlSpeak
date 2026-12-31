@@ -143,9 +143,18 @@ final startupUpdateCheckEnabledProvider = Provider<bool>(
   (ref) => isRustLibInitialized,
 );
 
-/// 当前构建的版本号。Cargo workspace 与 Flutter 包版本由
-/// `tool/bump_version.dart` 同步，这里以 Rust 侧为唯一来源。
-final appVersionProvider = Provider<String>((ref) => appVersion());
+const _displayVersionOverride = String.fromEnvironment('APP_DISPLAY_VERSION');
+
+/// 解析当前构建的展示版本号：构建期通过 `--dart-define=APP_DISPLAY_VERSION=...`
+/// 注入覆盖值（如 nightly），未注入时回退到 `baseVersion`（默认 Rust 侧 `CARGO_PKG_VERSION`）。
+String resolveDisplayVersion({String? overrideVersion, String? baseVersion}) {
+  final override = (overrideVersion ?? _displayVersionOverride).trim();
+  if (override.isNotEmpty) return override;
+  return baseVersion ?? appVersion();
+}
+
+/// 当前构建的展示版本号。未注入 `APP_DISPLAY_VERSION` 时以 Rust 侧 `CARGO_PKG_VERSION` 为准。
+final appVersionProvider = Provider<String>((ref) => resolveDisplayVersion());
 
 /// `CoreEvent` 流收敛成的界面状态。
 final sessionViewProvider = NotifierProvider<SessionController, SessionView>(
@@ -198,22 +207,49 @@ extension AccessViewCapabilities on AccessView {
 
 typedef MemberGroupTarget = ({int clientId, String uid});
 
+String _serverGroupsSignature(List<int> groups) {
+  if (groups.isEmpty) return '';
+  if (groups.length == 1) return '${groups[0]}';
+  final sorted = List<int>.of(groups)..sort();
+  return sorted.join(',');
+}
+
 final memberGroupsProvider = FutureProvider.autoDispose
-    .family<List<MemberGroupView>, MemberGroupTarget>((ref, target) {
-      ref.watch(
-        sessionViewProvider.select(
-          (v) => (
-            v.connectionEpoch,
-            v.selfChannelId,
-            v.connected,
-            v.accessRevision,
-          ),
-        ),
+    .family<List<MemberGroupView>, MemberGroupTarget>((ref, target) async {
+      final targetState = ref.watch(
+        sessionViewProvider.select((v) {
+          ClientView? member;
+          for (final client in v.clients) {
+            if (client.id == target.clientId && client.uid == target.uid) {
+              member = client;
+              break;
+            }
+          }
+          return (
+            connected: v.connected,
+            connectionEpoch: v.connectionEpoch,
+            selfChannelId: v.selfChannelId,
+            accessRevision: v.accessRevision,
+            targetPresent: member != null,
+            targetChannelId: member?.channelId,
+            targetChannelGroupId: member?.channelGroupId,
+            targetInheritedChannelId: member?.channelGroupInheritedChannelId,
+            targetServerGroups: member == null
+                ? null
+                : _serverGroupsSignature(member.serverGroups),
+          );
+        }),
       );
+      if (!targetState.connected) {
+        throw const CoreError.connection(message: 'disconnected');
+      }
+      if (!targetState.targetPresent) {
+        throw const CoreError.memberUnavailable();
+      }
       return ref
           .read(coreSessionProvider)
           .memberGroups(uid: target.uid, clientId: target.clientId);
-    });
+    }, retry: (retryCount, error) => null);
 
 /// 频道简介缓存；同一连接内共用，重连、切服或收到该频道失效通知时重查。
 final channelDescriptionProvider = FutureProvider.autoDispose
@@ -276,6 +312,7 @@ abstract class _SessionControllerBase extends Notifier<SessionView> {
   VoiceLevels _latestLevels = VoiceLevels.silent;
   int _pendingActions = 0;
   int _serversRevision = 0;
+  int _identitiesRevision = 0;
   int _serverIconsRevision = 0;
   String? _connectingServerId;
   bool _awaitingDisconnect = false;
@@ -416,7 +453,11 @@ abstract class _SessionControllerBase extends Notifier<SessionView> {
     Map<(int, int), List<int>> current,
     int transferId,
   );
+  void _syncMirroredNicknameFrom(IdentityListView list);
 }
+
+/// 挂起事件流订阅的结果：正常取消、被外部中止信号打断，或超过取消超时阈值。
+enum EventSuspendOutcome { completed, aborted, timedOut }
 
 class SessionController extends _SessionControllerBase
     with
@@ -505,6 +546,7 @@ class SessionController extends _SessionControllerBase
     _latestLevels = VoiceLevels.silent;
     _pendingActions = 0;
     _serversRevision = 0;
+    _identitiesRevision = 0;
     _serverIconsRevision = 0;
     _connectingServerId = null;
     _awaitingDisconnect = false;
@@ -595,7 +637,19 @@ class SessionController extends _SessionControllerBase
 
     final androidAudioRouting = ref.watch(androidAudioRoutingProvider);
     if (androidAudioRouting.isSupported) {
-      listenSelf((_, next) {
+      final devicesChangedSub = androidAudioRouting.devicesChanged.listen(
+        (_) => _handleAndroidAudioDevicesChanged(),
+      );
+      ref.onDispose(devicesChangedSub.cancel);
+      listenSelf((previous, next) {
+        if (previous != null &&
+            previous.connected == next.connected &&
+            previous.reconnecting == next.reconnecting &&
+            previous.testingMic == next.testingMic &&
+            previous.muted == next.muted &&
+            previous.deafened == next.deafened) {
+          return;
+        }
         _syncAndroidAudioRouting(androidAudioRouting, view: next);
       });
       ref.onDispose(() {
@@ -616,6 +670,9 @@ class SessionController extends _SessionControllerBase
       for (final event in bootstrap.takeBufferedEvents()) {
         initialView = _applyEvent(initialView, event, allowSideEffects: false);
       }
+      if (initialView.activeIdentity != null) {
+        unawaited(_syncMirroredNicknameAfterBuild());
+      }
       if (bootstrap.hydratedPowerMode != initialPowerMode.toCorePowerMode()) {
         final hydratedAppMode = switch (bootstrap.hydratedPowerMode) {
           CorePowerMode.foreground => AppPowerMode.foreground,
@@ -631,24 +688,75 @@ class SessionController extends _SessionControllerBase
       _handlePowerModeChanged(AppPowerMode.foreground, initialPowerMode);
     }
 
-    // 初始档案在 spawn 时就广播过一次，广播通道不补发给订阅者；订阅后主动拉一遍，
-    // 否则打开应用时已保存的服务器列表要等下一次增删才会出现。
+    // 初始档案与身份在 spawn 时就广播过一次，广播通道不补发给订阅者；订阅后主动拉一遍，
+    // 否则打开应用时已保存的服务器与身份列表要等下一次增删才会出现。
     unawaited(_loadServers(session));
+    unawaited(_loadIdentities(session));
     unawaited(_loadServerIcons(session));
     return const SessionView();
   }
 
-  /// 卸载桌面 UI 引擎前先断开前端事件流与 Rust 转发任务，避免引擎销毁与 `sink.add` 竞态。
-  Future<void> suspendEventsForEngineUnload() async {
-    final subscription = _eventSubscription;
-    _eventSubscription = null;
-    _eventsDetachedForUnload = true;
-    await subscription?.cancel();
+  static const Duration _eventCancelTimeout = Duration(seconds: 2);
+
+  /// 卸载桌面 UI 引擎前先通知 Rust 退出转发循环并关闭底层端口，再取消订阅，
+  /// 避免 `async*` 挂起在 `await for` 时死锁；支持外部中止信号立即唤醒，超时则返回明确状态
+  /// 并兜底吞掉竞争失利后的晚到取消错误，避免成为未捕获 Zone 异常。
+  Future<EventSuspendOutcome> suspendEventsForEngineUnload({
+    Future<void>? abortSignal,
+  }) async {
     if (!ref.mounted) {
-      return;
+      return EventSuspendOutcome.aborted;
     }
     final session = _session ?? ref.read<CoreSession>(coreSessionProvider);
     session.detachView();
+    final subscription = _eventSubscription;
+    _eventSubscription = null;
+    _eventsDetachedForUnload = true;
+    if (subscription == null) {
+      return EventSuspendOutcome.completed;
+    }
+    final completer = Completer<EventSuspendOutcome>();
+    final cancelFuture = subscription.cancel();
+    unawaited(
+      cancelFuture.then<void>(
+        (_) {
+          if (!completer.isCompleted) {
+            completer.complete(EventSuspendOutcome.completed);
+          }
+        },
+        onError: (Object error, StackTrace stackTrace) {
+          if (!completer.isCompleted) {
+            completer.completeError(error, stackTrace);
+          }
+        },
+      ),
+    );
+    if (abortSignal != null) {
+      unawaited(
+        abortSignal.then<void>(
+          (_) {
+            if (!completer.isCompleted) {
+              completer.complete(EventSuspendOutcome.aborted);
+            }
+          },
+          onError: (Object _, StackTrace _) {
+            if (!completer.isCompleted) {
+              completer.complete(EventSuspendOutcome.aborted);
+            }
+          },
+        ),
+      );
+    }
+    final timer = Timer(_eventCancelTimeout, () {
+      if (!completer.isCompleted) {
+        completer.complete(EventSuspendOutcome.timedOut);
+      }
+    });
+    try {
+      return await completer.future;
+    } finally {
+      timer.cancel();
+    }
   }
 
   /// 原生端拒绝卸载或卸载前取消时恢复事件流订阅，并尽量通过一次 hydrate 补齐期间变更。
@@ -656,22 +764,23 @@ class SessionController extends _SessionControllerBase
     if (!ref.mounted || !_eventsDetachedForUnload) {
       return;
     }
-    _eventsDetachedForUnload = false;
     final session = _session;
     if (session == null) {
+      _eventsDetachedForUnload = false;
       return;
     }
     final buffered = <CoreEvent>[];
     var hydrating = true;
     final previous = _eventSubscription;
-    _eventSubscription = session.events().listen((event) {
+    final currentSubscription = session.events().listen((event) {
       if (hydrating) {
         buffered.add(event);
       } else {
         _onEvent(event);
       }
     });
-    final currentSubscription = _eventSubscription;
+    _eventSubscription = currentSubscription;
+    _eventsDetachedForUnload = false;
     if (previous != null) {
       unawaited(previous.cancel());
     }
@@ -690,6 +799,7 @@ class SessionController extends _SessionControllerBase
       }
       buffered.clear();
       state = next;
+      _syncMirroredNicknameFromView(next);
     } catch (_) {
       if (!ref.mounted || !identical(_eventSubscription, currentSubscription)) {
         return;

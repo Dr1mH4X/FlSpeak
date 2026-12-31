@@ -1,5 +1,4 @@
 use crate::{SessionError, SessionEvent};
-use parking_lot::Mutex;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{
@@ -91,7 +90,7 @@ async fn receive_inner(
     };
     let transfer = async {
         let mut writer = ProgressWriter::new(file, id, info.size, events);
-        tsclient_rs::download_file_data_with_options(&host, &info, &mut writer, &options)
+        tsclient_rs::download_file_data(&host, &info, &mut writer, &options)
             .await
             .map_err(|err| {
                 if abort.is_aborted() {
@@ -180,14 +179,12 @@ async fn receive_s3_inner(
     }
     let staging =
         destination.with_file_name(format!(".flspeak-{:032x}.part", rand::random::<u128>()));
-    let mut file = tokio::fs::OpenOptions::new()
+    let file = tokio::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&staging)
         .await
         .map_err(|error| SessionError::Transfer(error.to_string()))?;
-    let throttle = Arc::new(Mutex::new((0u64, Instant::now())));
-    let progress_events = events.clone();
     let options = S3DownloadDataOptions {
         seek_position: 0,
         transfer: S3TransferOptions {
@@ -195,26 +192,11 @@ async fn receive_s3_inner(
             // 调用方已由 validate_s3_presigned_url 校验协议与非空主机，允许局域网或自建 HTTP S3。
             allow_insecure_http: Some(true),
             signal: Some(abort.clone()),
-            on_progress: Some(Arc::new(move |progress| {
-                let mut state = throttle.lock();
-                if progress.transferred_bytes.saturating_sub(state.0) < TRANSFER_PROGRESS_BYTES
-                    && state.1.elapsed() < TRANSFER_PROGRESS_INTERVAL
-                    && progress.transferred_bytes < progress.total_bytes
-                {
-                    return;
-                }
-                state.0 = progress.transferred_bytes;
-                state.1 = Instant::now();
-                let _ = progress_events.send(SessionEvent::TransferProgress {
-                    id,
-                    transferred: progress.transferred_bytes,
-                    total: progress.total_bytes,
-                });
-            })),
         },
     };
     let transfer = async {
-        tsclient_rs::download_s3_file_data(&info, &mut file, &options)
+        let mut writer = ProgressWriter::new(file, id, 0, events);
+        tsclient_rs::download_s3_file_data(&info, &mut writer, &options)
             .await
             .map_err(|err| {
                 if abort.is_aborted() {
@@ -223,10 +205,12 @@ async fn receive_s3_inner(
                     crate::channel_tools::protocol_error(err)
                 }
             })?;
-        file.sync_all()
+        writer
+            .inner
+            .sync_all()
             .await
             .map_err(|error| SessionError::Transfer(error.to_string()))?;
-        drop(file);
+        drop(writer);
         if abort.is_aborted() {
             return Err(SessionError::TransferCancelled);
         }
@@ -442,10 +426,9 @@ mod tests {
             client_file_transfer_id: 1,
             server_file_transfer_id: 1,
             file_transfer_key: "key".into(),
-            port: port.into(),
+            port,
             size,
             seek_position: 0,
-            ip: None,
         }
     }
     #[tokio::test]
@@ -537,10 +520,9 @@ mod tests {
             client_file_transfer_id: 1,
             server_file_transfer_id: 1,
             file_transfer_key: "key".into(),
-            port: port.into(),
+            port,
             size: 100,
             seek_position: 0,
-            ip: None,
         };
         let (events, _) = broadcast::channel(8);
         assert!(matches!(

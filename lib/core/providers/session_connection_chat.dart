@@ -1,5 +1,35 @@
 part of '../providers.dart';
 
+/// 内存中同时保留分页历史缓存的会话数量上限；超出后按 LRU 淘汰，再次上滑时从磁盘分片按需重读。
+const int maxCachedHistoryConversations = 8;
+
+/// 将 `key -> value` 写入会话历史缓存并刷新到尾部（最近使用），超过 [maxEntries] 时从头部淘汰最久未活跃的非加载中会话；
+/// 若其余会话均在加载中，则暂允许超出上限，待加载完成后自然收敛。
+Map<ChatConversationKey, ConversationHistoryState> updateConversationHistoryLru(
+  Map<ChatConversationKey, ConversationHistoryState> current, {
+  required ChatConversationKey key,
+  required ConversationHistoryState value,
+  int maxEntries = maxCachedHistoryConversations,
+}) {
+  if (maxEntries < 1) {
+    throw ArgumentError.value(maxEntries, 'maxEntries', 'must be positive');
+  }
+  final next = Map<ChatConversationKey, ConversationHistoryState>.of(current)
+    ..remove(key);
+  next[key] = value;
+  if (next.length > maxEntries) {
+    final evictable = <ChatConversationKey>[
+      for (final entry in next.entries)
+        if (!entry.value.loading && entry.key != key) entry.key,
+    ];
+    final overflow = next.length - maxEntries;
+    for (var i = 0; i < evictable.length && i < overflow; i++) {
+      next.remove(evictable[i]);
+    }
+  }
+  return Map<ChatConversationKey, ConversationHistoryState>.unmodifiable(next);
+}
+
 mixin _SessionConnectionChatMixin on _SessionControllerBase {
   Future<void> _loadServers(CoreSession session) async {
     final revision = _serversRevision;
@@ -10,6 +40,65 @@ mixin _SessionConnectionChatMixin on _SessionControllerBase {
       }
     } on CoreError catch (error) {
       if (ref.mounted && revision == _serversRevision) {
+        _notifyCoreError(error);
+      }
+    }
+  }
+
+  @override
+  void _syncMirroredNicknameFrom(IdentityListView list) {
+    if (!ref.mounted) {
+      return;
+    }
+    final active = SessionView.resolveActiveIdentity(
+      list.identities,
+      list.activeIdentityId,
+    );
+    if (active == null) {
+      return;
+    }
+    ref
+        .read(preferencesProvider.notifier)
+        .syncMirroredNickname(active.nickname);
+  }
+
+  void _syncMirroredNicknameFromView(SessionView view) {
+    if (!ref.mounted) {
+      return;
+    }
+    final active = view.activeIdentity;
+    if (active == null) {
+      return;
+    }
+    ref
+        .read(preferencesProvider.notifier)
+        .syncMirroredNickname(active.nickname);
+  }
+
+  Future<void> _syncMirroredNicknameAfterBuild() async {
+    await Future<void>.value();
+    if (!ref.mounted) {
+      return;
+    }
+    _syncMirroredNicknameFromView(state);
+  }
+
+  Future<void> _loadIdentities(CoreSession session) async {
+    final revision = _identitiesRevision;
+    try {
+      final list = await session.listIdentities();
+      if (ref.mounted && revision == _identitiesRevision) {
+        state = state.copyWith(
+          identities: List<IdentityView>.unmodifiable(list.identities),
+          activeIdentityId: list.activeIdentityId.isNotEmpty
+              ? list.activeIdentityId
+              : null,
+          identityStoreLocked: list.locked,
+        );
+        _syncMirroredNicknameFrom(list);
+      }
+    } on CoreError catch (error) {
+      if (ref.mounted && revision == _identitiesRevision) {
         _notifyCoreError(error);
       }
     }
@@ -98,9 +187,7 @@ mixin _SessionConnectionChatMixin on _SessionControllerBase {
   }) async {
     if (!ref.mounted || state.busy || state.connecting) return false;
     if (state.connected && state.activeServerId == id) return true;
-    final effectiveNickname = nickname.trim().isEmpty
-        ? SessionPreferences.fallbackNickname
-        : nickname.trim();
+    final effectiveNickname = normalizeDisplayNickname(nickname);
     if (!isValidClientNicknameLength(effectiveNickname)) {
       _notify(
         ref
@@ -310,11 +397,12 @@ mixin _SessionConnectionChatMixin on _SessionControllerBase {
     final originEpoch = state.connectionEpoch;
     final beforeCursor = current.oldestCursor;
 
-    final nextMap = Map<ChatConversationKey, ConversationHistoryState>.of(
+    final nextMap = updateConversationHistoryLru(
       state.conversationHistory,
+      key: key,
+      value: current.copyWith(loading: true),
     );
-    nextMap[key] = current.copyWith(loading: true);
-    state = state.copyWith(conversationHistory: Map.unmodifiable(nextMap));
+    state = state.copyWith(conversationHistory: nextMap);
 
     try {
       final page = await session.loadHistoryPage(
@@ -346,31 +434,35 @@ mixin _SessionConnectionChatMixin on _SessionControllerBase {
       final trimmed = combined.length > _maxOlderMessagesPerConversation
           ? combined.sublist(combined.length - _maxOlderMessagesPerConversation)
           : combined;
-      final updatedMap = Map<ChatConversationKey, ConversationHistoryState>.of(
+      final updatedMap = updateConversationHistoryLru(
         state.conversationHistory,
+        key: key,
+        value: ConversationHistoryState(
+          olderMessages: List<ChatMessage>.unmodifiable(trimmed),
+          hasMore:
+              page.hasMore && trimmed.length < _maxOlderMessagesPerConversation,
+          oldestCursor: page.oldestCursor ?? existing.oldestCursor,
+          loading: false,
+          initialProbeDone: true,
+        ),
       );
-      updatedMap[key] = ConversationHistoryState(
-        olderMessages: List<ChatMessage>.unmodifiable(trimmed),
-        hasMore:
-            page.hasMore && trimmed.length < _maxOlderMessagesPerConversation,
-        oldestCursor: page.oldestCursor ?? existing.oldestCursor,
-        loading: false,
-        initialProbeDone: true,
-      );
-      state = state.copyWith(conversationHistory: Map.unmodifiable(updatedMap));
+      state = state.copyWith(conversationHistory: updatedMap);
     } on CoreError {
       if (!ref.mounted ||
           state.activeServerId != originServerId ||
           state.connectionEpoch != originEpoch) {
         return;
       }
-      final failedMap = Map<ChatConversationKey, ConversationHistoryState>.of(
+      final existing = state.conversationHistory[key];
+      if (existing == null) {
+        return;
+      }
+      final failedMap = updateConversationHistoryLru(
         state.conversationHistory,
+        key: key,
+        value: existing.copyWith(loading: false, initialProbeDone: true),
       );
-      failedMap[key] = state
-          .historyPagingState(channelId: channelId)
-          .copyWith(loading: false, initialProbeDone: true);
-      state = state.copyWith(conversationHistory: Map.unmodifiable(failedMap));
+      state = state.copyWith(conversationHistory: failedMap);
     }
   }
 
@@ -417,12 +509,183 @@ mixin _SessionConnectionChatMixin on _SessionControllerBase {
     return ok;
   }
 
-  /// 更新身份昵称；已连接时先向当前服务器发送 `clientupdate`，成功后同步本地身份名。
+  /// 新建本地身份；勾选「设为激活身份」时经单次原子 FFI 同时切换激活身份。
+  Future<IdentityView?> createIdentity({
+    required String nickname,
+    bool setActive = false,
+  }) async {
+    final effective = normalizeDisplayNickname(nickname);
+    if (!isValidClientNicknameLength(effective)) {
+      _notify(
+        ref
+            .read(appLocalizationsProvider)
+            .nicknameInvalidLength(
+              clientNicknameMinChars,
+              clientNicknameMaxChars,
+            ),
+      );
+      return null;
+    }
+    IdentityView? created;
+    final ok = await _run(() async {
+      created = await ref
+          .read(coreSessionProvider)
+          .createIdentity(nickname: effective, setActive: setActive);
+    });
+    if (ok && ref.mounted && created != null) {
+      _notify(
+        ref.read(appLocalizationsProvider).identityCreated,
+        tone: NoticeTone.info,
+      );
+    }
+    return created;
+  }
+
+  /// 切换全局默认激活身份（不影响既有在线会话）。
+  Future<bool> setActiveIdentity(String id) async {
+    if (id.isEmpty) {
+      return false;
+    }
+    if (state.activeIdentityId == id) {
+      return true;
+    }
+    return _run(() => ref.read(coreSessionProvider).setActiveIdentity(id: id));
+  }
+
+  /// 修改指定身份的昵称；若该身份正被活跃连接使用，Rust 侧会先向服务器发送 `clientupdate`。
+  Future<bool> renameIdentity({
+    required String id,
+    required String nickname,
+  }) async {
+    if (id.isEmpty) {
+      return false;
+    }
+    final effective = normalizeDisplayNickname(nickname);
+    if (!isValidClientNicknameLength(effective)) {
+      _notify(
+        ref
+            .read(appLocalizationsProvider)
+            .nicknameInvalidLength(
+              clientNicknameMinChars,
+              clientNicknameMaxChars,
+            ),
+      );
+      return false;
+    }
+    final existing = state.identityById(id);
+    final isOnlineTarget = state.connected && state.connectedIdentityId == id;
+    if (existing != null &&
+        existing.nickname == effective &&
+        (!isOnlineTarget || state.selfClient?.nickname == effective)) {
+      return true;
+    }
+    final ok = await _run(
+      () => ref
+          .read(coreSessionProvider)
+          .renameIdentity(id: id, nickname: effective),
+    );
+    if (ok && ref.mounted && id == state.activeIdentityId) {
+      ref.read(preferencesProvider.notifier).syncMirroredNickname(effective);
+    }
+    return ok;
+  }
+
+  /// 删除指定身份并失效其离线自头像快照缓存。
+  Future<bool> deleteIdentity(String id) async {
+    if (id.isEmpty) {
+      return false;
+    }
+    final ok = await _run(
+      () => ref.read(coreSessionProvider).deleteIdentity(id: id),
+    );
+    if (ok && ref.mounted) {
+      final nextRevisions = Map<String, int>.unmodifiable({
+        ...state.selfAvatarSnapshotRevisions,
+        id: (state.selfAvatarSnapshotRevisions[id] ?? 0) + 1,
+      });
+      state = state.copyWith(selfAvatarSnapshotRevisions: nextRevisions);
+      _notify(
+        ref.read(appLocalizationsProvider).identityDeleted,
+        tone: NoticeTone.info,
+      );
+    }
+    return ok;
+  }
+
+  /// 只读预览本地 TS3 `.ini` 身份文件，不写入磁盘。
+  Future<Ts3IdentityImportPreviewView?> previewTs3IdentityImport(
+    String path,
+  ) async {
+    Ts3IdentityImportPreviewView? preview;
+    final ok = await _run(() async {
+      preview = await ref
+          .read(coreSessionProvider)
+          .previewTs3IdentityImport(path: path);
+    });
+    return ok ? preview : null;
+  }
+
+  /// 确认导入 TS3 `.ini` 身份文件；勾选「设为激活身份」时经单次原子 FFI 同时切换激活身份。
+  ///
+  /// `nickname` 为 `null` 时沿用 `.ini` 建议昵称；为空串/空白时透传 `''`，由 Rust 显式回退默认昵称。
+  Future<IdentityView?> importTs3Identity({
+    required String path,
+    String? nickname,
+    bool setActive = false,
+  }) async {
+    final String? effective;
+    if (nickname == null) {
+      effective = null;
+    } else {
+      final trimmed = nickname.trim();
+      if (trimmed.isEmpty) {
+        effective = '';
+      } else {
+        if (!isValidClientNicknameLength(trimmed)) {
+          _notify(
+            ref
+                .read(appLocalizationsProvider)
+                .nicknameInvalidLength(
+                  clientNicknameMinChars,
+                  clientNicknameMaxChars,
+                ),
+          );
+          return null;
+        }
+        effective = trimmed;
+      }
+    }
+    IdentityView? imported;
+    final ok = await _run(() async {
+      imported = await ref
+          .read(coreSessionProvider)
+          .importTs3Identity(
+            path: path,
+            nickname: effective,
+            setActive: setActive,
+          );
+    });
+    if (ok && ref.mounted && imported != null) {
+      _notify(
+        ref.read(appLocalizationsProvider).identityImported,
+        tone: NoticeTone.info,
+      );
+    }
+    return imported;
+  }
+
+  /// 更新身份昵称：多身份已加载时路由至 `renameIdentity`（在线改当前会话身份，离线改激活身份）；
+  /// 无身份列表时保留旧单身份回退路径。
   Future<bool> updateNickname(String rawNickname) async {
-    final trimmed = rawNickname.trim();
-    final effective = trimmed.isEmpty
-        ? SessionPreferences.fallbackNickname
-        : trimmed;
+    if (state.identities.isNotEmpty) {
+      final targetId = state.connected
+          ? (state.connectedIdentityId ?? state.activeIdentityId)
+          : state.activeIdentityId;
+      if (targetId != null && targetId.isNotEmpty) {
+        return renameIdentity(id: targetId, nickname: rawNickname);
+      }
+    }
+    final effective = normalizeDisplayNickname(rawNickname);
     if (!isValidClientNicknameLength(effective)) {
       _notify(
         ref
@@ -636,6 +899,18 @@ mixin _SessionConnectionChatMixin on _SessionControllerBase {
           .fetchBotCommands(targetClid: targetClid, targetUid: targetUid);
     } on CoreError {
       // 拉取失败不阻塞输入框。
+    }
+  }
+
+  /// 按需向声明支持 `ui:web_panel` 的节点拉取外部面板信息。
+  Future<void> fetchWebPanel(int targetClid, String targetUid) async {
+    if (!state.connected || targetUid.isEmpty) return;
+    try {
+      await ref
+          .read(coreSessionProvider)
+          .fetchWebPanel(targetClid: targetClid, targetUid: targetUid);
+    } on CoreError {
+      // 拉取失败由上层提示，不打断当前会话。
     }
   }
 }

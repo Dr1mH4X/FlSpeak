@@ -14,6 +14,7 @@ import 'package:flspeak/core/platform/android_audio_routing.dart';
 import 'package:flspeak/core/platform/android_session_service.dart';
 import 'package:flspeak/core/preferences.dart';
 import 'package:flspeak/core/providers.dart';
+import 'package:flspeak/core/session_bootstrap.dart';
 import 'package:flspeak/core/stream_publisher.dart';
 import 'package:flspeak/l10n/app_localizations.dart';
 
@@ -152,6 +153,7 @@ class _Core extends Fake implements CoreSession {
 
   final queriedPeers = <int>[];
   final fetchedBotCommands = <({int targetClid, String targetUid})>[];
+  final fetchedWebPanels = <({int targetClid, String targetUid})>[];
 
   @override
   Future<void> queryPeerIdentity({required int targetClid}) async {
@@ -169,11 +171,23 @@ class _Core extends Fake implements CoreSession {
   }
 
   @override
+  Future<void> fetchWebPanel({
+    required int targetClid,
+    required String targetUid,
+  }) async {
+    if (fail) throw const CoreError.connection(message: 'panel rejected');
+    fetchedWebPanels.add((targetClid: targetClid, targetUid: targetUid));
+  }
+
+  @override
   Stream<CoreEvent> events() => eventsController.stream;
   @override
   Future<List<ServerProfileView>> listServers() async => [];
   @override
   Future<List<ServerIconView>> listServerIcons() async => const [];
+  @override
+  Future<IdentityListView> listIdentities() async =>
+      const IdentityListView(activeIdentityId: '', identities: []);
   @override
   Future<void> sendText({
     required int targetMode,
@@ -250,6 +264,24 @@ class _LateServersCore extends _Core {
 }
 
 void main() {
+  test('resolveDisplayVersion prefers non-empty override and falls back to baseVersion', () {
+    expect(
+      resolveDisplayVersion(
+        overrideVersion: ' 0.2.15-nightly.20261231.abc1234 ',
+        baseVersion: '0.2.15',
+      ),
+      '0.2.15-nightly.20261231.abc1234',
+    );
+    expect(
+      resolveDisplayVersion(overrideVersion: '', baseVersion: '0.2.15'),
+      '0.2.15',
+    );
+    expect(
+      resolveDisplayVersion(overrideVersion: '   ', baseVersion: '0.2.15'),
+      '0.2.15',
+    );
+  });
+
   test('network telemetry clears on reconnect and ignores samples while disconnected', () async {
     final events = StreamController<CoreEvent>.broadcast(sync: true);
     final container = ProviderContainer(
@@ -390,12 +422,16 @@ void main() {
     });
     final en = lookupAppLocalizations(const Locale('en'));
     container.read(sessionViewProvider);
-    events.add(const CoreEvent.identityUpgrade(from: 8, to: 13));
+    events.add(
+      const CoreEvent.identityUpgrade(identityId: 'default', from: 8, to: 13),
+    );
     expect(
       container.read(noticeCenterProvider).first.message,
       en.identityUpgrading(13),
     );
-    events.add(const CoreEvent.identityUpgraded(level: 13));
+    events.add(
+      const CoreEvent.identityUpgraded(identityId: 'default', level: 13),
+    );
     expect(
       container.read(noticeCenterProvider).first.message,
       en.identityUpgraded(13),
@@ -1141,6 +1177,196 @@ void main() {
     expect(container.read(sessionViewProvider).accessRevision, 3);
   });
 
+  test('memberGroupsProvider watches target member group state by value and ignores unrelated client updates', () async {
+    final events = StreamController<CoreEvent>.broadcast(sync: true);
+    final core = _Core(events);
+    final container = ProviderContainer(
+      overrides: [coreSessionProvider.overrideWithValue(core)],
+    );
+    addTearDown(() async {
+      container.dispose();
+      await events.close();
+    });
+
+    final controller = container.read(sessionViewProvider.notifier);
+    events.add(
+      const CoreEvent.state(
+        state: CoreSessionState.connected(clientId: 1, channelId: 5),
+      ),
+    );
+    events.add(
+      const CoreEvent.snapshot(
+        channels: [
+          ChannelView(id: 5, parentId: 0, name: 'Parent', description: ''),
+          ChannelView(id: 9, parentId: 5, name: 'Child', description: ''),
+        ],
+        clients: [
+          ClientView(id: 1, nickname: 'Self', uid: 'self', channelId: 5),
+          ClientView(
+            id: 2,
+            nickname: 'Peer',
+            uid: 'peer',
+            channelId: 5,
+            channelGroupId: 8,
+            channelGroupInheritedChannelId: null,
+            serverGroups: [1, 6],
+          ),
+          ClientView(id: 3, nickname: 'Other', uid: 'other', channelId: 5),
+        ],
+      ),
+    );
+
+    final sub = container.listen(
+      memberGroupsProvider((clientId: 2, uid: 'peer')),
+      (_, _) {},
+    );
+    addTearDown(sub.close);
+    await pumpEventQueue();
+    expect(core.memberGroupsCalls, 1);
+
+    // Unrelated client moving or changing groups must not re-fetch target member groups.
+    events.add(
+      const CoreEvent.clientMoved(
+        client: ClientView(
+          id: 3,
+          nickname: 'Other',
+          uid: 'other',
+          channelId: 9,
+          channelGroupId: 12,
+          serverGroups: [99],
+        ),
+      ),
+    );
+    await pumpEventQueue();
+    expect(core.memberGroupsCalls, 1);
+
+    // New List instance with identical serverGroups elements must not re-fetch.
+    events.add(
+      CoreEvent.clientUpdated(
+        client: ClientView(
+          id: 2,
+          nickname: 'Peer Renamed',
+          uid: 'peer',
+          channelId: 5,
+          channelGroupId: 8,
+          channelGroupInheritedChannelId: null,
+          serverGroups: List<int>.from([6, 1]),
+        ),
+      ),
+    );
+    await pumpEventQueue();
+    expect(core.memberGroupsCalls, 1);
+
+    // Moving target member to another channel re-fetches.
+    events.add(
+      const CoreEvent.clientMoved(
+        client: ClientView(
+          id: 2,
+          nickname: 'Peer Renamed',
+          uid: 'peer',
+          channelId: 9,
+          channelGroupId: 8,
+          channelGroupInheritedChannelId: 5,
+          serverGroups: [1, 6],
+        ),
+      ),
+    );
+    await pumpEventQueue();
+    expect(core.memberGroupsCalls, 2);
+
+    // Changing target member serverGroups re-fetches.
+    events.add(
+      const CoreEvent.clientUpdated(
+        client: ClientView(
+          id: 2,
+          nickname: 'Peer Renamed',
+          uid: 'peer',
+          channelId: 9,
+          channelGroupId: 8,
+          channelGroupInheritedChannelId: 5,
+          serverGroups: [1, 6, 7],
+        ),
+      ),
+    );
+    await pumpEventQueue();
+    expect(core.memberGroupsCalls, 3);
+
+    // Changing target member channelGroupId re-fetches.
+    events.add(
+      const CoreEvent.clientUpdated(
+        client: ClientView(
+          id: 2,
+          nickname: 'Peer Renamed',
+          uid: 'peer',
+          channelId: 9,
+          channelGroupId: 10,
+          channelGroupInheritedChannelId: 5,
+          serverGroups: [1, 6, 7],
+        ),
+      ),
+    );
+    await pumpEventQueue();
+    expect(core.memberGroupsCalls, 4);
+
+    // Pinning inherited channel group (clearing channelGroupInheritedChannelId) re-fetches.
+    events.add(
+      const CoreEvent.clientUpdated(
+        client: ClientView(
+          id: 2,
+          nickname: 'Peer Renamed',
+          uid: 'peer',
+          channelId: 9,
+          channelGroupId: 10,
+          channelGroupInheritedChannelId: null,
+          serverGroups: [1, 6, 7],
+        ),
+      ),
+    );
+    await pumpEventQueue();
+    expect(core.memberGroupsCalls, 5);
+
+    // Target member going offline fails fast with MemberUnavailable without a redundant backend RPC.
+    events.add(const CoreEvent.clientLeft(id: 2));
+    await pumpEventQueue();
+    expect(core.memberGroupsCalls, 5);
+    final offlineState = container.read(
+      memberGroupsProvider((clientId: 2, uid: 'peer')),
+    );
+    expect(offlineState.error, isA<CoreError_MemberUnavailable>());
+
+    // setMemberGroup also works seamlessly for self.
+    const selfGroup = MemberGroupView(
+      channelId: 5,
+      id: 6,
+      name: 'Server Admin',
+      kind: GroupKind.server,
+      member: false,
+      canAdd: true,
+      canRemove: true,
+    );
+    expect(
+      await controller.setMemberGroup('self', selfGroup, true, clientId: 1),
+      isTrue,
+    );
+    expect(core.groupUpdates.single, (
+      uid: 'self',
+      clientId: 1,
+      groupId: 6,
+      channelId: 5,
+      kind: GroupKind.server,
+      enabled: true,
+    ));
+
+    // Disconnecting fails fast with CoreError_Connection without calling backend RPC.
+    events.add(const CoreEvent.state(state: CoreSessionState.disconnected()));
+    await pumpEventQueue();
+    expect(core.memberGroupsCalls, 5);
+    final disconnectedState = container.read(
+      memberGroupsProvider((clientId: 2, uid: 'peer')),
+    );
+    expect(disconnectedState.error, isA<CoreError_Connection>());
+  });
+
   test(
     'messages outside the active scope stay unread until their scope opens',
     () {
@@ -1475,6 +1701,9 @@ void main() {
             .botCommandsLoaded,
         isTrue,
       );
+
+      await controller.fetchWebPanel(9, 'bot-uid');
+      expect(core.fetchedWebPanels, [(targetClid: 9, targetUid: 'bot-uid')]);
     },
   );
 
@@ -2516,6 +2745,93 @@ void main() {
     expect(routingPlatform.resetCalls, 1);
   });
 
+  test('non-routing SessionView updates do not invoke Android audio route syncRoute', () async {
+    final events = StreamController<CoreEvent>.broadcast(sync: true);
+    final core = _AudioRoutingCore(
+      events,
+      currentInputId: 'aaudio:7',
+      currentOutputId: 'aaudio:2',
+    );
+    final routingPlatform = _FakeAndroidAudioRoutingPlatform();
+    final routingController = _SpyAndroidAudioRoutingController(
+      platform: routingPlatform,
+    );
+
+    final container = ProviderContainer(
+      overrides: [
+        coreSessionProvider.overrideWithValue(core),
+        androidAudioRoutingProvider.overrideWithValue(routingController),
+      ],
+    );
+    addTearDown(() async {
+      container.dispose();
+      await events.close();
+    });
+
+    final sub = container.listen(sessionViewProvider, (_, _) {});
+    addTearDown(sub.close);
+
+    events.add(
+      const CoreEvent.state(
+        state: CoreSessionState.connected(clientId: 1, channelId: 10),
+      ),
+    );
+    await pumpEventQueue();
+    expect(routingController.syncRouteCalls, 1);
+
+    // Changes to selfSpeaking, voiceInputReady, voiceOutputReady, and micGainDb
+    // must be filtered out before calling routing.syncRoute.
+    events.add(const CoreEvent.selfSpeaking(speaking: true));
+    events.add(
+      const CoreEvent.voice(
+        state: CoreVoiceState(
+          muted: false,
+          deafened: false,
+          away: false,
+          pttMode: false,
+          pttActive: false,
+          inputReady: true,
+          outputReady: false,
+          micGainDb: 6,
+        ),
+      ),
+    );
+    events.add(
+      const CoreEvent.voice(
+        state: CoreVoiceState(
+          muted: false,
+          deafened: false,
+          away: false,
+          pttMode: false,
+          pttActive: false,
+          inputReady: false,
+          outputReady: true,
+          micGainDb: -3,
+        ),
+      ),
+    );
+    await pumpEventQueue();
+    expect(routingController.syncRouteCalls, 1);
+
+    // Changing a routing-relevant field (muted) still triggers syncRoute.
+    events.add(
+      const CoreEvent.voice(
+        state: CoreVoiceState(
+          muted: true,
+          deafened: false,
+          away: false,
+          pttMode: false,
+          pttActive: false,
+          inputReady: false,
+          outputReady: true,
+          micGainDb: -3,
+        ),
+      ),
+    );
+    await pumpEventQueue();
+    expect(routingController.syncRouteCalls, 2);
+  });
+
   test('clients sort by talkPower desc then nickname ci then id across snapshot, join, and update', () {
     final events = StreamController<CoreEvent>.broadcast(sync: true);
     final core = _Core(events);
@@ -2847,7 +3163,9 @@ void main() {
     notices.clear();
     core.onConnect = () async {
       events.add(const CoreEvent.state(state: CoreSessionState.disconnected()));
-      events.add(const CoreEvent.identityUpgrade(from: 8, to: 13));
+      events.add(
+        const CoreEvent.identityUpgrade(identityId: 'default', from: 8, to: 13),
+      );
       throw const CoreError.identityUpgradeStarted();
     };
     expect(
@@ -2945,6 +3263,482 @@ void main() {
     expect(notices.length, 1);
     expect(notices.single.message, l10n.noticeInvalidParameterSize);
   });
+
+  test('describeCoreError maps all identity CoreError variants and notice code session.identity_store_locked', () {
+    final en = lookupAppLocalizations(const Locale('en'));
+    expect(
+      describeCoreError(
+        const CoreError.identityStoreLocked(message: 'locked'),
+        en,
+      ),
+      en.errorIdentityStoreLocked,
+    );
+    expect(
+      describeCoreError(const CoreError.identityNotFound(), en),
+      en.errorIdentityNotFound,
+    );
+    expect(
+      describeCoreError(const CoreError.identityCorrupted(), en),
+      en.errorIdentityCorrupted,
+    );
+    expect(
+      describeCoreError(
+        const CoreError.identityAlreadyExists(existingId: 'id-1'),
+        en,
+      ),
+      en.errorIdentityAlreadyExists,
+    );
+    expect(
+      describeCoreError(const CoreError.identityInUse(), en),
+      en.errorIdentityInUse,
+    );
+    expect(
+      describeCoreError(const CoreError.identityIsLast(), en),
+      en.errorIdentityIsLast,
+    );
+    expect(
+      describeCoreError(const CoreError.identityUpgrading(), en),
+      en.errorIdentityUpgrading,
+    );
+    expect(
+      describeCoreError(
+        const CoreError.identityImportTooLarge(maxBytes: 65536),
+        en,
+      ),
+      en.errorIdentityImportTooLarge(formatByteSize(65536)),
+    );
+    expect(
+      describeCoreError(const CoreError.identityImportInvalid(), en),
+      en.errorIdentityImportInvalid,
+    );
+    expect(
+      describeCoreError(const CoreError.identityImportReadFailed(), en),
+      en.errorIdentityImportReadFailed,
+    );
+    expect(
+      describeBackendNotice('session.identity_store_locked', en),
+      en.noticeIdentityStoreLocked,
+    );
+  });
+
+  test('SessionView derives effective identity, server counts, and SessionController orchestrates multi-identity commands', () async {
+    final events = StreamController<CoreEvent>.broadcast(sync: true);
+    final core = _MultiIdentityCore(events);
+    var diskSaves = 0;
+    final store = PreferencesStore.inMemory(
+      preferences: const SessionPreferences(nickname: 'Initial', locale: 'en'),
+      ffiSaver: ({required String uiJson, bool? noiseSuppression}) async {
+        diskSaves++;
+        return uiJson;
+      },
+    );
+    final container = ProviderContainer(
+      overrides: [
+        coreSessionProvider.overrideWithValue(core),
+        preferencesStoreProvider.overrideWithValue(store),
+      ],
+    );
+    addTearDown(() async {
+      container.dispose();
+      await events.close();
+    });
+
+    final controller = container.read(sessionViewProvider.notifier);
+    await Future<void>.delayed(Duration.zero);
+
+    // Initial listIdentities populates SessionView and mirrors nickname without disk write.
+    expect(container.read(sessionViewProvider).identities, hasLength(3));
+    expect(container.read(sessionViewProvider).activeIdentityId, 'id-main');
+    expect(container.read(preferencesProvider).nickname, 'MainNick');
+    expect(diskSaves, 0);
+
+    // Effective identity & server counts (bound corrupted identity stays bound, only missing IDs fall back).
+    events.add(
+      const CoreEvent.servers(
+        profiles: <ServerProfileView>[
+          ServerProfileView(
+            id: 's1',
+            label: 'S1',
+            host: 's1.example.com',
+            port: 9987,
+          ),
+          ServerProfileView(
+            id: 's2',
+            label: 'S2',
+            host: 's2.example.com',
+            port: 9987,
+            identityId: 'id-alt',
+          ),
+          ServerProfileView(
+            id: 's3',
+            label: 'S3',
+            host: 's3.example.com',
+            port: 9987,
+            identityId: 'id-missing',
+          ),
+          ServerProfileView(
+            id: 's4',
+            label: 'S4',
+            host: 's4.example.com',
+            port: 9987,
+            identityId: 'id-broken',
+          ),
+        ],
+      ),
+    );
+    final view = container.read(sessionViewProvider);
+    expect(view.effectiveIdentityForServer(view.servers[0])?.id, 'id-main');
+    expect(view.effectiveIdentityForServer(view.servers[1])?.id, 'id-alt');
+    expect(view.effectiveIdentityForServer(view.servers[2])?.id, 'id-main');
+    expect(view.effectiveIdentityForServer(view.servers[3])?.id, 'id-broken');
+    expect(view.serverCountForIdentity('id-main'), 2);
+    expect(view.serverCountForIdentity('id-alt'), 1);
+    expect(view.serverCountForIdentity('id-broken'), 1);
+    expect(view.boundServerCountForIdentity('id-main'), 0);
+    expect(view.boundServerCountForIdentity('id-alt'), 1);
+    expect(view.boundServerCountForIdentity('id-broken'), 1);
+
+    // createIdentity passes setActive atomically in a single FFI call.
+    final created = await controller.createIdentity(
+      nickname: 'CreatedNick',
+      setActive: true,
+    );
+    expect(created?.id, 'id-created');
+    expect(core.calls, ['create:CreatedNick:active=true']);
+    expect(container.read(preferencesProvider).nickname, 'CreatedNick');
+    expect(diskSaves, 0);
+
+    // importTs3Identity passes setActive atomically and preserves '' vs null nickname contract.
+    final preview = await controller.previewTs3IdentityImport('/tmp/id.ini');
+    expect(preview?.securityLevel, 16);
+    final imported = await controller.importTs3Identity(
+      path: '/tmp/id.ini',
+      nickname: 'ImportedNick',
+      setActive: true,
+    );
+    expect(imported?.id, 'id-imported');
+    expect(core.calls.sublist(1), [
+      'preview:/tmp/id.ini',
+      'import:/tmp/id.ini:ImportedNick:active=true',
+    ]);
+
+    final importedCleared = await controller.importTs3Identity(
+      path: '/tmp/cleared.ini',
+      nickname: '   ',
+      setActive: false,
+    );
+    expect(importedCleared?.nickname, SessionPreferences.fallbackNickname);
+    expect(core.calls.last, 'import:/tmp/cleared.ini::active=false');
+
+    final importedSuggested = await controller.importTs3Identity(
+      path: '/tmp/suggested.ini',
+      nickname: null,
+      setActive: false,
+    );
+    expect(importedSuggested?.nickname, 'Ts3Nick');
+    expect(core.calls.last, 'import:/tmp/suggested.ini:null:active=false');
+
+    // updateNickname while connected with bound identity routes to connectedIdentityId.
+    events.add(
+      const CoreEvent.state(
+        state: CoreSessionState.connected(clientId: 1, channelId: 5),
+        connectedIdentityId: 'id-alt',
+      ),
+    );
+    expect(container.read(sessionViewProvider).connectedIdentityId, 'id-alt');
+    expect(await controller.updateNickname('BoundRenamed'), isTrue);
+    expect(core.calls.last, 'rename:id-alt:BoundRenamed');
+
+    // updateNickname while disconnected routes to activeIdentityId.
+    events.add(const CoreEvent.state(state: CoreSessionState.disconnected()));
+    expect(container.read(sessionViewProvider).connectedIdentityId, isNull);
+    expect(await controller.updateNickname('ActiveRenamed'), isTrue);
+    expect(core.calls.last, 'rename:id-imported:ActiveRenamed');
+
+    // identityUpgrade tracks identityUpgradeIdentityId and clears on upgraded.
+    events.add(
+      const CoreEvent.identityUpgrade(identityId: 'id-alt', from: 8, to: 14),
+    );
+    expect(
+      container.read(sessionViewProvider).identityUpgradeIdentityId,
+      'id-alt',
+    );
+    events.add(
+      const CoreEvent.identityUpgraded(identityId: 'id-alt', level: 14),
+    );
+    expect(
+      container.read(sessionViewProvider).identityUpgradeIdentityId,
+      isNull,
+    );
+
+    // deleteIdentity calls FFI and clears snapshot revision.
+    expect(await controller.deleteIdentity('id-created'), isTrue);
+    expect(core.calls.last, 'delete:id-created');
+  });
+
+  test('audioDevicesChanged event emits on audioDeviceChangeBusProvider only when side effects are allowed', () async {
+    final events = StreamController<CoreEvent>.broadcast(sync: true);
+    final core = _Core(events);
+    final hydration = SessionHydrationView(
+      state: const CoreSessionState.disconnected(),
+      connectionEpoch: 0,
+      activeServerId: null,
+      servers: const [],
+      identities: const IdentityListView(activeIdentityId: '', identities: []),
+      serverIcons: const [],
+      channels: const [],
+      clients: const [],
+      messages: const [],
+      latestMessageSeq: 0,
+      voice: const CoreVoiceState(
+        muted: false,
+        deafened: false,
+        away: false,
+        pttMode: false,
+        pttActive: false,
+        inputReady: true,
+        outputReady: true,
+      ),
+      speaking: Int32List(0),
+      selfSpeaking: false,
+      streams: const [],
+      network: null,
+      powerMode: CorePowerMode.foreground,
+      activeTransferCount: 0,
+      soundCues: const CoreSoundCuesSettings(
+        enabled: true,
+        volumePercent: 100,
+        events: CoreSoundCueEventToggles(
+          connection: true,
+          channel: true,
+          poke: true,
+          directMessage: true,
+          microphone: true,
+          speaker: true,
+          screenShare: true,
+        ),
+        customFiles: [],
+      ),
+    );
+    final bootstrap = SessionBootstrap.fromHydration(
+      hydration,
+      reattached: true,
+      bufferedEvents: const [CoreEvent.audioDevicesChanged()],
+    );
+    final container = ProviderContainer(
+      overrides: [
+        coreSessionProvider.overrideWithValue(core),
+        sessionBootstrapProvider.overrideWithValue(bootstrap),
+      ],
+    );
+    addTearDown(() async {
+      container.dispose();
+      await events.close();
+    });
+
+    var busEvents = 0;
+    final busSub = container
+        .read(audioDeviceChangeBusProvider)
+        .stream
+        .listen((_) => busEvents++);
+    addTearDown(busSub.cancel);
+
+    // Hydration replay runs with allowSideEffects: false and must not emit on the bus.
+    final sessionSub = container.listen(sessionViewProvider, (_, _) {});
+    addTearDown(sessionSub.close);
+    expect(busEvents, 0);
+
+    // Live events run with allowSideEffects: true and forward to the bus.
+    events.add(const CoreEvent.audioDevicesChanged());
+    expect(busEvents, 1);
+  });
+
+  test('Android audio routing devicesChanged notifies CoreSession and unsubscribes on dispose', () async {
+    final events = StreamController<CoreEvent>.broadcast(sync: true);
+    final core = _AudioRoutingCore(events);
+    final routingPlatform = _FakeAndroidAudioRoutingPlatform();
+    final routingController = AndroidAudioRoutingController(
+      platform: routingPlatform,
+      isAndroidOverride: true,
+    );
+
+    final container = ProviderContainer(
+      overrides: [
+        coreSessionProvider.overrideWithValue(core),
+        androidAudioRoutingProvider.overrideWithValue(routingController),
+      ],
+    );
+    addTearDown(() async {
+      await routingPlatform.dispose();
+      await events.close();
+    });
+
+    final sessionSub = container.listen(sessionViewProvider, (_, _) {});
+    addTearDown(sessionSub.close);
+
+    expect(routingPlatform.hasDevicesChangedListeners, isTrue);
+
+    routingPlatform.emitDevicesChanged();
+    expect(core.notifyAudioDevicesChangedCalls, 1);
+
+    routingPlatform.emitDevicesChanged();
+    expect(core.notifyAudioDevicesChangedCalls, 2);
+
+    container.dispose();
+    expect(routingPlatform.hasDevicesChangedListeners, isFalse);
+
+    routingPlatform.emitDevicesChanged();
+    expect(core.notifyAudioDevicesChangedCalls, 2);
+  });
+}
+
+class _MultiIdentityCore extends _Core {
+  _MultiIdentityCore(super.eventsController);
+
+  final calls = <String>[];
+  String _activeId = 'id-main';
+  final List<IdentityView> _identities = <IdentityView>[
+    const IdentityView(
+      id: 'id-main',
+      nickname: 'MainNick',
+      sha1Uid: 'sha1-main',
+      sha256Uid: 'sha256-main',
+      securityLevel: 8,
+      createdAt: 1000,
+    ),
+    const IdentityView(
+      id: 'id-alt',
+      nickname: 'AltNick',
+      sha1Uid: 'sha1-alt',
+      sha256Uid: 'sha256-alt',
+      securityLevel: 10,
+      createdAt: 2000,
+    ),
+    const IdentityView(
+      id: 'id-broken',
+      nickname: 'BrokenNick',
+      sha1Uid: '',
+      sha256Uid: '',
+      securityLevel: 0,
+      createdAt: 2500,
+      corrupted: true,
+    ),
+  ];
+
+  void _emitIdentities() {
+    eventsController.add(
+      CoreEvent.identities(
+        list: IdentityListView(
+          activeIdentityId: _activeId,
+          identities: List<IdentityView>.unmodifiable(_identities),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Future<IdentityListView> listIdentities() async => IdentityListView(
+    activeIdentityId: _activeId,
+    identities: List<IdentityView>.unmodifiable(_identities),
+  );
+
+  @override
+  Future<IdentityView> createIdentity({
+    required String nickname,
+    required bool setActive,
+  }) async {
+    calls.add('create:$nickname:active=$setActive');
+    final created = IdentityView(
+      id: 'id-created',
+      nickname: nickname,
+      sha1Uid: 'sha1-created',
+      sha256Uid: 'sha256-created',
+      securityLevel: 8,
+      createdAt: 3000,
+    );
+    _identities.add(created);
+    if (setActive) {
+      _activeId = created.id;
+    }
+    _emitIdentities();
+    return created;
+  }
+
+  @override
+  Future<void> setActiveIdentity({required String id}) async {
+    calls.add('setActive:$id');
+    _activeId = id;
+    _emitIdentities();
+  }
+
+  @override
+  Future<IdentityView> renameIdentity({
+    required String id,
+    required String nickname,
+  }) async {
+    calls.add('rename:$id:$nickname');
+    final index = _identities.indexWhere((e) => e.id == id);
+    final old = _identities[index];
+    final updated = IdentityView(
+      id: old.id,
+      nickname: nickname,
+      sha1Uid: old.sha1Uid,
+      sha256Uid: old.sha256Uid,
+      securityLevel: old.securityLevel,
+      createdAt: old.createdAt,
+    );
+    _identities[index] = updated;
+    _emitIdentities();
+    return updated;
+  }
+
+  @override
+  Future<void> deleteIdentity({required String id}) async {
+    calls.add('delete:$id');
+    _identities.removeWhere((e) => e.id == id);
+    _emitIdentities();
+  }
+
+  @override
+  Future<Ts3IdentityImportPreviewView> previewTs3IdentityImport({
+    required String path,
+  }) async {
+    calls.add('preview:$path');
+    return const Ts3IdentityImportPreviewView(
+      sha1Uid: 'sha1-imported',
+      sha256Uid: 'sha256-imported',
+      securityLevel: 16,
+      suggestedNickname: 'Ts3Nick',
+    );
+  }
+
+  @override
+  Future<IdentityView> importTs3Identity({
+    required String path,
+    String? nickname,
+    required bool setActive,
+  }) async {
+    calls.add('import:$path:${nickname ?? 'null'}:active=$setActive');
+    final resolvedNickname = nickname == null
+        ? 'Ts3Nick'
+        : (nickname.trim().isEmpty
+              ? SessionPreferences.fallbackNickname
+              : nickname.trim());
+    final imported = IdentityView(
+      id: 'id-imported',
+      nickname: resolvedNickname,
+      sha1Uid: 'sha1-imported',
+      sha256Uid: 'sha256-imported',
+      securityLevel: 16,
+      createdAt: 4000,
+    );
+    _identities.add(imported);
+    if (setActive) {
+      _activeId = imported.id;
+    }
+    _emitIdentities();
+    return imported;
+  }
 }
 
 class _AudioCueCore extends _Core {
@@ -3148,9 +3942,42 @@ class _FakeAndroidSessionServiceGateway
   Future<void> dispose() => _actions.close();
 }
 
+class _SpyAndroidAudioRoutingController extends AndroidAudioRoutingController {
+  _SpyAndroidAudioRoutingController({super.platform})
+    : super(isAndroidOverride: true);
+
+  int syncRouteCalls = 0;
+
+  @override
+  Future<void> syncRoute({
+    required bool sessionActive,
+    String? outputDeviceId,
+    String? inputDeviceId,
+    required bool micActive,
+  }) {
+    syncRouteCalls++;
+    return super.syncRoute(
+      sessionActive: sessionActive,
+      outputDeviceId: outputDeviceId,
+      inputDeviceId: inputDeviceId,
+      micActive: micActive,
+    );
+  }
+}
+
 class _FakeAndroidAudioRoutingPlatform implements AndroidAudioRoutingPlatform {
   final syncedStates = <AndroidAudioRoutingState>[];
+  final _devicesChanged = StreamController<void>.broadcast(sync: true);
   int resetCalls = 0;
+
+  bool get hasDevicesChangedListeners => _devicesChanged.hasListener;
+
+  void emitDevicesChanged() {
+    _devicesChanged.add(null);
+  }
+
+  @override
+  Stream<void> get devicesChanged => _devicesChanged.stream;
 
   @override
   Future<void> syncAudioRoute(AndroidAudioRoutingState state) async {
@@ -3161,6 +3988,9 @@ class _FakeAndroidAudioRoutingPlatform implements AndroidAudioRoutingPlatform {
   Future<void> resetAudioRoute() async {
     resetCalls++;
   }
+
+  @override
+  Future<void> dispose() => _devicesChanged.close();
 }
 
 class _AudioRoutingCore extends _PermissionCore {
@@ -3175,6 +4005,12 @@ class _AudioRoutingCore extends _PermissionCore {
   String? currentOutputId;
   final Completer<AudioDevicesView>? pendingListReply;
   int listAudioDevicesCalls = 0;
+  int notifyAudioDevicesChangedCalls = 0;
+
+  @override
+  void notifyAudioDevicesChanged() {
+    notifyAudioDevicesChangedCalls++;
+  }
 
   @override
   Future<AudioDevicesView> listAudioDevices() {

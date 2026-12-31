@@ -13,11 +13,13 @@ import 'package:path_provider_platform_interface/path_provider_platform_interfac
 import 'package:flspeak/core/notices.dart';
 import 'package:flspeak/core/platform/desktop_window.dart';
 import 'package:flspeak/core/platform/file_export.dart';
+import 'package:flspeak/core/power_mode.dart';
 import 'package:flspeak/features/workspace/widgets/media_viewer.dart';
 import 'package:flspeak/l10n/app_localizations.dart';
 import 'package:flspeak/localization.dart';
 import 'package:flspeak/widgets/prism.dart'
     show IconButton, LiquidGlass, LiquidGlassQuality, PrismRootScope, ViewScope;
+import 'package:flspeak/widgets/remote_image.dart';
 import 'package:flspeak/widgets/window_header.dart';
 
 import '../../../support/fake_rust_lib_api.dart';
@@ -194,19 +196,27 @@ void main() {
       );
 
       await tester.tap(find.byKey(const ValueKey('media-viewer-save')));
-      for (var i = 0; i < 50 && exportedBytes == null; i++) {
+      List<FileSystemEntity>? leftovers;
+      for (var i = 0; i < 50; i++) {
         await tester.pump();
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 10)),
-        );
+        leftovers = await tester.runAsync(() async {
+          final entries = await tempRoot.list().toList();
+          if (exportedBytes == null || entries.isNotEmpty) {
+            await Future<void>.delayed(const Duration(milliseconds: 10));
+          }
+          return entries;
+        });
+        if (exportedBytes != null &&
+            container.read(noticeCenterProvider).isNotEmpty &&
+            (leftovers?.isEmpty ?? false)) {
+          break;
+        }
       }
-      await tester.pump();
       await tester.pump();
 
       expect(exportedName, 'shot.png');
       expect(exportedBytes, _png);
       expect(container.read(noticeCenterProvider), isNotEmpty);
-      final leftovers = await tester.runAsync(() => tempRoot.list().toList());
       expect(leftovers, isEmpty);
     },
   );
@@ -809,6 +819,424 @@ void main() {
       await tester.pump();
       expect(find.byType(MediaViewer), findsNothing);
       pendingDismiss.complete();
+    },
+  );
+
+  testWidgets(
+    'media viewer unmounts RemoteImage in deep sleep and restores current page on wake',
+    (tester) async {
+      const url1 = 'https://example.com/sleep-1.png';
+      const url2 = 'https://example.com/sleep-2.png';
+      final container = ProviderContainer(
+        overrides: [
+          initialAppLifecycleStateProvider.overrideWithValue(
+            AppLifecycleState.resumed,
+          ),
+          deepSleepDelayProvider.overrideWithValue(Duration.zero),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            locale: const Locale('en'),
+            localizationsDelegates: appLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(context).copyWith(disableAnimations: true),
+              child: child!,
+            ),
+            home: Builder(
+              builder: (context) => TextButton(
+                onPressed: () =>
+                    showMediaViewer(context, urls: const [url1, url2]),
+                child: const Text('open', key: ValueKey('open-sleep-viewer')),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.byKey(const ValueKey('open-sleep-viewer')));
+      await tester.pump();
+      await tester.pump();
+
+      String pageCounter() => tester
+          .widget<Text>(find.byKey(const ValueKey('media-viewer-page-counter')))
+          .data!;
+      expect(pageCounter(), '1 / 2');
+      expect(find.byType(RemoteImage), findsOneWidget);
+      expect(tester.widget<RemoteImage>(find.byType(RemoteImage)).url, url1);
+
+      // Navigate to the second image before entering deep sleep.
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump();
+      await tester.pump();
+      expect(pageCounter(), '2 / 2');
+      expect(tester.widget<RemoteImage>(find.byType(RemoteImage)).url, url2);
+
+      // Enter deep sleep: route remains mounted, heavy media widgets unmount.
+      final powerController = container.read(appPowerModeProvider.notifier);
+      powerController.updateLifecycleState(AppLifecycleState.hidden);
+      await tester.pump();
+
+      expect(container.read(isAppDeepSleepProvider), isTrue);
+      expect(find.byType(MediaViewer), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('media-viewer-deep-sleep')),
+        findsOneWidget,
+      );
+      expect(find.byType(RemoteImage), findsNothing);
+      expect(find.byType(PageView), findsNothing);
+      final sleepPlaceholder = tester.widget<ColoredBox>(
+        find.byKey(const ValueKey('media-viewer-deep-sleep')),
+      );
+      expect(
+        sleepPlaceholder.color,
+        Theme.of(
+          tester.element(find.byKey(const ValueKey('media-viewer-deep-sleep'))),
+        ).colorScheme.scrim,
+      );
+      final sleepSemantics = tester.getSemantics(
+        find.byKey(const ValueKey('media-viewer-deep-sleep')),
+      );
+      expect(sleepSemantics.label, mediaFileName(url2));
+
+      // Return to foreground: RemoteImage remounts at the second image, not initialIndex.
+      powerController.updateLifecycleState(AppLifecycleState.resumed);
+      await tester.pump();
+      await tester.pump();
+
+      expect(container.read(isAppDeepSleepProvider), isFalse);
+      expect(
+        find.byKey(const ValueKey('media-viewer-deep-sleep')),
+        findsNothing,
+      );
+      expect(pageCounter(), '2 / 2');
+      expect(find.byType(RemoteImage), findsOneWidget);
+      expect(tester.widget<RemoteImage>(find.byType(RemoteImage)).url, url2);
+      expect(tester.widget<PageView>(find.byType(PageView)).physics, isNull);
+
+      // Escape still dismisses the viewer while in deep sleep.
+      powerController.updateLifecycleState(AppLifecycleState.hidden);
+      await tester.pump();
+      expect(find.byType(RemoteImage), findsNothing);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pump();
+      await tester.pump();
+      expect(find.byType(MediaViewer), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'same-frame deep sleep flicker keeps loaded state, zoom controls, and page navigation intact',
+    (tester) async {
+      const url1 = 'https://example.com/flicker-1.png';
+      const url2 = 'https://example.com/flicker-2.png';
+      final container = ProviderContainer(
+        overrides: [
+          initialAppLifecycleStateProvider.overrideWithValue(
+            AppLifecycleState.resumed,
+          ),
+          deepSleepDelayProvider.overrideWithValue(Duration.zero),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            locale: const Locale('en'),
+            localizationsDelegates: appLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(context).copyWith(disableAnimations: true),
+              child: child!,
+            ),
+            home: Builder(
+              builder: (context) => TextButton(
+                onPressed: () =>
+                    showMediaViewer(context, urls: const [url1, url2]),
+                child: const Text('open', key: ValueKey('open-flicker-viewer')),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.byKey(const ValueKey('open-flicker-viewer')));
+      await tester.pump();
+      await tester.runAsync(() async {
+        await precacheImage(
+          MemoryImage(_png),
+          tester.element(find.byType(MediaViewer)),
+        );
+      });
+      await _waitForViewerImageLoaded(tester);
+
+      // Flip false -> true -> false before the viewer rebuilds.
+      final powerController = container.read(appPowerModeProvider.notifier);
+      powerController.updateLifecycleState(AppLifecycleState.hidden);
+      powerController.updateLifecycleState(AppLifecycleState.resumed);
+      await tester.pump();
+
+      expect(
+        find.byKey(const ValueKey('media-viewer-deep-sleep')),
+        findsNothing,
+      );
+      expect(
+        tester
+            .widget<IconButton>(find.byKey(const ValueKey('media-viewer-save')))
+            .onPressed,
+        isNotNull,
+      );
+
+      final viewerFinder = find.byKey(
+        const ValueKey('media-interactive-$url1'),
+      );
+      await tester.tap(find.byKey(const ValueKey('media-viewer-zoom-in')));
+      await tester.pump();
+      expect(
+        tester
+            .widget<InteractiveViewer>(viewerFinder)
+            .transformationController!
+            .value
+            .getMaxScaleOnAxis(),
+        greaterThan(1.4),
+      );
+
+      // Reset zoom and verify page navigation still works.
+      await tester.tap(find.byKey(const ValueKey('media-viewer-zoom-out')));
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump();
+      await tester.pump();
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(const ValueKey('media-viewer-page-counter')),
+            )
+            .data,
+        '2 / 2',
+      );
+    },
+  );
+
+  testWidgets(
+    'deep sleep resets zoom and loaded state and preserves arrow navigation and Escape after wake',
+    (tester) async {
+      const url1 = 'https://example.com/zoom-sleep-1.png';
+      const url2 = 'https://example.com/zoom-sleep-2.png';
+      final container = ProviderContainer(
+        overrides: [
+          initialAppLifecycleStateProvider.overrideWithValue(
+            AppLifecycleState.resumed,
+          ),
+          deepSleepDelayProvider.overrideWithValue(Duration.zero),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            locale: const Locale('en'),
+            localizationsDelegates: appLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(context).copyWith(disableAnimations: true),
+              child: child!,
+            ),
+            home: Builder(
+              builder: (context) => TextButton(
+                onPressed: () =>
+                    showMediaViewer(context, urls: const [url1, url2]),
+                child: const Text(
+                  'open',
+                  key: ValueKey('open-zoom-sleep-viewer'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.byKey(const ValueKey('open-zoom-sleep-viewer')));
+      await tester.pump();
+      await tester.runAsync(() async {
+        await precacheImage(
+          MemoryImage(_png),
+          tester.element(find.byType(MediaViewer)),
+        );
+      });
+      await _waitForViewerImageLoaded(tester);
+
+      await tester.tap(find.byKey(const ValueKey('media-viewer-zoom-in')));
+      await tester.pump();
+      expect(
+        tester.widget<PageView>(find.byType(PageView)).physics,
+        isA<NeverScrollableScrollPhysics>(),
+      );
+
+      final powerController = container.read(appPowerModeProvider.notifier);
+      powerController.updateLifecycleState(AppLifecycleState.hidden);
+      await tester.pump();
+      expect(
+        find.byKey(const ValueKey('media-viewer-deep-sleep')),
+        findsOneWidget,
+      );
+
+      // Pause fresh loads during wake check so reset loaded/zoom state is observable immediately.
+      final holdReload = Completer<void>();
+      addTearDown(() {
+        if (!holdReload.isCompleted) holdReload.complete();
+      });
+      api.streamHandler = (url) async* {
+        await holdReload.future;
+        yield CoreImageTransferEvent.downloaded(bytes: _png);
+      };
+      PaintingBinding.instance.imageCache.clear();
+      PaintingBinding.instance.imageCache.clearLiveImages();
+
+      powerController.updateLifecycleState(AppLifecycleState.resumed);
+      await tester.pump();
+      await tester.pump();
+
+      expect(
+        tester
+            .widget<IconButton>(find.byKey(const ValueKey('media-viewer-save')))
+            .onPressed,
+        isNull,
+      );
+      expect(
+        tester
+            .widget<IconButton>(
+              find.byKey(const ValueKey('media-viewer-zoom-out')),
+            )
+            .onPressed,
+        isNull,
+      );
+      expect(
+        tester
+            .widget<IconButton>(
+              find.byKey(const ValueKey('media-viewer-zoom-in')),
+            )
+            .onPressed,
+        isNull,
+      );
+      expect(tester.widget<PageView>(find.byType(PageView)).physics, isNull);
+
+      // Keyboard focus stays attached after wake: arrows navigate and Escape closes.
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump();
+      await tester.pump();
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(const ValueKey('media-viewer-page-counter')),
+            )
+            .data,
+        '2 / 2',
+      );
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pump();
+      await tester.pump();
+      expect(find.byType(MediaViewer), findsNothing);
+      holdReload.complete();
+    },
+  );
+
+  testWidgets(
+    'stale onLoaded callbacks during deep sleep do not mark image as loaded',
+    (tester) async {
+      const url = 'https://example.com/stale-loaded.png';
+      final holdLoad = Completer<void>();
+      addTearDown(() {
+        if (!holdLoad.isCompleted) holdLoad.complete();
+      });
+      api.streamHandler = (requestedUrl) async* {
+        yield const CoreImageTransferEvent.progress(
+          transferred: 0,
+          total: null,
+        );
+        await holdLoad.future;
+        yield CoreImageTransferEvent.downloaded(bytes: _png);
+      };
+
+      final container = ProviderContainer(
+        overrides: [
+          initialAppLifecycleStateProvider.overrideWithValue(
+            AppLifecycleState.resumed,
+          ),
+          deepSleepDelayProvider.overrideWithValue(Duration.zero),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            locale: const Locale('en'),
+            localizationsDelegates: appLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(context).copyWith(disableAnimations: true),
+              child: child!,
+            ),
+            home: const Scaffold(body: MediaViewer(urls: [url])),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      final staleOnLoaded = tester
+          .widget<RemoteImage>(find.byType(RemoteImage))
+          .onLoaded!;
+      expect(
+        tester
+            .widget<IconButton>(find.byKey(const ValueKey('media-viewer-save')))
+            .onPressed,
+        isNull,
+      );
+
+      // Fire stale callback before deep sleep build runs (isAppDeepSleepProvider is already true).
+      final powerController = container.read(appPowerModeProvider.notifier);
+      powerController.updateLifecycleState(AppLifecycleState.hidden);
+      staleOnLoaded();
+      await tester.pump();
+
+      // Fire stale callback again while suspended in deep sleep.
+      expect(
+        find.byKey(const ValueKey('media-viewer-deep-sleep')),
+        findsOneWidget,
+      );
+      staleOnLoaded();
+
+      // Wake up while load is still pending: buttons must remain disabled.
+      powerController.updateLifecycleState(AppLifecycleState.resumed);
+      await tester.pump();
+      await tester.pump();
+
+      expect(
+        tester
+            .widget<IconButton>(find.byKey(const ValueKey('media-viewer-save')))
+            .onPressed,
+        isNull,
+      );
+      expect(
+        tester
+            .widget<IconButton>(
+              find.byKey(const ValueKey('media-viewer-zoom-in')),
+            )
+            .onPressed,
+        isNull,
+      );
+      holdLoad.complete();
     },
   );
 }

@@ -35,7 +35,7 @@ pub(crate) enum ImagePriority {
 
 /// 判定协议错误是否属于 TeamSpeak 洪泛保护（错误码 `524` / `ClientIsFlooding`）。
 pub(in crate::actor) fn is_ts_flood_error(err: &tsclient_rs::Error) -> bool {
-    matches!(err, tsclient_rs::Error::ServerError { id, .. } if id == "524")
+    matches!(err, tsclient_rs::Error::ServerError { code: 524, .. })
         || err.is_server_error_code(tsclient_rs::ErrorCode::ClientIsFlooding)
 }
 

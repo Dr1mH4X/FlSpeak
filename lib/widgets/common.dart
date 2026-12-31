@@ -154,7 +154,44 @@ Future<T?> showAppModal<T>(
   );
 }
 
-class _ModalPanel extends StatelessWidget {
+/// 统一的弹窗/抽屉右上角关闭按钮：与 `app_scaffold.Scaffold` 的圆形 tonal/glass 按钮保持同源。
+class SheetCloseButton extends StatelessWidget {
+  const SheetCloseButton({super.key, this.onPressed});
+
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final label = MaterialLocalizations.of(context).closeButtonTooltip;
+    return TonalButtonTheme(
+      size: TonalButtonSize.section,
+      glass: LiquidGlassScope.of(context),
+      child: ElasticPress(
+        child: IconButton(
+          onPressed: onPressed ?? () => Navigator.of(context).maybePop(),
+          iconSize: IconSizes.toolbar,
+          icon: Semantics(label: label, child: const GlyphIcon(Glyphs.close)),
+        ),
+      ),
+    );
+  }
+}
+
+/// 允许弹窗内的多步骤子视图动态更新外壳标题，生命周期由 [_ModalPanel] 托管。
+class ModalTitleScope extends InheritedWidget {
+  const ModalTitleScope._({required this.setTitle, required super.child});
+
+  final ValueChanged<String> setTitle;
+
+  static void set(BuildContext context, String title) {
+    context.getInheritedWidgetOfExactType<ModalTitleScope>()?.setTitle(title);
+  }
+
+  @override
+  bool updateShouldNotify(ModalTitleScope oldWidget) => false;
+}
+
+class _ModalPanel extends StatefulWidget {
   const _ModalPanel({
     required this.title,
     required this.description,
@@ -168,74 +205,88 @@ class _ModalPanel extends StatelessWidget {
   final WidgetBuilder? footer;
 
   @override
+  State<_ModalPanel> createState() => _ModalPanelState();
+}
+
+class _ModalPanelState extends State<_ModalPanel> {
+  late String _title = widget.title;
+
+  @override
+  void didUpdateWidget(covariant _ModalPanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.title != widget.title) {
+      _title = widget.title;
+    }
+  }
+
+  void _setTitle(String title) {
+    if (!mounted || _title == title) return;
+    setState(() => _title = title);
+  }
+
+  @override
   Widget build(BuildContext context) {
     final scheme = context.scheme;
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        if (context.isCompact) const SheetDragHandle(),
-        Padding(
-          padding: EdgeInsets.fromLTRB(20, context.isCompact ? 14 : 20, 12, 8),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Semantics(
-                      header: true,
-                      child: Text(title, style: context.texts.titleLarge),
-                    ),
-                    if (description != null) ...[
-                      const SizedBox(height: 6),
-                      Text(
-                        description!,
-                        style: context.texts.bodySmall?.copyWith(
-                          color: scheme.onSurfaceVariant,
-                          height: 1.55,
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-              ElasticPress(
-                child: IconButton(
-                  onPressed: () => Navigator.of(context).maybePop(),
-                  iconSize: IconSizes.toolbar,
-                  style: ButtonStyle.from(
-                    foregroundColor: scheme.onSurfaceVariant,
-                  ),
-                  icon: Semantics(
-                    label: MaterialLocalizations.of(context).closeButtonTooltip,
-                    child: const GlyphIcon(
-                      Glyphs.close,
-                      size: IconSizes.toolbar,
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-        Flexible(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
-            child: child,
-          ),
-        ),
-        if (footer != null)
-          Container(
-            padding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
-            decoration: BoxDecoration(
-              border: Border(top: BorderSide(color: dividerColorOf(context))),
+    return ModalTitleScope._(
+      setTitle: _setTitle,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (context.isCompact) const SheetDragHandle(),
+          Padding(
+            padding: EdgeInsets.fromLTRB(
+              20,
+              context.isCompact ? 14 : 20,
+              20,
+              12,
             ),
-            child: footer!(context),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Semantics(
+                        header: true,
+                        child: Text(_title, style: context.texts.titleLarge),
+                      ),
+                      if (widget.description != null) ...[
+                        const SizedBox(height: 6),
+                        Text(
+                          widget.description!,
+                          style: context.texts.bodySmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                            height: 1.55,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 12),
+                const SheetCloseButton(),
+              ],
+            ),
           ),
-      ],
+          Flexible(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+              child: widget.child,
+            ),
+          ),
+          if (widget.footer != null)
+            Container(
+              padding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
+              decoration: BoxDecoration(
+                border: Border(top: BorderSide(color: dividerColorOf(context))),
+              ),
+              child: widget.footer!(context),
+            ),
+        ],
+      ),
     );
   }
 }

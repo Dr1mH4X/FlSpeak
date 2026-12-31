@@ -42,6 +42,8 @@ import 'package:flspeak/widgets/prism.dart';
 import 'package:flspeak/widgets/remote_image.dart';
 import 'package:flspeak/widgets/scaffold/scaffold.dart' as app_scaffold;
 
+import '../../support/fake_android_app_lifecycle.dart';
+
 final _zh = lookupAppLocalizations(const Locale('zh'));
 
 class _Core extends Fake implements CoreSession {
@@ -421,6 +423,7 @@ Future<ProviderContainer> _mount(
   final container = ProviderContainer(
     overrides: [
       coreSessionProvider.overrideWithValue(core ?? _Core()),
+      androidAppLifecycleProvider.overrideWithValue(FakeAndroidAppLifecycle()),
       if (bindings != null) webRtcBindingsProvider.overrideWithValue(bindings),
       sessionViewProvider.overrideWith(
         () => _Session(screenShareSupported: screenShareSupported),
@@ -2475,4 +2478,164 @@ void main() {
       },
     );
   }
+
+  testWidgets(
+    'desktop ChannelPanel scrolls PrismListView under FloatingHeader while clearing header initially',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 600);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final session = _Session();
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(_Core()),
+          sessionViewProvider.overrideWith(() => session),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: buildAppTheme(Brightness.light),
+            locale: const Locale('zh'),
+            localizationsDelegates: appLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            builder: (context, child) =>
+                PrismRootScope(brightness: Brightness.light, child: child!),
+            home: const Scaffold(
+              body: SizedBox(width: 288, height: 600, child: ChannelPanel()),
+            ),
+          ),
+        ),
+      );
+      session.publishView(
+        SessionView(
+          state: const CoreSessionState.connected(clientId: 1, channelId: 1),
+          activeServerId: 'srv-1',
+          connectionEpoch: 1,
+          channels: [
+            for (var i = 1; i <= 24; i++)
+              ChannelView(
+                id: i,
+                parentId: 0,
+                name: '频道 $i',
+                description: '',
+                order: i,
+              ),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final headerFinder = find.byType(FloatingHeader);
+      final listFinder = find.byType(PrismListView);
+      expect(headerFinder, findsOneWidget);
+      expect(listFinder, findsOneWidget);
+
+      final headerRect = tester.getRect(headerFinder);
+      final listRect = tester.getRect(listFinder);
+      expect(listRect.top, headerRect.top);
+      final firstChannelFinder = find.descendant(
+        of: listFinder,
+        matching: find.text('频道 1'),
+      );
+      expect(
+        tester.getRect(firstChannelFinder).top,
+        greaterThanOrEqualTo(headerRect.bottom),
+      );
+
+      await tester.drag(listFinder, const Offset(0, -80));
+      await tester.pumpAndSettle();
+
+      final firstChannelRect = tester.getRect(firstChannelFinder);
+      expect(firstChannelRect.top, lessThan(headerRect.bottom));
+      expect(firstChannelRect.bottom, greaterThan(headerRect.top));
+    },
+  );
+
+  testWidgets(
+    'compact channel members strip shows ServerQuery badge and suppresses local mute and audio hardware flags',
+    (tester) async {
+      final l10n = lookupAppLocalizations(const Locale('zh'));
+      final container = await _mount(tester, size: const Size(390, 844));
+      final session = container.read(sessionViewProvider.notifier) as _Session;
+      const queryPeer = ClientView(
+        id: 30,
+        nickname: 'serveradmin',
+        uid: 'uid-query-30',
+        channelId: 1,
+        isServerQuery: true,
+        hasInputHardware: false,
+        hasOutputHardware: false,
+        inputMuted: true,
+        outputMuted: true,
+      );
+      session.publishView(
+        const SessionView(
+          state: CoreSessionState.connected(clientId: 1, channelId: 1),
+          activeServerId: 'srv-1',
+          connectionEpoch: 1,
+          channels: [
+            ChannelView(id: 1, parentId: 0, name: 'Lobby', description: ''),
+          ],
+          clients: [
+            ClientView(id: 1, nickname: 'Self', uid: 'uid-self', channelId: 1),
+            queryPeer,
+          ],
+          memberAudioByUid: {
+            'uid-query-30': CoreMemberAudioOverride(
+              uid: 'uid-query-30',
+              volumeOffsetPercent: -40,
+              muted: true,
+            ),
+          },
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final queryChip = find.byKey(const ValueKey(30));
+      expect(queryChip, findsOneWidget);
+      expect(
+        find.descendant(
+          of: queryChip,
+          matching: find.byIcon(Icons.terminal_rounded),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: queryChip,
+          matching: find.bySemanticsLabel(
+            RegExp(RegExp.escape(l10n.clientTypeServerQuery)),
+          ),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: queryChip,
+          matching: find.byIcon(Icons.voice_over_off_rounded),
+        ),
+        findsNothing,
+      );
+      expect(
+        find.descendant(
+          of: queryChip,
+          matching: find.byIcon(Icons.mic_external_off_rounded),
+        ),
+        findsNothing,
+      );
+      expect(
+        find.descendant(
+          of: queryChip,
+          matching: find.byIcon(Icons.volume_off_outlined),
+        ),
+        findsNothing,
+      );
+    },
+  );
 }

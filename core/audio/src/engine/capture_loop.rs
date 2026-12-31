@@ -2,7 +2,7 @@
 
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender, after, never, select_biased};
@@ -13,7 +13,9 @@ use crate::device::{CaptureStream, PauseOutcome, start_capture};
 use crate::format::VOICE_CODEC;
 use crate::level::{SharedMeter, TransmitMeter, rms};
 use crate::playback::{LOOPBACK_CLIENT_ID, VoiceFrame};
-use crate::recovery::{RecoveryState, StreamError};
+use crate::recovery::{
+    RebuildDecision, RebuildTracker, RecoveryFailure, RecoveryState, StreamError, StreamErrorKind,
+};
 
 use super::*;
 
@@ -120,7 +122,9 @@ pub(super) struct CaptureLoopState {
     pub(super) raw: Vec<f32>,
     pub(super) device: Option<String>,
     pub(super) want_active: bool,
+    pub(super) permission_denied: bool,
     pub(super) recovery: RecoveryState,
+    pub(super) rebuild: RebuildTracker,
     pub(super) speaking: bool,
     pub(super) capture_epoch: u64,
     pub(super) pacer: VoicePacer,
@@ -132,8 +136,11 @@ pub(super) struct CaptureLoopState {
     pub(super) meter: Arc<SharedMeter>,
     pub(super) playback_wake: Sender<PlaybackCommand>,
     pub(super) playback_wake_queued: Arc<AtomicBool>,
+    pub(super) device_change_flags: Arc<AtomicU8>,
+    pub(super) device_change_drops: Arc<AtomicUsize>,
     pub(super) last_mic_nonzero: bool,
     pub(super) open_capture: OpenCaptureFn,
+    pub(super) device_exists: DeviceExistsFn,
 }
 
 impl CaptureLoopState {
@@ -153,7 +160,9 @@ impl CaptureLoopState {
             raw: Vec::new(),
             device: None,
             want_active: false,
+            permission_denied: false,
             recovery: RecoveryState::default(),
+            rebuild: RebuildTracker::default(),
             speaking: false,
             capture_epoch: 0,
             pacer: VoicePacer::default(),
@@ -165,9 +174,30 @@ impl CaptureLoopState {
             meter,
             playback_wake,
             playback_wake_queued,
+            device_change_flags: Arc::new(AtomicU8::new(0)),
+            device_change_drops: Arc::new(AtomicUsize::new(0)),
             last_mic_nonzero: false,
             open_capture,
+            device_exists: Box::new(crate::device::input_device_exists),
         }
+    }
+
+    pub(super) fn with_device_change(
+        mut self,
+        device_change_flags: Arc<AtomicU8>,
+        device_exists: DeviceExistsFn,
+    ) -> Self {
+        self.device_change_flags = device_change_flags;
+        self.device_exists = device_exists;
+        self
+    }
+
+    pub(super) fn with_device_change_drops(
+        mut self,
+        device_change_drops: Arc<AtomicUsize>,
+    ) -> Self {
+        self.device_change_drops = device_change_drops;
+        self
     }
 
     pub(super) fn is_ready(&self) -> bool {
@@ -219,6 +249,7 @@ impl CaptureLoopState {
                 drop(self.stream.take());
                 self.suspended = true;
                 self.recovery.reset();
+                self.rebuild.reset();
                 self.pacer.reset();
                 self.clear_mic_meter();
             }
@@ -250,6 +281,7 @@ impl CaptureLoopState {
             }
         } else {
             self.recovery.reset();
+            self.rebuild.reset();
             self.open_stream(now);
         }
     }
@@ -390,10 +422,10 @@ impl CaptureLoopState {
         }
         self.pipeline
             .set_packet_loss_perc(controls.packet_loss_perc);
-        self.pipeline.set_ptt_mode(controls.ptt_mode);
-        self.pipeline.set_ptt_active(controls.ptt_active);
         self.pipeline.set_deafened(controls.deafened);
         self.pipeline.set_muted(controls.muted);
+        self.pipeline.set_ptt_mode(controls.ptt_mode);
+        self.pipeline.set_ptt_active(controls.ptt_active);
         self.mic_meter.silence();
         self.pacer.reset();
         self.sync_self_speaking();
@@ -410,9 +442,11 @@ impl CaptureLoopState {
                 self.capture_epoch = epoch;
                 self.clear_mic_meter();
                 self.want_active = true;
+                self.permission_denied = false;
                 self.suspended = false;
                 self.device = device;
                 self.recovery.reset();
+                self.rebuild.reset();
                 self.open_stream(now);
                 self.speaking = false;
                 self.pacer.reset();
@@ -422,8 +456,10 @@ impl CaptureLoopState {
                 self.capture_epoch = 0;
                 self.clear_mic_meter();
                 self.want_active = false;
+                self.permission_denied = false;
                 self.suspended = false;
                 self.recovery.reset();
+                self.rebuild.reset();
                 drop(self.stream.take());
                 self.pipeline.end();
                 self.flush_pending_packets(now);
@@ -432,12 +468,14 @@ impl CaptureLoopState {
             }
             CaptureCommand::SetDevice { device } => {
                 self.clear_mic_meter();
+                self.permission_denied = false;
                 self.device = device;
                 if self.want_active {
                     self.suspended = false;
                     self.pipeline.end();
                     self.flush_pending_packets(now);
                     self.recovery.reset();
+                    self.rebuild.reset();
                     self.open_stream(now);
                     self.speaking = false;
                     self.pacer.reset();
@@ -476,11 +514,10 @@ impl CaptureLoopState {
                     self.pipeline.set_ptt_mode(next);
                     self.flush_pending_packets(now);
                 }
-                (self.sink)(AudioEvent::CaptureState {
-                    ready: self.is_ready(),
-                });
             }
             CaptureCommand::SetPttActive(next) => {
+                let prev_ready = self.is_ready();
+                let mut stream_error_handled = false;
                 self.controls.ptt_active = next;
                 if self.loopback.is_none() {
                     if !next
@@ -489,6 +526,7 @@ impl CaptureLoopState {
                         && let Some(error) = self.drain_stream()
                     {
                         self.handle_stream_error(error, now);
+                        stream_error_handled = true;
                     }
                     let was_transmitting = self.pipeline.is_transmitting();
                     self.pipeline.set_ptt_active(next);
@@ -499,9 +537,10 @@ impl CaptureLoopState {
                         self.flush_pending_packets(now);
                     }
                 }
-                (self.sink)(AudioEvent::CaptureState {
-                    ready: self.is_ready(),
-                });
+                let ready = self.is_ready();
+                if !stream_error_handled && ready != prev_ready {
+                    (self.sink)(AudioEvent::CaptureState { ready });
+                }
             }
             CaptureCommand::SetCodec(codec) => {
                 self.controls.codec = codec;
@@ -562,6 +601,22 @@ impl CaptureLoopState {
             CaptureCommand::GetLoopback(reply) => {
                 let _ = reply.send(self.loopback.is_some());
             }
+            CaptureCommand::DeviceChanged => {
+                let dropped = self.device_change_drops.swap(0, Ordering::Relaxed);
+                if dropped > 0 {
+                    crate::log_warn!(
+                        dropped = dropped;
+                        "capture device change signals dropped due to full control queue"
+                    );
+                }
+                let flags = self.device_change_flags.swap(0, Ordering::AcqRel);
+                if flags & CAPTURE_FLAG_TOPOLOGY != 0 {
+                    (self.sink)(AudioEvent::DeviceTopologyChanged);
+                }
+                if flags & CAPTURE_FLAG_INPUT_CHANGE != 0 {
+                    self.handle_device_change(now);
+                }
+            }
             CaptureCommand::Rescope(epoch) => {
                 if self.want_active {
                     self.capture_epoch = epoch;
@@ -570,6 +625,58 @@ impl CaptureLoopState {
             }
         }
         true
+    }
+
+    fn handle_device_change(&mut self, now: Instant) {
+        if self.permission_denied {
+            crate::log_debug!("ignoring audio device change while permission denied");
+            return;
+        }
+        match evaluate_device_change(
+            self.want_active,
+            self.permission_denied,
+            self.suspended,
+            self.stream.is_some(),
+            || self.stream.as_ref().and_then(CaptureStream::take_error),
+            self.device.as_deref(),
+            |id| (self.device_exists)(id),
+        ) {
+            DeviceChangeAction::None => {}
+            DeviceChangeAction::HandleError(error) => self.handle_stream_error(error, now),
+            DeviceChangeAction::FallbackSuspendedStream => {
+                crate::log_info!("suspended explicit input device missing, scheduling fallback");
+                self.rebuild.reset();
+                self.handle_stream_error(
+                    StreamError {
+                        kind: StreamErrorKind::Disconnected,
+                        message: "selected input device removed".into(),
+                    },
+                    now,
+                );
+            }
+            DeviceChangeAction::FallbackSuspendedDetached => {
+                self.device = None;
+                crate::log_info!(
+                    stage = stage_label(AudioStage::Capture);
+                    "selected device missing while suspended, falling back to default device"
+                );
+                (self.sink)(AudioEvent::DeviceFallback {
+                    stage: AudioStage::Capture,
+                });
+            }
+            DeviceChangeAction::ScheduleRetry => {
+                let was_failed = self.recovery == RecoveryState::Failed;
+                if self
+                    .recovery
+                    .schedule_device_change(now + DEVICE_CHANGE_DEBOUNCE)
+                {
+                    if was_failed {
+                        self.rebuild.reset();
+                    }
+                    crate::log_info!("scheduling capture stream recovery after device change");
+                }
+            }
+        }
     }
 
     pub(super) fn open_stream(&mut self, now: Instant) {
@@ -583,7 +690,9 @@ impl CaptureLoopState {
             now,
             &mut *self.open_capture,
         ) {
-            Some(next) => {
+            OpenOutcome::Opened(next) => {
+                self.permission_denied = false;
+                self.rebuild.on_opened(now);
                 let stable_key = next.stable_key.clone();
                 self.pipeline.begin();
                 self.stream = Some(next);
@@ -594,7 +703,8 @@ impl CaptureLoopState {
                 }
                 (self.sink)(AudioEvent::CaptureState { ready: true });
             }
-            None => {
+            OpenOutcome::Failed { permission_denied } => {
+                self.permission_denied = permission_denied;
                 self.pipeline.end();
                 self.clear_mic_meter();
                 (self.sink)(AudioEvent::CaptureState { ready: false });
@@ -604,6 +714,7 @@ impl CaptureLoopState {
 
     pub(super) fn handle_stream_error(&mut self, error: StreamError, now: Instant) {
         let is_device_changed = error.kind == StreamErrorKind::DeviceChanged;
+        let error_message = error.message.clone();
         let action = classify_active_stream_error(AudioStage::Capture, error);
         match action {
             ActiveErrorAction::Keep => {
@@ -612,11 +723,13 @@ impl CaptureLoopState {
                 }
             }
             ActiveErrorAction::FailPermanent(message) => {
+                self.permission_denied = true;
                 self.suspended = false;
                 drop(self.stream.take());
                 self.pipeline.end();
                 self.flush_pending_packets(now);
                 self.clear_mic_meter();
+                self.rebuild.reset();
                 self.recovery.on_open_failed(now, false);
                 (self.sink)(AudioEvent::CaptureState { ready: false });
                 (self.sink)(AudioEvent::Error {
@@ -632,9 +745,35 @@ impl CaptureLoopState {
                 self.clear_mic_meter();
                 (self.sink)(AudioEvent::CaptureState { ready: false });
                 if self.want_active {
-                    self.recovery.reset();
-                    self.open_stream(now);
-                    self.sync_suspension(now);
+                    match self.rebuild.on_disconnect(now, &mut self.recovery) {
+                        RebuildDecision::Immediate => {
+                            self.open_stream(now);
+                            self.sync_suspension(now);
+                        }
+                        RebuildDecision::Deferred(RecoveryFailure::Scheduled {
+                            attempt, ..
+                        }) => {
+                            crate::log_warn!(
+                                stage = stage_label(AudioStage::Capture),
+                                attempt = attempt,
+                                error = error_message;
+                                "capture stream disconnected shortly after opening, retry scheduled with backoff"
+                            );
+                        }
+                        RebuildDecision::Deferred(RecoveryFailure::Exhausted) => {
+                            crate::log_warn!(
+                                stage = stage_label(AudioStage::Capture),
+                                error = error_message;
+                                "capture stream kept disconnecting after opening, giving up"
+                            );
+                            (self.sink)(AudioEvent::Error {
+                                stage: AudioStage::Capture,
+                                message: error_message,
+                            });
+                        }
+                    }
+                } else {
+                    self.rebuild.reset();
                 }
             }
         }
@@ -642,6 +781,7 @@ impl CaptureLoopState {
 
     pub(super) fn step(&mut self, now: Instant) {
         if self.want_active
+            && !self.permission_denied
             && !self.suspended
             && self.stream.is_none()
             && self.recovery.due_for_retry(now)
@@ -766,7 +906,9 @@ pub(super) fn capture_loop(
     loopback_playback: IncomingVoiceSender,
     playback_wake: Sender<PlaybackCommand>,
     playback_wake_queued: Arc<AtomicBool>,
+    device_change: impl Into<CaptureDeviceChangeSignal>,
 ) {
+    let device_change = device_change.into();
     let pipeline = match CapturePipeline::new(crate::format::VOICE_CODEC) {
         Ok(pipeline) => pipeline,
         Err(err) => {
@@ -789,7 +931,12 @@ pub(super) fn capture_loop(
         playback_wake,
         playback_wake_queued,
         Box::new(start_capture),
-    );
+    )
+    .with_device_change(
+        device_change.flags,
+        Box::new(crate::device::input_device_exists),
+    )
+    .with_device_change_drops(device_change.drops);
 
     'capture: loop {
         let now = Instant::now();
@@ -820,4 +967,158 @@ pub(super) fn capture_loop(
     drop(state.stream.take());
     state.meter.clear_mic();
     (state.sink)(AudioEvent::CaptureState { ready: false });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::device::TestStreamBehavior;
+    use crate::format::OPUS_MONO;
+    use crate::recovery::{RECOVERY_BACKOFF, STREAM_STABILITY_WINDOW};
+
+    fn make_state() -> (
+        CaptureLoopState,
+        Arc<std::sync::Mutex<Vec<AudioEvent>>>,
+        Arc<AtomicUsize>,
+    ) {
+        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink: EventSink = {
+            let events = Arc::clone(&events);
+            Arc::new(move |event| events.lock().unwrap().push(event))
+        };
+        let open_count = Arc::new(AtomicUsize::new(0));
+        let opener: OpenCaptureFn = {
+            let open_count = Arc::clone(&open_count);
+            Box::new(move |_| {
+                open_count.fetch_add(1, Ordering::AcqRel);
+                let (stream, _) = CaptureStream::with_control(
+                    OPUS_MONO,
+                    Box::new(crate::device::TestStreamControl::new(
+                        TestStreamBehavior::SupportsPause,
+                        None,
+                    )),
+                );
+                Ok(stream)
+            })
+        };
+        let (sender, _) = crossbeam_channel::bounded(INCOMING_CAPACITY);
+        let (wake, _) = crossbeam_channel::bounded(CONTROL_CAPACITY);
+        let pipeline = CapturePipeline::new(VOICE_CODEC).unwrap();
+        let state = CaptureLoopState::new(
+            pipeline,
+            sink,
+            Arc::new(SharedMeter::default()),
+            IncomingVoiceSender { sender },
+            wake,
+            Arc::new(AtomicBool::new(false)),
+            opener,
+        );
+        (state, events, open_count)
+    }
+
+    #[test]
+    fn flapping_capture_stream_backs_off_while_stable_stream_reopens_immediately() {
+        let (mut state, events, open_count) = make_state();
+        let mut now = Instant::now();
+
+        state.handle_command_at(
+            CaptureCommand::Start {
+                device: None,
+                epoch: 1,
+            },
+            now,
+        );
+        assert_eq!(open_count.load(Ordering::Acquire), 1);
+        events.lock().unwrap().clear();
+
+        // Immediate disconnect backs off instead of reopening in a tight loop.
+        now += Duration::from_millis(20);
+        state.handle_stream_error(
+            StreamError {
+                kind: StreamErrorKind::Disconnected,
+                message: "flapped".into(),
+            },
+            now,
+        );
+        assert_eq!(open_count.load(Ordering::Acquire), 1);
+        assert!(state.stream.is_none());
+        assert_eq!(
+            state.recovery.next_deadline(),
+            Some(now + RECOVERY_BACKOFF[0])
+        );
+
+        // Before deadline: still closed.
+        state.step(now + RECOVERY_BACKOFF[0] - Duration::from_millis(1));
+        assert_eq!(open_count.load(Ordering::Acquire), 1);
+
+        // At deadline: reopens.
+        now += RECOVERY_BACKOFF[0];
+        state.step(now);
+        assert_eq!(open_count.load(Ordering::Acquire), 2);
+        assert!(state.stream.is_some());
+
+        // Second rapid disconnect escalates to RECOVERY_BACKOFF[1].
+        now += Duration::from_millis(10);
+        state.handle_stream_error(
+            StreamError {
+                kind: StreamErrorKind::Disconnected,
+                message: "flapped again".into(),
+            },
+            now,
+        );
+        assert_eq!(open_count.load(Ordering::Acquire), 2);
+        assert_eq!(
+            state.recovery.next_deadline(),
+            Some(now + RECOVERY_BACKOFF[1])
+        );
+
+        // Reopen after backoff and stay healthy past STREAM_STABILITY_WINDOW.
+        now += RECOVERY_BACKOFF[1];
+        state.step(now);
+        assert_eq!(open_count.load(Ordering::Acquire), 3);
+
+        now += STREAM_STABILITY_WINDOW;
+        state.handle_stream_error(
+            StreamError {
+                kind: StreamErrorKind::Disconnected,
+                message: "hotplug".into(),
+            },
+            now,
+        );
+        assert_eq!(open_count.load(Ordering::Acquire), 4);
+        assert!(state.stream.is_some());
+    }
+
+    #[test]
+    fn ptt_commands_skip_redundant_capture_state_when_ready_is_unchanged() {
+        let (mut state, events, _) = make_state();
+        let now = Instant::now();
+
+        // Inactive (ready stays false).
+        state.handle_command_at(CaptureCommand::SetPttMode(true), now);
+        state.handle_command_at(CaptureCommand::SetPttActive(true), now);
+        assert!(events.lock().unwrap().is_empty());
+
+        // Active (ready stays true).
+        state.handle_command_at(
+            CaptureCommand::Start {
+                device: None,
+                epoch: 1,
+            },
+            now,
+        );
+        events.lock().unwrap().clear();
+
+        state.handle_command_at(CaptureCommand::SetPttMode(false), now);
+        state.handle_command_at(CaptureCommand::SetPttMode(true), now);
+        state.handle_command_at(CaptureCommand::SetPttActive(true), now);
+        state.handle_command_at(CaptureCommand::SetPttActive(false), now);
+        assert!(
+            !events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|ev| matches!(ev, AudioEvent::CaptureState { .. }))
+        );
+    }
 }

@@ -1,24 +1,37 @@
+import 'package:flspeak/core/models.dart';
 import 'package:flspeak/core/preferences.dart';
 import 'package:flspeak/core/providers.dart';
 import 'package:flspeak/features/connect/widgets/connect_greeting.dart';
 import 'package:flspeak/l10n/app_localizations.dart';
 import 'package:flspeak/localization.dart';
 import 'package:flspeak/theme/app_theme.dart';
+import 'package:flspeak_ffi/flspeak_ffi.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+class _EmptySessionController extends SessionController {
+  _EmptySessionController([this.initial = const SessionView()]);
+
+  final SessionView initial;
+
+  @override
+  SessionView build() => initial;
+}
+
 Widget _app({
   required DateTime Function() clock,
   SessionPreferences preferences = const SessionPreferences(nickname: 'Alice'),
+  SessionView session = const SessionView(),
   Locale locale = const Locale('zh'),
   ConnectPrompt prompt = ConnectPrompt.whereToChat,
 }) {
   return ProviderScope(
     key: ValueKey(
-      '${clock().toIso8601String()}-${locale.languageCode}-${prompt.name}',
+      '${clock().toIso8601String()}-${locale.languageCode}-${prompt.name}-${session.activeIdentityId}',
     ),
     overrides: [
+      sessionViewProvider.overrideWith(() => _EmptySessionController(session)),
       preferencesStoreProvider.overrideWithValue(
         PreferencesStore.inMemory(preferences: preferences),
       ),
@@ -159,5 +172,33 @@ void main() {
     );
     expect(greeting.maxLines, 1);
     expect(greeting.overflow, TextOverflow.ellipsis);
+  });
+
+  testWidgets('greeting prefers active identity nickname over preferences', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      _app(
+        clock: () => DateTime(2026, 5, 1, 9),
+        preferences: const SessionPreferences(nickname: 'StalePref'),
+        session: const SessionView(
+          activeIdentityId: 'work',
+          identities: <IdentityView>[
+            IdentityView(
+              id: 'work',
+              nickname: 'WorkAlias',
+              sha1Uid: 'sha1-work',
+              sha256Uid: 'sha256-work',
+              securityLevel: 12,
+              createdAt: 1000,
+            ),
+          ],
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text(zh.connectGreetingMorning('WorkAlias')), findsOneWidget);
+    expect(find.textContaining('StalePref'), findsNothing);
   });
 }

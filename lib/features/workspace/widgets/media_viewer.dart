@@ -16,6 +16,7 @@ import 'package:material_ui/material_ui.dart'
 
 import '../../../core/image_host.dart';
 import '../../../core/models.dart';
+import '../../../core/power_mode.dart';
 import '../../../l10n/app_localizations.dart';
 import '../../../theme/app_motion.dart';
 import '../../../theme/app_theme.dart';
@@ -134,14 +135,14 @@ class MediaViewer extends ConsumerStatefulWidget {
 }
 
 class _MediaViewerState extends ConsumerState<MediaViewer> {
-  late final PageController _controller = PageController(
-    initialPage: widget.initialIndex,
-  );
   final _zoomBridge = _MediaZoomBridge();
+  final _focusNode = FocusNode(debugLabel: 'MediaViewer');
+  PageController? _controller;
   late int _index = widget.initialIndex;
   final Set<String> _loadedUrls = <String>{};
   double _scale = _minViewerScale;
   bool _saving = false;
+  bool _suspendedForDeepSleep = false;
 
   bool get _isZoomed => _scale > _zoomedThreshold;
 
@@ -153,10 +154,22 @@ class _MediaViewerState extends ConsumerState<MediaViewer> {
 
   @override
   void dispose() {
+    _focusNode.dispose();
+    _controller?.dispose();
+    _controller = null;
     _zoomBridge.onStepZoom = null;
     _zoomBridge.onResetZoom = null;
-    _controller.dispose();
     super.dispose();
+  }
+
+  void _scheduleFocusRestore() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final isCurrent = ModalRoute.of(context)?.isCurrent ?? true;
+      if (isCurrent && !_focusNode.hasFocus) {
+        _focusNode.requestFocus();
+      }
+    });
   }
 
   void _close() {
@@ -165,15 +178,20 @@ class _MediaViewerState extends ConsumerState<MediaViewer> {
   }
 
   void _goTo(int index) {
+    final controller = _controller;
     final total = _resolvedItems.length;
-    if (index < 0 || index >= total || index == _index) {
+    if (controller == null ||
+        !controller.hasClients ||
+        index < 0 ||
+        index >= total ||
+        index == _index) {
       return;
     }
     if (MediaQuery.disableAnimationsOf(context)) {
-      _controller.jumpToPage(index);
+      controller.jumpToPage(index);
       return;
     }
-    _controller.animateToPage(
+    controller.animateToPage(
       index,
       duration: Motion.effectsDefault,
       curve: Motion.effectsDefaultCurve,
@@ -213,10 +231,46 @@ class _MediaViewerState extends ConsumerState<MediaViewer> {
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
-    final scheme = Theme.of(context).colorScheme;
     final items = _resolvedItems;
     final currentIndex = _index.clamp(0, items.length - 1);
     final currentItem = items[currentIndex];
+    final scheme = Theme.of(context).colorScheme;
+    if (ref.watch(isAppDeepSleepProvider)) {
+      if (!_suspendedForDeepSleep) {
+        _suspendedForDeepSleep = true;
+        _controller?.dispose();
+        _controller = null;
+        _loadedUrls.clear();
+        _scale = _minViewerScale;
+        _scheduleFocusRestore();
+      }
+      return CallbackShortcuts(
+        bindings: <ShortcutActivator, VoidCallback>{
+          const SingleActivator(LogicalKeyboardKey.escape): _close,
+        },
+        child: Focus(
+          focusNode: _focusNode,
+          autofocus: true,
+          child: Semantics(
+            container: true,
+            label: _title(l10n, currentItem),
+            child: ColoredBox(
+              key: const ValueKey('media-viewer-deep-sleep'),
+              color: scheme.scrim,
+            ),
+          ),
+        ),
+      );
+    }
+
+    if (_suspendedForDeepSleep) {
+      _suspendedForDeepSleep = false;
+      _scheduleFocusRestore();
+    }
+    final controller = _controller ??= PageController(
+      initialPage: currentIndex,
+    );
+
     final currentLoaded = _loadedUrls.contains(currentItem.url);
     final hasPrevious = currentIndex > 0;
     final hasNext = currentIndex < items.length - 1;
@@ -258,6 +312,7 @@ class _MediaViewerState extends ConsumerState<MediaViewer> {
         },
       },
       child: Focus(
+        focusNode: _focusNode,
         autofocus: true,
         child: Material(
           key: const ValueKey('media-viewer-backdrop'),
@@ -268,7 +323,7 @@ class _MediaViewerState extends ConsumerState<MediaViewer> {
               Positioned.fill(
                 child: SafeArea(
                   child: PageView.builder(
-                    controller: _controller,
+                    controller: controller,
                     scrollBehavior: const _MediaViewerScrollBehavior(),
                     physics: _isZoomed
                         ? const NeverScrollableScrollPhysics()
@@ -278,28 +333,36 @@ class _MediaViewerState extends ConsumerState<MediaViewer> {
                       _index = index;
                       _scale = _minViewerScale;
                     }),
-                    itemBuilder: (context, index) => _ZoomableMediaPage(
-                      key: ValueKey('media-page-$index'),
-                      item: items[index],
-                      topClearance: topBarHeight + 8,
-                      bottomClearance: _bottomDockClearance,
-                      isActive: index == currentIndex,
-                      isLoaded: _loadedUrls.contains(items[index].url),
-                      zoomBridge: index == currentIndex ? _zoomBridge : null,
-                      onLoaded: () {
-                        final url = items[index].url;
-                        if (mounted && _loadedUrls.add(url)) {
-                          setState(() {});
-                        }
-                      },
-                      onSave: () => unawaited(_saveCurrentImage(items[index])),
-                      onDismiss: _close,
-                      onScaleChanged: (scale) {
-                        if (index == _index && (scale - _scale).abs() > 0.005) {
-                          setState(() => _scale = scale);
-                        }
-                      },
-                    ),
+                    itemBuilder: (context, index) {
+                      final item = items[index];
+                      return _ZoomableMediaPage(
+                        key: ValueKey('media-page-$index'),
+                        item: item,
+                        topClearance: topBarHeight + 8,
+                        bottomClearance: _bottomDockClearance,
+                        isActive: index == currentIndex,
+                        isLoaded: _loadedUrls.contains(item.url),
+                        zoomBridge: index == currentIndex ? _zoomBridge : null,
+                        onLoaded: () {
+                          if (!mounted ||
+                              _suspendedForDeepSleep ||
+                              ref.read(isAppDeepSleepProvider)) {
+                            return;
+                          }
+                          if (_loadedUrls.add(item.url)) {
+                            setState(() {});
+                          }
+                        },
+                        onSave: () => unawaited(_saveCurrentImage(item)),
+                        onDismiss: _close,
+                        onScaleChanged: (scale) {
+                          if (index == _index &&
+                              (scale - _scale).abs() > 0.005) {
+                            setState(() => _scale = scale);
+                          }
+                        },
+                      );
+                    },
                   ),
                 ),
               ),

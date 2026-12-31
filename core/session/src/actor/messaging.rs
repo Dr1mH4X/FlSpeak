@@ -102,7 +102,7 @@ impl Actor {
         let Some(client) = self.client.clone() else {
             return Ok(());
         };
-        if let Err(err) = tsclient_rs::send_chat_composing(&client, client_id).await {
+        if let Err(err) = tsclient_rs::send_chat_composing(&*client, client_id, None).await {
             tracing::debug!(
                 target: "session",
                 client_id,
@@ -120,7 +120,7 @@ impl Actor {
         let Some(client) = self.client.clone() else {
             return Ok(());
         };
-        if let Err(err) = tsclient_rs::close_private_chat(&client, client_id).await {
+        if let Err(err) = tsclient_rs::close_private_chat(&*client, client_id, None).await {
             tracing::debug!(
                 target: "session",
                 client_id,
@@ -189,25 +189,38 @@ impl Actor {
         let packets = crate::text_format::markdown_to_bbcode_packets(&message, 1024);
         let total = packets.len();
         for (chunk_idx, chunk) in packets.into_iter().enumerate() {
-            tsclient_rs::send_text_message(&client, target_mode, target_id, &chunk)
-                .await
-                .map_err(|err| {
-                    if super::transfers::is_ts_flood_error(&err) {
-                        self.media.pacer.on_flood_524(tokio::time::Instant::now());
-                    }
-                    // 只记分片位置与错误码，绝不记录消息正文。
-                    tracing::warn!(
-                        target: "session",
-                        target_mode,
-                        target_id,
-                        chunk_idx,
-                        total,
-                        code = tsclient_error_code(&err),
-                        error = %err,
-                        "failed to send text message"
-                    );
-                    protocol_error(err)
-                })?;
+            let send_result = match target_mode {
+                1 => {
+                    let clid = i32::try_from(target_id).map_err(|_| {
+                        SessionError::Protocol(format!("invalid client target id: {target_id}"))
+                    })?;
+                    tsclient_rs::send_private_message(&*client, clid, &chunk, None).await
+                }
+                2 => tsclient_rs::send_channel_message(&*client, &chunk, None).await,
+                3 => tsclient_rs::send_server_message(&*client, &chunk, None).await,
+                _ => {
+                    return Err(SessionError::Protocol(format!(
+                        "unsupported text target mode: {target_mode}"
+                    )));
+                }
+            };
+            send_result.map_err(|err| {
+                if super::transfers::is_ts_flood_error(&err) {
+                    self.media.pacer.on_flood_524(tokio::time::Instant::now());
+                }
+                // 只记分片位置与错误码，绝不记录消息正文。
+                tracing::warn!(
+                    target: "session",
+                    target_mode,
+                    target_id,
+                    chunk_idx,
+                    total,
+                    code = tsclient_error_code(&err),
+                    error = %err,
+                    "failed to send text message"
+                );
+                protocol_error(err)
+            })?;
         }
         Ok(())
     }
@@ -225,7 +238,7 @@ impl Actor {
                 "failed to poke client: not connected"
             );
         })?;
-        match tsclient_rs::poke(&client, client_id, message).await {
+        match tsclient_rs::poke_client(&*client, client_id, message, None).await {
             Ok(()) => {
                 // 只记目标与正文长度，绝不记录戳一戳正文。
                 tracing::info!(
@@ -273,11 +286,12 @@ impl Actor {
                 .unwrap_or_default()
         };
         let is_self = self.self_client_id == Some(client_id);
-        match tsclient_rs::client_move(
-            &client,
+        match tsclient_rs::move_client(
+            &*client,
             client_id,
             channel_id,
-            password.as_deref().unwrap_or(""),
+            &tsclient_rs::ClientMoveOptions { password },
+            None,
         )
         .await
         {
@@ -324,7 +338,7 @@ impl Actor {
                 "failed to load channel description: not connected"
             );
         })?;
-        let desc = match tsclient_rs::get_channel_description(&client, channel_id).await {
+        let desc = match tsclient_rs::get_channel_description(&*client, channel_id, None).await {
             Ok(desc) => desc,
             Err(primary) => {
                 tracing::debug!(
@@ -334,7 +348,7 @@ impl Actor {
                     error = %primary,
                     "channel description lookup failed, falling back to channel info"
                 );
-                let info = tsclient_rs::get_channel_info(&client, channel_id)
+                let info = tsclient_rs::get_channel_info(&*client, channel_id, None)
                     .await
                     .map_err(|err| {
                         tracing::warn!(
@@ -580,6 +594,7 @@ impl Actor {
             .or_else(|| {
                 self.client
                     .as_ref()?
+                    .view()
                     .client(self_id)?
                     .uid
                     .filter(|uid| !uid.is_empty())
@@ -654,6 +669,7 @@ impl Actor {
                 let clid = i32::try_from(message.target_id).ok()?;
                 self.client
                     .as_ref()?
+                    .view()
                     .client(clid)?
                     .uid
                     .filter(|uid| !uid.is_empty())
@@ -1080,20 +1096,20 @@ mod tests {
 
     struct CapturingMiddleware {
         commands: Arc<std::sync::Mutex<Vec<String>>>,
-        error_id: Option<&'static str>,
+        error_code: Option<u32>,
     }
 
     impl tsclient_rs::LineMiddleware for CapturingMiddleware {
         fn wrap(&self, _: tsclient_rs::LineSender) -> tsclient_rs::LineSender {
             let commands = Arc::clone(&self.commands);
-            let error_id = self.error_id;
+            let error_code = self.error_code;
             Arc::new(
                 move |line: tsclient_rs::CommandLine, _opts: tsclient_rs::LineOptions| {
                     commands.lock().unwrap().push(line.text);
                     Box::pin(async move {
-                        match error_id {
-                            Some(id) => Err(tsclient_rs::Error::ServerError {
-                                id: id.into(),
+                        match error_code {
+                            Some(code) => Err(tsclient_rs::Error::ServerError {
+                                code,
                                 server_message: "refused".into(),
                                 extra_message: None,
                                 failed_permission_id: None,
@@ -1110,19 +1126,17 @@ mod tests {
     #[tokio::test]
     async fn move_to_channel_hashes_password_only_once_and_send_text_surfaces_errors() {
         let commands = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let client = Client::new(
-            tsclient_rs::generateIdentity(0),
-            "127.0.0.1:9987".into(),
-            "Self".into(),
+        let client = connected_test_client(
+            "Self",
             tsclient_rs::ClientOptions {
                 line_middleware: vec![Box::new(CapturingMiddleware {
                     commands: Arc::clone(&commands),
-                    error_id: Some("2568"),
+                    error_code: Some(2568),
                 })],
                 ..Default::default()
             },
-        );
-        client.mark_connected();
+        )
+        .await;
         let mut actor = audio_actor();
         actor.client = Some(Arc::new(client));
 
@@ -1130,15 +1144,16 @@ mod tests {
             .move_to_channel(7, 42, Some("secret".into()))
             .await
             .unwrap_err();
-        assert!(matches!(move_err, SessionError::Protocol(_)));
+        assert!(matches!(move_err, SessionError::PermissionDenied { .. }));
 
         let text_err = actor.send_text(2, 42, "hello".into()).await.unwrap_err();
-        assert!(matches!(text_err, SessionError::Protocol(_)));
+        assert!(matches!(text_err, SessionError::PermissionDenied { .. }));
 
         let sent = commands.lock().unwrap().clone();
-        let expected_single_hash = tsclient_rs::escape(&tsclient_rs::hash_password("secret")).0;
-        let double_hash = tsclient_rs::escape(&tsclient_rs::hash_password(
-            &tsclient_rs::hash_password("secret"),
+        let expected_single_hash =
+            tsclient_rs::escape(&tsclient_rs::core::helpers::hash_password("secret")).0;
+        let double_hash = tsclient_rs::escape(&tsclient_rs::core::helpers::hash_password(
+            &tsclient_rs::core::helpers::hash_password("secret"),
         ))
         .0;
         assert!(
@@ -1244,7 +1259,11 @@ mod tests {
         actor.handle_client_chat_composing(13, "uid-13".into(), Instant::now());
         let _ = events.try_recv();
         actor
-            .handle_signal(SessionSignal::ClientLeft { epoch: 3, id: 13 })
+            .handle_signal(SessionSignal::ClientLeft {
+                epoch: 3,
+                id: 13,
+                previous_is_server_query: None,
+            })
             .await;
         let left_events: Vec<SessionEvent> =
             std::iter::from_fn(|| events.try_recv().ok()).collect();
@@ -1280,19 +1299,17 @@ mod tests {
     #[tokio::test]
     async fn outbound_chat_composing_and_close_private_chat_send_wire_commands_silently() {
         let commands = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let client = Client::new(
-            tsclient_rs::generateIdentity(0),
-            "127.0.0.1:9987".into(),
-            "Self".into(),
+        let client = connected_test_client(
+            "Self",
             tsclient_rs::ClientOptions {
                 line_middleware: vec![Box::new(CapturingMiddleware {
                     commands: Arc::clone(&commands),
-                    error_id: Some("2568"),
+                    error_code: Some(2568),
                 })],
                 ..Default::default()
             },
-        );
-        client.mark_connected();
+        )
+        .await;
         let mut actor = audio_actor();
         actor.self_client_id = Some(1);
         actor.client = Some(Arc::new(client));

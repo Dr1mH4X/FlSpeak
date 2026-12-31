@@ -2,7 +2,7 @@
 
 use super::super::*;
 
-fn map_secret_store_error(err: crate::settings::SecretStoreError) -> SessionError {
+pub(super) fn map_secret_store_error(err: crate::settings::SecretStoreError) -> SessionError {
     match err {
         crate::settings::SecretStoreError::Locked(reason) => SessionError::SecretsLocked(reason),
         other => SessionError::Storage(other.to_string()),
@@ -195,9 +195,9 @@ impl Actor {
             return Err(SessionError::PrivilegeKeyInvalid);
         }
         let client = self.connected()?;
-        if let Err(err) = tsclient_rs::use_privilege_key(&client, trimmed).await {
+        if let Err(err) = tsclient_rs::use_privilege_key(&*client, trimmed, None).await {
             let code = match &err {
-                tsclient_rs::Error::ServerError { id, .. } => id.clone(),
+                tsclient_rs::Error::ServerError { code, .. } => code.to_string(),
                 _ => "network".to_string(),
             };
             tracing::warn!(

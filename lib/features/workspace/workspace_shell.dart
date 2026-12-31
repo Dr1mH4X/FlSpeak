@@ -12,13 +12,16 @@ import 'package:material_ui/material_ui.dart'
         Switch,
         TextButton;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flspeak_ffi/flspeak_ffi.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../core/models.dart';
 import '../../core/network_quality.dart';
 import '../../core/notices.dart';
 import '../../core/power_mode.dart';
+import '../../core/preferences.dart';
 import '../../core/providers.dart';
+import '../../core/server_icon.dart';
 import '../../core/stream_viewer.dart';
 import '../../l10n/app_localizations.dart';
 import '../../router.dart';
@@ -26,8 +29,11 @@ import '../../theme/app_theme.dart';
 import '../../widgets/app_navigation_sidebar.dart';
 import '../../widgets/common.dart';
 import '../../widgets/compact_navigation_shell.dart';
+import '../../widgets/monogram.dart';
 import '../../widgets/prism.dart';
 import '../../widgets/scaffold/scaffold.dart' as app_scaffold;
+import '../../widgets/server_icon_picker.dart';
+import '../connect/widgets/add_server_dialog.dart';
 import 'widgets/channel_pane.dart';
 import 'widgets/channel_pane_resizer.dart';
 import 'widgets/network_status.dart';
@@ -119,6 +125,7 @@ class _WorkspaceShellState extends ConsumerState<WorkspaceShell> {
     final scheme = context.scheme;
     final (
       :activeServerId,
+      :activeServer,
       :activeServerLabel,
       :connected,
       :connecting,
@@ -129,6 +136,7 @@ class _WorkspaceShellState extends ConsumerState<WorkspaceShell> {
       sessionViewProvider.select(
         (view) => (
           activeServerId: view.activeServerId,
+          activeServer: view.activeServer,
           activeServerLabel: view.activeServer == null
               ? null
               : serverDisplayName(view.activeServer!),
@@ -214,6 +222,8 @@ class _WorkspaceShellState extends ConsumerState<WorkspaceShell> {
         overviewPage = app_scaffold.Scaffold(
           backgroundColor: context.pageColor,
           titleWidget: _CompactOverviewTitle(
+            serverId: activeServerId,
+            server: activeServer,
             serverLabel: activeServerLabel ?? l10n.navWorkspace,
           ),
           actions: [
@@ -224,20 +234,18 @@ class _WorkspaceShellState extends ConsumerState<WorkspaceShell> {
               onDisconnect: () => unawaited(disconnect()),
             ),
           ],
-          menuItems: [
-            PopupMenuItem(
-              glyph: AppGlyphs.key,
-              label: l10n.privilegeKeyMenu,
-              onPressed: () => unawaited(showPrivilegeKeyDialog(context, ref)),
-            ),
-          ],
           body: Builder(
             builder: (context) => Material(
               type: MaterialType.transparency,
-              child: Padding(
-                padding: EdgeInsets.only(top: context.appBarInset),
-                child: Column(
+              child: ChannelPanel(
+                showHeader: false,
+                showUserFooter: false,
+                topInset: context.appBarInset,
+                bottomInset:
+                    bottomDockInset + MediaQuery.paddingOf(context).bottom,
+                header: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
+                  mainAxisSize: MainAxisSize.min,
                   children: [
                     if (identityUpgradeTarget != null)
                       WorkspaceIdentityBanner(
@@ -247,28 +255,17 @@ class _WorkspaceShellState extends ConsumerState<WorkspaceShell> {
                             .cancelIdentityUpgrade,
                       ),
                     const WorkspaceVoiceAlerts(),
-                    Expanded(
-                      child: ChannelPanel(
-                        showHeader: false,
-                        showUserFooter: false,
-                        bottomInset:
-                            bottomDockInset +
-                            MediaQuery.paddingOf(context).bottom,
-                        onChannelSelected: _openChannelPage,
-                        onCompactDirectChat: _openChannelPage,
-                        onCompactWatchStream: (_) => _openChannelPage(),
-                        onShowChannelDetails: (channel) => unawaited(
-                          showChannelDetailsSheet(context, channel),
-                        ),
-                        onShowChannelFiles: (channel) => unawaited(
-                          showChannelFilesSheet(context, channel.id),
-                        ),
-                        onShowMemberDetails: (client) =>
-                            unawaited(showMemberDetailsSheet(context, client)),
-                      ),
-                    ),
                   ],
                 ),
+                onChannelSelected: _openChannelPage,
+                onCompactDirectChat: _openChannelPage,
+                onCompactWatchStream: (_) => _openChannelPage(),
+                onShowChannelDetails: (channel) =>
+                    unawaited(showChannelDetailsSheet(context, channel)),
+                onShowChannelFiles: (channel) =>
+                    unawaited(showChannelFilesSheet(context, channel.id)),
+                onShowMemberDetails: (client) =>
+                    unawaited(showMemberDetailsSheet(context, client)),
               ),
             ),
           ),
@@ -336,36 +333,91 @@ class _WorkspaceShellState extends ConsumerState<WorkspaceShell> {
   }
 }
 
-class _CompactOverviewTitle extends ConsumerWidget {
-  const _CompactOverviewTitle({required this.serverLabel});
+class _CompactOverviewTitle extends ConsumerStatefulWidget {
+  const _CompactOverviewTitle({
+    required this.serverId,
+    required this.server,
+    required this.serverLabel,
+  });
 
+  final String? serverId;
+  final ServerProfileView? server;
   final String serverLabel;
 
-  Future<void> _openNetworkSheet(BuildContext context) {
-    return showSheet<void>(
-      context: context,
-      builder: (sheetContext) => Material(
-        type: MaterialType.transparency,
-        child: SafeArea(
-          top: false,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const SheetDragHandle(),
-              NetworkTelemetryPanel(
-                onClose: () => Navigator.of(sheetContext).maybePop(),
-              ),
-            ],
+  @override
+  ConsumerState<_CompactOverviewTitle> createState() =>
+      _CompactOverviewTitleState();
+}
+
+class _CompactOverviewTitleState extends ConsumerState<_CompactOverviewTitle> {
+  final _networkDotKey = GlobalKey();
+
+  Rect? _rectInNavigator(BuildContext context, RenderObject? renderObject) {
+    if (renderObject is! RenderBox ||
+        !renderObject.attached ||
+        !renderObject.hasSize) {
+      return null;
+    }
+    final navigatorBox =
+        sheetNavigatorOf(context).context.findRenderObject() as RenderBox?;
+    if (navigatorBox == null || !navigatorBox.attached) {
+      return null;
+    }
+    final origin = renderObject.localToGlobal(
+      Offset.zero,
+      ancestor: navigatorBox,
+    );
+    return origin & renderObject.size;
+  }
+
+  void _openNetworkPopover(BuildContext context) {
+    final avoid = _rectInNavigator(
+      context,
+      _networkDotKey.currentContext?.findRenderObject(),
+    );
+    final capturedThemes = InheritedTheme.capture(
+      from: context,
+      to: sheetNavigatorOf(context).context,
+    );
+    sheetNavigatorOf(context).push(
+      AnchoredPopupRoute<void>(
+        barrierLabel: UiLocalizations.of(context).close,
+        placement: PopupPlacement.belowPoint,
+        elevated: ElevatedSurfaceTheme.isIn(context),
+        anchorOf: () => _rectInNavigator(
+          context,
+          _networkDotKey.currentContext?.findRenderObject(),
+        ),
+        avoid: avoid,
+        builder: (popupContext) => capturedThemes.wrap(
+          _CompactNetworkPopoverCard(
+            onClose: () => Navigator.of(popupContext).maybePop(),
           ),
         ),
       ),
     );
   }
 
+  Future<void> _changeServerIcon(String serverId) async {
+    final current =
+        ref.read(preferencesProvider).serverIcons[serverId] ??
+        ServerIconChoice.auto;
+    final serverIconBytes = ref
+        .read(sessionViewProvider)
+        .serverIconBytes[serverId];
+    final icon = await showServerIconPicker(
+      context,
+      current,
+      serverIconBytes: serverIconBytes,
+    );
+    if (mounted && icon != null) {
+      ref.read(preferencesProvider.notifier).setServerIcon(serverId, icon);
+    }
+  }
+
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
-    final scheme = context.scheme;
     final (:connected, :network) = ref.watch(
       sessionViewProvider.select(
         (view) => (connected: view.connected, network: view.network),
@@ -376,70 +428,149 @@ class _CompactOverviewTitle extends ConsumerWidget {
       connected: connected,
       telemetry: network,
     );
-    final pingText = network?.roundTripMs != null
-        ? formatNetworkPing(l10n, network!.roundTripMs)
-        : switch (networkQuality(network)) {
-            NetworkQuality.unknown => l10n.networkMeasuring,
-            _ => l10n.voiceConnected,
-          };
+    final statusLabel = switch (networkQuality(network)) {
+      NetworkQuality.unknown => l10n.networkMeasuring,
+      NetworkQuality.good => l10n.voiceConnected,
+      NetworkQuality.degraded => l10n.networkDegraded,
+      NetworkQuality.poor => l10n.networkPoor,
+    };
+    final server = widget.server;
+    final serverId = widget.serverId;
+    final serverMenuItems = <PopupMenuItem>[
+      PopupMenuItem(
+        section: PopupMenuSection(title: widget.serverLabel),
+        glyph: AppGlyphs.edit,
+        label: l10n.serverEdit,
+        onPressed: server == null
+            ? null
+            : () => unawaited(showAddServerDialog(context, server: server)),
+      ),
+      PopupMenuItem(
+        glyph: AppGlyphs.palette,
+        label: l10n.serverIconChange,
+        onPressed: serverId == null
+            ? null
+            : () => unawaited(_changeServerIcon(serverId)),
+      ),
+      PopupMenuItem(
+        glyph: AppGlyphs.key,
+        label: l10n.privilegeKeyMenu,
+        onPressed: () => unawaited(showPrivilegeKeyDialog(context, ref)),
+      ),
+    ];
 
-    return AnimatedInkWell(
-      onTap: () => unawaited(_openNetworkSheet(context)),
-      customBorder: AppShape.full,
-      child: Semantics(
-        label: '$serverLabel · ${l10n.networkStatus}: $pingText',
-        excludeSemantics: true,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Flexible(
-                child: Text(
-                  serverLabel,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-              const SizedBox(width: 8),
-              DecoratedBox(
-                decoration: ShapeDecoration(
-                  color: context.raisedSurfaceColor,
-                  shape: AppShape.full,
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 3,
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      DecoratedBox(
-                        decoration: ShapeDecoration(
-                          color: qualityColor,
-                          shape: AppShape.circle,
-                        ),
-                        child: const SizedBox.square(dimension: 7),
-                      ),
-                      const SizedBox(width: 5),
-                      Text(
-                        pingText,
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Flexible(
+          child: PopupAnchor(
+            bare: true,
+            placement: PopupPlacement.overAnchorStart,
+            targetBuilder: (open) => AnimatedInkWell(
+              key: const ValueKey('compact-server-menu-trigger'),
+              onTap: open,
+              customBorder: AppShape.full,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (serverId != null) ...[
+                      ServerBadge(id: serverId, size: 32),
+                      const SizedBox(width: 8),
+                    ],
+                    Flexible(
+                      child: Text(
+                        widget.serverLabel,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: context.texts.labelSmall?.copyWith(
-                          color: scheme.onSurfaceVariant,
-                          fontFeatures: tabularFigures,
-                        ),
+                        style: AppTextStyle.subheadline
+                            .of(context, emphasized: true)
+                            .copyWith(fontSize: 16),
                       ),
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
               ),
-            ],
+            ),
+            popupBuilder: (_) => PopupMenu(items: serverMenuItems),
           ),
         ),
+        const SizedBox(width: 4),
+        PressSurface(
+          key: _networkDotKey,
+          fill: Colors.transparent,
+          shape: AppShape.circle,
+          look: PressLook.tint,
+          onPressed: () => _openNetworkPopover(context),
+          child: Semantics(
+            label: '${l10n.networkStatus}: $statusLabel',
+            excludeSemantics: true,
+            child: SizedBox.square(
+              key: const ValueKey('compact-network-status-trigger'),
+              dimension: 32,
+              child: Center(
+                child: DecoratedBox(
+                  decoration: ShapeDecoration(
+                    color: qualityColor,
+                    shape: AppShape.circle,
+                  ),
+                  child: const SizedBox.square(dimension: 9),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _CompactNetworkPopoverCard extends StatelessWidget {
+  const _CompactNetworkPopoverCard({required this.onClose});
+
+  final VoidCallback onClose;
+
+  @override
+  Widget build(BuildContext context) {
+    final prismScheme = context.prismScheme;
+    final floatingLevel = floatingSurfaceLevelFor(prismScheme);
+    final useGlass = LiquidGlassScope.of(context);
+    final availableWidth = math.max(0.0, MediaQuery.sizeOf(context).width - 32);
+    final maxWidth = math.min(300.0, availableWidth);
+    final minWidth = math.min(260.0, maxWidth);
+
+    final content = SurfaceScope(
+      level: floatingLevel,
+      child: Material(
+        type: MaterialType.transparency,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(minWidth: minWidth, maxWidth: maxWidth),
+          child: NetworkTelemetryPanel(showPinButton: false, onClose: onClose),
+        ),
       ),
+    );
+
+    final clipped = ClipRSuperellipse(
+      borderRadius: AppRadius.xl,
+      child: content,
+    );
+
+    if (useGlass) {
+      return LiquidGlass(
+        style: glassMenuStyleOf(context),
+        borderRadius: AppRadius.xl,
+        shadows: menuShadowsOf(context),
+        child: clipped,
+      );
+    }
+    return DecoratedBox(
+      decoration: ShapeDecoration(
+        color: surfaceColorFor(floatingLevel, prismScheme),
+        shape: AppShape.xl,
+        shadows: menuShadowsOf(context),
+      ),
+      child: clipped,
     );
   }
 }

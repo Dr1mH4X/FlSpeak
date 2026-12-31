@@ -29,6 +29,10 @@ class _AvatarCore extends Fake implements CoreSession {
   Future<List<ServerIconView>> listServerIcons() async => const [];
 
   @override
+  Future<IdentityListView> listIdentities() async =>
+      const IdentityListView(activeIdentityId: '', identities: []);
+
+  @override
   Future<Uint8List?> fetchAvatar({required String uid}) {
     calls++;
     return _handler(uid);

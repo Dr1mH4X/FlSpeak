@@ -20,7 +20,7 @@ mixin _SessionEventsMixin on _SessionControllerBase {
             : current;
       case CoreEvent_AccessChanged():
         return current.copyWith(accessRevision: current.accessRevision + 1);
-      case CoreEvent_State(state: final next):
+      case CoreEvent_State(state: final next, :final connectedIdentityId):
         if (next is CoreSessionState_Disconnected) {
           _awaitingDisconnect = false;
           _postHydrationTransferIds.clear();
@@ -59,6 +59,7 @@ mixin _SessionEventsMixin on _SessionControllerBase {
             networkPanelPinned: false,
             state: next,
             activeServerId: null,
+            connectedIdentityId: null,
             channels: const [],
             clients: const [],
             streams: const [],
@@ -68,6 +69,7 @@ mixin _SessionEventsMixin on _SessionControllerBase {
             typingPeers: const [],
             channelDescriptionRevisions: const {},
             identityUpgradeTarget: null,
+            identityUpgradeIdentityId: null,
             chatScope: ChatScope.server,
             directRecipientUid: null,
             directRecipientId: null,
@@ -87,6 +89,7 @@ mixin _SessionEventsMixin on _SessionControllerBase {
             activeServerId: _awaitingDisconnect
                 ? current.activeServerId
                 : _connectingServerId,
+            connectedIdentityId: connectedIdentityId,
             channels: const [],
             clients: const [],
             streams: const [],
@@ -113,6 +116,7 @@ mixin _SessionEventsMixin on _SessionControllerBase {
             activeServerId:
                 current.activeServerId ??
                 (_awaitingDisconnect ? null : _connectingServerId),
+            connectedIdentityId: connectedIdentityId,
             channels: const [],
             clients: const [],
             streams: const [],
@@ -126,6 +130,7 @@ mixin _SessionEventsMixin on _SessionControllerBase {
             activeServerId: _awaitingDisconnect || current.connected
                 ? current.activeServerId
                 : _connectingServerId ?? current.activeServerId,
+            connectedIdentityId: connectedIdentityId,
             chatScope: next is CoreSessionState_Connected && !current.connected
                 ? ChatScope.server
                 : current.chatScope,
@@ -142,6 +147,18 @@ mixin _SessionEventsMixin on _SessionControllerBase {
       case CoreEvent_Servers(:final profiles):
         _serversRevision++;
         return current.copyWith(servers: profiles);
+      case CoreEvent_Identities(:final list):
+        _identitiesRevision++;
+        if (allowSideEffects) {
+          _syncMirroredNicknameFrom(list);
+        }
+        return current.copyWith(
+          identities: List<IdentityView>.unmodifiable(list.identities),
+          activeIdentityId: list.activeIdentityId.isNotEmpty
+              ? list.activeIdentityId
+              : null,
+          identityStoreLocked: list.locked,
+        );
       case CoreEvent_SecretsStoreState(:final locked):
         return current.copyWith(secretsLocked: locked);
       case CoreEvent_ConnectPasswordRequired(:final serverId, :final kind):
@@ -340,6 +357,7 @@ mixin _SessionEventsMixin on _SessionControllerBase {
         }
         return current.copyWith(
           identityUpgradeTarget: null,
+          identityUpgradeIdentityId: null,
           failureSeq: current.failureSeq + 1,
         );
       case CoreEvent_Voice(state: final voice):
@@ -393,6 +411,11 @@ mixin _SessionEventsMixin on _SessionControllerBase {
           _handleAndroidAudioDevicesReset(input: input, output: output);
         }
         return current;
+      case CoreEvent_AudioDevicesChanged():
+        if (allowSideEffects) {
+          ref.read(audioDeviceChangeBusProvider).add(null);
+        }
+        return current;
       case CoreEvent_Speaking(:final clientIds):
         return current.copyWith(speaking: clientIds.toSet());
       case CoreEvent_SelfSpeaking(:final speaking):
@@ -407,14 +430,17 @@ mixin _SessionEventsMixin on _SessionControllerBase {
         _latestLevels = VoiceLevels(mic: mic, received: received);
         _levels.add(_latestLevels);
         return current;
-      case CoreEvent_IdentityUpgrade(:final to):
+      case CoreEvent_IdentityUpgrade(:final identityId, :final to):
         if (allowSideEffects) {
           _notify(
             ref.read(appLocalizationsProvider).identityUpgrading(to),
             tone: NoticeTone.info,
           );
         }
-        return current.copyWith(identityUpgradeTarget: to);
+        return current.copyWith(
+          identityUpgradeTarget: to,
+          identityUpgradeIdentityId: identityId.isNotEmpty ? identityId : null,
+        );
       case CoreEvent_IdentityUpgraded(:final level):
         if (allowSideEffects) {
           _notify(
@@ -422,7 +448,10 @@ mixin _SessionEventsMixin on _SessionControllerBase {
             tone: NoticeTone.info,
           );
         }
-        return current.copyWith(identityUpgradeTarget: null);
+        return current.copyWith(
+          identityUpgradeTarget: null,
+          identityUpgradeIdentityId: null,
+        );
       case CoreEvent_TransferStarted(
         :final id,
         :final direction,
@@ -661,6 +690,7 @@ mixin _SessionEventsMixin on _SessionControllerBase {
         }
         return current.copyWith(
           identityUpgradeTarget: null,
+          identityUpgradeIdentityId: null,
           failureSeq: current.failureSeq + 1,
         );
     }

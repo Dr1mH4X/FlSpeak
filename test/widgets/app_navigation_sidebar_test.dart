@@ -523,4 +523,116 @@ void main() {
       }
     },
   );
+
+  testWidgets(
+    'AppNavigationSidebar connects using effective server identity nickname rather than preferences nickname',
+    (tester) async {
+      final controller = _SidebarConnectController();
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(_FakeCore()),
+          sessionViewProvider.overrideWith(() => controller),
+          storePathProvider.overrideWithValue('/tmp/flspeak/prefs.json'),
+          preferencesStoreProvider.overrideWithValue(
+            PreferencesStore.inMemory(
+              preferences: const SessionPreferences(nickname: 'StalePrefNick'),
+            ),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: buildAppTheme(Brightness.light),
+            localizationsDelegates: appLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            builder: (context, child) =>
+                PrismRootScope(brightness: Brightness.light, child: child!),
+            home: const Scaffold(
+              body: ViewScope(
+                size: Size(1000, 700),
+                isMobile: false,
+                windowControls: Size.zero,
+                child: Row(
+                  children: [
+                    AppNavigationSidebar(
+                      selectedDestination: AppNavDestination.home,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey('sidebar-server-srv-bound')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('sidebar-server-srv-follow')));
+      await tester.pumpAndSettle();
+
+      expect(controller.connectCalls, [
+        (id: 'srv-bound', nickname: 'WorkIdentity'),
+        (id: 'srv-follow', nickname: 'ActiveIdentity'),
+      ]);
+    },
+  );
+}
+
+class _SidebarConnectController extends SessionController {
+  final connectCalls = <({String id, String nickname})>[];
+
+  @override
+  SessionView build() => const SessionView(
+    state: CoreSessionState.disconnected(),
+    activeIdentityId: 'id-active',
+    identities: <IdentityView>[
+      IdentityView(
+        id: 'id-active',
+        nickname: 'ActiveIdentity',
+        sha1Uid: 'sha1-active',
+        sha256Uid: 'sha256-active',
+        securityLevel: 8,
+        createdAt: 1000,
+      ),
+      IdentityView(
+        id: 'id-work',
+        nickname: 'WorkIdentity',
+        sha1Uid: 'sha1-work',
+        sha256Uid: 'sha256-work',
+        securityLevel: 12,
+        createdAt: 2000,
+      ),
+    ],
+    servers: <ServerProfileView>[
+      ServerProfileView(
+        id: 'srv-bound',
+        label: 'Work',
+        host: 'work.example.com',
+        port: 9987,
+        identityId: 'id-work',
+      ),
+      ServerProfileView(
+        id: 'srv-follow',
+        label: 'Home',
+        host: 'home.example.com',
+        port: 9987,
+      ),
+    ],
+  );
+
+  @override
+  Future<bool> connect({
+    required String id,
+    required String nickname,
+    ConnectAuthOptionsView? options,
+    bool passwordPrompt = false,
+  }) async {
+    connectCalls.add((id: id, nickname: nickname));
+    return false;
+  }
 }

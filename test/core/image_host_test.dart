@@ -945,6 +945,38 @@ void main() {
       describeCoreError(const CoreError.operationUnsupported(), en),
       en.fileOperationUnsupported,
     );
+    expect(
+      describeCoreError(const CoreError.permissionDenied(), en),
+      en.errorPermissionDenied,
+    );
+    expect(
+      describeCoreError(const CoreError.permissionDenied(), zh),
+      zh.errorPermissionDenied,
+    );
+    expect(
+      describeCoreError(const CoreError.memberUnavailable(), en),
+      en.kickTargetUnavailable,
+    );
+    expect(
+      describeCoreError(const CoreError.memberUnavailable(), zh),
+      zh.kickTargetUnavailable,
+    );
+    expect(
+      describeCoreError(const CoreError.groupUnavailable(), en),
+      en.groupActionUnavailable,
+    );
+    expect(
+      describeCoreError(const CoreError.groupUnavailable(), zh),
+      zh.groupActionUnavailable,
+    );
+    expect(
+      describeCoreError(const CoreError.operationFailed(), en),
+      en.noticeUnknown,
+    );
+    expect(
+      describeCoreError(const CoreError.operationFailed(), zh),
+      zh.noticeUnknown,
+    );
   });
 
   test('uploadChatImage routes cloud quota/IP limits to clickable warning banners and blocks content as error', () async {

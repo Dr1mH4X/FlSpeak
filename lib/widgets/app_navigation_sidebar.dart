@@ -22,6 +22,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../core/identity/identity.dart';
 import '../core/models.dart';
 import '../core/preferences.dart';
 import '../core/providers.dart';
@@ -174,7 +175,7 @@ class _AppNavigationSidebarState extends ConsumerState<AppNavigationSidebar>
       context: context,
       ref: ref,
       profile: profile,
-      nickname: ref.read(preferencesProvider).nickname,
+      nickname: resolveNicknameForServer(ref, profile),
     );
     if (!mounted) return;
     if (ok) {

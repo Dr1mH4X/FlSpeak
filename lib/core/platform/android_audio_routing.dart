@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -54,12 +55,16 @@ abstract interface class AndroidAudioRoutingPlatform {
   Future<void> syncAudioRoute(AndroidAudioRoutingState state);
 
   Future<void> resetAudioRoute();
+
+  Stream<void> get devicesChanged;
+
+  void dispose();
 }
 
 /// 通过原生 `MainActivity` 通道同步 Android `AudioManager.mode`、通信设备与音量流绑定。
 class MethodChannelAndroidAudioRoutingPlatform
     implements AndroidAudioRoutingPlatform {
-  const MethodChannelAndroidAudioRoutingPlatform({MethodChannel? channel})
+  MethodChannelAndroidAudioRoutingPlatform({MethodChannel? channel})
     : _channel = channel ?? defaultChannel;
 
   static const MethodChannel defaultChannel = MethodChannel(
@@ -67,6 +72,51 @@ class MethodChannelAndroidAudioRoutingPlatform
   );
 
   final MethodChannel _channel;
+  StreamController<void>? _devicesChangedController;
+  bool _disposed = false;
+
+  @override
+  Stream<void> get devicesChanged {
+    if (_disposed) {
+      return const Stream<void>.empty();
+    }
+    _devicesChangedController ??= StreamController<void>.broadcast(
+      onListen: _attachMethodCallHandler,
+      onCancel: _detachMethodCallHandler,
+    );
+    return _devicesChangedController!.stream;
+  }
+
+  void _attachMethodCallHandler() {
+    _channel.setMethodCallHandler(_handleMethodCall);
+  }
+
+  void _detachMethodCallHandler() {
+    _channel.setMethodCallHandler(null);
+  }
+
+  Future<void> _handleMethodCall(MethodCall call) async {
+    if (call.method != 'onAudioDevicesChanged') {
+      return;
+    }
+    if (_devicesChangedController != null &&
+        !_devicesChangedController!.isClosed) {
+      _devicesChangedController!.add(null);
+    }
+  }
+
+  @override
+  void dispose() {
+    if (_disposed) {
+      return;
+    }
+    _disposed = true;
+    if (_devicesChangedController != null) {
+      _detachMethodCallHandler();
+      unawaited(_devicesChangedController!.close());
+      _devicesChangedController = null;
+    }
+  }
 
   @override
   Future<void> syncAudioRoute(AndroidAudioRoutingState state) async {
@@ -104,7 +154,7 @@ class AndroidAudioRoutingController {
   AndroidAudioRoutingController({
     AndroidAudioRoutingPlatform? platform,
     this.isAndroidOverride,
-  }) : _platform = platform ?? const MethodChannelAndroidAudioRoutingPlatform();
+  }) : _platform = platform ?? MethodChannelAndroidAudioRoutingPlatform();
 
   final AndroidAudioRoutingPlatform _platform;
   final bool? isAndroidOverride;
@@ -115,6 +165,9 @@ class AndroidAudioRoutingController {
       (!kIsWeb &&
           (Platform.isAndroid ||
               debugDefaultTargetPlatformOverride == TargetPlatform.android));
+
+  Stream<void> get devicesChanged =>
+      isSupported ? _platform.devicesChanged : const Stream<void>.empty();
 
   Future<void> syncRoute({
     required bool sessionActive,
@@ -145,8 +198,16 @@ class AndroidAudioRoutingController {
     _lastSyncedState = null;
     await _platform.resetAudioRoute();
   }
+
+  void dispose() {
+    _platform.dispose();
+  }
 }
 
-final androidAudioRoutingProvider = Provider<AndroidAudioRoutingController>(
-  (ref) => AndroidAudioRoutingController(),
-);
+final androidAudioRoutingProvider = Provider<AndroidAudioRoutingController>((
+  ref,
+) {
+  final controller = AndroidAudioRoutingController();
+  ref.onDispose(controller.dispose);
+  return controller;
+});

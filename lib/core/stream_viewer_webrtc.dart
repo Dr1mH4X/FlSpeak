@@ -38,6 +38,7 @@ mixin _StreamViewerWebRtcMixin on _StreamViewerControllerBase {
       volume: state.volume,
       isFullScreen: state.isFullScreen,
     );
+    _syncKeepScreenOn();
 
     try {
       await bindings.ensureInitialized();
@@ -148,6 +149,7 @@ mixin _StreamViewerWebRtcMixin on _StreamViewerControllerBase {
         if (iceState == RTCIceConnectionState.RTCIceConnectionStateConnected ||
             iceState == RTCIceConnectionState.RTCIceConnectionStateCompleted) {
           _clearNegotiationTimer();
+          _scheduleViewerDiagnostics(currentGeneration);
         } else if (iceState ==
             RTCIceConnectionState.RTCIceConnectionStateFailed) {
           unawaited(_failNegotiation(currentGeneration, reason: 'ice_failed'));
@@ -546,6 +548,49 @@ mixin _StreamViewerWebRtcMixin on _StreamViewerControllerBase {
     }
   }
 
+  void _scheduleViewerDiagnostics(int generation) {
+    if (!kDebugMode || _diagnosticsClock != null) return;
+    _diagnosticsClock = Stopwatch()..start();
+    _diagnosticsSample = null;
+    _scheduleViewerDiagnosticsCheckpoint(generation, 0);
+  }
+
+  void _scheduleViewerDiagnosticsCheckpoint(int generation, int index) {
+    final clock = _diagnosticsClock;
+    if (clock == null || index >= webRtcDiagnosticsCheckpoints.length) return;
+    final wait = webRtcDiagnosticsCheckpoints[index] - clock.elapsed;
+    _diagnosticsTimer = Timer(wait.isNegative ? Duration.zero : wait, () {
+      unawaited(_logViewerDiagnostics(generation, index));
+    });
+  }
+
+  Future<void> _logViewerDiagnostics(int generation, int index) async {
+    if (!_isCurrentGeneration(generation) || !ref.mounted) {
+      return;
+    }
+    final peer = _peer;
+    final clock = _diagnosticsClock;
+    if (peer == null || clock == null) return;
+    try {
+      final reports = await peer.getStats();
+      if (!_isCurrentGeneration(generation) || !ref.mounted) return;
+      final diagnostics = parseViewerDiagnostics(
+        reports,
+        previous: _diagnosticsSample,
+      );
+      _diagnosticsSample = diagnostics.sample;
+      final fields = diagnostics.fields;
+      fields['elapsed_ms'] = clock.elapsedMilliseconds;
+      if (state.streamId != null) {
+        fields['stream_id'] = state.streamId;
+      }
+      logDebug('Viewer WebRTC diagnostics', target: 'stream', fields: fields);
+    } catch (e) {
+      _logIgnoredViewerError('viewer_diagnostics_stats', e);
+    }
+    _scheduleViewerDiagnosticsCheckpoint(generation, index + 1);
+  }
+
   Future<void> _disposePeerQuietly(RTCPeerConnection peer) async {
     peer.onIceCandidate = null;
     peer.onTrack = null;
@@ -578,6 +623,10 @@ mixin _StreamViewerWebRtcMixin on _StreamViewerControllerBase {
       _generation++;
     }
     _clearNegotiationTimer();
+    _diagnosticsTimer?.cancel();
+    _diagnosticsTimer = null;
+    _diagnosticsClock = null;
+    _diagnosticsSample = null;
     _qualityStatsTimer?.cancel();
     _qualityStatsTimer = null;
     _lastVideoStatsSample = null;

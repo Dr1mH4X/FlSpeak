@@ -1,4 +1,4 @@
-// 打包入口：`dart setup.dart <android|macos|linux|windows> [arch] [--version x.y.z] [--targets ...]`。
+// 打包入口：`dart tool/setup.dart <android|macos|linux|windows> [arch] [--version x.y.z] [--display-version x.y.z-...] [--targets ...]`。
 // 把 `flutter build <platform> --release` 的产物按平台归拢或打包进 `dist/`。
 // Android 默认 `all`（全量 `--split-per-abi`），也支持指定单 ABI：`armeabi-v7a`、`arm64-v8a`、`x86_64`。
 
@@ -8,7 +8,7 @@ import 'dart:math' as math;
 
 import 'package:path/path.dart' as p;
 
-import 'tool/bump_version.dart';
+import 'bump_version.dart';
 
 const _platforms = {'android', 'macos', 'linux', 'windows'};
 
@@ -53,12 +53,14 @@ class SetupArgs {
     required this.platform,
     required this.arch,
     required this.version,
+    this.displayVersion,
     required this.targets,
   });
 
   final String platform;
   final String arch;
   final String? version;
+  final String? displayVersion;
   final List<String> targets;
 }
 
@@ -66,6 +68,7 @@ class SetupArgs {
 SetupArgs parseSetupArgs(List<String> args, {String? hostArch}) {
   final positional = <String>[];
   String? version;
+  String? displayVersion;
   String? rawTargets;
 
   for (var i = 0; i < args.length; i++) {
@@ -77,6 +80,13 @@ SetupArgs parseSetupArgs(List<String> args, {String? hostArch}) {
       version = args[++i];
     } else if (arg.startsWith('--version=')) {
       version = arg.substring('--version='.length);
+    } else if (arg == '--display-version') {
+      if (i + 1 >= args.length) {
+        throw const FormatException('--display-version requires a value');
+      }
+      displayVersion = args[++i];
+    } else if (arg.startsWith('--display-version=')) {
+      displayVersion = arg.substring('--display-version='.length);
     } else if (arg == '--targets') {
       if (i + 1 >= args.length) {
         throw const FormatException('--targets requires a value');
@@ -91,11 +101,18 @@ SetupArgs parseSetupArgs(List<String> args, {String? hostArch}) {
     }
   }
 
+  if (displayVersion != null) {
+    displayVersion = displayVersion.trim();
+    if (displayVersion.isEmpty) {
+      throw const FormatException('--display-version must not be empty');
+    }
+  }
+
   if (positional.isEmpty || !_platforms.contains(positional.first)) {
     throw FormatException(
-      'Usage: dart setup.dart <${_platforms.join('|')}> '
+      'Usage: dart tool/setup.dart <${_platforms.join('|')}> '
       '[amd64|arm64|all|armeabi-v7a|arm64-v8a|x86_64] '
-      '[--version x.y.z] [--targets ...]',
+      '[--version x.y.z] [--display-version x.y.z-...] [--targets ...]',
     );
   }
 
@@ -112,6 +129,7 @@ SetupArgs parseSetupArgs(List<String> args, {String? hostArch}) {
     platform: platform,
     arch: arch,
     version: version,
+    displayVersion: displayVersion,
     targets: targets,
   );
 }
@@ -311,11 +329,13 @@ List<String> buildFlutterReleaseArgs({
   required String arch,
   required String buildName,
   required String buildNumber,
+  String? displayVersion,
 }) {
   final subcommand = platform == 'android' ? 'apk' : platform;
   final androidTargetPlatform = platform == 'android'
       ? resolveAndroidTargetPlatform(arch)
       : null;
+  final trimmedDisplayVersion = displayVersion?.trim();
   return [
     'build',
     subcommand,
@@ -331,6 +351,8 @@ List<String> buildFlutterReleaseArgs({
     buildName,
     '--build-number',
     buildNumber,
+    if (trimmedDisplayVersion != null && trimmedDisplayVersion.isNotEmpty)
+      '--dart-define=APP_DISPLAY_VERSION=$trimmedDisplayVersion',
   ];
 }
 
@@ -382,6 +404,7 @@ Future<void> main(List<String> args) async {
       arch: arch,
       buildName: buildName,
       buildNumber: buildNumber,
+      displayVersion: parsed.displayVersion,
     ),
     environment: platform == 'macos' ? macosBuildEnvironment(arch) : null,
   );

@@ -2,5 +2,7 @@
 <full-backup-content>
     <exclude domain="file" path="secrets.enc" />
     <exclude domain="file" path="secrets.enc.bak" />
+    <exclude domain="file" path="identity.json" />
+    <exclude domain="file" path="identities/" />
     <exclude domain="file" path="logs/" />
 </full-backup-content>

@@ -21,7 +21,7 @@ impl tsclient_rs::LineMiddleware for SlowImage {
                         tokio::time::sleep(Duration::from_millis(300)).await;
                     }
                     Err(tsclient_rs::Error::ServerError {
-                        id: "2568".into(),
+                        code: 2568,
                         server_message: "denied".into(),
                         extra_message: None,
                         failed_permission_id: None,
@@ -48,7 +48,7 @@ async fn load_self_avatar_snapshot_command_reads_the_store() {
             ));
             let _ = std::fs::create_dir_all(&temp);
             let store_path = temp.join("preferences.json");
-            crate::media::save_self_avatar_snapshot(&store_path, &PNG).unwrap();
+            crate::media::save_self_avatar_snapshot(&store_path, "default", &PNG).unwrap();
 
             let mut actor = audio_actor();
             actor.store_path = store_path;
@@ -59,7 +59,10 @@ async fn load_self_avatar_snapshot_command_reads_the_store() {
 
             let (reply, result) = oneshot::channel();
             commands
-                .send(SessionCommand::LoadSelfAvatarSnapshot { reply })
+                .send(SessionCommand::LoadSelfAvatarSnapshot {
+                    identity_id: None,
+                    reply,
+                })
                 .unwrap();
             assert_eq!(result.await.unwrap().unwrap(), Some(PNG.to_vec()));
 
@@ -77,10 +80,8 @@ async fn avatar_negotiation_keeps_audio_and_controls_responsive() {
         .run_until(async {
             let started = Arc::new(tokio::sync::Notify::new());
             let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-            let client = Client::new(
-                tsclient_rs::generateIdentity(0),
-                "127.0.0.1:9987".into(),
-                "test".into(),
+            let client = connected_test_client(
+                "test",
                 tsclient_rs::ClientOptions {
                     line_middleware: vec![Box::new(SlowImage {
                         started: Arc::clone(&started),
@@ -88,8 +89,8 @@ async fn avatar_negotiation_keeps_audio_and_controls_responsive() {
                     })],
                     ..Default::default()
                 },
-            );
-            client.mark_connected();
+            )
+            .await;
             let mut actor = audio_actor();
             actor.active_server_id = Some("127.0.0.1:9987".into());
             actor.client = Some(Arc::new(client));
@@ -175,7 +176,7 @@ fn invalidate_handlers_resets_open_protocol_caches_and_cooldowns() {
     actor.open_protocol.on_connected(7, 5, now);
     actor.handle_open_protocol_command(PluginCommandEvent {
         name: tsclient_rs::open_protocol::IDENTITY_PLUGIN.into(),
-        data: r#"{"v":1,"action":"announce_ack","client_type":"bot","app_name":"Bot","app_version":"1.0","capabilities":["chat:slash_commands"]}"#.into(),
+        data: r#"{"v":1,"action":"announce_ack","client_type":"bot","app_name":"Bot","app_version":"1.0","capabilities":["chat:slash_commands","ui:web_panel"]}"#.into(),
         invoker_id: 12,
         invoker_name: "Bot".into(),
         invoker_uid: "bot-uid".into(),
@@ -187,14 +188,24 @@ fn invalidate_handlers_resets_open_protocol_caches_and_cooldowns() {
         invoker_name: "Bot".into(),
         invoker_uid: "bot-uid".into(),
     });
+    actor.handle_open_protocol_command(PluginCommandEvent {
+        name: tsclient_rs::open_protocol::PANEL_PLUGIN.into(),
+        data: r#"{"v":1,"action":"get_ack","url":"https://panel.example.com","title":"Bot Panel"}"#
+            .into(),
+        invoker_id: 12,
+        invoker_name: "Bot".into(),
+        invoker_uid: "bot-uid".into(),
+    });
     assert!(actor.open_protocol.peer_identity("bot-uid").is_some());
     assert!(actor.open_protocol.peer_commands("bot-uid").is_some());
+    assert!(actor.open_protocol.peer_web_panel("bot-uid").is_some());
 
     let prev_epoch = actor.connection_epoch;
     actor.invalidate_handlers();
 
     assert!(actor.open_protocol.peer_identity("bot-uid").is_none());
     assert!(actor.open_protocol.peer_commands("bot-uid").is_none());
+    assert!(actor.open_protocol.peer_web_panel("bot-uid").is_none());
     assert!(actor.open_protocol.self_client_id().is_none());
     assert_eq!(actor.open_protocol.self_channel_id(), 0);
     assert_eq!(actor.connection_epoch, prev_epoch + 1);
@@ -231,7 +242,6 @@ async fn dynamic_reset_triggers_clear_permission_flags() {
                     server_groups: tsclient_rs::Patch::Set(vec![8, 6]),
                     ..Default::default()
                 },
-                current: None,
                 invoker_id: 0,
                 invoker_name: String::new(),
                 invoker_uid: String::new(),
@@ -249,7 +259,6 @@ async fn dynamic_reset_triggers_clear_permission_flags() {
                     server_groups: tsclient_rs::Patch::Set(vec![6, 7, 8]),
                     ..Default::default()
                 },
-                current: None,
                 invoker_id: 0,
                 invoker_name: String::new(),
                 invoker_uid: String::new(),
@@ -290,13 +299,15 @@ async fn dynamic_reset_triggers_clear_permission_flags() {
 async fn channel_kick_keeps_connection_alive_while_server_kick_and_ban_stop_reconnect() {
     tokio::task::LocalSet::new()
         .run_until(async {
-            let client = Arc::new(Client::new(
-                tsclient_rs::generateIdentity(0),
-                "127.0.0.1:9987".into(),
-                "Self".into(),
-                tsclient_rs::ClientOptions::default(),
-            ));
-            client.mark_connected();
+            let client = Arc::new(
+                Client::new(
+                    tsclient_rs::generate_identity_sync(0).unwrap(),
+                    "127.0.0.1:9987".into(),
+                    "Self".into(),
+                    tsclient_rs::ClientOptions::default(),
+                )
+                .unwrap(),
+            );
             let mut actor = audio_actor();
             actor.client = Some(Arc::clone(&client));
             actor.self_client_id = Some(1);
@@ -401,13 +412,15 @@ async fn channel_kick_keeps_connection_alive_while_server_kick_and_ban_stop_reco
             );
 
             // 3. 若 Disconnected(RemovedError reason_id=5) 先到达，同样拆断连接、停用自动重连并发 KickKind::Server。
-            let client2 = Arc::new(Client::new(
-                tsclient_rs::generateIdentity(0),
-                "127.0.0.1:9987".into(),
-                "Self".into(),
-                tsclient_rs::ClientOptions::default(),
-            ));
-            client2.mark_connected();
+            let client2 = Arc::new(
+                Client::new(
+                    tsclient_rs::generate_identity_sync(0).unwrap(),
+                    "127.0.0.1:9987".into(),
+                    "Self".into(),
+                    tsclient_rs::ClientOptions::default(),
+                )
+                .unwrap(),
+            );
             actor.client = Some(client2);
             actor.reconnect.begin_manual_connect("127.0.0.1:9987");
             actor.reconnect.on_connected("127.0.0.1:9987", "Self");
@@ -456,13 +469,15 @@ async fn channel_kick_keeps_connection_alive_while_server_kick_and_ban_stop_reco
             );
 
             // 4. 永久协议错误（should_retry=false）立即停用自动重连并上报 Denied 提示，不进入 Reconnecting。
-            let client3 = Arc::new(Client::new(
-                tsclient_rs::generateIdentity(0),
-                "127.0.0.1:9987".into(),
-                "Self".into(),
-                tsclient_rs::ClientOptions::default(),
-            ));
-            client3.mark_connected();
+            let client3 = Arc::new(
+                Client::new(
+                    tsclient_rs::generate_identity_sync(0).unwrap(),
+                    "127.0.0.1:9987".into(),
+                    "Self".into(),
+                    tsclient_rs::ClientOptions::default(),
+                )
+                .unwrap(),
+            );
             actor.client = Some(client3);
             actor.reconnect.begin_manual_connect("127.0.0.1:9987");
             actor.reconnect.on_connected("127.0.0.1:9987", "Self");
@@ -513,7 +528,7 @@ impl tsclient_rs::LineMiddleware for SlowDirectory {
                         tokio::time::sleep(Duration::from_millis(250)).await;
                     }
                     Err(tsclient_rs::Error::ServerError {
-                        id: "2568".into(),
+                        code: 2568,
                         server_message: "denied".into(),
                         extra_message: None,
                         failed_permission_id: None,
@@ -530,16 +545,14 @@ async fn outbound_voice_is_not_blocked_by_slow_actor_commands() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let started = Arc::new(tokio::sync::Notify::new());
-            let client = Client::new(
-                tsclient_rs::generateIdentity(0),
-                "127.0.0.1:9987".into(),
-                "test".into(),
+            let client = connected_test_client(
+                "test",
                 tsclient_rs::ClientOptions {
                     line_middleware: vec![Box::new(SlowDirectory(Arc::clone(&started)))],
                     ..Default::default()
                 },
-            );
-            client.mark_connected();
+            )
+            .await;
             let mut actor = audio_actor();
             actor.active_server_id = Some("127.0.0.1:9987".into());
             actor.client = Some(Arc::new(client));
@@ -695,13 +708,15 @@ async fn recent_messages_ring_buffer_assigns_seq_and_preserves_live_history_acro
     assert!(snap.network.is_some());
 
     // 模拟允许自动重连的断线：保留 active_server_id 与 recent_messages，同时清空 network_monitor。
-    let client = Arc::new(Client::new(
-        tsclient_rs::generateIdentity(0),
-        "127.0.0.1:9987".into(),
-        "Self".into(),
-        tsclient_rs::ClientOptions::default(),
-    ));
-    client.mark_connected();
+    let client = Arc::new(
+        Client::new(
+            tsclient_rs::generate_identity_sync(0).unwrap(),
+            "127.0.0.1:9987".into(),
+            "Self".into(),
+            tsclient_rs::ClientOptions::default(),
+        )
+        .unwrap(),
+    );
     actor.client = Some(client);
     actor.reconnect.begin_manual_connect("srv.example.com:9987");
     actor.reconnect.on_connected("srv.example.com:9987", "Self");
@@ -785,13 +800,15 @@ async fn recent_messages_ring_buffer_assigns_seq_and_preserves_live_history_acro
 async fn connection_loss_without_reconnect_and_server_removal_clear_active_server_and_monitor() {
     let mut actor = audio_actor();
     for allow_reconnect in [false, true] {
-        let client = Arc::new(Client::new(
-            tsclient_rs::generateIdentity(0),
-            "127.0.0.1:9987".into(),
-            "Self".into(),
-            tsclient_rs::ClientOptions::default(),
-        ));
-        client.mark_connected();
+        let client = Arc::new(
+            Client::new(
+                tsclient_rs::generate_identity_sync(0).unwrap(),
+                "127.0.0.1:9987".into(),
+                "Self".into(),
+                tsclient_rs::ClientOptions::default(),
+            )
+            .unwrap(),
+        );
         actor.client = Some(client);
         actor.state = SessionState::Connected {
             client_id: 1,
@@ -930,15 +947,23 @@ async fn actor_clear_media_cache_removes_rebuildable_dirs_and_preserves_persiste
             .await
             .unwrap();
     }
-    for persist_dir in ["server-icons", "logs", "history"] {
+    for persist_dir in [
+        "server-icons",
+        "logs",
+        "history",
+        "identities",
+        "identity-avatars",
+    ] {
         let path = data_root.join(persist_dir);
         tokio::fs::create_dir_all(&path).await.unwrap();
         tokio::fs::write(path.join("keep.txt"), b"keep")
             .await
             .unwrap();
     }
-    let self_avatar = data_root.join("self-avatar.bin");
-    tokio::fs::write(&self_avatar, b"self").await.unwrap();
+    let default_avatar = data_root.join("identity-avatars").join("default.bin");
+    tokio::fs::write(&default_avatar, b"self").await.unwrap();
+    let default_key = data_root.join("identities").join("default.key");
+    tokio::fs::write(&default_key, b"key").await.unwrap();
 
     let mut actor = audio_actor();
     actor.store_path = store_path.clone();
@@ -952,11 +977,809 @@ async fn actor_clear_media_cache_removes_rebuildable_dirs_and_preserves_persiste
     ] {
         assert!(!cache_root.join(cache_dir).exists());
     }
-    for persist_dir in ["server-icons", "logs", "history"] {
+    for persist_dir in [
+        "server-icons",
+        "logs",
+        "history",
+        "identities",
+        "identity-avatars",
+    ] {
         assert!(data_root.join(persist_dir).join("keep.txt").exists());
     }
     assert!(store_path.exists());
-    assert!(self_avatar.exists());
+    assert!(default_avatar.exists());
+    assert!(default_key.exists());
 
     let _ = tokio::fs::remove_dir_all(&dir).await;
+}
+
+#[tokio::test]
+async fn server_query_clients_hidden_by_default_hot_toggle_and_active_events_preserved() {
+    use audio::cues::SoundCueKind;
+    use tsclient_rs::open_protocol::{IDENTITY_PLUGIN, TimerToken};
+
+    fn channel_row(id: u64, name: &str) -> ChannelView {
+        ChannelView {
+            icon_id: None,
+            id,
+            parent_id: 0,
+            order: Some(0),
+            name: name.into(),
+            description: String::new(),
+            max_clients: None,
+            max_clients_limited: None,
+            password_protected: None,
+        }
+    }
+
+    fn voice_client(id: i32, uid: &str, channel_id: u64, nick: &str) -> ClientView {
+        ClientView {
+            id,
+            uid: uid.into(),
+            nickname: nick.into(),
+            channel_id,
+            is_server_query: false,
+            ..ClientView::default()
+        }
+    }
+
+    fn query_client(id: i32, uid: &str, channel_id: u64, nick: &str) -> ClientView {
+        ClientView {
+            id,
+            uid: uid.into(),
+            nickname: nick.into(),
+            channel_id,
+            is_server_query: true,
+            ..ClientView::default()
+        }
+    }
+
+    let mut actor = audio_actor();
+    actor.self_client_id = Some(1);
+    actor.self_channel_id = 5;
+    let fake_client = Arc::new(
+        Client::new(
+            tsclient_rs::generate_identity_sync(0).unwrap(),
+            "127.0.0.1:9987".into(),
+            "Self".into(),
+            tsclient_rs::ClientOptions::default(),
+        )
+        .unwrap(),
+    );
+    actor.client = Some(fake_client);
+    actor.open_protocol.on_connected(1, 5, Instant::now());
+    actor
+        .set_member_audio("query-uid".into(), 50, true, false)
+        .unwrap();
+    actor
+        .set_member_audio("alice-uid".into(), 30, false, false)
+        .unwrap();
+
+    let mut events = actor.events.subscribe();
+    let ch5 = channel_row(5, "Main");
+    let ch9 = channel_row(9, "Side");
+
+    let mut initial_query = query_client(20, "query-uid", 5, "serveradmin");
+    initial_query.is_priority_speaker = Some(true);
+    let mut initial_voice = voice_client(2, "alice-uid", 5, "Alice");
+    initial_voice.is_priority_speaker = Some(true);
+
+    // 1. Default hidden: initial snapshot & hydration exclude Query; full directory keeps it;
+    //    side-flows (member audio override, priority speaker, OpenProtocol) skip Query.
+    let mut initial_clients = vec![
+        voice_client(1, "self-uid", 5, "Self"),
+        initial_voice.clone(),
+        initial_query.clone(),
+    ];
+    actor.enrich_clients(&mut initial_clients);
+    actor.commit_snapshot(vec![ch5.clone(), ch9.clone()], initial_clients, true);
+    let drained: Vec<SessionEvent> = std::iter::from_fn(|| events.try_recv().ok()).collect();
+    let snap_clients = drained
+        .iter()
+        .find_map(|ev| match ev {
+            SessionEvent::Snapshot { clients, .. } => Some(clients),
+            _ => None,
+        })
+        .expect("initial snapshot emitted");
+    assert_eq!(
+        snap_clients.iter().map(|c| c.id).collect::<Vec<_>>(),
+        vec![1, 2]
+    );
+    assert_eq!(actor.directory.snapshot_slices().1.len(), 3);
+    assert!(
+        actor
+            .build_hydration_snapshot()
+            .clients
+            .iter()
+            .all(|c| !c.is_server_query)
+    );
+    assert_eq!(actor.last_priority_speakers, vec![2]);
+    assert_eq!(
+        actor
+            .last_member_audio_map
+            .iter()
+            .map(|(id, _)| *id)
+            .collect::<Vec<_>>(),
+        vec![2]
+    );
+    assert!(actor.played_cues.is_empty());
+
+    // 2. While hidden: Query join/move/update/leave produce zero UI events and zero channel cues.
+    actor
+        .handle_signal(SessionSignal::ClientJoined {
+            epoch: 0,
+            client: Box::new(query_client(21, "query-2", 5, "Probe")),
+            avatar_hash: None,
+        })
+        .await;
+    actor
+        .handle_signal(SessionSignal::ClientMoved {
+            epoch: 0,
+            id: 21,
+            channel_id: 9,
+        })
+        .await;
+    actor
+        .handle_signal(SessionSignal::ClientMoved {
+            epoch: 0,
+            id: 21,
+            channel_id: 5,
+        })
+        .await;
+    actor
+        .handle_signal(SessionSignal::ClientUpdated {
+            epoch: 0,
+            event: Box::new(tsclient_rs::ClientUpdatedEvent {
+                id: 21,
+                changes: tsclient_rs::ClientChanges {
+                    nickname: Some("ProbeRenamed".into()),
+                    r#type: None,
+                    ..Default::default()
+                },
+                invoker_id: 0,
+                invoker_name: String::new(),
+                invoker_uid: String::new(),
+            }),
+        })
+        .await;
+    assert!(
+        actor
+            .directory
+            .known_client_row(21)
+            .unwrap()
+            .is_server_query
+    );
+    actor
+        .handle_signal(SessionSignal::ClientLeft {
+            epoch: 0,
+            id: 21,
+            previous_is_server_query: Some(true),
+        })
+        .await;
+    // Unknown Query leave using ev.previous fallback also emits no UI ClientLeft.
+    actor
+        .handle_signal(SessionSignal::ClientLeft {
+            epoch: 0,
+            id: 99,
+            previous_is_server_query: Some(true),
+        })
+        .await;
+    assert!(events.try_recv().is_err());
+    assert!(actor.played_cues.is_empty());
+
+    // OpenProtocol must not actively probe Query peers; passive PluginCommand still works.
+    let probe_eff = actor.open_protocol.on_timer(
+        TimerToken::ProbeNext,
+        Instant::now() + Duration::from_secs(10),
+    );
+    assert!(probe_eff.outbound.iter().all(|cmd| !matches!(
+        cmd.target,
+        tsclient_rs::PluginCommandTarget::Client(20 | 21)
+    )));
+    actor.handle_open_protocol_command(tsclient_rs::PluginCommandEvent {
+        name: IDENTITY_PLUGIN.into(),
+        data: r#"{"v":1,"action":"announce","client_type":"bot","app_name":"QueryBot","app_version":"1.0","noreply":true}"#.into(),
+        invoker_id: 20,
+        invoker_name: "serveradmin".into(),
+        invoker_uid: "query-uid".into(),
+    });
+    assert!(actor.open_protocol.peer_identity("query-uid").is_some());
+    // Hidden Query metadata change must not wake the UI with a redundant snapshot.
+    assert!(events.try_recv().is_err());
+
+    // 3. Reusing a Query clid for a regular voice client must NOT inherit is_server_query.
+    actor
+        .handle_signal(SessionSignal::ClientJoined {
+            epoch: 0,
+            client: Box::new(voice_client(20, "bob-uid", 5, "Bob")),
+            avatar_hash: None,
+        })
+        .await;
+    let reused_event = events.try_recv().expect("reused clid voice join emitted");
+    assert!(matches!(
+        reused_event,
+        SessionEvent::ClientJoined(ref c) if c.id == 20 && !c.is_server_query && c.nickname == "Bob"
+    ));
+    assert_eq!(actor.played_cues, vec![(SoundCueKind::ChannelJoin, false)]);
+    actor.played_cues.clear();
+
+    // 4. Active communication from hidden Query (DM + Poke) still reaches UI and plays cues.
+    actor
+        .handle_signal(SessionSignal::ClientJoined {
+            epoch: 0,
+            client: Box::new(query_client(30, "query-dm-uid", 5, "AdminQuery")),
+            avatar_hash: None,
+        })
+        .await;
+    assert!(events.try_recv().is_err());
+    actor
+        .handle_signal(SessionSignal::TextMessage {
+            epoch: 0,
+            message: TextMessageView {
+                seq: 0,
+                history_cursor: 0,
+                from: "AdminQuery".into(),
+                from_uid: "query-dm-uid".into(),
+                from_id: 30,
+                message: "server notice".into(),
+                target_mode: 1,
+                target_id: 1,
+                peer_uid: "query-dm-uid".into(),
+                from_self: false,
+                at: 100,
+            },
+        })
+        .await;
+    actor
+        .handle_signal(SessionSignal::Poked {
+            epoch: 0,
+            from: "AdminQuery".into(),
+            message: "check alert".into(),
+        })
+        .await;
+    let comms: Vec<SessionEvent> = std::iter::from_fn(|| events.try_recv().ok()).collect();
+    assert!(
+        comms
+            .iter()
+            .any(|ev| matches!(ev, SessionEvent::TextMessage(m) if m.from_id == 30))
+    );
+    assert!(
+        comms
+            .iter()
+            .any(|ev| matches!(ev, SessionEvent::Poked { from, .. } if from == "AdminQuery"))
+    );
+    assert_eq!(
+        actor.played_cues,
+        vec![
+            (SoundCueKind::DmReceive, false),
+            (SoundCueKind::Poke, false),
+        ]
+    );
+    actor.played_cues.clear();
+
+    // 5. Hot-toggle ON: zero join cue flood, immediately re-emits Snapshot & updates HydrationMirror.
+    actor.set_show_server_query_clients(true);
+    assert!(actor.played_cues.is_empty());
+    let shown_snap = events.try_recv().expect("snapshot after toggle on");
+    assert!(matches!(
+        shown_snap,
+        SessionEvent::Snapshot { ref clients, .. }
+            if clients.iter().any(|c| c.id == 30 && c.is_server_query)
+    ));
+    assert!(
+        actor
+            .hydration
+            .read_live()
+            .unwrap()
+            .clients
+            .iter()
+            .any(|c| c.id == 30 && c.is_server_query)
+    );
+
+    // While ON: Query move out/in and new Query join/leave emit UI events and play channel cues.
+    actor
+        .handle_signal(SessionSignal::ClientMoved {
+            epoch: 0,
+            id: 30,
+            channel_id: 9,
+        })
+        .await;
+    actor
+        .handle_signal(SessionSignal::ClientMoved {
+            epoch: 0,
+            id: 30,
+            channel_id: 5,
+        })
+        .await;
+    actor
+        .handle_signal(SessionSignal::ClientJoined {
+            epoch: 0,
+            client: Box::new(query_client(31, "query-31", 5, "Monitor")),
+            avatar_hash: None,
+        })
+        .await;
+    actor
+        .handle_signal(SessionSignal::ClientLeft {
+            epoch: 0,
+            id: 31,
+            previous_is_server_query: Some(true),
+        })
+        .await;
+    let shown_events: Vec<SessionEvent> = std::iter::from_fn(|| events.try_recv().ok()).collect();
+    assert_eq!(shown_events.len(), 4);
+    assert!(
+        matches!(shown_events[0], SessionEvent::ClientMoved(ref c) if c.id == 30 && c.channel_id == 9)
+    );
+    assert!(
+        matches!(shown_events[1], SessionEvent::ClientMoved(ref c) if c.id == 30 && c.channel_id == 5)
+    );
+    assert!(
+        matches!(shown_events[2], SessionEvent::ClientJoined(ref c) if c.id == 31 && c.is_server_query)
+    );
+    assert!(matches!(
+        shown_events[3],
+        SessionEvent::ClientLeft { id: 31 }
+    ));
+    assert_eq!(
+        actor.played_cues,
+        vec![
+            (SoundCueKind::ChannelLeave, false),
+            (SoundCueKind::ChannelJoin, false),
+            (SoundCueKind::ChannelJoin, false),
+            (SoundCueKind::ChannelLeave, false),
+        ]
+    );
+    actor.played_cues.clear();
+
+    // 6. Hot-toggle OFF: zero leave cue flood, immediately projects out Query from UI & HydrationMirror,
+    //    and subsequent normal peer joins still play ChannelJoin (roster stays locked).
+    actor.set_show_server_query_clients(false);
+    assert!(actor.played_cues.is_empty());
+    let hidden_snap = events.try_recv().expect("snapshot after toggle off");
+    assert!(matches!(
+        hidden_snap,
+        SessionEvent::Snapshot { ref clients, .. }
+            if clients.iter().all(|c| !c.is_server_query)
+    ));
+    assert!(
+        actor
+            .hydration
+            .read_live()
+            .unwrap()
+            .clients
+            .iter()
+            .all(|c| !c.is_server_query)
+    );
+
+    actor
+        .handle_signal(SessionSignal::ClientJoined {
+            epoch: 0,
+            client: Box::new(voice_client(40, "carol-uid", 5, "Carol")),
+            avatar_hash: None,
+        })
+        .await;
+    assert!(matches!(
+        events.try_recv().unwrap(),
+        SessionEvent::ClientJoined(ref c) if c.id == 40
+    ));
+    assert_eq!(actor.played_cues, vec![(SoundCueKind::ChannelJoin, false)]);
+
+    // build_moved_client_view inherits is_server_query for known Query and defaults false for unknown.
+    let moved_query = actor.build_moved_client_view(30, 9);
+    assert!(moved_query.is_server_query);
+    let moved_unknown = actor.build_moved_client_view(999, 9);
+    assert!(!moved_unknown.is_server_query);
+}
+
+#[tokio::test]
+async fn actor_loads_initial_show_server_query_clients_from_settings_manager() {
+    let _guard = crate::settings::manager::TEST_SETTINGS_LOCK.lock().await;
+    let dir =
+        std::env::temp_dir().join(format!("flspeak-actor-init-sq-{:x}", rand::random::<u64>()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("preferences.json");
+    SettingsManager::init(path.clone()).unwrap();
+    SettingsManager::update_ui(|ui| ui.show_server_query_clients = true).unwrap();
+
+    let (events, _) = broadcast::channel(16);
+    let (commands, _) = mpsc::unbounded_channel();
+    let (_, audio) = mpsc::channel(16);
+    let voice = VoiceEngine::spawn(|_| {}, |_| {}).unwrap();
+    let (levels, _, _) = crate::events::level_channel();
+    let actor = Actor::new(
+        path.clone(),
+        ServerRegistry::new(),
+        events,
+        commands,
+        SessionAudio {
+            voice,
+            events: audio,
+            levels,
+            enabled: false,
+        },
+    );
+    assert!(actor.show_server_query_clients);
+
+    SettingsManager::update_ui(|ui| ui.show_server_query_clients = false).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn client_joined_reusing_visible_voice_clid_as_hidden_query_emits_left_and_clears_peer_silently()
+ {
+    let mut actor = audio_actor();
+    actor.self_client_id = Some(1);
+    actor.self_channel_id = 5;
+    let ch5 = ChannelView {
+        icon_id: None,
+        id: 5,
+        parent_id: 0,
+        order: Some(0),
+        name: "Main".into(),
+        description: String::new(),
+        max_clients: None,
+        max_clients_limited: None,
+        password_protected: None,
+    };
+    let voice_peer = ClientView {
+        id: 50,
+        uid: "voice-50".into(),
+        nickname: "Alice".into(),
+        channel_id: 5,
+        is_server_query: false,
+        ..ClientView::default()
+    };
+    let mut initial_clients = vec![
+        ClientView {
+            id: 1,
+            uid: "self-uid".into(),
+            nickname: "Self".into(),
+            channel_id: 5,
+            ..ClientView::default()
+        },
+        voice_peer,
+    ];
+    actor.enrich_clients(&mut initial_clients);
+    actor.commit_snapshot(vec![ch5], initial_clients, true);
+    assert!(actor.channel_peers_snapshot.contains(&50));
+    assert!(
+        actor
+            .hydration
+            .read_live()
+            .unwrap()
+            .clients
+            .iter()
+            .any(|c| c.id == 50)
+    );
+
+    let mut events = actor.events.subscribe();
+    actor.played_cues.clear();
+
+    // Same clid=50 is reused by a hidden ServerQuery client without a prior ClientLeft.
+    actor
+        .handle_signal(SessionSignal::ClientJoined {
+            epoch: 0,
+            client: Box::new(ClientView {
+                id: 50,
+                uid: "serveradmin".into(),
+                nickname: "serveradmin".into(),
+                channel_id: 5,
+                is_server_query: true,
+                ..ClientView::default()
+            }),
+            avatar_hash: None,
+        })
+        .await;
+
+    let emitted = events
+        .try_recv()
+        .expect("ClientLeft emitted for reused clid");
+    assert!(matches!(emitted, SessionEvent::ClientLeft { id: 50 }));
+    assert!(events.try_recv().is_err());
+    assert!(actor.played_cues.is_empty());
+    assert!(!actor.channel_peers_snapshot.contains(&50));
+    assert!(
+        actor
+            .hydration
+            .read_live()
+            .unwrap()
+            .clients
+            .iter()
+            .all(|c| c.id != 50)
+    );
+    assert!(
+        actor
+            .directory
+            .known_client_row(50)
+            .unwrap()
+            .is_server_query
+    );
+
+    // Subsequent ClientLeft for the hidden Query client emits neither UI event nor ChannelLeave cue.
+    actor
+        .handle_signal(SessionSignal::ClientLeft {
+            epoch: 0,
+            id: 50,
+            previous_is_server_query: Some(true),
+        })
+        .await;
+    assert!(events.try_recv().is_err());
+    assert!(actor.played_cues.is_empty());
+}
+
+#[test]
+fn toggle_show_server_query_before_initial_snapshot_does_not_lock_empty_roster_or_flood_join_cue() {
+    let mut actor = audio_actor();
+    actor.self_client_id = Some(1);
+    actor.self_channel_id = 5;
+    actor.directory.set_subscribed_all_channels(true);
+    assert!(actor.directory.snapshot_channels_arc().is_none());
+    assert_eq!(actor.channel_roster_channel_id, 0);
+
+    // Toggling before the first snapshot arrives must keep roster unlocked.
+    actor.set_show_server_query_clients(true);
+    assert_eq!(actor.channel_roster_channel_id, 0);
+    actor.rebuild_channel_peers_silently(5);
+    assert_eq!(actor.channel_roster_channel_id, 0);
+    assert!(actor.played_cues.is_empty());
+
+    // First snapshot absorbs existing peers silently with zero ChannelJoin cues.
+    let ch5 = ChannelView {
+        icon_id: None,
+        id: 5,
+        parent_id: 0,
+        order: Some(0),
+        name: "Main".into(),
+        description: String::new(),
+        max_clients: None,
+        max_clients_limited: None,
+        password_protected: None,
+    };
+    actor.commit_snapshot(
+        vec![ch5],
+        vec![
+            ClientView {
+                id: 1,
+                uid: "self-uid".into(),
+                nickname: "Self".into(),
+                channel_id: 5,
+                ..ClientView::default()
+            },
+            ClientView {
+                id: 2,
+                uid: "alice-uid".into(),
+                nickname: "Alice".into(),
+                channel_id: 5,
+                ..ClientView::default()
+            },
+            ClientView {
+                id: 3,
+                uid: "query-uid".into(),
+                nickname: "serveradmin".into(),
+                channel_id: 5,
+                is_server_query: true,
+                ..ClientView::default()
+            },
+        ],
+        true,
+    );
+    assert_eq!(actor.channel_roster_channel_id, 5);
+    assert!(actor.channel_peers_snapshot.contains(&2));
+    assert!(actor.channel_peers_snapshot.contains(&3));
+    assert!(actor.played_cues.is_empty());
+}
+
+#[tokio::test]
+async fn client_updated_visibility_flip_syncs_ui_hydration_and_roster_without_spurious_cues() {
+    use audio::cues::SoundCueKind;
+
+    let mut actor = audio_actor();
+    actor.self_client_id = Some(1);
+    actor.self_channel_id = 5;
+    let ch5 = ChannelView {
+        icon_id: None,
+        id: 5,
+        parent_id: 0,
+        order: Some(0),
+        name: "Main".into(),
+        description: String::new(),
+        max_clients: None,
+        max_clients_limited: None,
+        password_protected: None,
+    };
+    let mut initial_clients = vec![
+        ClientView {
+            id: 1,
+            uid: "self-uid".into(),
+            nickname: "Self".into(),
+            channel_id: 5,
+            ..ClientView::default()
+        },
+        ClientView {
+            id: 60,
+            uid: "u60".into(),
+            nickname: "Peer60".into(),
+            channel_id: 5,
+            is_server_query: false,
+            ..ClientView::default()
+        },
+    ];
+    actor.enrich_clients(&mut initial_clients);
+    actor.commit_snapshot(vec![ch5], initial_clients, true);
+    // Insert a hidden Query only in known_clients (not in last_snapshot yet) to verify upsert_client on flip.
+    actor.directory.insert_known_client_for_test(ClientView {
+        id: 61,
+        uid: "u61".into(),
+        nickname: "Query61".into(),
+        channel_id: 5,
+        is_server_query: true,
+        ..ClientView::default()
+    });
+
+    let mut events = actor.events.subscribe();
+    actor.played_cues.clear();
+
+    // 1. Visible Voice (60) -> Hidden Query: emits ClientLeft, updates HydrationMirror, silently clears roster.
+    actor
+        .handle_signal(SessionSignal::ClientUpdated {
+            epoch: 0,
+            event: Box::new(tsclient_rs::ClientUpdatedEvent {
+                id: 60,
+                changes: tsclient_rs::ClientChanges {
+                    r#type: Some(tsclient_rs::ClientType::Query as i32),
+                    ..Default::default()
+                },
+                invoker_id: 0,
+                invoker_name: String::new(),
+                invoker_uid: String::new(),
+            }),
+        })
+        .await;
+    assert!(matches!(
+        events.try_recv().unwrap(),
+        SessionEvent::ClientLeft { id: 60 }
+    ));
+    assert!(actor.played_cues.is_empty());
+    assert!(!actor.channel_peers_snapshot.contains(&60));
+    assert!(
+        actor
+            .hydration
+            .read_live()
+            .unwrap()
+            .clients
+            .iter()
+            .all(|c| c.id != 60)
+    );
+
+    // 2. Hidden Query (61) -> Visible Voice: upserts into snapshot, emits ClientJoined, updates HydrationMirror & roster silently.
+    actor
+        .handle_signal(SessionSignal::ClientUpdated {
+            epoch: 0,
+            event: Box::new(tsclient_rs::ClientUpdatedEvent {
+                id: 61,
+                changes: tsclient_rs::ClientChanges {
+                    r#type: Some(tsclient_rs::ClientType::Voice as i32),
+                    ..Default::default()
+                },
+                invoker_id: 0,
+                invoker_name: String::new(),
+                invoker_uid: String::new(),
+            }),
+        })
+        .await;
+    assert!(matches!(
+        events.try_recv().unwrap(),
+        SessionEvent::ClientJoined(ref c) if c.id == 61 && !c.is_server_query
+    ));
+    assert!(actor.played_cues.is_empty());
+    assert!(actor.channel_peers_snapshot.contains(&61));
+    assert!(
+        actor
+            .hydration
+            .read_live()
+            .unwrap()
+            .clients
+            .iter()
+            .any(|c| c.id == 61 && !c.is_server_query)
+    );
+
+    // Now leaving (61) plays ChannelLeave as a normal visible peer.
+    actor
+        .handle_signal(SessionSignal::ClientLeft {
+            epoch: 0,
+            id: 61,
+            previous_is_server_query: Some(false),
+        })
+        .await;
+    assert!(matches!(
+        events.try_recv().unwrap(),
+        SessionEvent::ClientLeft { id: 61 }
+    ));
+    assert_eq!(actor.played_cues, vec![(SoundCueKind::ChannelLeave, false)]);
+}
+
+#[test]
+fn hidden_query_only_snapshot_diff_is_suppressed_and_deep_sleep_wakeup_filters_hidden_query() {
+    let mut actor = audio_actor();
+    actor.self_client_id = Some(1);
+    actor.self_channel_id = 5;
+    let ch5 = ChannelView {
+        icon_id: None,
+        id: 5,
+        parent_id: 0,
+        order: Some(0),
+        name: "Main".into(),
+        description: String::new(),
+        max_clients: None,
+        max_clients_limited: None,
+        password_protected: None,
+    };
+    let mut base_clients = vec![
+        ClientView {
+            id: 1,
+            uid: "self-uid".into(),
+            nickname: "Self".into(),
+            channel_id: 5,
+            ..ClientView::default()
+        },
+        ClientView {
+            id: 2,
+            uid: "alice-uid".into(),
+            nickname: "Alice".into(),
+            channel_id: 5,
+            ..ClientView::default()
+        },
+        ClientView {
+            id: 20,
+            uid: "query-uid".into(),
+            nickname: "ProbeA".into(),
+            channel_id: 5,
+            is_server_query: true,
+            ..ClientView::default()
+        },
+    ];
+    actor.enrich_clients(&mut base_clients);
+    actor.commit_snapshot(vec![ch5.clone()], base_clients.clone(), true);
+
+    let mut events = actor.events.subscribe();
+
+    // Non-forced snapshot where only hidden Query clients change must emit zero UI Snapshot events.
+    let mut query_only_changed = base_clients.clone();
+    query_only_changed[2].nickname = "ProbeB".into();
+    query_only_changed.push(ClientView {
+        id: 21,
+        uid: "query-2".into(),
+        nickname: "ProbeC".into(),
+        channel_id: 5,
+        is_server_query: true,
+        ..ClientView::default()
+    });
+    actor.commit_snapshot(vec![ch5.clone()], query_only_changed.clone(), false);
+    assert!(events.try_recv().is_err());
+
+    // DeepSleep dirty reconciliation on Foreground wakeup must still filter out hidden Query clients.
+    actor.set_power_mode(PowerMode::DeepSleep);
+    let mut wakeup_clients = query_only_changed;
+    wakeup_clients.push(ClientView {
+        id: 3,
+        uid: "bob-uid".into(),
+        nickname: "Bob".into(),
+        channel_id: 5,
+        is_server_query: false,
+        ..ClientView::default()
+    });
+    actor.commit_snapshot(vec![ch5], wakeup_clients, false);
+    assert!(events.try_recv().is_err());
+
+    actor.set_power_mode(PowerMode::Foreground);
+    let wakeup_events: Vec<SessionEvent> = std::iter::from_fn(|| events.try_recv().ok()).collect();
+    let snap_clients = wakeup_events
+        .iter()
+        .find_map(|ev| match ev {
+            SessionEvent::Snapshot { clients, .. } => Some(clients),
+            _ => None,
+        })
+        .expect("expected snapshot on wakeup");
+    assert!(snap_clients.iter().all(|c| !c.is_server_query));
+    assert!(snap_clients.iter().any(|c| c.id == 3));
 }

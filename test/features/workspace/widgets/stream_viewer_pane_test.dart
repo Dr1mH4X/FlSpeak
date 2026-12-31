@@ -20,6 +20,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 import 'package:flspeak/core/models.dart';
 import 'package:flspeak/core/notices.dart';
+import 'package:flspeak/core/platform/android_app_lifecycle.dart';
 import 'package:flspeak/core/power_mode.dart';
 import 'package:flspeak/core/providers.dart';
 import 'package:flspeak/core/stream_publisher.dart';
@@ -29,6 +30,8 @@ import 'package:flspeak/l10n/app_localizations.dart';
 import 'package:flspeak/localization.dart';
 import 'package:flspeak/theme/app_theme.dart';
 import 'package:flspeak/widgets/prism.dart';
+
+import '../../../support/fake_android_app_lifecycle.dart';
 
 class _ViewerCore extends Fake implements CoreSession {
   final kickedViewers = <int>[];
@@ -351,6 +354,7 @@ Future<ProviderContainer> _mountViewerPane(
   WidgetTester tester, {
   required _FakeBindings bindings,
   _ViewerCore? core,
+  AndroidAppLifecycleGateway? lifecycle,
   Brightness brightness = Brightness.light,
   Locale locale = const Locale('zh'),
   Size size = const Size(900, 700),
@@ -366,6 +370,8 @@ Future<ProviderContainer> _mountViewerPane(
       coreSessionProvider.overrideWithValue(core ?? _ViewerCore()),
       webRtcBindingsProvider.overrideWithValue(bindings),
       sessionViewProvider.overrideWith(_ViewerSession.new),
+      if (lifecycle != null)
+        androidAppLifecycleProvider.overrideWithValue(lifecycle),
     ],
   );
   addTearDown(container.dispose);
@@ -1220,6 +1226,87 @@ void main() {
             .hitTestable(),
         findsNothing,
       );
+    },
+  );
+
+  testWidgets(
+    'Android viewer keeps screen on across inline-fullscreen switch without flicker and toggles immersive system UI',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+
+      final bindings = _FakeBindings();
+      final lifecycle = FakeAndroidAppLifecycle();
+      final container = await _mountViewerPane(
+        tester,
+        bindings: bindings,
+        lifecycle: lifecycle,
+      );
+
+      const stream = StreamView(
+        id: 'stream-android-keep-on',
+        clientId: 2,
+        name: 'Alice Android Screen',
+        hasAudio: false,
+      );
+      (container.read(sessionViewProvider.notifier) as _ViewerSession)
+          .publishStreams([stream]);
+      await tester.pump();
+
+      // Inline watching mounts _RemoteStreamBanner -> enables keep-screen-on, no immersive mode yet.
+      await tester.tap(
+        find.byKey(const ValueKey('stream-watch-stream-android-keep-on')),
+      );
+      await tester.pump();
+      await container
+          .read(streamViewerProvider.notifier)
+          .handleOffer(
+            streamId: 'stream-android-keep-on',
+            sourceClientId: 2,
+            sdp: _sampleOfferSdp,
+          );
+      bindings.peers.single.onAddStream?.call(
+        _FakeMediaStream(withAudio: false),
+      );
+      await tester.pump();
+
+      expect(lifecycle.keepScreenOnCalls, [true]);
+      expect(lifecycle.immersiveSystemUiCalls, isEmpty);
+
+      // Enter fullscreen -> banner stays mounted so keep-screen-on does not flicker,
+      // and Android enters immersive mode.
+      await tester.tap(find.byKey(const ValueKey('stream-fullscreen-toggle')));
+      await tester.pump();
+      await tester.pump();
+      expect(lifecycle.keepScreenOnCalls, [true]);
+      expect(lifecycle.immersiveSystemUiCalls, [true]);
+
+      // Exit fullscreen -> exits immersive mode while keep-screen-on stays enabled.
+      await tester.tap(
+        find.byKey(const ValueKey('stream-fullscreen-exit-button')),
+      );
+      await tester.pump();
+      await tester.pump();
+      expect(lifecycle.keepScreenOnCalls, [true]);
+      expect(lifecycle.immersiveSystemUiCalls, [true, false]);
+
+      // Background turns keep-screen-on off; foreground restores it.
+      container
+          .read(appPowerModeProvider.notifier)
+          .updateLifecycleState(AppLifecycleState.hidden);
+      await tester.pump();
+      expect(lifecycle.keepScreenOnCalls, [true, false]);
+
+      container
+          .read(appPowerModeProvider.notifier)
+          .updateLifecycleState(AppLifecycleState.resumed);
+      await tester.pump();
+      expect(lifecycle.keepScreenOnCalls, [true, false, true]);
+
+      // Unmounting the inline viewer widget releases keep-screen-on.
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      expect(lifecycle.keepScreenOnCalls, [true, false, true, false]);
     },
   );
 }

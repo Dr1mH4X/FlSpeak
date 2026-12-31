@@ -13,7 +13,7 @@
 - **禁纯文案复读测试**：只校验某个 `l10n` key 是否等于特定硬编码字符串、不涉及业务逻辑或状态的测试直接删除（直接对 `AppLocalizations` 成员做字符串字面量等值断言由 `tool/check_repo_rules.dart` 的 `test-no-l10n-literal-assertion` 规则拦截）。
 - **解耦 Widget 测试定位与断言**：定位组件优先用稳定 `Key`（`find.byKey(...)`），必要时在对应 Widget 补上稳定 `Key`；确实需要验证文案渲染或绑定关系时，使用生成的本地化对象引用（如 `l10n.xxx`），不在断言中硬编码自然语言字符串。
 - **收敛动态插值与复数测试**：涉及变量注入或复数的文案，只断言动态参数（如数值、昵称）出现在输出中，不锁死周围的自然语言措辞或整句模板。
-- **ARB 校验只测结构**：静态一致性校验只覆盖结构性问题（各语言 key 对齐、值类型、占位符集合与 `@key.placeholders` 元数据一致、ICU 语法合法且 `plural`/`select`/`selectordinal` 包含 `other` 分支），不校验具体翻译内容；当前由 `tool/check_repo_rules.dart` 校验 key 对齐、孤立元数据与 [GLOSSARY.md](../GLOSSARY.md) 禁用术语，由 `test/localization_test.dart` 校验全部 `arb/*.arb` 的值类型、占位符集合与 ICU 语法。
+- **ARB 校验只测结构**：静态一致性校验只覆盖结构性问题（各语言 key 对齐、值类型、占位符集合与 `@key.placeholders` 元数据一致、ICU 语法合法且 `plural`/`select`/`selectordinal` 包含 `other` 分支），不校验具体翻译内容；当前由 `tool/check_repo_rules.dart` 校验 key 对齐、孤立元数据与 [GLOSSARY.md](GLOSSARY.md) 禁用术语，由 `test/localization_test.dart` 校验全部 `assets/arb/*.arb` 的值类型、占位符集合与 ICU 语法。
 
 ## 手动真实环境测试与探测（不走 CI）
 
@@ -21,4 +21,3 @@
 
 - **协议层服务器探测**（`core/proto/examples/server_probe.rs`，无音频与 FFI 编译开销）：`just probe ts.example.com [--json] [--raw] [--channels] [--clients]`；复用 `core/proto` 与 `core/server` 建连配置，对比 `initserver` 被动缓存与 `serverinfo` / `servergetvariables` 主动查询结果（密码与权限密钥经 `FLSPEAK_PROBE_*` 环境变量传入）。
 - **会话层真实连接集成测试**（`core/session/tests/live_connect.rs`，关闭音频不触发麦克风权限）：`just live-test ts.example.com [昵称]`；额外设置 `FLSPEAK_TEST_ICON_DIR` 可验证并导出频道图标（需目标服务器含自定义图标）。
-- **macOS 真机屏幕共享联调**（`integration_test/live_publish_test.dart`，需本机已保存服务器且授予屏幕录制权限）：`just live-share [target]`（`target` 按昵称子串匹配观看方客户端）。

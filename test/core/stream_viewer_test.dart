@@ -11,6 +11,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
+import '../support/fake_android_app_lifecycle.dart';
+
 class _FakeCoreSession extends Fake implements CoreSession {
   _FakeCoreSession(this.eventsController);
 
@@ -31,6 +33,14 @@ class _FakeCoreSession extends Fake implements CoreSession {
 
   @override
   Future<List<ServerIconView>> listServerIcons() async => const [];
+
+  @override
+  Future<IdentityListView> listIdentities() async =>
+      const IdentityListView(activeIdentityId: '', identities: []);
+
+  @override
+  Future<AudioDevicesView> listAudioDevices() async =>
+      const AudioDevicesView(inputs: [], outputs: []);
 
   @override
   Future<void> joinStream({
@@ -2606,10 +2616,10 @@ void main() {
     });
 
     test('parseInboundVideoStats computes resolution, fps, bitrate, loss, and codec', () {
-      final codecReport = StatsReport('codec-1', 'codec', 1000.0, {
+      final codecReport = StatsReport('codec-1', 'codec', 1000000.0, {
         'mimeType': 'video/VP8',
       });
-      final sample1 = StatsReport('inbound-1', 'inbound-rtp', 1000.0, {
+      final sample1 = StatsReport('inbound-1', 'inbound-rtp', 1000000.0, {
         'kind': 'video',
         'frameWidth': 1920,
         'frameHeight': 1080,
@@ -2628,7 +2638,7 @@ void main() {
       expect(first.stats.bitrateKbps, isNull);
       expect(first.stats.packetLossPercent, closeTo(0.99, 0.05));
 
-      final sample2 = StatsReport('inbound-1', 'inbound-rtp', 2000.0, {
+      final sample2 = StatsReport('inbound-1', 'inbound-rtp', 2000000.0, {
         'kind': 'video',
         'frameWidth': 1920,
         'frameHeight': 1080,
@@ -2719,6 +2729,371 @@ void main() {
       expect(container.read(streamViewerProvider).showQualityOverlay, isFalse);
       expect(viewer.isQualityStatsPollingActive, isFalse);
       expect(container.read(streamQualityStatsProvider), isNull);
+    });
+  });
+
+  group('Android keep-screen-on & immersive system UI', () {
+    void usePlatform(TargetPlatform platform) {
+      debugDefaultTargetPlatformOverride = platform;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    }
+
+    test('tracks mounted video surfaces, deduplicates calls, and releases immediately when last detaches', () async {
+      usePlatform(TargetPlatform.android);
+      final events = StreamController<CoreEvent>.broadcast();
+      final core = _FakeCoreSession(events);
+      final bindings = _FakeWebRtcBindings();
+      final lifecycle = FakeAndroidAppLifecycle();
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(core),
+          webRtcBindingsProvider.overrideWithValue(bindings),
+          androidAppLifecycleProvider.overrideWithValue(lifecycle),
+        ],
+      );
+      addTearDown(() async {
+        await events.close();
+        container.dispose();
+      });
+
+      final viewer = container.read(streamViewerProvider.notifier);
+      await viewer.handleOffer(
+        streamId: 'stream-keep-on',
+        sourceClientId: 7,
+        sdp: _sampleOfferSdp,
+      );
+      expect(lifecycle.keepScreenOnCalls, isEmpty);
+
+      // Mounting first and second surface enables once (deduplicated).
+      viewer.attachVideoSurface();
+      viewer.attachVideoSurface();
+      expect(lifecycle.keepScreenOnCalls, [true]);
+
+      // Detaching one while another remains mounted keeps flag enabled.
+      viewer.detachVideoSurface();
+      expect(lifecycle.keepScreenOnCalls, [true]);
+
+      // Detaching the last surface releases immediately without timer/microtask hacks.
+      viewer.detachVideoSurface();
+      expect(lifecycle.keepScreenOnCalls, [true, false]);
+    });
+
+    test('non-Android keep-screen-on does not invoke lifecycle channel', () async {
+      usePlatform(TargetPlatform.macOS);
+      final events = StreamController<CoreEvent>.broadcast();
+      final core = _FakeCoreSession(events);
+      final bindings = _FakeWebRtcBindings();
+      final lifecycle = FakeAndroidAppLifecycle();
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(core),
+          webRtcBindingsProvider.overrideWithValue(bindings),
+          androidAppLifecycleProvider.overrideWithValue(lifecycle),
+        ],
+      );
+      addTearDown(() async {
+        await events.close();
+        container.dispose();
+      });
+
+      final viewer = container.read(streamViewerProvider.notifier);
+      await viewer.handleOffer(
+        streamId: 'stream-macos-keep-on',
+        sourceClientId: 7,
+        sdp: _sampleOfferSdp,
+      );
+      viewer.attachVideoSurface();
+      viewer.detachVideoSurface();
+      expect(lifecycle.keepScreenOnCalls, isEmpty);
+    });
+
+    test('disables keep-screen-on on background/sleep AppPowerMode and restores on foreground', () async {
+      usePlatform(TargetPlatform.android);
+      final events = StreamController<CoreEvent>.broadcast();
+      final core = _FakeCoreSession(events);
+      final bindings = _FakeWebRtcBindings();
+      final lifecycle = FakeAndroidAppLifecycle();
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(core),
+          webRtcBindingsProvider.overrideWithValue(bindings),
+          androidAppLifecycleProvider.overrideWithValue(lifecycle),
+          deepSleepDelayProvider.overrideWithValue(const Duration(seconds: 30)),
+        ],
+      );
+      addTearDown(() async {
+        await events.close();
+        container.dispose();
+      });
+
+      final viewer = container.read(streamViewerProvider.notifier);
+      await viewer.handleOffer(
+        streamId: 'stream-power-mode',
+        sourceClientId: 7,
+        sdp: _sampleOfferSdp,
+      );
+      viewer.attachVideoSurface();
+      expect(lifecycle.keepScreenOnCalls, [true]);
+
+      // Shallow sleep immediately releases keep-screen-on.
+      container
+          .read(appPowerModeProvider.notifier)
+          .updateWindowState(minimized: true);
+      expect(container.read(appPowerModeProvider), AppPowerMode.shallowSleep);
+      expect(lifecycle.keepScreenOnCalls, [true, false]);
+
+      // Returning to foreground restores keep-screen-on while surface is mounted.
+      container
+          .read(appPowerModeProvider.notifier)
+          .updateWindowState(minimized: false);
+      expect(container.read(appPowerModeProvider), AppPowerMode.foreground);
+      expect(lifecycle.keepScreenOnCalls, [true, false, true]);
+    });
+
+    test('clears keep-screen-on on closeSession, StreamEnded, server disconnect, and provider dispose', () async {
+      usePlatform(TargetPlatform.android);
+      final events = StreamController<CoreEvent>.broadcast();
+      final core = _FakeCoreSession(events);
+      final bindings = _FakeWebRtcBindings();
+      final lifecycle = FakeAndroidAppLifecycle();
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(core),
+          webRtcBindingsProvider.overrideWithValue(bindings),
+          androidAppLifecycleProvider.overrideWithValue(lifecycle),
+        ],
+      );
+      addTearDown(() async {
+        await events.close();
+        container.dispose();
+      });
+
+      container.read(sessionViewProvider);
+      events.add(
+        const CoreEvent.state(
+          state: CoreSessionState.connected(
+            clientId: 1,
+            channelId: 10,
+            screenShareSupported: true,
+          ),
+        ),
+      );
+      const stream = StreamView(
+        id: 'stream-cleanup',
+        clientId: 7,
+        name: 'Alice Screen',
+        hasAudio: false,
+      );
+      events.add(const CoreEvent.streams(streams: [stream]));
+      await _pumpEventQueue();
+
+      final viewer = container.read(streamViewerProvider.notifier);
+      viewer.attachVideoSurface();
+
+      // 1. closeSession clears immediately.
+      await viewer.handleOffer(
+        streamId: 'stream-cleanup',
+        sourceClientId: 7,
+        sdp: _sampleOfferSdp,
+      );
+      expect(lifecycle.keepScreenOnCalls, [true]);
+      await viewer.closeSession();
+      expect(lifecycle.keepScreenOnCalls, [true, false]);
+
+      // 2. StreamEnded (sourceStopped) clears immediately.
+      lifecycle.keepScreenOnCalls.clear();
+      await container.read(sessionViewProvider.notifier).watchStream(stream);
+      events.add(
+        const CoreEvent.streamOffer(
+          streamId: 'stream-cleanup',
+          sourceClientId: 7,
+          sdp: _sampleOfferSdp,
+        ),
+      );
+      await _pumpEventQueue();
+      expect(lifecycle.keepScreenOnCalls, [true]);
+      events.add(
+        const CoreEvent.streamEnded(
+          streamId: 'stream-cleanup',
+          reason: StreamEndReason.sourceStopped,
+        ),
+      );
+      await _pumpEventQueue();
+      expect(lifecycle.keepScreenOnCalls, [true, false]);
+
+      // 3. Server disconnect clears immediately.
+      lifecycle.keepScreenOnCalls.clear();
+      await container.read(sessionViewProvider.notifier).watchStream(stream);
+      events.add(
+        const CoreEvent.streamOffer(
+          streamId: 'stream-cleanup',
+          sourceClientId: 7,
+          sdp: _sampleOfferSdp,
+        ),
+      );
+      await _pumpEventQueue();
+      expect(lifecycle.keepScreenOnCalls, [true]);
+      events.add(
+        const CoreEvent.state(state: CoreSessionState.disconnected()),
+      );
+      await _pumpEventQueue();
+      expect(lifecycle.keepScreenOnCalls, [true, false]);
+
+      // 4. Provider dispose fallback clears keep-screen-on if still enabled.
+      final disposeLifecycle = FakeAndroidAppLifecycle();
+      final disposeContainer = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(core),
+          webRtcBindingsProvider.overrideWithValue(bindings),
+          androidAppLifecycleProvider.overrideWithValue(disposeLifecycle),
+        ],
+      );
+      final disposeViewer = disposeContainer.read(
+        streamViewerProvider.notifier,
+      );
+      await disposeViewer.handleOffer(
+        streamId: 'stream-dispose',
+        sourceClientId: 7,
+        sdp: _sampleOfferSdp,
+      );
+      disposeViewer.attachVideoSurface();
+      expect(disposeLifecycle.keepScreenOnCalls, [true]);
+      disposeContainer.dispose();
+      expect(disposeLifecycle.keepScreenOnCalls, [true, false]);
+    });
+
+    test('Android fullscreen toggles immersiveSticky and restores edgeToEdge on exit, closeSession, and dispose', () async {
+      usePlatform(TargetPlatform.android);
+
+      final events = StreamController<CoreEvent>.broadcast();
+      final core = _FakeCoreSession(events);
+      final bindings = _FakeWebRtcBindings();
+      final lifecycle = FakeAndroidAppLifecycle();
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(core),
+          webRtcBindingsProvider.overrideWithValue(bindings),
+          androidAppLifecycleProvider.overrideWithValue(lifecycle),
+        ],
+      );
+      addTearDown(() async {
+        await events.close();
+        container.dispose();
+      });
+
+      final viewer = container.read(streamViewerProvider.notifier);
+      await viewer.handleOffer(
+        streamId: 'stream-android-fs',
+        sourceClientId: 7,
+        sdp: _sampleOfferSdp,
+      );
+
+      // Enter fullscreen -> immersiveSticky (deduped on repeat call).
+      await viewer.setFullScreen(true);
+      await viewer.setFullScreen(true);
+      expect(lifecycle.immersiveSystemUiCalls, [true]);
+
+      // Exit fullscreen -> edgeToEdge.
+      await viewer.setFullScreen(false);
+      expect(lifecycle.immersiveSystemUiCalls, [true, false]);
+
+      // Re-enter fullscreen then closeSession -> restores edgeToEdge.
+      await viewer.setFullScreen(true);
+      await viewer.closeSession();
+      expect(lifecycle.immersiveSystemUiCalls, [true, false, true, false]);
+
+      // Provider dispose while in fullscreen restores edgeToEdge.
+      final disposeLifecycle = FakeAndroidAppLifecycle();
+      final disposeContainer = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(core),
+          webRtcBindingsProvider.overrideWithValue(bindings),
+          androidAppLifecycleProvider.overrideWithValue(disposeLifecycle),
+        ],
+      );
+      final disposeViewer = disposeContainer.read(
+        streamViewerProvider.notifier,
+      );
+      await disposeViewer.handleOffer(
+        streamId: 'stream-android-dispose',
+        sourceClientId: 7,
+        sdp: _sampleOfferSdp,
+      );
+      await disposeViewer.setFullScreen(true);
+      expect(disposeLifecycle.immersiveSystemUiCalls, [true]);
+      disposeContainer.dispose();
+      await _pumpEventQueue();
+      expect(disposeLifecycle.immersiveSystemUiCalls, [true, false]);
+    });
+
+    test('retries Android immersive mode after PlatformException instead of sticking on optimistic state', () async {
+      usePlatform(TargetPlatform.android);
+      var shouldFail = true;
+      final lifecycle = FakeAndroidAppLifecycle(
+        onSetImmersiveSystemUi: (enabled) async {
+          if (shouldFail) {
+            shouldFail = false;
+            throw PlatformException(code: 'unavailable', message: 'boom');
+          }
+        },
+      );
+
+      final events = StreamController<CoreEvent>.broadcast();
+      final core = _FakeCoreSession(events);
+      final bindings = _FakeWebRtcBindings();
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(core),
+          webRtcBindingsProvider.overrideWithValue(bindings),
+          androidAppLifecycleProvider.overrideWithValue(lifecycle),
+        ],
+      );
+      addTearDown(() async {
+        await events.close();
+        container.dispose();
+      });
+
+      final viewer = container.read(streamViewerProvider.notifier);
+      await viewer.handleOffer(
+        streamId: 'stream-android-retry',
+        sourceClientId: 7,
+        sdp: _sampleOfferSdp,
+      );
+
+      await viewer.setFullScreen(true);
+      await viewer.setFullScreen(false);
+      await viewer.setFullScreen(true);
+      expect(lifecycle.immersiveSystemUiCalls, [true, true]);
+    });
+
+    test('non-Android fullscreen does not call setImmersiveSystemUi', () async {
+      usePlatform(TargetPlatform.macOS);
+
+      final events = StreamController<CoreEvent>.broadcast();
+      final core = _FakeCoreSession(events);
+      final bindings = _FakeWebRtcBindings();
+      final lifecycle = FakeAndroidAppLifecycle();
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(core),
+          webRtcBindingsProvider.overrideWithValue(bindings),
+          androidAppLifecycleProvider.overrideWithValue(lifecycle),
+        ],
+      );
+      addTearDown(() async {
+        await events.close();
+        container.dispose();
+      });
+
+      final viewer = container.read(streamViewerProvider.notifier);
+      await viewer.handleOffer(
+        streamId: 'stream-macos-fs',
+        sourceClientId: 7,
+        sdp: _sampleOfferSdp,
+      );
+      await viewer.setFullScreen(true);
+      await viewer.setFullScreen(false);
+      expect(lifecycle.immersiveSystemUiCalls, isEmpty);
     });
   });
 }

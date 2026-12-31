@@ -55,6 +55,11 @@ pub(super) struct DirectoryState {
     last_view_revision: u64,
     view_live_logged: bool,
     self_server_groups: Vec<u64>,
+    self_channel_group_id: Option<u64>,
+    /// `notifyservergroupclientadded`/`deleted` 权威覆盖（绑定非空 `uid` 防止 `clid` 复用污染）。
+    server_group_overrides: HashMap<i32, (Option<String>, Vec<u64>)>,
+    /// 跨频道移动后已清空频道组的 `(client_id -> new_channel_id)`（`ViewStore` 保留旧频道组）。
+    moved_channel_group_cleared: HashMap<i32, u64>,
     channel_tools: crate::channel_tools::ChannelTools,
     #[cfg(test)]
     test_channel_info: HashMap<u64, ChannelInfoLookup>,
@@ -76,6 +81,11 @@ impl DirectoryState {
         self.view_live_logged = false;
         self.self_server_groups.clear();
         self.self_server_groups.shrink_to_fit();
+        self.self_channel_group_id = None;
+        self.server_group_overrides.clear();
+        self.server_group_overrides.shrink_to_fit();
+        self.moved_channel_group_cleared.clear();
+        self.moved_channel_group_cleared.shrink_to_fit();
         self.channel_tools = Default::default();
     }
 
@@ -93,6 +103,12 @@ impl DirectoryState {
         if self.self_server_groups.is_empty() {
             self.self_server_groups.shrink_to_fit();
         }
+        if self.server_group_overrides.is_empty() {
+            self.server_group_overrides.shrink_to_fit();
+        }
+        if self.moved_channel_group_cleared.is_empty() {
+            self.moved_channel_group_cleared.shrink_to_fit();
+        }
     }
 
     pub(super) fn reset_on_channel_change(&mut self) {
@@ -103,6 +119,17 @@ impl DirectoryState {
         self.channel_list_allowed = None;
         self.client_list_allowed = None;
         self.denied_subscribe_channels.clear();
+        self.channel_tools.reset_permissions();
+    }
+
+    pub(super) fn apply_own_permission_notification(
+        &mut self,
+        params: &HashMap<String, String>,
+    ) -> bool {
+        self.channel_tools.apply_own_permission_notification(params)
+    }
+
+    pub(super) fn reset_group_definitions(&mut self) {
         self.channel_tools.reset_definitions();
     }
 
@@ -208,6 +235,10 @@ impl DirectoryState {
         self.self_server_groups = Self::normalize_server_groups(groups);
     }
 
+    pub(super) fn self_server_groups_owned(&self) -> Vec<u64> {
+        self.self_server_groups.clone()
+    }
+
     pub(super) fn sync_self_server_groups(&mut self, groups: &[u64]) -> bool {
         let normalized = Self::normalize_server_groups(groups);
         if self.self_server_groups != normalized {
@@ -216,6 +247,166 @@ impl DirectoryState {
             true
         } else {
             false
+        }
+    }
+
+    pub(super) fn set_self_channel_group(&mut self, channel_group_id: Option<u64>) {
+        self.self_channel_group_id = channel_group_id.filter(|&id| id != 0);
+    }
+
+    pub(super) fn sync_self_channel_group(&mut self, channel_group_id: Option<u64>) -> bool {
+        let normalized = channel_group_id.filter(|&id| id != 0);
+        if self.self_channel_group_id != normalized {
+            self.self_channel_group_id = normalized;
+            self.reset_permissions();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(super) fn apply_client_server_group_change(
+        &mut self,
+        client_id: i32,
+        uid: Option<&str>,
+        group_id: u64,
+        added: bool,
+        fallback_groups: Option<&[u64]>,
+    ) -> Option<ClientView> {
+        if group_id == 0 {
+            return None;
+        }
+        let existing = self.known_client_row(client_id);
+        let bound_uid = uid
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                existing
+                    .as_ref()
+                    .filter(|row| !row.uid.is_empty())
+                    .map(|row| row.uid.clone())
+            });
+        let matching_override = self
+            .server_group_overrides
+            .get(&client_id)
+            .filter(|(saved_uid, _)| match (saved_uid, &bound_uid) {
+                (Some(saved), Some(current)) => saved == current,
+                _ => true,
+            })
+            .map(|(_, groups)| groups.clone());
+        let mut groups = existing
+            .as_ref()
+            .map(|row| row.server_groups.clone())
+            .or(matching_override)
+            .or_else(|| fallback_groups.map(<[u64]>::to_vec))
+            .unwrap_or_default();
+        if added {
+            groups.push(group_id);
+        } else {
+            groups.retain(|&id| id != group_id);
+        }
+        let normalized = Self::normalize_server_groups(&groups);
+        self.server_group_overrides
+            .insert(client_id, (bound_uid, normalized.clone()));
+        let mut row = existing?;
+        row.server_groups = normalized;
+        self.update_existing_client(row.clone());
+        Some(row)
+    }
+
+    pub(super) fn apply_client_channel_group_change(
+        &mut self,
+        client_id: i32,
+        channel_id: u64,
+        channel_group_id: u64,
+        inherited_channel_id: u64,
+    ) -> Option<ClientView> {
+        if self.moved_channel_group_cleared.get(&client_id) == Some(&channel_id) {
+            self.moved_channel_group_cleared.remove(&client_id);
+        }
+        let mut row = self.known_client_row(client_id)?;
+        if channel_id != 0 && row.channel_id != 0 && row.channel_id != channel_id {
+            return None;
+        }
+        let effective_channel_id = if channel_id != 0 {
+            channel_id
+        } else {
+            row.channel_id
+        };
+        row.channel_group_id = (channel_group_id != 0).then_some(channel_group_id);
+        row.channel_group_inherited_channel_id = (channel_group_id != 0
+            && inherited_channel_id != 0
+            && inherited_channel_id != effective_channel_id)
+            .then_some(inherited_channel_id);
+        self.update_existing_client(row.clone());
+        Some(row)
+    }
+
+    pub(super) fn note_client_moved_channel_cleared(&mut self, client_id: i32, channel_id: u64) {
+        self.moved_channel_group_cleared
+            .insert(client_id, channel_id);
+    }
+
+    pub(super) fn clear_client_group_overrides(&mut self, client_id: i32) {
+        self.server_group_overrides.remove(&client_id);
+        self.moved_channel_group_cleared.remove(&client_id);
+    }
+
+    pub(super) fn clear_server_group_override(&mut self, client_id: i32) {
+        self.server_group_overrides.remove(&client_id);
+    }
+
+    pub(super) fn clear_moved_channel_group(&mut self, client_id: i32) {
+        self.moved_channel_group_cleared.remove(&client_id);
+    }
+
+    pub(super) fn clear_server_group_overrides(
+        &mut self,
+        client_ids: impl IntoIterator<Item = i32>,
+    ) {
+        for client_id in client_ids {
+            self.server_group_overrides.remove(&client_id);
+        }
+    }
+
+    pub(super) fn clear_moved_channel_groups(&mut self, client_ids: impl IntoIterator<Item = i32>) {
+        for client_id in client_ids {
+            self.moved_channel_group_cleared.remove(&client_id);
+        }
+    }
+
+    pub(super) fn server_group_override(&self, client_id: i32, uid: &str) -> Option<&[u64]> {
+        let (bound_uid, groups) = self.server_group_overrides.get(&client_id)?;
+        if let Some(expected) = bound_uid
+            && !uid.is_empty()
+            && expected != uid
+        {
+            return None;
+        }
+        Some(groups.as_slice())
+    }
+
+    pub(super) fn is_channel_group_cleared(&self, client_id: i32, channel_id: u64) -> bool {
+        self.moved_channel_group_cleared.get(&client_id) == Some(&channel_id)
+    }
+
+    pub(super) fn overlay_view_store_overrides(&mut self, clients: &mut [ClientView]) {
+        for client in clients {
+            if let Some((bound_uid, groups)) = self.server_group_overrides.get(&client.id) {
+                let uid_matches = match bound_uid {
+                    Some(expected) if !client.uid.is_empty() => expected == &client.uid,
+                    _ => true,
+                };
+                if uid_matches {
+                    client.server_groups = groups.clone();
+                } else {
+                    self.server_group_overrides.remove(&client.id);
+                }
+            }
+            if self.moved_channel_group_cleared.get(&client.id) == Some(&client.channel_id) {
+                client.channel_group_id = None;
+                client.channel_group_inherited_channel_id = None;
+            }
         }
     }
 
@@ -610,12 +801,11 @@ pub(super) async fn fetch_channel_info(
     client: &Client,
     channel_id: u64,
 ) -> Result<ChannelInfoLookup, SessionError> {
-    let info = client
-        .get_channel_info(channel_id)
+    let info = tsclient_rs::get_channel_info(client, channel_id, None)
         .await
         .map_err(protocol_error)?;
-    let codec = info.codec;
-    let codec_quality = info.codec_quality;
+    let codec = Some(info.codec);
+    let codec_quality = Some(info.codec_quality);
     let channel = (!info.name.is_empty()).then(|| channel_view(info));
     Ok(ChannelInfoLookup {
         codec,

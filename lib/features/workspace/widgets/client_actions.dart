@@ -15,6 +15,7 @@ import 'package:material_ui/material_ui.dart'
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/providers.dart';
+import '../../../core/web_panel.dart';
 import '../../../l10n/app_localizations.dart';
 import '../../../router.dart';
 import '../../../theme/app_theme.dart';
@@ -26,6 +27,7 @@ import '../workspace_state.dart';
 import 'member_audio_dialog.dart';
 import 'member_permissions_dialog.dart';
 import 'kick_client_dialog.dart';
+import 'web_panel_dialog.dart';
 
 class ClientActionsButton extends ConsumerWidget {
   const ClientActionsButton({
@@ -124,6 +126,11 @@ class ClientActionsButton extends ConsumerWidget {
           (view) => (connected: view.connected, busy: view.busy),
         ),
       );
+      final canManage = ref.watch(
+        sessionAccessProvider.select(
+          (value) => value.asData?.value.canManageMembers ?? false,
+        ),
+      );
       final menuEnabled = connected && !busy;
       final selfMenuItems = [
         if (compactMenuOnTap && onShowDetails != null)
@@ -136,22 +143,46 @@ class ClientActionsButton extends ConsumerWidget {
           glyph: AppGlyphs.edit,
           label: l10n.identityRename,
           onPressed: menuEnabled
-              ? () => unawaited(
-                  showCurrentIdentityDialog(context, ref, startEditing: true),
-                )
+              ? () {
+                  if (!context.mounted) return;
+                  final view = ref.read(sessionViewProvider);
+                  final targetId =
+                      view.connectedIdentityId ?? view.activeIdentityId;
+                  unawaited(
+                    showCurrentIdentityDialog(
+                      context,
+                      ref,
+                      startEditing: true,
+                      initialEditIdentityId: targetId,
+                    ),
+                  );
+                }
               : null,
         ),
         PopupMenuItem(
           glyph: AppGlyphs.photos,
           label: l10n.avatarManage,
           onPressed: menuEnabled
-              ? () => unawaited(
-                  showAvatarDialog(
-                    context,
-                    uid: client.uid,
-                    nickname: client.nickname,
-                  ),
-                )
+              ? () {
+                  if (!context.mounted) return;
+                  unawaited(
+                    showAvatarDialog(
+                      context,
+                      uid: client.uid,
+                      nickname: client.nickname,
+                    ),
+                  );
+                }
+              : null,
+        ),
+        PopupMenuItem(
+          glyph: AppGlyphs.permissions,
+          label: l10n.memberPermissions,
+          onPressed: menuEnabled && canManage
+              ? () {
+                  if (!context.mounted) return;
+                  unawaited(showMemberPermissions(context, client));
+                }
               : null,
         ),
       ];
@@ -203,7 +234,7 @@ class ClientActionsButton extends ConsumerWidget {
           label: l10n.memberDetails,
           onPressed: onShowDetails,
         ),
-      if (stream != null)
+      if (!client.isServerQuery && stream != null)
         PopupMenuItem(
           glyph: isWatchingStream
               ? AppGlyphs.stopScreenShare
@@ -212,6 +243,7 @@ class ClientActionsButton extends ConsumerWidget {
               ? l10n.streamStopWatching
               : l10n.streamWatchScreen,
           onPressed: () {
+            if (!context.mounted) return;
             final controller = ref.read(sessionViewProvider.notifier);
             if (isWatchingStream) {
               controller.leaveStream(stream.id);
@@ -224,6 +256,14 @@ class ClientActionsButton extends ConsumerWidget {
               ref.read(routerProvider).go(AppRoutes.workspace);
             }
           },
+        ),
+      if (clientSupportsWebPanel(client))
+        PopupMenuItem(
+          glyph: AppGlyphs.globe,
+          label: l10n.webPanelOpenAction,
+          onPressed: connected && !busy
+              ? () => unawaited(openMemberWebPanel(context, ref, client))
+              : null,
         ),
       PopupMenuItem(
         glyph: AppGlyphs.chat,
@@ -248,16 +288,23 @@ class ClientActionsButton extends ConsumerWidget {
           builder: (_) => _PokeForm(client: client),
         ),
       ),
-      PopupMenuItem(
-        glyph: AppGlyphs.volumeUp,
-        label: l10n.memberLocalAudio,
-        onPressed: () => showMemberLocalAudio(context, client),
-      ),
+      if (!client.isServerQuery)
+        PopupMenuItem(
+          glyph: AppGlyphs.volumeUp,
+          label: l10n.memberLocalAudio,
+          onPressed: () {
+            if (!context.mounted) return;
+            showMemberLocalAudio(context, client);
+          },
+        ),
       PopupMenuItem(
         glyph: AppGlyphs.permissions,
         label: l10n.memberPermissions,
-        onPressed: canManage
-            ? () => showMemberPermissions(context, client)
+        onPressed: connected && !busy && canManage
+            ? () {
+                if (!context.mounted) return;
+                unawaited(showMemberPermissions(context, client));
+              }
             : null,
       ),
       for (final target in KickTarget.values)

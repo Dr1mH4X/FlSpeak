@@ -580,14 +580,12 @@ class ScaffoldState extends State<Scaffold>
     required _SheetPop? pop,
   }) {
     if (pop != null) {
-      if (pop.atFoot) {
+      if (pop.atFoot || pop.useCloseIcon) {
         return null;
       }
       return _buildPopButton(
-        useCloseIcon: pop.useCloseIcon,
-        onPressed: pop.useCloseIcon
-            ? _closeSheet
-            : backAction ?? () => Navigator.of(context).pop(),
+        useCloseIcon: false,
+        onPressed: backAction ?? () => Navigator.of(context).pop(),
       );
     }
     if (backAction != null) {
@@ -698,6 +696,12 @@ class ScaffoldState extends State<Scaffold>
     );
     final shown = [?lead, ...fold.shown];
     final grouped = shown.length > 1 ? shown.take(_maxGroupedActions) : null;
+    final closeSheet =
+        form.pop != null && form.pop!.useCloseIcon && !form.pop!.atFoot
+        ? ElasticPress(
+            child: _buildPopButton(useCloseIcon: true, onPressed: _closeSheet),
+          )
+        : null;
     final tailActions = [
       ...selection.build(),
       for (final action in widgets)
@@ -706,6 +710,7 @@ class ScaffoldState extends State<Scaffold>
             : ElasticPress(child: action),
       if (fold.overflow.isNotEmpty)
         ElasticPress(child: _OverflowMenuButton(items: fold.overflow)),
+      ?closeSheet,
     ];
     if (grouped == null) {
       final ungroupedShown = shown.isEmpty

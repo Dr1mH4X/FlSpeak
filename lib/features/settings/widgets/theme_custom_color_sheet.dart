@@ -60,25 +60,9 @@ class _CustomColorSheetState extends State<_CustomColorSheet> {
               ConstrainedBox(
                 constraints: const BoxConstraints(minHeight: Sizes.header),
                 child: Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+                  padding: const EdgeInsets.fromLTRB(16, 8, 12, 8),
                   child: Row(
                     children: [
-                      TonalButtonTheme(
-                        glass: LiquidGlassScope.of(context),
-                        child: ElasticPress(
-                          child: IconButton(
-                            key: const ValueKey('theme-color-sheet-close'),
-                            onPressed: () => Navigator.of(context).maybePop(),
-                            iconSize: IconSizes.toolbar,
-                            icon: Semantics(
-                              label: MaterialLocalizations.of(context)
-                                  .closeButtonTooltip,
-                              child: const GlyphIcon(Glyphs.close),
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
                       Expanded(
                         child: WindowDragRegion(
                           child: Semantics(
@@ -94,6 +78,7 @@ class _CustomColorSheetState extends State<_CustomColorSheet> {
                       ),
                       const SizedBox(width: 8),
                       TonalButtonTheme(
+                        size: TonalButtonSize.section,
                         glass: LiquidGlassScope.of(context),
                         child: ElasticPress(
                           child: IconButton.filled(
@@ -105,6 +90,10 @@ class _CustomColorSheetState extends State<_CustomColorSheet> {
                             ),
                           ),
                         ),
+                      ),
+                      const SizedBox(width: 8),
+                      const SheetCloseButton(
+                        key: ValueKey('theme-color-sheet-close'),
                       ),
                     ],
                   ),

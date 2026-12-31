@@ -289,6 +289,7 @@ impl Actor {
             if wakeup.directory_dirty
                 && let Some((channels, clients)) = self.directory.snapshot_clone()
             {
+                let clients = self.visible_clients(&clients);
                 self.power.record_emitted_channels(&channels);
                 self.emit(SessionEvent::Snapshot { channels, clients });
             }
@@ -362,6 +363,7 @@ impl Actor {
         clients: Vec<ClientView>,
         force: bool,
     ) {
+        let clients = self.visible_clients(&clients);
         if force || !self.power.is_deep_sleep() {
             self.power.record_emitted_channels(&channels);
             self.power.clear_directory_dirty();
@@ -461,6 +463,7 @@ impl Actor {
         if let Some((channels, clients)) = self.directory.snapshot_clone()
             && channels.iter().any(|channel| channel.id == channel_id)
         {
+            let clients = self.visible_clients(&clients);
             self.power.record_emitted_channels(&channels);
             self.power.clear_directory_dirty();
             self.emit(SessionEvent::Snapshot { channels, clients });
@@ -829,7 +832,7 @@ mod tests {
                         calls.lock().unwrap().push(line.text);
                         Box::pin(async {
                             Err(tsclient_rs::Error::ServerError {
-                                id: "2568".into(),
+                                code: 2568,
                                 server_message: "insufficient client permissions".into(),
                                 extra_message: None,
                                 failed_permission_id: None,
@@ -844,18 +847,16 @@ mod tests {
         tokio::task::LocalSet::new()
             .run_until(async {
                 let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
-                let client = Client::new(
-                    tsclient_rs::generateIdentity(0),
-                    "127.0.0.1:9987".into(),
-                    "Self".into(),
+                let client = super::test_support::connected_test_client(
+                    "Self",
                     tsclient_rs::ClientOptions {
                         line_middleware: vec![Box::new(DenyDirectoryMiddleware {
                             calls: Arc::clone(&calls),
                         })],
                         ..Default::default()
                     },
-                );
-                client.mark_connected();
+                )
+                .await;
 
                 let (mut actor, mut events_rx, _) = power_test_actor();
                 actor.client = Some(Arc::new(client));
@@ -1011,7 +1012,7 @@ mod tests {
                         }
                         Box::pin(async {
                             Err(tsclient_rs::Error::ServerError {
-                                id: "1281".into(),
+                                code: 1281,
                                 server_message: "database empty result set".into(),
                                 extra_message: None,
                                 failed_permission_id: None,
@@ -1033,18 +1034,16 @@ mod tests {
         tokio::task::LocalSet::new()
             .run_until(async {
                 let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
-                let client = Client::new(
-                    tsclient_rs::generateIdentity(0),
-                    "127.0.0.1:9987".into(),
-                    "Self".into(),
+                let client = super::test_support::connected_test_client(
+                    "Self",
                     tsclient_rs::ClientOptions {
                         line_middleware: vec![Box::new(RecordingDirectoryMiddleware {
                             calls: Arc::clone(&calls),
                         })],
                         ..Default::default()
                     },
-                );
-                client.mark_connected();
+                )
+                .await;
 
                 let (mut actor, _events_rx, _) = power_test_actor();
                 actor.client = Some(Arc::new(client));

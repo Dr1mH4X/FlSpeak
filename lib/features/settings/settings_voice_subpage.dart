@@ -200,13 +200,26 @@ mixin _SettingsVoiceSubpageMixin
   );
 }
 
-class _AudioDevicePicker extends ConsumerWidget {
+class _AudioDevicePicker extends ConsumerStatefulWidget {
   const _AudioDevicePicker({required this.output});
 
   final bool output;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<_AudioDevicePicker> createState() => _AudioDevicePickerState();
+}
+
+class _AudioDevicePickerState extends ConsumerState<_AudioDevicePicker> {
+  @override
+  void initState() {
+    super.initState();
+    if (!ref.read(audioDevicesProvider).isLoading) {
+      unawaited(ref.read(audioDevicesProvider.notifier).refresh());
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     final devices = ref.watch(audioDevicesProvider);
     return devices.when(
@@ -258,8 +271,8 @@ class _AudioDevicePicker extends ConsumerWidget {
         ),
       ),
       data: (available) {
-        final list = output ? available.outputs : available.inputs;
-        final selectedId = output
+        final list = widget.output ? available.outputs : available.inputs;
+        final selectedId = widget.output
             ? available.currentOutputId
             : available.currentInputId;
         return Column(

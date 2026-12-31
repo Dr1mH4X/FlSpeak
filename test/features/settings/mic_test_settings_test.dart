@@ -49,6 +49,10 @@ class _MicTestCore extends Fake implements CoreSession {
   Future<List<ServerIconView>> listServerIcons() async => const [];
 
   @override
+  Future<IdentityListView> listIdentities() async =>
+      const IdentityListView(activeIdentityId: '', identities: []);
+
+  @override
   Future<AudioDevicesView> listAudioDevices() async =>
       const AudioDevicesView(inputs: [], outputs: []);
 

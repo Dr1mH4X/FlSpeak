@@ -277,6 +277,7 @@ class SessionPreferences {
     this.noiseSuppression = true,
     this.autoCheckUpdate = true,
     this.closeToTray = true,
+    this.showServerQueryClients = false,
     this.logLevel = AppLogLevel.defaultForBuild,
   }) : _rawHotkeys = hotkeys,
        _rawPttHotkey = pttHotkey,
@@ -285,18 +286,27 @@ class SessionPreferences {
   /// 没有设置过昵称时的默认值。
   static const fallbackNickname = 'FlSpeakUser';
 
+  /// 将原始昵称归一化为展示/提交值（空白时回退默认昵称）。
+  static String normalizeNickname(String raw) {
+    final trimmed = raw.trim();
+    return trimmed.isEmpty ? fallbackNickname : trimmed;
+  }
+
   /// 旧版默认值；已持久化的文件里可能出现，读取时按未设置处理。
   static const _legacyFallbackNickname = 'ts-client';
 
-  final String nickname;
-
-  /// 用户是否显式设置过昵称；占位昵称与旧版默认值都视为未设置。
-  bool get hasExplicitNickname {
-    final trimmed = nickname.trim();
+  /// 判断给定昵称是否属于用户显式设置的名字（排除占位昵称与旧版默认值）。
+  static bool isExplicitNickname(String raw) {
+    final trimmed = raw.trim();
     return trimmed.isNotEmpty &&
         trimmed != fallbackNickname &&
         trimmed != _legacyFallbackNickname;
   }
+
+  final String nickname;
+
+  /// 用户是否显式设置过昵称；占位昵称与旧版默认值都视为未设置。
+  bool get hasExplicitNickname => isExplicitNickname(nickname);
 
   /// 服务器 id → 最近一次成功连接的时间，仅用于排序与「上次连接」。
   final Map<String, DateTime> lastConnected;
@@ -422,6 +432,7 @@ class SessionPreferences {
   final bool noiseSuppression;
   final bool autoCheckUpdate;
   final bool closeToTray;
+  final bool showServerQueryClients;
   final AppLogLevel logLevel;
 
   SessionPreferences copyWith({
@@ -452,6 +463,7 @@ class SessionPreferences {
     bool? noiseSuppression,
     bool? autoCheckUpdate,
     bool? closeToTray,
+    bool? showServerQueryClients,
     AppLogLevel? logLevel,
   }) {
     final (resolvedHotkeys, resolvedPttHotkey) = _resolveHotkeys(
@@ -497,6 +509,8 @@ class SessionPreferences {
       noiseSuppression: noiseSuppression ?? this.noiseSuppression,
       autoCheckUpdate: autoCheckUpdate ?? this.autoCheckUpdate,
       closeToTray: closeToTray ?? this.closeToTray,
+      showServerQueryClients:
+          showServerQueryClients ?? this.showServerQueryClients,
       logLevel: logLevel ?? this.logLevel,
     );
   }
@@ -606,6 +620,7 @@ class SessionPreferences {
     'noiseSuppression': noiseSuppression,
     'autoCheckUpdate': autoCheckUpdate,
     'closeToTray': closeToTray,
+    'showServerQueryClients': showServerQueryClients,
     'logLevel': logLevel.id,
   };
 
@@ -770,6 +785,7 @@ class SessionPreferences {
         : json['noiseSuppression'];
     final rawAutoCheckUpdate = ui['autoCheckUpdate'];
     final rawCloseToTray = ui['closeToTray'];
+    final rawShowServerQueryClients = ui['showServerQueryClients'];
     return SessionPreferences(
       nickname: nickname.isEmpty || nickname == _legacyFallbackNickname
           ? fallbackNickname
@@ -825,6 +841,9 @@ class SessionPreferences {
           : true,
       autoCheckUpdate: rawAutoCheckUpdate is bool ? rawAutoCheckUpdate : true,
       closeToTray: rawCloseToTray is bool ? rawCloseToTray : true,
+      showServerQueryClients: rawShowServerQueryClients is bool
+          ? rawShowServerQueryClients
+          : false,
       logLevel: AppLogLevel.fromId(ui['logLevel']),
     );
   }
@@ -1127,6 +1146,17 @@ class PreferencesController extends Notifier<SessionPreferences> {
     _update(state.copyWith(nickname: value));
   }
 
+  /// 仅在内存中同步 Rust 侧镜像写入的激活身份昵称，不触发二次写盘。
+  void syncMirroredNickname(String nickname) {
+    final normalized = SessionPreferences.normalizeNickname(nickname);
+    // 递增代次使在途异步保存返回旧昵称时不再回滚当前内存中的镜像昵称。
+    _persistGeneration++;
+    if (normalized == state.nickname) {
+      return;
+    }
+    state = state.copyWith(nickname: normalized);
+  }
+
   /// `null` 表示跟随系统。
   void setLocale(String? code) {
     if (code == state.locale) {
@@ -1300,6 +1330,13 @@ class PreferencesController extends Notifier<SessionPreferences> {
       return;
     }
     _update(state.copyWith(closeToTray: enabled));
+  }
+
+  void setShowServerQueryClients(bool enabled) {
+    if (enabled == state.showServerQueryClients) {
+      return;
+    }
+    _update(state.copyWith(showServerQueryClients: enabled));
   }
 
   void setNoiseSuppression(bool enabled) {

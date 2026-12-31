@@ -207,14 +207,17 @@ enum AvatarDiskJob {
     },
     LoadSelfSnapshot {
         store_path: PathBuf,
+        identity_id: String,
         on_done: Box<dyn FnOnce(Option<Vec<u8>>) + Send>,
     },
     SaveSelfSnapshot {
         store_path: PathBuf,
+        identity_id: String,
         bytes: Vec<u8>,
     },
     ClearSelfSnapshot {
         store_path: PathBuf,
+        identity_id: String,
     },
     ClearAll {
         store_path: PathBuf,
@@ -281,23 +284,33 @@ impl DiskJob for AvatarDiskJob {
             }
             AvatarDiskJob::LoadSelfSnapshot {
                 store_path,
+                identity_id,
                 on_done,
             } => {
-                on_done(self_avatar::load(&store_path));
+                on_done(self_avatar::load(&store_path, &identity_id));
             }
-            AvatarDiskJob::SaveSelfSnapshot { store_path, bytes } => {
-                if let Err(error) = self_avatar::save(&store_path, &bytes) {
+            AvatarDiskJob::SaveSelfSnapshot {
+                store_path,
+                identity_id,
+                bytes,
+            } => {
+                if let Err(error) = self_avatar::save(&store_path, &identity_id, &bytes) {
                     tracing::warn!(
                         target: "session",
+                        identity_id = %identity_id,
                         error = %error,
                         "failed to save the self avatar snapshot"
                     );
                 }
             }
-            AvatarDiskJob::ClearSelfSnapshot { store_path } => {
-                if let Err(error) = self_avatar::clear(&store_path) {
+            AvatarDiskJob::ClearSelfSnapshot {
+                store_path,
+                identity_id,
+            } => {
+                if let Err(error) = self_avatar::clear(&store_path, &identity_id) {
                     tracing::warn!(
                         target: "session",
+                        identity_id = %identity_id,
                         error = %error,
                         "failed to clear the self avatar snapshot"
                     );
@@ -409,20 +422,34 @@ impl AvatarDiskQueue {
     pub(crate) fn load_self_snapshot(
         &self,
         store_path: PathBuf,
+        identity_id: String,
         on_done: impl FnOnce(Option<Vec<u8>>) + Send + 'static,
     ) {
         self.dispatch(AvatarDiskJob::LoadSelfSnapshot {
             store_path,
+            identity_id,
             on_done: Box::new(on_done),
         });
     }
 
-    pub(crate) fn save_self_snapshot(&self, store_path: PathBuf, bytes: Vec<u8>) {
-        self.dispatch(AvatarDiskJob::SaveSelfSnapshot { store_path, bytes });
+    pub(crate) fn save_self_snapshot(
+        &self,
+        store_path: PathBuf,
+        identity_id: String,
+        bytes: Vec<u8>,
+    ) {
+        self.dispatch(AvatarDiskJob::SaveSelfSnapshot {
+            store_path,
+            identity_id,
+            bytes,
+        });
     }
 
-    pub(crate) fn clear_self_snapshot(&self, store_path: PathBuf) {
-        self.dispatch(AvatarDiskJob::ClearSelfSnapshot { store_path });
+    pub(crate) fn clear_self_snapshot(&self, store_path: PathBuf, identity_id: String) {
+        self.dispatch(AvatarDiskJob::ClearSelfSnapshot {
+            store_path,
+            identity_id,
+        });
     }
 
     #[cfg(test)]
@@ -689,30 +716,30 @@ mod tests {
         let (dir, store_path) = temp_store_path("self-snapshot");
         let queue = AvatarDiskQueue::new();
 
-        queue.save_self_snapshot(store_path.clone(), PNG_A.to_vec());
+        queue.save_self_snapshot(store_path.clone(), "default".into(), PNG_A.to_vec());
         let (tx, rx) = tokio::sync::oneshot::channel();
-        queue.load_self_snapshot(store_path.clone(), move |bytes| {
+        queue.load_self_snapshot(store_path.clone(), "default".into(), move |bytes| {
             let _ = tx.send(bytes);
         });
         assert_eq!(rx.await.unwrap(), Some(PNG_A.to_vec()));
 
-        queue.save_self_snapshot(store_path.clone(), PNG_B.to_vec());
+        queue.save_self_snapshot(store_path.clone(), "default".into(), PNG_B.to_vec());
         let (tx, rx) = tokio::sync::oneshot::channel();
-        queue.load_self_snapshot(store_path.clone(), move |bytes| {
+        queue.load_self_snapshot(store_path.clone(), "default".into(), move |bytes| {
             let _ = tx.send(bytes);
         });
         assert_eq!(rx.await.unwrap(), Some(PNG_B.to_vec()));
 
         queue.prune_orphans(store_path.clone(), Vec::new());
         let (tx, rx) = tokio::sync::oneshot::channel();
-        queue.load_self_snapshot(store_path.clone(), move |bytes| {
+        queue.load_self_snapshot(store_path.clone(), "default".into(), move |bytes| {
             let _ = tx.send(bytes);
         });
         assert_eq!(rx.await.unwrap(), Some(PNG_B.to_vec()));
 
-        queue.clear_self_snapshot(store_path.clone());
+        queue.clear_self_snapshot(store_path.clone(), "default".into());
         let (tx, rx) = tokio::sync::oneshot::channel();
-        queue.load_self_snapshot(store_path.clone(), move |bytes| {
+        queue.load_self_snapshot(store_path.clone(), "default".into(), move |bytes| {
             let _ = tx.send(bytes);
         });
         assert_eq!(rx.await.unwrap(), None);

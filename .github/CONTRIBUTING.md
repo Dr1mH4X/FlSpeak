@@ -54,7 +54,7 @@ Run formatting, clippy, analysis, and tests across Dart, Rust, and website:
 just check
 ```
 
-For FFI codegen, raw Rust/Flutter commands, CI-equivalent checks, and testing conventions, see [docs/development.md](docs/development.md).
+For FFI codegen, raw Rust/Flutter commands, CI-equivalent checks, and testing conventions, see [docs/development.md](../docs/development.md).
 
 ## Commit & PR Guidelines
 

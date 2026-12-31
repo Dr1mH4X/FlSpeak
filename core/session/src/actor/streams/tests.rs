@@ -22,12 +22,15 @@ async fn run_local<F: Future>(fut: F) -> F::Output {
 }
 
 fn make_client() -> Arc<Client> {
-    Arc::new(Client::new(
-        tsclient_rs::generateIdentity(0),
-        "127.0.0.1:9987".into(),
-        "Self".into(),
-        ClientOptions::default(),
-    ))
+    Arc::new(
+        Client::new(
+            tsclient_rs::generate_identity_sync(0).unwrap(),
+            "127.0.0.1:9987".into(),
+            "Self".into(),
+            ClientOptions::default(),
+        )
+        .unwrap(),
+    )
 }
 
 fn stream_info(id: &str, client_id: i32, name: &str) -> StreamInfo {
@@ -193,7 +196,6 @@ struct FakeViewerPeerShared {
     closed: AtomicBool,
     candidates: Mutex<Vec<IceCandidate>>,
     send_error: Mutex<Option<StreamError>>,
-    kicks: Mutex<Vec<u16>>,
 }
 
 #[derive(Clone)]
@@ -217,10 +219,6 @@ impl FakeViewerPeerControl {
 
     fn set_send_error(&self, error: Option<StreamError>) {
         *self.shared.send_error.lock().unwrap() = error;
-    }
-
-    fn kicks(&self) -> Vec<u16> {
-        self.shared.kicks.lock().unwrap().clone()
     }
 }
 
@@ -271,18 +269,6 @@ impl ViewerPeerBackend for FakeViewerPeerBackend {
             Ok(())
         })
     }
-
-    fn kick<'a>(
-        &'a self,
-        reason: u16,
-    ) -> Pin<Box<dyn Future<Output = Result<(), StreamError>> + 'a>> {
-        let shared = Arc::clone(&self.shared);
-        Box::pin(async move {
-            shared.kicks.lock().unwrap().push(reason);
-            shared.closed.store(true, Ordering::Release);
-            Ok(())
-        })
-    }
 }
 
 fn fake_viewer_peer(stream_id: &str) -> (ViewerPeerHandle, FakeViewerPeerControl) {
@@ -291,7 +277,6 @@ fn fake_viewer_peer(stream_id: &str) -> (ViewerPeerHandle, FakeViewerPeerControl
         closed: AtomicBool::new(false),
         candidates: Mutex::new(Vec::new()),
         send_error: Mutex::new(None),
-        kicks: Mutex::new(Vec::new()),
     });
     let backend = FakeViewerPeerBackend {
         stream_id: stream_id.to_string(),
@@ -514,7 +499,6 @@ struct FakeStreamsState {
     supported: bool,
     infos: std::collections::BTreeMap<String, StreamInfo>,
     bus_tx: Option<mpsc::UnboundedSender<StreamsEvent>>,
-    refreshed: Vec<u16>,
     watch_calls: Vec<String>,
     watch_hook: Option<WatchHook>,
     publish_pending: bool,
@@ -536,7 +520,6 @@ impl FakeStreams {
                 supported: true,
                 infos: std::collections::BTreeMap::new(),
                 bus_tx: None,
-                refreshed: Vec::new(),
                 watch_calls: Vec::new(),
                 watch_hook: None,
                 publish_pending: false,
@@ -587,10 +570,6 @@ impl FakeStreams {
         self.emit_stream_event(StreamsEvent::Started(info));
     }
 
-    fn refreshed(&self) -> Vec<u16> {
-        self.state.lock().unwrap().refreshed.clone()
-    }
-
     fn watch_calls(&self) -> Vec<String> {
         self.state.lock().unwrap().watch_calls.clone()
     }
@@ -631,10 +610,6 @@ impl StreamSessionBackend for FakeStreams {
         self.state.lock().unwrap().infos.get(id).cloned()
     }
 
-    fn refresh_client(&self, client_id: u16) {
-        self.state.lock().unwrap().refreshed.push(client_id);
-    }
-
     fn subscribe(&self) -> Box<dyn StreamEventSource<StreamsEvent>> {
         let (tx, rx) = mpsc::unbounded_channel();
         self.state.lock().unwrap().bus_tx = Some(tx);
@@ -667,7 +642,7 @@ impl StreamSessionBackend for FakeStreams {
                 } else {
                     std::future::pending::<()>().await;
                 }
-                Err(StreamError::Aborted)
+                Err(StreamError::Aborted(None))
             })
         } else {
             unreachable!()
@@ -691,7 +666,7 @@ impl StreamSessionBackend for FakeStreams {
                 } else {
                     std::future::pending::<()>().await;
                 }
-                Err(StreamError::Aborted)
+                Err(StreamError::Aborted(None))
             })
         }
     }
@@ -704,7 +679,6 @@ impl StreamSessionBackend for FakeStreams {
 fn actor_with_streams(streams: &FakeStreams) -> Actor {
     let mut actor = audio_actor();
     let client = make_client();
-    client.mark_connected();
     actor.client = Some(Arc::clone(&client));
     actor.self_client_id = Some(1);
     actor.self_channel_id = 5;
@@ -1044,10 +1018,10 @@ async fn switching_channel_after_subscribe_all_failure_handles_enter_and_stream_
         actor
             .handle_signal(SessionSignal::ClientJoined {
                 epoch,
-                client: ClientView::from(ClientInfo {
+                client: Box::new(ClientView::from(ClientInfo {
                     is_streaming: Some(true),
                     ..client_info(9, 8, "Peer9")
-                }),
+                })),
                 avatar_hash: None,
             })
             .await;
@@ -1072,10 +1046,10 @@ async fn switching_channel_after_subscribe_all_failure_handles_enter_and_stream_
         actor
             .handle_signal(SessionSignal::ClientJoined {
                 epoch,
-                client: ClientView::from(ClientInfo {
+                client: Box::new(ClientView::from(ClientInfo {
                     is_streaming: Some(true),
                     ..client_info(10, 8, "Peer10")
-                }),
+                })),
                 avatar_hash: None,
             })
             .await;
@@ -1193,7 +1167,7 @@ async fn peer_move_leave_unsupported_and_reset_cleanup() {
                 if let Some(abort) = options.abort {
                     abort.wait_for_abort().await;
                 }
-                Err(StreamError::Aborted)
+                Err(StreamError::Aborted(None))
             })
         }));
         join_stream_command(&mut actor, "s1", 2)
@@ -1316,7 +1290,7 @@ async fn joining_cancel_awaits_graceful_cleanup_and_allows_immediate_rewatch() {
                         second_abort_observed.store(true, Ordering::Release);
                     }
                     guard.1 = true;
-                    Err(StreamError::Aborted)
+                    Err(StreamError::Aborted(None))
                 })
             }
         }));
@@ -1415,7 +1389,6 @@ async fn peer_moved_and_client_updated_refresh_missing_streams() {
             })
             .await;
 
-        assert_eq!(streams.refreshed(), vec![2]);
         let updates = drain_stream_events(&mut events);
         let last = updates.last().expect("stream projection update").0.clone();
         assert_eq!(last.len(), 1);
@@ -1430,17 +1403,12 @@ async fn peer_moved_and_client_updated_refresh_missing_streams() {
                         input_muted: tsclient_rs::Patch::Set(true),
                         ..Default::default()
                     },
-                    current: Some(ClientInfo {
-                        input_muted: Some(true),
-                        ..client_info(2, 9, "Peer2")
-                    }),
                     invoker_id: 0,
                     invoker_name: String::new(),
                     invoker_uid: String::new(),
                 }),
             })
             .await;
-        assert_eq!(streams.refreshed(), vec![2]);
 
         actor
             .handle_signal(SessionSignal::ClientMoved {
@@ -1557,7 +1525,7 @@ async fn client_joined_preserves_is_streaming() {
         actor
             .handle_signal(SessionSignal::ClientJoined {
                 epoch: actor.connection_epoch,
-                client: joined,
+                client: Box::new(joined),
                 avatar_hash: None,
             })
             .await;
@@ -1952,7 +1920,6 @@ async fn kick_stream_viewer_and_pending_request_closure_emit_events() {
             .await;
         pump_actor_signals(&mut actor).await;
         assert!(kick_rx.await.expect("kick reply").is_ok());
-        assert_eq!(peer.kicks(), vec![1]);
         assert!(peer.closed());
         let kicked_events = drain_all_events(&mut events);
         assert!(kicked_events.iter().any(|ev| matches!(

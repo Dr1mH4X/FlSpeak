@@ -577,6 +577,7 @@ impl Actor {
                 let _ = self.voice.set_ptt_active(false);
             }
         }
+        self.sync_voice_gate();
         self.voice_report
             .mark_dirty(dirty_mask, ReportInstant::now());
         self.emit_voice_state();
@@ -687,9 +688,9 @@ impl Actor {
 
         let sent = self.local_voice_flags();
         let props = sent.to_update_properties();
-        let result = match tsclient_rs::update_client(&client, &props).await {
+        let result = match tsclient_rs::update_client(&*client, &props, None).await {
             Ok(()) => Ok(()),
-            Err(tsclient_rs::Error::ServerError { ref id, .. }) if id == "0" => Ok(()),
+            Err(tsclient_rs::Error::ServerError { code: 0, .. }) => Ok(()),
             Err(err) => Err(err),
         };
         match result {
@@ -761,6 +762,7 @@ impl Actor {
         if !enabled {
             self.voice_state.ptt_active = false;
         }
+        self.sync_voice_gate();
         self.emit_voice_state();
         Ok(())
     }

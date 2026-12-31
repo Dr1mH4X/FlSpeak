@@ -28,11 +28,14 @@ import 'package:flspeak/features/settings/settings_page.dart';
 import 'package:flspeak/features/workspace/widgets/channel_pane.dart';
 import 'package:flspeak/features/workspace/widgets/chat_pane.dart';
 import 'package:flspeak/features/workspace/workspace_page.dart';
+
+import '../support/fake_android_app_lifecycle.dart';
 import 'package:flspeak/l10n/app_localizations.dart';
 import 'package:flspeak/router.dart';
 import 'package:flspeak/widgets/app_navigation_sidebar.dart';
 import 'package:flspeak/widgets/common.dart';
 import 'package:flspeak/widgets/compact_navigation_shell.dart';
+import 'package:flspeak/widgets/monogram.dart';
 import 'package:flspeak/widgets/prism.dart';
 import 'package:flspeak_ffi/flspeak_ffi.dart';
 
@@ -43,11 +46,17 @@ class _Core extends Fake implements CoreSession {}
 class _Session extends SessionController {
   _Session([this._initial = const SessionView()]);
   final SessionView _initial;
+  int sampleNetworkCalls = 0;
 
   @override
   SessionView build() => _initial;
 
   void setView(SessionView next) => state = next;
+
+  @override
+  Future<void> sampleNetwork() async {
+    sampleNetworkCalls++;
+  }
 
   @override
   Future<bool> joinChannel(int channelId, {String? password}) async {
@@ -123,22 +132,6 @@ class _Session extends SessionController {
 class _Update extends UpdateController {
   @override
   UpdateStateView build() => const UpdateStateView(available: false);
-}
-
-class _FakeLifecycle implements AndroidAppLifecycleGateway {
-  int moveToBackgroundCalls = 0;
-  int exitAppCalls = 0;
-
-  @override
-  Future<bool> moveToBackground() async {
-    moveToBackgroundCalls++;
-    return true;
-  }
-
-  @override
-  Future<void> exitApp() async {
-    exitAppCalls++;
-  }
 }
 
 class _Viewer extends StreamViewerController {
@@ -553,7 +546,7 @@ void main() {
       debugDefaultTargetPlatformOverride = TargetPlatform.android;
       addTearDown(() => debugDefaultTargetPlatformOverride = null);
 
-      final lifecycle = _FakeLifecycle();
+      final lifecycle = FakeAndroidAppLifecycle();
       final viewer = _Viewer();
       final container = await _mountCompactApp(
         tester,
@@ -610,7 +603,7 @@ void main() {
       debugDefaultTargetPlatformOverride = TargetPlatform.android;
       addTearDown(() => debugDefaultTargetPlatformOverride = null);
 
-      final lifecycle = _FakeLifecycle();
+      final lifecycle = FakeAndroidAppLifecycle();
       final container = await _mountCompactApp(
         tester,
         lifecycle: lifecycle,
@@ -678,7 +671,7 @@ void main() {
       addTearDown(() => debugDefaultTargetPlatformOverride = null);
 
       var now = DateTime(2026, 1, 1, 12, 0, 0);
-      final lifecycle = _FakeLifecycle();
+      final lifecycle = FakeAndroidAppLifecycle();
       final container = await _mountCompactApp(
         tester,
         lifecycle: lifecycle,
@@ -728,7 +721,7 @@ void main() {
       debugDefaultTargetPlatformOverride = TargetPlatform.android;
       addTearDown(() => debugDefaultTargetPlatformOverride = null);
 
-      final lifecycle = _FakeLifecycle();
+      final lifecycle = FakeAndroidAppLifecycle();
       final container = await _mountCompactApp(
         tester,
         size: const Size(1000, 800),
@@ -770,6 +763,178 @@ void main() {
       await tester.pumpAndSettle();
       expect(lifecycle.moveToBackgroundCalls, 1);
       expect(lifecycle.exitAppCalls, 0);
+    },
+  );
+
+  testWidgets(
+    'compact workspace header omits overflow menu, opens server menu from avatar trigger, and pops network telemetry below status dot',
+    (tester) async {
+      final container = await _mountCompactApp(
+        tester,
+        size: const Size(390, 844),
+        sessionView: SessionView(
+          state: const CoreSessionState.connected(clientId: 1, channelId: 1),
+          activeServerId: 'srv-1',
+          network: NetworkTelemetry(
+            roundTripMs: 28,
+            jitterMs: 3,
+            lossInPercent: 0,
+            lossOutPercent: 0,
+            recentFailurePercent: 0,
+            probesSent: 10,
+            probesFailed: 0,
+            connectedSeconds: 65,
+            sampledAt: DateTime(2026, 11, 6, 12).millisecondsSinceEpoch,
+          ),
+          servers: const [
+            ServerProfileView(
+              id: 'srv-1',
+              label: '测试语音服务器',
+              host: '127.0.0.1',
+              port: 9987,
+            ),
+          ],
+          channels: const [
+            ChannelView(id: 1, parentId: 0, name: '大厅', description: ''),
+          ],
+          clients: const [
+            ClientView(id: 1, nickname: 'Tester', uid: 'tester', channelId: 1),
+          ],
+        ),
+      );
+
+      container.read(routerProvider).go(AppRoutes.workspace);
+      await tester.pumpAndSettle();
+
+      final serverTrigger = find.byKey(
+        const ValueKey('compact-server-menu-trigger'),
+      );
+      final networkTrigger = find.byKey(
+        const ValueKey('compact-network-status-trigger'),
+      );
+      expect(serverTrigger, findsOneWidget);
+      expect(
+        find.descendant(of: serverTrigger, matching: find.byType(ServerBadge)),
+        findsOneWidget,
+      );
+      expect(networkTrigger, findsOneWidget);
+      // Top bar omits the old standalone overflow button and verbose ping text.
+      expect(
+        find.bySemanticsLabel(
+          UiLocalizations.of(tester.element(serverTrigger)).more,
+        ),
+        findsNothing,
+      );
+      expect(find.text(_zh.networkMilliseconds('28')), findsNothing);
+
+      // Tapping server avatar/name opens menu in order: edit -> icon -> privilege key.
+      await tester.tap(serverTrigger);
+      await tester.pumpAndSettle();
+
+      final editFinder = find.text(_zh.serverEdit);
+      final iconFinder = find.text(_zh.serverIconChange);
+      final keyFinder = find.text(_zh.privilegeKeyMenu);
+      expect(editFinder, findsOneWidget);
+      expect(iconFinder, findsOneWidget);
+      expect(keyFinder, findsOneWidget);
+      expect(
+        tester.getTopLeft(editFinder).dy,
+        lessThan(tester.getTopLeft(iconFinder).dy),
+      );
+      expect(
+        tester.getTopLeft(iconFinder).dy,
+        lessThan(tester.getTopLeft(keyFinder).dy),
+      );
+
+      await tester.tap(keyFinder);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('privilege-key-field')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('privilege-key-cancel')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('privilege-key-field')), findsNothing);
+
+      // Tapping network dot pops compact telemetry popover downward hugging content height.
+      final session = container.read(sessionViewProvider.notifier) as _Session;
+      final dotRect = tester.getRect(networkTrigger);
+      await tester.tap(networkTrigger);
+      await tester.pumpAndSettle();
+
+      final panelFinder = find.byKey(const ValueKey('network-telemetry-panel'));
+      expect(panelFinder, findsOneWidget);
+      final panelRect = tester.getRect(panelFinder);
+      expect(panelRect.top, greaterThanOrEqualTo(dotRect.bottom));
+      expect(panelRect.height, lessThan(320));
+      expect(find.byIcon(Icons.push_pin_outlined), findsNothing);
+      expect(session.sampleNetworkCalls, greaterThanOrEqualTo(1));
+
+      await tester.tap(find.byIcon(Icons.close_rounded));
+      await tester.pumpAndSettle();
+      expect(panelFinder, findsNothing);
+
+      final samplesAfterClose = session.sampleNetworkCalls;
+      await tester.pump(const Duration(seconds: 3));
+      expect(session.sampleNetworkCalls, samplesAfterClose);
+    },
+  );
+
+  testWidgets(
+    'compact workspace channel tree scrolls under FloatingHeader while clearing header initially',
+    (tester) async {
+      final container = await _mountCompactApp(
+        tester,
+        size: const Size(390, 640),
+        sessionView: SessionView(
+          state: const CoreSessionState.connected(clientId: 1, channelId: 1),
+          activeServerId: 'srv-1',
+          voiceInputReady: false,
+          servers: const [
+            ServerProfileView(
+              id: 'srv-1',
+              label: '测试语音服务器',
+              host: '127.0.0.1',
+              port: 9987,
+            ),
+          ],
+          channels: [
+            for (var i = 1; i <= 24; i++)
+              ChannelView(id: i, parentId: 0, name: '频道 $i', description: ''),
+          ],
+          clients: const [
+            ClientView(id: 1, nickname: 'Tester', uid: 'tester', channelId: 1),
+          ],
+        ),
+      );
+
+      container.read(routerProvider).go(AppRoutes.workspace);
+      await tester.pumpAndSettle();
+
+      final headerFinder = find.byType(FloatingHeader);
+      final scrollFinder = find.descendant(
+        of: find.byType(ChannelPanel),
+        matching: find.byType(CustomScrollView),
+      );
+      expect(headerFinder, findsOneWidget);
+      expect(scrollFinder, findsOneWidget);
+
+      final barRect = tester.getRect(find.byType(ScaffoldBar));
+      final scrollRect = tester.getRect(scrollFinder);
+      final micChipFinder = find.text(_zh.voiceMicUnavailable);
+      expect(scrollRect.top, 0);
+      expect(
+        tester.getRect(micChipFinder).top,
+        greaterThanOrEqualTo(barRect.bottom),
+      );
+
+      await tester.drag(scrollFinder, const Offset(0, -110));
+      await tester.pumpAndSettle();
+
+      final scrollable = tester.state<ScrollableState>(
+        find.descendant(of: scrollFinder, matching: find.byType(Scrollable)),
+      );
+      expect(scrollable.position.pixels, greaterThan(0));
+      final firstChannelRect = tester.getRect(find.text('频道 1'));
+      expect(firstChannelRect.top, lessThan(barRect.bottom));
+      expect(firstChannelRect.bottom, greaterThan(0));
     },
   );
 }

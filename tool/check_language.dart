@@ -4,7 +4,7 @@ import 'package:path/path.dart' as p;
 
 /// 仓库内编写的日志、错误、测试输出与工具输出必须为英文。
 ///
-/// 注释与 `arb/` 本地化文案不在此检查范围内；测试里的中文 UI 夹具只允许
+/// 注释与 `assets/arb/` 本地化文案不在此检查范围内；测试里的中文 UI 夹具只允许
 /// 出现在显式验证中文 locale 的断言中，因此扫描器只检查会进入测试输出的
 /// 描述、失败消息与打印调用。
 void main(List<String> arguments) {
@@ -85,14 +85,11 @@ List<LanguageViolation> scanRepository(Directory root) {
 }
 
 Iterable<File> _sourceFiles(Directory root) sync* {
-  final setup = File(p.join(root.path, 'setup.dart'));
-  if (setup.existsSync()) yield setup;
   final roots = <String>[
     p.join(root.path, 'core'),
     p.join(root.path, 'plugins', 'flspeak_ffi', 'rust', 'src'),
     p.join(root.path, 'lib'),
     p.join(root.path, 'test'),
-    p.join(root.path, 'integration_test'),
     p.join(root.path, 'tool'),
     p.join(root.path, '.github', 'workflows'),
   ];

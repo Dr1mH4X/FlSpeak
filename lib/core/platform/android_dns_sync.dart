@@ -1,10 +1,11 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/services.dart';
 import 'package:flspeak_ffi/flspeak_ffi.dart';
 
 import '../logging/logger.dart';
+import 'android_app_lifecycle.dart';
 
 /// 同步 Android 活跃网络的 DNS 上游地址到 Rust 解析器。
 class AndroidDnsSync {
@@ -22,7 +23,7 @@ class AndroidDnsSync {
   static Future<void> initialize({
     void Function(List<String> servers)? onUpdate,
   }) async {
-    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
+    if (!isAndroidPlatform()) {
       return;
     }
 
@@ -55,7 +56,7 @@ class AndroidDnsSync {
   static Future<void> refresh({
     void Function(List<String> servers)? onUpdate,
   }) async {
-    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
+    if (!isAndroidPlatform()) {
       return;
     }
     final apply =

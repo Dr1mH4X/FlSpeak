@@ -47,6 +47,7 @@ impl Actor {
         if self.capture_active && !self.voice_state.testing_mic {
             let _ = self.voice.stop_capture();
             self.capture_active = false;
+            self.sync_voice_gate();
         }
         self.voice_state.message = Some(notice.to_string());
         self.emit_voice_state();
@@ -175,6 +176,10 @@ impl Actor {
                     }
                     AudioStage::Codec => {}
                 }
+                false
+            }
+            AudioEvent::DeviceTopologyChanged => {
+                self.schedule_audio_topology_changed(false);
                 false
             }
             AudioEvent::Error { stage, message } => {
@@ -632,7 +637,7 @@ fn send_voice_packet(client: &Client, data: Vec<u8>, codec: i32) {
 
 pub(in crate::actor) fn handle_send_voice_error(err: tsclient_rs::Error) {
     match err {
-        tsclient_rs::Error::NotConnected => {}
+        tsclient_rs::Error::NotConnected(_) => {}
         tsclient_rs::Error::VoiceFrameTooLarge { size, max_size } => {
             tracing::warn!(
                 target: "session",

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flspeak_ffi/flspeak_ffi.dart';
 import 'package:material_ui/material_ui.dart'
     hide
@@ -14,6 +16,7 @@ import '../../../core/channel_display.dart';
 import '../../../core/models.dart';
 import '../../../core/notices.dart';
 import '../../../core/providers.dart';
+import '../../../core/web_panel.dart';
 import '../../../l10n/app_localizations.dart';
 import '../../../theme/app_theme.dart';
 import '../../../widgets/ai_aura.dart';
@@ -22,9 +25,10 @@ import '../../../widgets/monogram.dart';
 import '../../../widgets/avatar_dialog.dart';
 import '../../../widgets/prism.dart' hide Divider;
 import 'member_avatar.dart';
+import 'web_panel_dialog.dart';
 
 /// 工作区详情面板中的极简用户资料视图。
-class MemberDetailsPane extends ConsumerWidget {
+class MemberDetailsPane extends ConsumerStatefulWidget {
   const MemberDetailsPane({
     required this.client,
     this.isOffline = false,
@@ -35,43 +39,80 @@ class MemberDetailsPane extends ConsumerWidget {
   final bool isOffline;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<MemberDetailsPane> createState() => _MemberDetailsPaneState();
+}
+
+class _MemberDetailsPaneState extends ConsumerState<MemberDetailsPane> {
+  String? _requestedPanelPeerKey;
+
+  void _maybeRequestWebPanel(
+    ClientView member, {
+    required bool connected,
+    required bool isSelf,
+  }) {
+    if (widget.isOffline ||
+        !connected ||
+        isSelf ||
+        member.uid.isEmpty ||
+        member.webPanel != null ||
+        !member.capabilities.contains(kWebPanelCapability)) {
+      return;
+    }
+    final key = '${member.id}:${member.uid}';
+    if (_requestedPanelPeerKey == key) return;
+    _requestedPanelPeerKey = key;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      unawaited(
+        ref
+            .read(sessionViewProvider.notifier)
+            .fetchWebPanel(member.id, member.uid),
+      );
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     final scheme = context.scheme;
     final texts = context.texts;
     final compact = context.isCompact;
     final padding = EdgeInsets.all(compact ? 16.0 : 24.0);
 
+    final connected = ref.watch(
+      sessionViewProvider.select((view) => view.connected),
+    );
     final live = ref.watch(
       sessionViewProvider.select((view) {
-        if (isOffline || !view.connected) return null;
+        if (widget.isOffline || !view.connected) return null;
         for (final peer in view.clients) {
-          if (peer.id == client.id && peer.uid == client.uid) {
+          if (peer.id == widget.client.id && peer.uid == widget.client.uid) {
             return peer;
           }
         }
         return null;
       }),
     );
-    final member = live ?? client;
+    final member = live ?? widget.client;
     final channel = ref.watch(
       sessionViewProvider.select((view) => view.channelById(member.channelId)),
     );
     final isSelf = ref.watch(
       sessionViewProvider.select(
         (view) =>
-            !isOffline &&
+            !widget.isOffline &&
             view.connected &&
             view.selfClientId == member.id &&
             member.uid.isNotEmpty,
       ),
     );
+    _maybeRequestWebPanel(member, connected: connected, isSelf: isSelf);
     final (:locallyMuted, :volumeOffsetPercent) = ref.watch(
       sessionViewProvider.select(
         (view) => (
-          locallyMuted:
-              member.id != view.selfClientId && view.isLocallyMuted(member.uid),
-          volumeOffsetPercent: member.id == view.selfClientId
+          locallyMuted: view.isClientLocallyMutedVisible(member),
+          volumeOffsetPercent:
+              member.isServerQuery || member.id == view.selfClientId
               ? 0
               : view.memberVolumeOffsetFor(member.uid),
         ),
@@ -79,10 +120,48 @@ class MemberDetailsPane extends ConsumerWidget {
     );
     final isSpeaking = ref.watch(
       sessionViewProvider.select(
-        (view) => !isOffline && view.isClientSpeakingVisible(member),
+        (view) => !widget.isOffline && view.isClientSpeakingVisible(member),
       ),
     );
+    final canLoadGroups =
+        !widget.isOffline && connected && live != null && member.uid.isNotEmpty;
+    final groups = canLoadGroups
+        ? ref
+                  .watch(
+                    memberGroupsProvider((
+                      clientId: member.id,
+                      uid: member.uid,
+                    )),
+                  )
+                  .asData
+                  ?.value ??
+              const <MemberGroupView>[]
+        : const <MemberGroupView>[];
+    final ownedServerGroups = [
+      for (final group in groups)
+        if (group.kind == GroupKind.server && group.member) group,
+    ];
+    MemberGroupView? ownedChannelGroup;
+    for (final group in groups) {
+      if (group.kind == GroupKind.channel && group.member) {
+        ownedChannelGroup = group;
+        if (!group.inherited) break;
+      }
+    }
+    final ownedGroups = <MemberGroupView>[
+      ...ownedServerGroups,
+      ?ownedChannelGroup,
+    ];
     final isAi = isTsClawClient(member);
+    final showWebPanel =
+        !widget.isOffline &&
+        !isSelf &&
+        connected &&
+        clientSupportsWebPanel(member);
+    final panelLabel =
+        member.webPanel?.title != null && member.webPanel!.title!.isNotEmpty
+        ? member.webPanel!.title!
+        : l10n.webPanelOpenAction;
     final avatar = SessionMemberAvatar(
       uid: member.uid,
       nickname: member.nickname,
@@ -144,7 +223,7 @@ class MemberDetailsPane extends ConsumerWidget {
                                       ),
                                     ),
                                   ),
-                                  if (isOffline) ...[
+                                  if (widget.isOffline) ...[
                                     const SizedBox(width: 10),
                                     TonalChip(
                                       label: l10n.memberUnavailable,
@@ -154,27 +233,31 @@ class MemberDetailsPane extends ConsumerWidget {
                                   ],
                                 ],
                               ),
-                              if ((!isSelf && locallyMuted) ||
-                                  member.isPrioritySpeaker == true ||
-                                  member.hasInputHardware == false ||
-                                  member.inputMuted == true ||
-                                  member.hasOutputHardware == false ||
-                                  member.outputMuted == true ||
-                                  member.outputOnlyMuted == true ||
+                              if ((!member.isServerQuery &&
+                                      ((!isSelf && locallyMuted) ||
+                                          member.isPrioritySpeaker == true ||
+                                          member.hasInputHardware == false ||
+                                          member.inputMuted == true ||
+                                          member.hasOutputHardware == false ||
+                                          member.outputMuted == true ||
+                                          member.outputOnlyMuted == true)) ||
                                   member.away == true) ...[
                                 const SizedBox(height: 8),
                                 Wrap(
                                   spacing: 8,
                                   runSpacing: 6,
                                   children: [
-                                    if (!isSelf && locallyMuted)
+                                    if (!member.isServerQuery &&
+                                        !isSelf &&
+                                        locallyMuted)
                                       TonalChip(
                                         label: l10n.memberLocallyMuted,
                                         color: scheme.errorContainer,
                                         foregroundColor:
                                             scheme.onErrorContainer,
                                       ),
-                                    if (member.isPrioritySpeaker == true)
+                                    if (!member.isServerQuery &&
+                                        member.isPrioritySpeaker == true)
                                       TonalChip(
                                         label: l10n.memberStatusPrioritySpeaker,
                                         color: scheme.primaryContainer,
@@ -194,35 +277,40 @@ class MemberDetailsPane extends ConsumerWidget {
                                         foregroundColor:
                                             scheme.onTertiaryContainer,
                                       ),
-                                    if (member.hasInputHardware == false)
+                                    if (!member.isServerQuery &&
+                                        member.hasInputHardware == false)
                                       TonalChip(
                                         label: l10n.memberNoMicHardware,
                                         color: scheme.surfaceContainerHighest,
                                         foregroundColor:
                                             scheme.onSurfaceVariant,
                                       )
-                                    else if (member.inputMuted == true)
+                                    else if (!member.isServerQuery &&
+                                        member.inputMuted == true)
                                       TonalChip(
                                         label: l10n.memberMicMuted,
                                         color: scheme.errorContainer,
                                         foregroundColor:
                                             scheme.onErrorContainer,
                                       ),
-                                    if (member.hasOutputHardware == false)
+                                    if (!member.isServerQuery &&
+                                        member.hasOutputHardware == false)
                                       TonalChip(
                                         label: l10n.memberNoSpeakerHardware,
                                         color: scheme.surfaceContainerHighest,
                                         foregroundColor:
                                             scheme.onSurfaceVariant,
                                       )
-                                    else if (member.outputOnlyMuted == true)
+                                    else if (!member.isServerQuery &&
+                                        member.outputOnlyMuted == true)
                                       TonalChip(
                                         label: l10n.memberOutputOnlyMuted,
                                         color: scheme.errorContainer,
                                         foregroundColor:
                                             scheme.onErrorContainer,
                                       )
-                                    else if (member.outputMuted == true)
+                                    else if (!member.isServerQuery &&
+                                        member.outputMuted == true)
                                       TonalChip(
                                         label: l10n.memberSpeakerMuted,
                                         color: scheme.errorContainer,
@@ -304,7 +392,9 @@ class MemberDetailsPane extends ConsumerWidget {
                               ),
                             ),
                           ),
-                        if (!isSelf && member.uid.isNotEmpty)
+                        if (!isSelf &&
+                            !member.isServerQuery &&
+                            member.uid.isNotEmpty)
                           _AttributeRow(
                             label: l10n.memberLocalVolume,
                             content: Text(
@@ -316,17 +406,27 @@ class MemberDetailsPane extends ConsumerWidget {
                               ),
                             ),
                           ),
-                        if (member.clientType != ClientType.standard ||
+                        if (member.isServerQuery ||
+                            member.clientType != ClientType.standard ||
                             (member.appName != null &&
                                 member.appName!.isNotEmpty))
                           _AttributeRow(
+                            key: const ValueKey(
+                              'member-details-client-software',
+                            ),
                             label: l10n.memberClientSoftware,
                             content: SingleChildScrollView(
                               scrollDirection: Axis.horizontal,
                               child: Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  if (isAi)
+                                  if (member.isServerQuery)
+                                    Icon(
+                                      Icons.terminal_rounded,
+                                      size: IconSizes.small,
+                                      color: scheme.onSurfaceVariant,
+                                    )
+                                  else if (isAi)
                                     const AiClientBadge(size: IconSizes.small)
                                   else
                                     Icon(
@@ -341,7 +441,12 @@ class MemberDetailsPane extends ConsumerWidget {
                                   const SizedBox(width: 6),
                                   Text(
                                     [
-                                      member.appName ?? l10n.clientTypeBot,
+                                      if (member.isServerQuery &&
+                                          (member.appName == null ||
+                                              member.appName!.isEmpty))
+                                        l10n.clientTypeServerQuery
+                                      else
+                                        member.appName ?? l10n.clientTypeBot,
                                       if (member.appVersion != null &&
                                           member.appVersion!.isNotEmpty)
                                         'v${member.appVersion}',
@@ -371,6 +476,77 @@ class MemberDetailsPane extends ConsumerWidget {
                               ),
                             ),
                           ),
+                        if (showWebPanel)
+                          _AttributeRow(
+                            key: const ValueKey('member-details-web-panel'),
+                            label: l10n.memberWebPanel,
+                            semanticValue: panelLabel,
+                            semanticHint: l10n.webPanelOpenAction,
+                            onTap: () => unawaited(
+                              openMemberWebPanel(context, ref, member),
+                            ),
+                            content: Row(
+                              children: [
+                                GlyphIcon(
+                                  AppGlyphs.globe,
+                                  size: IconSizes.small,
+                                  color: scheme.primary,
+                                ),
+                                const SizedBox(width: 6),
+                                Expanded(
+                                  child: Text(
+                                    panelLabel,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: texts.bodyMedium?.copyWith(
+                                      color: scheme.primary,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        if (ownedGroups.isNotEmpty)
+                          _AttributeRow(
+                            key: const ValueKey('member-details-groups'),
+                            label: l10n.memberGroups,
+                            alignLabelToTop: true,
+                            content: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Wrap(
+                                  spacing: 6,
+                                  runSpacing: 6,
+                                  children: [
+                                    for (final group in ownedGroups)
+                                      _MemberGroupCapsule(
+                                        key: ValueKey(
+                                          group.kind == GroupKind.server
+                                              ? 'member-details-server-group-${group.id}'
+                                              : 'member-details-channel-group-${group.id}',
+                                        ),
+                                        kind: group.kind,
+                                        iconId: group.iconId,
+                                        label: group.name,
+                                      ),
+                                  ],
+                                ),
+                                if (ownedChannelGroup != null &&
+                                    ownedChannelGroup.inherited)
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 4),
+                                    child: _InheritedChannelText(
+                                      key: ValueKey(
+                                        'member-details-channel-group-inherited-${ownedChannelGroup.id}',
+                                      ),
+                                      channelId:
+                                          ownedChannelGroup.inheritedChannelId,
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
                       ],
                     ),
                   ),
@@ -384,6 +560,124 @@ class MemberDetailsPane extends ConsumerWidget {
   }
 }
 
+class _MemberGroupCapsule extends StatelessWidget {
+  const _MemberGroupCapsule({
+    required this.kind,
+    required this.iconId,
+    required this.label,
+    super.key,
+  });
+
+  final GroupKind kind;
+  final int iconId;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = context.scheme;
+    return DecoratedBox(
+      decoration: ShapeDecoration(
+        color: context.raisedSurfaceColor,
+        shape: AppShape.full,
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ExcludeSemantics(
+              child: _GroupCapsuleIcon(kind: kind, iconId: iconId),
+            ),
+            const SizedBox(width: 4),
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: AppTextStyle.caption1
+                    .of(context, emphasized: true)
+                    .copyWith(color: scheme.onSurface),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _GroupCapsuleIcon extends ConsumerWidget {
+  const _GroupCapsuleIcon({required this.kind, required this.iconId});
+
+  static const int _maxBuiltInIconId = 600;
+
+  final GroupKind kind;
+  final int iconId;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final fallback = GlyphIcon(
+      kind == GroupKind.server ? AppGlyphs.server : AppGlyphs.volumeUp,
+      size: IconSizes.state,
+      color: context.scheme.onSurfaceVariant,
+    );
+    if (iconId <= _maxBuiltInIconId) {
+      return fallback;
+    }
+    final bytes = ref.watch(channelIconProvider(iconId)).asData?.value;
+    if (bytes == null || bytes.isEmpty) {
+      return fallback;
+    }
+    return ClipRSuperellipse(
+      borderRadius: BorderRadius.circular(3),
+      child: Image.memory(
+        bytes,
+        width: IconSizes.state,
+        height: IconSizes.state,
+        cacheWidth: 32,
+        cacheHeight: 32,
+        fit: BoxFit.contain,
+        filterQuality: FilterQuality.medium,
+        excludeFromSemantics: true,
+        frameBuilder: (context, child, frame, synchronous) =>
+            frame == null && !synchronous ? fallback : child,
+        errorBuilder: (_, _, _) => fallback,
+      ),
+    );
+  }
+}
+
+class _InheritedChannelText extends ConsumerWidget {
+  const _InheritedChannelText({required this.channelId, super.key});
+
+  final int? channelId;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = AppLocalizations.of(context);
+    final scheme = context.scheme;
+    final id = channelId;
+    final channelName = id == null || id <= 0
+        ? null
+        : ref.watch(
+            sessionViewProvider.select((view) {
+              final channel = view.channelById(id);
+              return channel == null ? null : channelDisplayName(channel);
+            }),
+          );
+    return Text(
+      channelName != null
+          ? l10n.groupInheritedFrom(channelName)
+          : l10n.groupInherited,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: AppTextStyle.footnote
+          .of(context)
+          .copyWith(color: scheme.onSurfaceVariant),
+    );
+  }
+}
+
 class _AttributeRow extends StatelessWidget {
   const _AttributeRow({
     required this.label,
@@ -391,6 +685,7 @@ class _AttributeRow extends StatelessWidget {
     this.onTap,
     this.semanticValue,
     this.semanticHint,
+    this.alignLabelToTop = false,
     super.key,
   });
 
@@ -399,29 +694,37 @@ class _AttributeRow extends StatelessWidget {
   final VoidCallback? onTap;
   final String? semanticValue;
   final String? semanticHint;
+  final bool alignLabelToTop;
 
   @override
   Widget build(BuildContext context) {
     final scheme = context.scheme;
     final texts = context.texts;
 
+    final labelWidget = SizedBox(
+      width: 96,
+      child: Text(
+        label,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: texts.labelMedium?.copyWith(
+          color: scheme.onSurfaceVariant,
+          fontWeight: FontWeight.w500,
+        ),
+      ),
+    );
+
     final row = Padding(
       padding: const EdgeInsets.all(8),
       child: Row(
-        crossAxisAlignment: CrossAxisAlignment.center,
+        crossAxisAlignment: alignLabelToTop
+            ? CrossAxisAlignment.start
+            : CrossAxisAlignment.center,
         children: [
-          SizedBox(
-            width: 96,
-            child: Text(
-              label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: texts.labelMedium?.copyWith(
-                color: scheme.onSurfaceVariant,
-                fontWeight: FontWeight.w500,
-              ),
-            ),
-          ),
+          if (alignLabelToTop)
+            Padding(padding: const EdgeInsets.only(top: 3), child: labelWidget)
+          else
+            labelWidget,
           const SizedBox(width: 12),
           Expanded(child: content),
         ],

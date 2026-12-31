@@ -18,7 +18,11 @@ impl Actor {
             let (_, clients) = self.directory.snapshot_slices();
             clients
                 .iter()
-                .filter(|client| Some(client.id) != self.self_client_id && !client.uid.is_empty())
+                .filter(|client| {
+                    Some(client.id) != self.self_client_id
+                        && !client.is_server_query
+                        && !client.uid.is_empty()
+                })
                 .filter_map(|client| {
                     let params =
                         AudioSettings::lookup_member_audio(&self.member_audio, &client.uid);
@@ -343,7 +347,9 @@ impl Actor {
         let next_peers: std::collections::HashSet<i32> = clients
             .iter()
             .filter(|client| {
-                client.channel_id == self.self_channel_id && Some(client.id) != self.self_client_id
+                client.channel_id == self.self_channel_id
+                    && Some(client.id) != self.self_client_id
+                    && self.is_client_visible(client)
             })
             .map(|client| client.id)
             .collect();
@@ -371,45 +377,61 @@ impl Actor {
 
     pub(in crate::actor) fn rebuild_channel_peers_silently(&mut self, channel_id: u64) {
         self.channel_peers_snapshot.clear();
-        if channel_id == 0 || !self.directory.subscribed_all_channels() {
+        if channel_id == 0 || self.directory.snapshot_channels_arc().is_none() {
+            // Defer roster lock-in until the follow-up snapshot finishes loading occupants.
+            self.channel_roster_channel_id = 0;
+            return;
+        }
+        let staying_in_locked_channel = self.channel_roster_channel_id == channel_id;
+        if !self.directory.subscribed_all_channels() && !staying_in_locked_channel {
             // Defer roster lock-in until the follow-up snapshot finishes loading occupants.
             self.channel_roster_channel_id = 0;
             return;
         }
         let (_, clients) = self.directory.snapshot_slices();
-        for client in clients {
-            if client.channel_id == channel_id && Some(client.id) != self.self_client_id {
-                self.channel_peers_snapshot.insert(client.id);
-            }
-        }
+        let visible_peers: Vec<i32> = clients
+            .iter()
+            .filter(|client| {
+                client.channel_id == channel_id
+                    && Some(client.id) != self.self_client_id
+                    && self.is_client_visible(client)
+            })
+            .map(|client| client.id)
+            .collect();
+        self.channel_peers_snapshot.extend(visible_peers);
         self.channel_roster_channel_id = channel_id;
     }
 
-    pub(in crate::actor) fn on_peer_joined_channel(&mut self, client_id: i32, channel_id: u64) {
-        if Some(client_id) == self.self_client_id
+    pub(in crate::actor) fn on_peer_joined_channel(&mut self, client: &ClientView) {
+        if !self.is_client_visible(client)
+            || Some(client.id) == self.self_client_id
             || self.self_channel_id == 0
             || self.channel_roster_channel_id != self.self_channel_id
-            || channel_id != self.self_channel_id
+            || client.channel_id != self.self_channel_id
         {
             return;
         }
-        if self.channel_peers_snapshot.insert(client_id) {
+        if self.channel_peers_snapshot.insert(client.id) {
             self.play_cue(SoundCueKind::ChannelJoin, false, false);
         }
     }
 
-    pub(in crate::actor) fn on_peer_moved_channel(&mut self, client_id: i32, channel_id: u64) {
-        if Some(client_id) == self.self_client_id
+    pub(in crate::actor) fn on_peer_moved_channel(&mut self, client: &ClientView) {
+        if Some(client.id) == self.self_client_id
             || self.self_channel_id == 0
             || self.channel_roster_channel_id != self.self_channel_id
         {
             return;
         }
-        if channel_id == self.self_channel_id {
-            if self.channel_peers_snapshot.insert(client_id) {
+        if !self.is_client_visible(client) {
+            self.channel_peers_snapshot.remove(&client.id);
+            return;
+        }
+        if client.channel_id == self.self_channel_id {
+            if self.channel_peers_snapshot.insert(client.id) {
                 self.play_cue(SoundCueKind::ChannelJoin, false, false);
             }
-        } else if self.channel_peers_snapshot.remove(&client_id) {
+        } else if self.channel_peers_snapshot.remove(&client.id) {
             self.play_cue(SoundCueKind::ChannelLeave, false, false);
         }
     }
@@ -482,12 +504,16 @@ mod tests {
 
         // Alice reconnects with a new client_id (42) replacing 7.
         actor
-            .handle_signal(SessionSignal::ClientLeft { epoch: 0, id: 7 })
+            .handle_signal(SessionSignal::ClientLeft {
+                epoch: 0,
+                id: 7,
+                previous_is_server_query: None,
+            })
             .await;
         actor
             .handle_signal(SessionSignal::ClientJoined {
                 epoch: 0,
-                client: peer_row(42, "alice-uid", 5),
+                client: Box::new(peer_row(42, "alice-uid", 5)),
                 avatar_hash: None,
             })
             .await;
@@ -542,7 +568,7 @@ mod tests {
         actor
             .handle_signal(SessionSignal::ClientJoined {
                 epoch: 0,
-                client: peer_row(10, "u10", 9),
+                client: Box::new(peer_row(10, "u10", 9)),
                 avatar_hash: None,
             })
             .await;
@@ -552,7 +578,7 @@ mod tests {
         actor
             .handle_signal(SessionSignal::ClientJoined {
                 epoch: 0,
-                client: peer_row(11, "u11", 5),
+                client: Box::new(peer_row(11, "u11", 5)),
                 avatar_hash: None,
             })
             .await;
@@ -571,7 +597,11 @@ mod tests {
             })
             .await;
         actor
-            .handle_signal(SessionSignal::ClientLeft { epoch: 0, id: 4 })
+            .handle_signal(SessionSignal::ClientLeft {
+                epoch: 0,
+                id: 4,
+                previous_is_server_query: None,
+            })
             .await;
         assert_eq!(
             actor.played_cues,
@@ -723,12 +753,15 @@ mod tests {
         assert!(actor.played_cues.is_empty());
 
         // 9. Active connection fires Disconnect once on loss/removal, and headless toggles reuse cues.
-        let fake_client = Arc::new(tsclient_rs::Client::new(
-            tsclient_rs::generateIdentity(0),
-            "127.0.0.1:9987".into(),
-            "Self".into(),
-            tsclient_rs::ClientOptions::default(),
-        ));
+        let fake_client = Arc::new(
+            tsclient_rs::Client::new(
+                tsclient_rs::generate_identity_sync(0).unwrap(),
+                "127.0.0.1:9987".into(),
+                "Self".into(),
+                tsclient_rs::ClientOptions::default(),
+            )
+            .unwrap(),
+        );
         actor.client = Some(fake_client);
         actor.state = SessionState::Connected {
             client_id: 1,

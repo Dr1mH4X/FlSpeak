@@ -6,13 +6,13 @@
 [group('fmt')]
 fmt:
     cd plugins/flspeak_ffi/rust && cargo fmt --all
-    dart format lib setup.dart
+    dart format lib tool/setup.dart
 
 # 只检查格式，不落盘（CI 同款）
 [group('fmt')]
 fmt-check:
     cd plugins/flspeak_ffi/rust && cargo fmt --all -- --check
-    dart format --output=none --set-exit-if-changed lib setup.dart
+    dart format --output=none --set-exit-if-changed lib tool/setup.dart
 
 # ── Rust（从 plugins/flspeak_ffi/rust 跑，吃锁定工具链）──
 
@@ -35,20 +35,16 @@ rust-test-proto:
 
 # 真实服务器协议探测（手动）：just probe ts.example.com [--json] [--raw]
 [group('manual')]
+[positional-arguments]
 [working-directory: 'plugins/flspeak_ffi/rust']
 probe *args:
-    cargo run -p proto --example server_probe -- {{args}}
+    cargo run -p proto --example server_probe -- "$@"
 
 # 真实服务器连接测试（手动）：just live-test ts.example.com [昵称]
 [group('manual')]
 [working-directory: 'plugins/flspeak_ffi/rust']
 live-test server nickname='flspeak-probe':
     FLSPEAK_TEST_SERVER={{server}} FLSPEAK_TEST_NICKNAME={{nickname}} cargo test -p session --test live_connect -- --ignored --nocapture
-
-# 真机屏幕共享联调（手动）：本机推流，等官方客户端点击观看；target 是频道里那位客户端的昵称
-[group('manual')]
-live-share target='x414':
-    flutter test integration_test/live_publish_test.dart -d macos --timeout none --dart-define=LIVE_TARGET={{target}}
 
 # ── FFI 绑定 ────────────────────────────────────────────────────────────────
 
@@ -71,7 +67,7 @@ codegen-check: pub-get
 pub-get:
     flutter pub get
 
-# 改了 arb/ 之后重新生成本地化（pub get 也会触发）
+# 改了 assets/arb/ 之后重新生成本地化（pub get 也会触发）
 [group('flutter')]
 l10n:
     flutter gen-l10n
@@ -138,7 +134,7 @@ bump version:
 # 内置 flutter build + 归拢产物到 dist/，例：just setup macos arm64 0.2.0
 [group('release')]
 setup platform arch version:
-    dart setup.dart {{platform}} {{arch}} --version {{version}}
+    dart tool/setup.dart {{platform}} {{arch}} --version {{version}}
 
 # ── 官网 (website/) ──────────────────────────────────────────────────────────
 
