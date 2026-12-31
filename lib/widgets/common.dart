@@ -154,6 +154,29 @@ Future<T?> showAppModal<T>(
   );
 }
 
+/// 统一的弹窗/抽屉右上角关闭按钮：与 `app_scaffold.Scaffold` 的圆形 tonal/glass 按钮保持同源。
+class SheetCloseButton extends StatelessWidget {
+  const SheetCloseButton({super.key, this.onPressed});
+
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final label = MaterialLocalizations.of(context).closeButtonTooltip;
+    return TonalButtonTheme(
+      size: TonalButtonSize.section,
+      glass: LiquidGlassScope.of(context),
+      child: ElasticPress(
+        child: IconButton(
+          onPressed: onPressed ?? () => Navigator.of(context).maybePop(),
+          iconSize: IconSizes.toolbar,
+          icon: Semantics(label: label, child: const GlyphIcon(Glyphs.close)),
+        ),
+      ),
+    );
+  }
+}
+
 /// 允许弹窗内的多步骤子视图动态更新外壳标题，生命周期由 [_ModalPanel] 托管。
 class ModalTitleScope extends InheritedWidget {
   const ModalTitleScope._({required this.setTitle, required super.child});
@@ -215,11 +238,11 @@ class _ModalPanelState extends State<_ModalPanel> {
             padding: EdgeInsets.fromLTRB(
               20,
               context.isCompact ? 14 : 20,
+              20,
               12,
-              8,
             ),
             child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
+              crossAxisAlignment: CrossAxisAlignment.center,
               children: [
                 Expanded(
                   child: Column(
@@ -243,23 +266,8 @@ class _ModalPanelState extends State<_ModalPanel> {
                     ],
                   ),
                 ),
-                ElasticPress(
-                  child: IconButton(
-                    onPressed: () => Navigator.of(context).maybePop(),
-                    iconSize: IconSizes.toolbar,
-                    style: ButtonStyle.from(
-                      foregroundColor: scheme.onSurfaceVariant,
-                    ),
-                    icon: Semantics(
-                      label: MaterialLocalizations.of(context)
-                          .closeButtonTooltip,
-                      child: const GlyphIcon(
-                        Glyphs.close,
-                        size: IconSizes.toolbar,
-                      ),
-                    ),
-                  ),
-                ),
+                const SizedBox(width: 12),
+                const SheetCloseButton(),
               ],
             ),
           ),
