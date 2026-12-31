@@ -1145,10 +1145,10 @@
     }
   },
   "identityCreate": "New identity",
+  "identityCreateButton": "New",
   "identityCreateAction": "Create",
   "identitySetAsActive": "Set as active identity",
-  "identityImportTs3": "Import TS3",
-  "identityImportTitle": "Import TS3 identity",
+  "identityImportTitle": "Import identity",
   "identityImportAction": "Import",
   "identityImportDuplicate": "Already exists as “{nickname}”",
   "@identityImportDuplicate": {

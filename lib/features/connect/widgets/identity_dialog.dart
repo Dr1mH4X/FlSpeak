@@ -279,6 +279,7 @@ class _MultiIdentityDialogContentState
     _deleteTarget = null;
     _avatarUid = null;
     _avatarNickname = null;
+    ModalTitleScope.set(context, AppLocalizations.of(context).identityTitle);
     setState(() => _mode = _IdentityDialogMode.list);
   }
 
@@ -360,6 +361,7 @@ class _MultiIdentityDialogContentState
 
   void _openCreate() {
     if (_busy) return;
+    ModalTitleScope.set(context, AppLocalizations.of(context).identityCreate);
     setState(() {
       _editingIdentityId = null;
       _createController.clear();
@@ -434,6 +436,7 @@ class _MultiIdentityDialogContentState
       setState(() => _busy = false);
       return;
     }
+    ModalTitleScope.set(context, l10n.identityImportTitle);
     setState(() {
       _busy = false;
       _importPreview = preview;
@@ -489,6 +492,11 @@ class _MultiIdentityDialogContentState
 
   void _openDeleteConfirm(IdentityView target) {
     if (!mounted || _busy) return;
+    ModalTitleScope.set(
+      context,
+      AppLocalizations.of(context)
+          .identityDeleteTitle(normalizeDisplayNickname(target.nickname)),
+    );
     setState(() {
       _editingIdentityId = null;
       _deleteTarget = target;
@@ -523,6 +531,7 @@ class _MultiIdentityDialogContentState
   }
 
   void _openAvatarEditor(String uid, String nickname) {
+    ModalTitleScope.set(context, AppLocalizations.of(context).avatarTitle);
     setState(() {
       _avatarUid = uid;
       _avatarNickname = nickname;
@@ -633,7 +642,7 @@ class _MultiIdentityDialogContentState
                 ),
                 icon: const GlyphIcon(AppGlyphs.add, size: IconSizes.medium),
                 label: Text(
-                  l10n.identityCreate,
+                  l10n.identityCreateButton,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),
@@ -648,7 +657,7 @@ class _MultiIdentityDialogContentState
                 ),
                 icon: const GlyphIcon(AppGlyphs.upload, size: IconSizes.medium),
                 label: Text(
-                  l10n.identityImportTs3,
+                  l10n.identityImportAction,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),

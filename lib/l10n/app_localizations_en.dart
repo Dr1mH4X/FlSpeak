@@ -2268,16 +2268,16 @@ class AppLocalizationsEn extends AppLocalizations {
   String get identityCreate => 'New identity';
 
   @override
+  String get identityCreateButton => 'New';
+
+  @override
   String get identityCreateAction => 'Create';
 
   @override
   String get identitySetAsActive => 'Set as active identity';
 
   @override
-  String get identityImportTs3 => 'Import TS3';
-
-  @override
-  String get identityImportTitle => 'Import TS3 identity';
+  String get identityImportTitle => 'Import identity';
 
   @override
   String get identityImportAction => 'Import';

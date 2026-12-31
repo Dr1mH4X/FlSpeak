@@ -6,13 +6,6 @@ extension _IdentityDialogFormBuilders on _MultiIdentityDialogContentState {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Padding(
-          padding: const EdgeInsets.only(bottom: 12),
-          child: Semantics(
-            header: true,
-            child: Text(l10n.identityCreate, style: context.texts.titleMedium),
-          ),
-        ),
         _IdentityNicknameFormFields(
           fieldKey: const ValueKey('identity-create-nickname-field'),
           switchKey: const ValueKey('identity-create-set-active'),
@@ -56,6 +49,7 @@ extension _IdentityDialogFormBuilders on _MultiIdentityDialogContentState {
     _IdentityDialogViewData view,
   ) {
     final scheme = context.scheme;
+    final prismScheme = context.prismScheme;
     final preview = _importPreview;
     if (preview == null) {
       return _buildListView(context, l10n, view);
@@ -72,48 +66,34 @@ extension _IdentityDialogFormBuilders on _MultiIdentityDialogContentState {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Padding(
-          padding: const EdgeInsets.only(bottom: 12),
-          child: Semantics(
-            header: true,
-            child: Text(
-              l10n.identityImportTitle,
-              style: context.texts.titleMedium,
-            ),
-          ),
-        ),
         SurfaceCard(
-          shape: AppShape.xl,
+          shape: AppShape.md,
           child: Padding(
-            padding: const EdgeInsets.all(14),
+            padding: const EdgeInsets.all(16),
             child: Column(
               mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  children: [
-                    Text(
-                      l10n.identitySecurityLevel,
-                      style: context.texts.labelSmall?.copyWith(
-                        color: scheme.onSurfaceVariant,
-                      ),
-                    ),
-                    const Spacer(),
-                    Text(
-                      '${preview.securityLevel}',
-                      style: context.texts.bodySmall?.copyWith(
-                        fontWeight: FontWeight.w500,
-                        fontFeatures: tabularFigures,
-                      ),
-                    ),
-                  ],
+                Text(
+                  l10n.identitySecurityLevel,
+                  style: context.texts.labelSmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
                 ),
-                const SizedBox(height: 10),
+                const SizedBox(height: 2),
+                Text(
+                  '${preview.securityLevel}',
+                  style: context.texts.bodySmall?.copyWith(
+                    fontWeight: FontWeight.w500,
+                    fontFeatures: tabularFigures,
+                  ),
+                ),
+                const SizedBox(height: 12),
                 _ReadOnlyUidRow(
                   label: l10n.identityTs3Uid,
                   value: preview.sha1Uid,
                 ),
-                const SizedBox(height: 8),
+                const SizedBox(height: 12),
                 _ReadOnlyUidRow(
                   label: l10n.identityTs6Uid,
                   value: preview.sha256Uid,
@@ -122,21 +102,21 @@ extension _IdentityDialogFormBuilders on _MultiIdentityDialogContentState {
             ),
           ),
         ),
-        const SizedBox(height: 16),
+        const SizedBox(height: 20),
         if (duplicateId != null) ...[
           Surface(
             key: const ValueKey('identity-import-duplicate-banner'),
-            color: scheme.errorContainer,
-            shape: AppShape.all(12),
+            color: prismScheme.warningContainer,
+            shape: AppShape.md,
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
               child: Row(
                 children: [
                   ExcludeSemantics(
                     child: GlyphIcon(
                       AppGlyphs.info,
                       size: IconSizes.medium,
-                      color: scheme.onErrorContainer,
+                      color: prismScheme.onWarningContainer,
                     ),
                   ),
                   const SizedBox(width: 10),
@@ -144,7 +124,7 @@ extension _IdentityDialogFormBuilders on _MultiIdentityDialogContentState {
                     child: Text(
                       l10n.identityImportDuplicate(duplicateName),
                       style: context.texts.bodyMedium?.copyWith(
-                        color: scheme.onErrorContainer,
+                        color: prismScheme.onWarningContainer,
                       ),
                     ),
                   ),
@@ -185,6 +165,7 @@ extension _IdentityDialogFormBuilders on _MultiIdentityDialogContentState {
             errorText: _importError,
             setActive: _importSetActive,
             enabled: !_busy,
+            autofocus: false,
             onTextChanged: (_) {
               if (_importError != null) {
                 _updateState(() => _importError = null);
@@ -227,23 +208,12 @@ extension _IdentityDialogFormBuilders on _MultiIdentityDialogContentState {
       return _buildListView(context, l10n, view);
     }
     final scheme = context.scheme;
-    final displayName = normalizeDisplayNickname(target.nickname);
     final boundCount = view.boundServerCountForIdentity(target.id);
 
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Padding(
-          padding: const EdgeInsets.only(bottom: 10),
-          child: Semantics(
-            header: true,
-            child: Text(
-              l10n.identityDeleteTitle(displayName),
-              style: context.texts.titleMedium,
-            ),
-          ),
-        ),
         Text(
           boundCount > 0
               ? l10n.identityDeleteBodyWithServers(boundCount)
@@ -282,27 +252,14 @@ extension _IdentityDialogFormBuilders on _MultiIdentityDialogContentState {
     if (uid == null || nickname == null) {
       return _buildListView(context, l10n, view);
     }
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Padding(
-          padding: const EdgeInsets.only(bottom: 12),
-          child: Semantics(
-            header: true,
-            child: Text(l10n.avatarTitle, style: context.texts.titleMedium),
-          ),
-        ),
-        AvatarEditor(
-          uid: uid,
-          nickname: nickname,
-          onDone: () {
-            if (mounted) {
-              _returnToList();
-            }
-          },
-        ),
-      ],
+    return AvatarEditor(
+      uid: uid,
+      nickname: nickname,
+      onDone: () {
+        if (mounted) {
+          _returnToList();
+        }
+      },
     );
   }
 }
@@ -319,6 +276,7 @@ class _IdentityNicknameFormFields extends StatelessWidget {
     required this.onTextChanged,
     required this.onSetActiveChanged,
     required this.onSubmitted,
+    this.autofocus = true,
     this.errorText,
   });
 
@@ -329,6 +287,7 @@ class _IdentityNicknameFormFields extends StatelessWidget {
   final String? errorText;
   final bool setActive;
   final bool enabled;
+  final bool autofocus;
   final ValueChanged<String> onTextChanged;
   final ValueChanged<bool> onSetActiveChanged;
   final VoidCallback onSubmitted;
@@ -336,10 +295,7 @@ class _IdentityNicknameFormFields extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
-    final labelStyle = context.texts.bodyMedium?.copyWith(
-      fontSize: 13,
-      fontWeight: FontWeight.w500,
-    );
+    final labelStyle = AppTextStyle.footnote.of(context, emphasized: true);
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -352,7 +308,7 @@ class _IdentityNicknameFormFields extends StatelessWidget {
             key: fieldKey,
             controller: controller,
             focusNode: focusNode,
-            autofocus: true,
+            autofocus: autofocus,
             enabled: enabled,
             autocorrect: false,
             textInputAction: TextInputAction.done,
@@ -365,25 +321,36 @@ class _IdentityNicknameFormFields extends StatelessWidget {
             ),
           ),
         ),
-        const SizedBox(height: 16),
-        Row(
-          children: [
-            Expanded(
-              child: ExcludeSemantics(
-                child: Text(
-                  l10n.identitySetAsActive,
-                  style: context.texts.bodyMedium,
-                ),
+        const SizedBox(height: 12),
+        MouseRegion(
+          cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            excludeFromSemantics: true,
+            onTap: enabled ? () => onSetActiveChanged(!setActive) : null,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: Sizes.touch),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: ExcludeSemantics(
+                      child: Text(
+                        l10n.identitySetAsActive,
+                        style: context.texts.bodyMedium,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Switch(
+                    key: switchKey,
+                    semanticLabel: l10n.identitySetAsActive,
+                    value: setActive,
+                    onChanged: enabled ? onSetActiveChanged : null,
+                  ),
+                ],
               ),
             ),
-            const SizedBox(width: 12),
-            Switch(
-              key: switchKey,
-              semanticLabel: l10n.identitySetAsActive,
-              value: setActive,
-              onChanged: enabled ? onSetActiveChanged : null,
-            ),
-          ],
+          ),
         ),
       ],
     );
@@ -540,7 +507,10 @@ class _IdentityDialogContentState
         return AnimatedInkWell(
           key: const ValueKey('identity-avatar'),
           customBorder: AppShape.circle,
-          onTap: () => setState(() => _editingAvatar = true),
+          onTap: () {
+            ModalTitleScope.set(context, l10n.avatarTitle);
+            setState(() => _editingAvatar = true);
+          },
           child: Semantics(
             label: l10n.avatarManage,
             child: IdentityAvatar(
@@ -562,27 +532,15 @@ class _IdentityDialogContentState
       final avatarNickname = _editing && _draft.text.trim().isNotEmpty
           ? _draft.text.trim()
           : _nickname;
-      return Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Padding(
-            padding: const EdgeInsets.only(bottom: 12),
-            child: Semantics(
-              header: true,
-              child: Text(l10n.avatarTitle, style: context.texts.titleMedium),
-            ),
-          ),
-          AvatarEditor(
-            uid: avatarUid,
-            nickname: avatarNickname,
-            onDone: () {
-              if (mounted) {
-                setState(() => _editingAvatar = false);
-              }
-            },
-          ),
-        ],
+      return AvatarEditor(
+        uid: avatarUid,
+        nickname: avatarNickname,
+        onDone: () {
+          if (mounted) {
+            ModalTitleScope.set(context, l10n.identityTitle);
+            setState(() => _editingAvatar = false);
+          }
+        },
       );
     }
 

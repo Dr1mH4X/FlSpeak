@@ -4193,6 +4193,12 @@ abstract class AppLocalizations {
   /// **'New identity'**
   String get identityCreate;
 
+  /// No description provided for @identityCreateButton.
+  ///
+  /// In en, this message translates to:
+  /// **'New'**
+  String get identityCreateButton;
+
   /// No description provided for @identityCreateAction.
   ///
   /// In en, this message translates to:
@@ -4205,16 +4211,10 @@ abstract class AppLocalizations {
   /// **'Set as active identity'**
   String get identitySetAsActive;
 
-  /// No description provided for @identityImportTs3.
-  ///
-  /// In en, this message translates to:
-  /// **'Import TS3'**
-  String get identityImportTs3;
-
   /// No description provided for @identityImportTitle.
   ///
   /// In en, this message translates to:
-  /// **'Import TS3 identity'**
+  /// **'Import identity'**
   String get identityImportTitle;
 
   /// No description provided for @identityImportAction.

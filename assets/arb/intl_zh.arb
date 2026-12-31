@@ -1138,10 +1138,10 @@
     }
   },
   "identityCreate": "新建身份",
+  "identityCreateButton": "新建",
   "identityCreateAction": "创建",
   "identitySetAsActive": "设为激活身份",
-  "identityImportTs3": "导入 TS3",
-  "identityImportTitle": "导入 TS3 身份",
+  "identityImportTitle": "导入身份",
   "identityImportAction": "导入",
   "identityImportDuplicate": "已存在相同身份“{nickname}”",
   "@identityImportDuplicate": {

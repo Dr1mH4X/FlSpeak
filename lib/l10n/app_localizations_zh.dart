@@ -2187,16 +2187,16 @@ class AppLocalizationsZh extends AppLocalizations {
   String get identityCreate => '新建身份';
 
   @override
+  String get identityCreateButton => '新建';
+
+  @override
   String get identityCreateAction => '创建';
 
   @override
   String get identitySetAsActive => '设为激活身份';
 
   @override
-  String get identityImportTs3 => '导入 TS3';
-
-  @override
-  String get identityImportTitle => '导入 TS3 身份';
+  String get identityImportTitle => '导入身份';
 
   @override
   String get identityImportAction => '导入';

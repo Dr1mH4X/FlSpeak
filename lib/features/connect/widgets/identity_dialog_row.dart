@@ -519,7 +519,14 @@ class _CopyableUidRow extends StatelessWidget {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: context.texts.bodySmall?.copyWith(
-                        fontFamily: 'RobotoMono',
+                        fontFamily: 'monospace',
+                        fontFamilyFallback: const [
+                          'SF Mono',
+                          'Menlo',
+                          'Consolas',
+                          'Roboto Mono',
+                          'monospace',
+                        ],
                         letterSpacing: 0.2,
                         fontFeatures: tabularFigures,
                       ),
@@ -568,7 +575,14 @@ class _ReadOnlyUidRow extends StatelessWidget {
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
           style: context.texts.bodySmall?.copyWith(
-            fontFamily: 'RobotoMono',
+            fontFamily: 'monospace',
+            fontFamilyFallback: const [
+              'SF Mono',
+              'Menlo',
+              'Consolas',
+              'Roboto Mono',
+              'monospace',
+            ],
             letterSpacing: 0.2,
             fontFeatures: tabularFigures,
           ),
