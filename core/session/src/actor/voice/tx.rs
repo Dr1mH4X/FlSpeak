@@ -47,6 +47,7 @@ impl Actor {
         if self.capture_active && !self.voice_state.testing_mic {
             let _ = self.voice.stop_capture();
             self.capture_active = false;
+            self.sync_voice_gate();
         }
         self.voice_state.message = Some(notice.to_string());
         self.emit_voice_state();

@@ -847,12 +847,9 @@ fn capture_unsupported_pause_releases_and_rebuilds_stream_without_losing_ready_s
             .any(|ev| matches!(ev, AudioEvent::CaptureState { ready: false }))
     );
 
-    // 在流已释放挂起期间调整按住说话模式，仍不得向会话上报 ready=false。
+    // 在流已释放挂起期间调整按住说话模式，ready 未变时不重复上报 CaptureState。
     state.handle_command_at(CaptureCommand::SetPttMode(true), now);
-    assert!(matches!(
-        take_events(&events).as_slice(),
-        [AudioEvent::CaptureState { ready: true }]
-    ));
+    assert!(take_events(&events).is_empty());
 
     // 取消闭麦时自动重建采集流。
     state.handle_command_at(CaptureCommand::SetMuted(false), now);
@@ -892,7 +889,10 @@ fn capture_unsupported_pause_releases_and_rebuilds_stream_without_losing_ready_s
     assert!(read_stats(&failed_pause_stats).paused);
     take_events(&fail_events);
 
-    fail_state.handle_command_at(CaptureCommand::SetMuted(false), now);
+    fail_state.handle_command_at(
+        CaptureCommand::SetMuted(false),
+        now + crate::recovery::STREAM_STABILITY_WINDOW,
+    );
     assert_eq!(opened_count(&fail_opened), 2);
     let (_, rebuilt_after_fail_stats) = opened_stream(&fail_opened, 1);
     assert!(read_stats(&failed_pause_stats).dropped);

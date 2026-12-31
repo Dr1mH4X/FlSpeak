@@ -11,7 +11,9 @@ use crate::device::{PauseOutcome, PlaybackStream, start_playback};
 use crate::format::OPUS_STEREO;
 use crate::level::{LevelMeter, MeterClock, SharedMeter};
 use crate::playback::{MIX_SAMPLES_PER_CHANNEL, PlaybackPipeline, VoiceFrame};
-use crate::recovery::{RecoveryState, StreamError, StreamErrorKind};
+use crate::recovery::{
+    RebuildDecision, RebuildTracker, RecoveryFailure, RecoveryState, StreamError, StreamErrorKind,
+};
 
 use super::*;
 
@@ -27,6 +29,7 @@ pub(super) struct PlaybackLoopState {
     pub(super) want_active: bool,
     pub(super) permission_denied: bool,
     pub(super) recovery: RecoveryState,
+    pub(super) rebuild: RebuildTracker,
     pub(super) sink: EventSink,
     pub(super) levels: LevelSink,
     pub(super) meter: Arc<SharedMeter>,
@@ -69,6 +72,7 @@ impl PlaybackLoopState {
             want_active: false,
             permission_denied: false,
             recovery: RecoveryState::default(),
+            rebuild: RebuildTracker::default(),
             sink,
             levels,
             meter,
@@ -132,6 +136,7 @@ impl PlaybackLoopState {
                 self.last_talkers.clear();
                 self.device = device;
                 self.recovery.reset();
+                self.rebuild.reset();
                 self.open_stream(now);
                 self.next_poll = now;
                 if self.meter.is_active() && self.meter.epoch() != 0 {
@@ -158,6 +163,7 @@ impl PlaybackLoopState {
                 self.meter_tail_ticks = 0;
                 self.last_talkers.clear();
                 self.recovery.reset();
+                self.rebuild.reset();
                 drop(self.stream.take());
                 self.converter = None;
                 let was_deafened = self.pipeline.is_deafened();
@@ -187,6 +193,7 @@ impl PlaybackLoopState {
                     self.cue_ephemeral_active = true;
                     if self.stream.is_none() {
                         self.recovery.reset();
+                        self.rebuild.reset();
                         self.open_stream_with_notify(now, false);
                     } else if self.suspended {
                         self.resume_playback(now);
@@ -198,6 +205,7 @@ impl PlaybackLoopState {
                     self.silence_since = None;
                     self.last_audible_at = None;
                     self.recovery.reset();
+                    self.rebuild.reset();
                     drop(self.stream.take());
                     self.converter = None;
                     self.reset_idle_pipeline();
@@ -213,6 +221,7 @@ impl PlaybackLoopState {
                     self.silence_since = None;
                     self.last_audible_at = None;
                     self.recovery.reset();
+                    self.rebuild.reset();
                     self.open_stream_with_notify(now, self.want_active);
                     self.next_poll = now;
                     if self.want_active
@@ -283,6 +292,7 @@ impl PlaybackLoopState {
                         self.cue_ephemeral_active = true;
                         if self.stream.is_none() {
                             self.recovery.reset();
+                            self.rebuild.reset();
                             self.open_stream_with_notify(now, false);
                             self.next_poll = now;
                         }
@@ -345,6 +355,7 @@ impl PlaybackLoopState {
             DeviceChangeAction::HandleError(error) => self.handle_stream_error(error, now),
             DeviceChangeAction::FallbackSuspendedStream => {
                 crate::log_info!("suspended explicit output device missing, scheduling fallback");
+                self.rebuild.reset();
                 self.handle_stream_error(
                     StreamError {
                         kind: StreamErrorKind::Disconnected,
@@ -364,10 +375,14 @@ impl PlaybackLoopState {
                 });
             }
             DeviceChangeAction::ScheduleRetry => {
+                let was_failed = self.recovery == RecoveryState::Failed;
                 if self
                     .recovery
                     .schedule_device_change(now + DEVICE_CHANGE_DEBOUNCE)
                 {
+                    if was_failed {
+                        self.rebuild.reset();
+                    }
                     crate::log_info!("scheduling playback stream recovery after device change");
                 }
             }
@@ -391,6 +406,7 @@ impl PlaybackLoopState {
         ) {
             OpenOutcome::Opened(next) => {
                 self.permission_denied = false;
+                self.rebuild.on_opened(now);
                 self.converter = Some(FormatConverter::new(OPUS_STEREO, next.format));
                 self.stream = Some(next);
                 self.next_poll = now;
@@ -430,6 +446,7 @@ impl PlaybackLoopState {
                 self.silence_since = None;
                 self.last_audible_at = None;
                 self.recovery.reset();
+                self.rebuild.reset();
             }
             Err(error) => {
                 self.handle_stream_error(error, now);
@@ -462,6 +479,7 @@ impl PlaybackLoopState {
             }
         } else {
             self.recovery.reset();
+            self.rebuild.reset();
             self.open_stream_with_notify(now, self.want_active);
             if self.stream.is_some() {
                 self.poll_playback(now);
@@ -501,6 +519,7 @@ impl PlaybackLoopState {
                 drop(self.stream.take());
                 self.converter = None;
                 self.recovery.reset();
+                self.rebuild.reset();
                 self.reset_idle_pipeline();
             }
             return;
@@ -685,6 +704,7 @@ impl PlaybackLoopState {
     }
 
     pub(super) fn handle_stream_error(&mut self, error: StreamError, now: Instant) {
+        let error_message = error.message.clone();
         let action = classify_active_stream_error(AudioStage::Playback, error);
         match action {
             ActiveErrorAction::Keep => {}
@@ -701,6 +721,7 @@ impl PlaybackLoopState {
                 if !was_want_active {
                     self.pipeline.clear_cues();
                 }
+                self.rebuild.reset();
                 self.recovery.on_open_failed(now, false);
                 if was_want_active {
                     (self.sink)(AudioEvent::PlaybackState { ready: false });
@@ -721,19 +742,44 @@ impl PlaybackLoopState {
                 self.last_received_level = self.received_meter.silence();
                 if was_want_active {
                     (self.sink)(AudioEvent::PlaybackState { ready: false });
-                    self.recovery.reset();
-                    self.open_stream(now);
-                    if self.stream.is_some()
-                        && ((was_suspended && self.pipeline.is_idle())
-                            || (self.pipeline.is_deafened()
-                                && !self.pipeline.has_loopback()
-                                && !self.pipeline.has_bypass_deafen_cues()))
-                    {
-                        self.suspend_playback(now);
+                    match self.rebuild.on_disconnect(now, &mut self.recovery) {
+                        RebuildDecision::Immediate => {
+                            self.open_stream(now);
+                            if self.stream.is_some()
+                                && ((was_suspended && self.pipeline.is_idle())
+                                    || (self.pipeline.is_deafened()
+                                        && !self.pipeline.has_loopback()
+                                        && !self.pipeline.has_bypass_deafen_cues()))
+                            {
+                                self.suspend_playback(now);
+                            }
+                        }
+                        RebuildDecision::Deferred(RecoveryFailure::Scheduled {
+                            attempt, ..
+                        }) => {
+                            crate::log_warn!(
+                                stage = stage_label(AudioStage::Playback),
+                                attempt = attempt,
+                                error = error_message;
+                                "playback stream disconnected shortly after opening, retry scheduled with backoff"
+                            );
+                        }
+                        RebuildDecision::Deferred(RecoveryFailure::Exhausted) => {
+                            crate::log_warn!(
+                                stage = stage_label(AudioStage::Playback),
+                                error = error_message;
+                                "playback stream kept disconnecting after opening, giving up"
+                            );
+                            (self.sink)(AudioEvent::Error {
+                                stage: AudioStage::Playback,
+                                message: error_message,
+                            });
+                        }
                     }
                 } else {
                     self.cue_ephemeral_active = false;
                     self.pipeline.clear_cues();
+                    self.rebuild.reset();
                 }
             }
         }
@@ -853,4 +899,126 @@ pub(super) fn playback_loop(
 
     drop(state.stream.take());
     (state.sink)(AudioEvent::PlaybackState { ready: false });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::device::TestStreamBehavior;
+    use crate::recovery::{RECOVERY_BACKOFF, STREAM_STABILITY_WINDOW};
+
+    fn make_state(
+        now: Instant,
+    ) -> (
+        PlaybackLoopState,
+        Arc<std::sync::Mutex<Vec<AudioEvent>>>,
+        Arc<AtomicUsize>,
+    ) {
+        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink: EventSink = {
+            let events = Arc::clone(&events);
+            Arc::new(move |event| events.lock().unwrap().push(event))
+        };
+        let open_count = Arc::new(AtomicUsize::new(0));
+        let opener: OpenPlaybackFn = {
+            let open_count = Arc::clone(&open_count);
+            Box::new(move |_| {
+                open_count.fetch_add(1, Ordering::AcqRel);
+                let (stream, _) = PlaybackStream::with_control(
+                    OPUS_STEREO,
+                    Box::new(crate::device::TestStreamControl::new(
+                        TestStreamBehavior::SupportsPause,
+                        None,
+                    )),
+                );
+                Ok(stream)
+            })
+        };
+        let state = PlaybackLoopState::new(
+            sink,
+            Arc::new(|_| {}),
+            Arc::new(SharedMeter::default()),
+            Arc::new(AtomicBool::new(false)),
+            now,
+            opener,
+        );
+        (state, events, open_count)
+    }
+
+    #[test]
+    fn flapping_playback_stream_backs_off_while_stable_stream_reopens_immediately() {
+        let mut now = Instant::now();
+        let (mut state, events, open_count) = make_state(now);
+
+        state.handle_command(
+            PlaybackCommand::Start {
+                device: None,
+                epoch: 1,
+            },
+            now,
+        );
+        assert_eq!(open_count.load(Ordering::Acquire), 1);
+
+        // Immediate disconnect backs off instead of reopening immediately.
+        now += Duration::from_millis(20);
+        state.handle_stream_error(
+            StreamError {
+                kind: StreamErrorKind::Disconnected,
+                message: "flapped".into(),
+            },
+            now,
+        );
+        assert_eq!(open_count.load(Ordering::Acquire), 1);
+        assert!(state.stream.is_none());
+        assert_eq!(
+            state.recovery.next_deadline(),
+            Some(now + RECOVERY_BACKOFF[0])
+        );
+        assert!(
+            !events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|ev| matches!(ev, AudioEvent::Error { .. }))
+        );
+
+        state.step(now + RECOVERY_BACKOFF[0] - Duration::from_millis(1));
+        assert_eq!(open_count.load(Ordering::Acquire), 1);
+
+        now += RECOVERY_BACKOFF[0];
+        state.step(now);
+        assert_eq!(open_count.load(Ordering::Acquire), 2);
+        assert!(state.stream.is_some());
+
+        // Second rapid disconnect escalates to RECOVERY_BACKOFF[1].
+        now += Duration::from_millis(10);
+        state.handle_stream_error(
+            StreamError {
+                kind: StreamErrorKind::Disconnected,
+                message: "flapped again".into(),
+            },
+            now,
+        );
+        assert_eq!(open_count.load(Ordering::Acquire), 2);
+        assert_eq!(
+            state.recovery.next_deadline(),
+            Some(now + RECOVERY_BACKOFF[1])
+        );
+
+        // Reopen after backoff and stay healthy past STREAM_STABILITY_WINDOW.
+        now += RECOVERY_BACKOFF[1];
+        state.step(now);
+        assert_eq!(open_count.load(Ordering::Acquire), 3);
+
+        now += STREAM_STABILITY_WINDOW;
+        state.handle_stream_error(
+            StreamError {
+                kind: StreamErrorKind::Disconnected,
+                message: "hotplug".into(),
+            },
+            now,
+        );
+        assert_eq!(open_count.load(Ordering::Acquire), 4);
+        assert!(state.stream.is_some());
+    }
 }

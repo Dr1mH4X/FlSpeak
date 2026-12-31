@@ -1882,3 +1882,114 @@ async fn schedule_audio_topology_changed_coalesces_and_preserves_notify_engine()
     assert!(actor.audio_topology_notify_engine);
     assert!(events.try_recv().is_err());
 }
+
+#[test]
+fn apply_muted_and_deafened_sync_voice_tx_gate_for_outbound_dispatch() {
+    let mut actor = audio_actor();
+    let initial_ts = actor.audio_since;
+    assert!(actor.voice_tx_gate.borrow_mut().dispatch_outbound(
+        VOICE_CODEC,
+        vec![1, 2],
+        initial_ts,
+        Instant::now(),
+    ));
+
+    actor.apply_muted(true).unwrap();
+    assert!(actor.voice_tx_gate.borrow().muted);
+    assert!(!actor.voice_tx_gate.borrow_mut().dispatch_outbound(
+        VOICE_CODEC,
+        vec![3, 4],
+        actor.audio_since,
+        Instant::now(),
+    ));
+
+    actor.apply_muted(false).unwrap();
+    assert!(!actor.voice_tx_gate.borrow().muted);
+    assert_eq!(actor.voice_tx_gate.borrow().audio_since, actor.audio_since);
+    assert!(actor.voice_tx_gate.borrow_mut().dispatch_outbound(
+        VOICE_CODEC,
+        vec![5, 6],
+        actor.audio_since,
+        Instant::now(),
+    ));
+
+    actor.apply_deafened(true).unwrap();
+    assert!(actor.voice_tx_gate.borrow().deafened);
+    assert!(!actor.voice_tx_gate.borrow_mut().dispatch_outbound(
+        VOICE_CODEC,
+        vec![7, 8],
+        actor.audio_since,
+        Instant::now(),
+    ));
+
+    actor.apply_deafened(false).unwrap();
+    assert!(!actor.voice_tx_gate.borrow().deafened);
+    assert_eq!(actor.voice_tx_gate.borrow().audio_since, actor.audio_since);
+    assert!(actor.voice_tx_gate.borrow_mut().dispatch_outbound(
+        VOICE_CODEC,
+        vec![9, 10],
+        actor.audio_since,
+        Instant::now(),
+    ));
+}
+
+#[test]
+fn set_ptt_mode_syncs_voice_tx_gate() {
+    let mut actor = audio_actor();
+    let before_ptt_ts = actor.audio_since;
+    assert!(actor.voice_tx_gate.borrow_mut().dispatch_outbound(
+        VOICE_CODEC,
+        vec![1, 2],
+        before_ptt_ts,
+        Instant::now(),
+    ));
+
+    actor.set_ptt_mode(true).unwrap();
+    assert!(actor.voice_tx_gate.borrow().ptt_mode);
+    assert!(!actor.voice_tx_gate.borrow().ptt_active);
+    assert!(!actor.voice_tx_gate.borrow().voice_gate_open());
+    assert_eq!(actor.voice_tx_gate.borrow().audio_since, actor.audio_since);
+    // Drain the closing tail frames from the prior open-mic talkspurt.
+    for idx in 0..MAX_CLOSING_TAIL_FRAMES {
+        assert!(actor.voice_tx_gate.borrow_mut().dispatch_outbound(
+            VOICE_CODEC,
+            vec![idx, idx + 1],
+            before_ptt_ts,
+            Instant::now(),
+        ));
+    }
+    assert!(!actor.voice_tx_gate.borrow_mut().dispatch_outbound(
+        VOICE_CODEC,
+        vec![3, 4],
+        actor.audio_since,
+        Instant::now(),
+    ));
+
+    actor.set_ptt_mode(false).unwrap();
+    assert!(!actor.voice_tx_gate.borrow().ptt_mode);
+    assert!(!actor.voice_tx_gate.borrow().ptt_active);
+    assert!(actor.voice_tx_gate.borrow().voice_gate_open());
+    assert_eq!(actor.voice_tx_gate.borrow().audio_since, actor.audio_since);
+    assert!(actor.voice_tx_gate.borrow_mut().dispatch_outbound(
+        VOICE_CODEC,
+        vec![5, 6],
+        actor.audio_since,
+        Instant::now(),
+    ));
+}
+
+#[test]
+fn stop_capture_with_message_syncs_voice_tx_gate() {
+    let mut actor = audio_actor();
+    assert!(actor.voice_tx_gate.borrow().capture_active);
+
+    actor.stop_capture_with_message("unsupported codec");
+    assert!(!actor.capture_active);
+    assert!(!actor.voice_tx_gate.borrow().capture_active);
+    assert!(!actor.voice_tx_gate.borrow_mut().dispatch_outbound(
+        VOICE_CODEC,
+        vec![1, 2],
+        actor.audio_since,
+        Instant::now(),
+    ));
+}

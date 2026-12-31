@@ -2745,6 +2745,93 @@ void main() {
     expect(routingPlatform.resetCalls, 1);
   });
 
+  test('non-routing SessionView updates do not invoke Android audio route syncRoute', () async {
+    final events = StreamController<CoreEvent>.broadcast(sync: true);
+    final core = _AudioRoutingCore(
+      events,
+      currentInputId: 'aaudio:7',
+      currentOutputId: 'aaudio:2',
+    );
+    final routingPlatform = _FakeAndroidAudioRoutingPlatform();
+    final routingController = _SpyAndroidAudioRoutingController(
+      platform: routingPlatform,
+    );
+
+    final container = ProviderContainer(
+      overrides: [
+        coreSessionProvider.overrideWithValue(core),
+        androidAudioRoutingProvider.overrideWithValue(routingController),
+      ],
+    );
+    addTearDown(() async {
+      container.dispose();
+      await events.close();
+    });
+
+    final sub = container.listen(sessionViewProvider, (_, _) {});
+    addTearDown(sub.close);
+
+    events.add(
+      const CoreEvent.state(
+        state: CoreSessionState.connected(clientId: 1, channelId: 10),
+      ),
+    );
+    await pumpEventQueue();
+    expect(routingController.syncRouteCalls, 1);
+
+    // Changes to selfSpeaking, voiceInputReady, voiceOutputReady, and micGainDb
+    // must be filtered out before calling routing.syncRoute.
+    events.add(const CoreEvent.selfSpeaking(speaking: true));
+    events.add(
+      const CoreEvent.voice(
+        state: CoreVoiceState(
+          muted: false,
+          deafened: false,
+          away: false,
+          pttMode: false,
+          pttActive: false,
+          inputReady: true,
+          outputReady: false,
+          micGainDb: 6,
+        ),
+      ),
+    );
+    events.add(
+      const CoreEvent.voice(
+        state: CoreVoiceState(
+          muted: false,
+          deafened: false,
+          away: false,
+          pttMode: false,
+          pttActive: false,
+          inputReady: false,
+          outputReady: true,
+          micGainDb: -3,
+        ),
+      ),
+    );
+    await pumpEventQueue();
+    expect(routingController.syncRouteCalls, 1);
+
+    // Changing a routing-relevant field (muted) still triggers syncRoute.
+    events.add(
+      const CoreEvent.voice(
+        state: CoreVoiceState(
+          muted: true,
+          deafened: false,
+          away: false,
+          pttMode: false,
+          pttActive: false,
+          inputReady: false,
+          outputReady: true,
+          micGainDb: -3,
+        ),
+      ),
+    );
+    await pumpEventQueue();
+    expect(routingController.syncRouteCalls, 2);
+  });
+
   test('clients sort by talkPower desc then nickname ci then id across snapshot, join, and update', () {
     final events = StreamController<CoreEvent>.broadcast(sync: true);
     final core = _Core(events);
@@ -3853,6 +3940,29 @@ class _FakeAndroidSessionServiceGateway
       isSupported ? _actions.stream : const Stream.empty();
 
   Future<void> dispose() => _actions.close();
+}
+
+class _SpyAndroidAudioRoutingController extends AndroidAudioRoutingController {
+  _SpyAndroidAudioRoutingController({super.platform})
+    : super(isAndroidOverride: true);
+
+  int syncRouteCalls = 0;
+
+  @override
+  Future<void> syncRoute({
+    required bool sessionActive,
+    String? outputDeviceId,
+    String? inputDeviceId,
+    required bool micActive,
+  }) {
+    syncRouteCalls++;
+    return super.syncRoute(
+      sessionActive: sessionActive,
+      outputDeviceId: outputDeviceId,
+      inputDeviceId: inputDeviceId,
+      micActive: micActive,
+    );
+  }
 }
 
 class _FakeAndroidAudioRoutingPlatform implements AndroidAudioRoutingPlatform {

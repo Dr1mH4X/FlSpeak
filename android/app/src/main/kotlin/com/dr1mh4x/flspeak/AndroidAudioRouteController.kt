@@ -8,6 +8,7 @@ import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import androidx.annotation.RequiresApi
 
@@ -20,7 +21,7 @@ import androidx.annotation.RequiresApi
  * Bluetooth microphones. Enters AudioManager.MODE_IN_COMMUNICATION and
  * AudioManager.STREAM_VOICE_CALL only for built-in earpiece output or an active
  * Bluetooth communication microphone (SCO or BLE headset), and restores media
- * defaults immediately on route change, disconnect, hot-unplug, or teardown.
+ * defaults on route change, disconnect, hot-unplug (debounced), or teardown.
  */
 class AndroidAudioRouteController(
     activity: Activity,
@@ -32,10 +33,18 @@ class AndroidAudioRouteController(
         val micActive: Boolean,
     )
 
+    private data class DeviceDescriptor(
+        val id: Int,
+        val type: Int,
+        val isSource: Boolean,
+    )
+
     companion object {
         private const val TAG = "AndroidAudioRoute"
         private const val AAUDIO_DEVICE_PREFIX = "aaudio:"
         private const val DEVICE_CHANGE_DEBOUNCE_MS = 150L
+        private const val ROUTE_TRANSITION_TIMEOUT_MS = 2000L
+        private const val FAILED_ROUTE_COOLDOWN_MS = 5000L
         private val audioLock = Any()
 
         /**
@@ -122,29 +131,43 @@ class AndroidAudioRouteController(
     private var activity: Activity? = activity
     private var onDevicesChangedCallback: (() -> Unit)? = onDevicesChanged
     private var latestRoute: RouteRequest? = null
+    private var failedRouteRequest: RouteRequest? = null
+    private var failedRouteSinceMs: Long = 0L
     private var deviceCallbackRegistered = false
-    private var ignoreNextInitialAddedCallback = false
+    private var lastDeviceTopology: Set<DeviceDescriptor>? = null
     private var hasCommunicationRoute = false
     private var activeCommunicationDeviceId: Int? = null
+    private var pendingCommunicationDeviceId: Int? = null
+    private var pendingCommunicationSinceMs: Long = 0L
     private var scoRequested = false
+    private var scoPending = false
+    private var scoPendingSinceMs: Long = 0L
     private var released = false
 
     private val notifyDevicesChangedRunnable = Runnable {
-        if (!released) {
-            onDevicesChangedCallback?.let { callback ->
-                Log.d(TAG, "Forwarding debounced audio device change")
-                callback.invoke()
+        if (released) {
+            return@Runnable
+        }
+        val request = latestRoute
+        val audioManager = audioManager()
+        if (request != null && audioManager != null) {
+            val streamType =
+                synchronized(audioLock) {
+                    applyActiveRouteLocked(audioManager, request)
+                }
+            if (streamType != null) {
+                setVolumeControlStream(streamType)
             }
+        }
+        onDevicesChangedCallback?.let { callback ->
+            Log.d(TAG, "Forwarding debounced audio device change")
+            callback.invoke()
         }
     }
 
     private val audioDeviceCallback =
         object : AudioDeviceCallback() {
             override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
-                if (ignoreNextInitialAddedCallback) {
-                    ignoreNextInitialAddedCallback = false
-                    return
-                }
                 handleAudioDevicesChanged()
             }
 
@@ -184,6 +207,9 @@ class AndroidAudioRouteController(
                     inputDeviceId = inputDeviceId,
                     micActive = micActive,
                 )
+            if (latestRoute != request) {
+                clearFailedRouteRequest()
+            }
             latestRoute = request
 
             val audioManager = audioManager()
@@ -218,7 +244,6 @@ class AndroidAudioRouteController(
                 return@runOnMain
             }
             released = true
-            ignoreNextInitialAddedCallback = false
             mainHandler.removeCallbacks(notifyDevicesChangedRunnable)
             onDevicesChangedCallback = null
             audioManager()?.let { unregisterDeviceCallback(it) }
@@ -229,6 +254,7 @@ class AndroidAudioRouteController(
 
     private fun resetRouteOnMain() {
         latestRoute = null
+        clearFailedRouteRequest()
         val audioManager = audioManager()
         if (audioManager != null) {
             synchronized(audioLock) {
@@ -244,16 +270,26 @@ class AndroidAudioRouteController(
         if (released) {
             return
         }
+        val audioManager = audioManager() ?: return
+        val currentTopology = captureDeviceTopology(audioManager)
+        if (lastDeviceTopology != null && currentTopology == lastDeviceTopology) {
+            Log.d(TAG, "Ignoring audio device callback with unchanged topology")
+            return
+        }
+        lastDeviceTopology = currentTopology
+        clearFailedRouteRequest()
         mainHandler.removeCallbacks(notifyDevicesChangedRunnable)
         mainHandler.postDelayed(notifyDevicesChangedRunnable, DEVICE_CHANGE_DEBOUNCE_MS)
-        val request = latestRoute ?: return
-        val audioManager = audioManager() ?: return
-        val streamType =
-            synchronized(audioLock) {
-                applyActiveRouteLocked(audioManager, request)
-            }
-        if (streamType != null) {
-            setVolumeControlStream(streamType)
+    }
+
+    private fun captureDeviceTopology(audioManager: AudioManager): Set<DeviceDescriptor> {
+        val devices = audioManager.getDevices(AudioManager.GET_DEVICES_ALL)
+        return devices.mapTo(HashSet(devices.size)) { device ->
+            DeviceDescriptor(
+                id = device.id,
+                type = device.type,
+                isSource = device.isSource,
+            )
         }
     }
 
@@ -277,10 +313,14 @@ class AndroidAudioRouteController(
 
         // Case A: Built-in earpiece output requires communication mode.
         if (selectedOutput?.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE) {
-            if (applyEarpieceRouteLocked(audioManager, selectedOutput)) {
+            if (isRouteRequestFailed(request)) {
+                applyMediaRouteLocked(audioManager, forceClear = false)
+                return AudioManager.STREAM_MUSIC
+            }
+            if (applyEarpieceRouteLocked(audioManager, selectedOutput, request)) {
                 return AudioManager.STREAM_VOICE_CALL
             }
-            applyMediaRouteLocked(audioManager, forceClear = true)
+            applyMediaRouteLocked(audioManager, forceClear = false)
             return AudioManager.STREAM_MUSIC
         }
 
@@ -296,22 +336,72 @@ class AndroidAudioRouteController(
                     null
                 }
             if (selectedInput != null && isBluetoothCommInput(selectedInput)) {
-                if (applyBluetoothCommunicationRouteLocked(audioManager, selectedInput)) {
+                if (isRouteRequestFailed(request)) {
+                    applyMediaRouteLocked(audioManager, forceClear = false)
+                    return AudioManager.STREAM_MUSIC
+                }
+                if (applyBluetoothCommunicationRouteLocked(audioManager, selectedInput, request)) {
                     return AudioManager.STREAM_VOICE_CALL
                 }
-                applyMediaRouteLocked(audioManager, forceClear = true)
+                applyMediaRouteLocked(audioManager, forceClear = false)
                 return AudioManager.STREAM_MUSIC
             }
         }
 
         // Case C: Speakerphone, wired headset/headphones, USB audio, BT A2DP, or muted BT mic.
+        clearFailedRouteRequest()
         applyMediaRouteLocked(audioManager, forceClear = false)
         return AudioManager.STREAM_MUSIC
+    }
+
+    @RequiresApi(Build.VERSION_CODES.S)
+    private fun applyApi31CommunicationDeviceLocked(
+        audioManager: AudioManager,
+        device: AudioDeviceInfo,
+        request: RouteRequest,
+    ): Boolean {
+        val currentCommId = Api31Impl.currentCommunicationDeviceId(audioManager)
+        val inCommRoute =
+            audioManager.mode == AudioManager.MODE_IN_COMMUNICATION &&
+                hasCommunicationRoute &&
+                activeCommunicationDeviceId == device.id
+        if (!inCommRoute || currentCommId == device.id) {
+            clearPendingCommunicationRoute()
+        }
+        val pendingSameDevice = inCommRoute && isPendingCommunicationDevice(device.id)
+        val alreadyRouted = inCommRoute && (currentCommId == device.id || pendingSameDevice)
+        if (alreadyRouted) {
+            clearFailedRouteRequest()
+            return true
+        }
+        if (!Api31Impl.setCommunicationDeviceSafely(audioManager, device)) {
+            markRouteRequestFailed(request)
+            clearPendingCommunicationRoute()
+            return false
+        }
+        if (currentCommId != device.id) {
+            markPendingCommunicationDevice(device.id)
+        }
+        // Only enter MODE_IN_COMMUNICATION after setCommunicationDevice succeeds.
+        if (!setModeSafely(audioManager, AudioManager.MODE_IN_COMMUNICATION)) {
+            Api31Impl.clearCommunicationDeviceSafely(audioManager)
+            activeCommunicationDeviceId = null
+            clearPendingCommunicationRoute()
+            markRouteRequestFailed(request)
+            return false
+        }
+        activeCommunicationDeviceId = device.id
+        hasCommunicationRoute = true
+        scoRequested = false
+        clearScoPending()
+        clearFailedRouteRequest()
+        return true
     }
 
     private fun applyEarpieceRouteLocked(
         audioManager: AudioManager,
         selectedOutput: AudioDeviceInfo,
+        request: RouteRequest,
     ): Boolean {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val earpiece =
@@ -323,28 +413,15 @@ class AndroidAudioRouteController(
                 }
             if (earpiece == null) {
                 Log.w(TAG, "Built-in earpiece unavailable in communication devices")
+                markRouteRequestFailed(request)
                 return false
             }
-            val wasInCommMode = audioManager.mode == AudioManager.MODE_IN_COMMUNICATION
-            if (!setModeSafely(audioManager, AudioManager.MODE_IN_COMMUNICATION)) {
-                return false
-            }
-            val alreadyRouted =
-                wasInCommMode &&
-                    hasCommunicationRoute &&
-                    activeCommunicationDeviceId == earpiece.id &&
-                    Api31Impl.currentCommunicationDeviceId(audioManager) == earpiece.id
-            if (!alreadyRouted && !Api31Impl.setCommunicationDeviceSafely(audioManager, earpiece)) {
-                return false
-            }
-            activeCommunicationDeviceId = earpiece.id
-            hasCommunicationRoute = true
-            scoRequested = false
-            return true
+            return applyApi31CommunicationDeviceLocked(audioManager, earpiece, request)
         }
 
         val wasInCommMode = audioManager.mode == AudioManager.MODE_IN_COMMUNICATION
         if (!setModeSafely(audioManager, AudioManager.MODE_IN_COMMUNICATION)) {
+            markRouteRequestFailed(request)
             return false
         }
         val alreadyRouted =
@@ -358,12 +435,16 @@ class AndroidAudioRouteController(
         activeCommunicationDeviceId = null
         hasCommunicationRoute = true
         scoRequested = false
+        clearScoPending()
+        clearPendingCommunicationRoute()
+        clearFailedRouteRequest()
         return true
     }
 
     private fun applyBluetoothCommunicationRouteLocked(
         audioManager: AudioManager,
         selectedInput: AudioDeviceInfo,
+        request: RouteRequest,
     ): Boolean {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val btDevice =
@@ -374,43 +455,39 @@ class AndroidAudioRouteController(
                     null
                 }
             if (btDevice == null) {
+                markRouteRequestFailed(request)
                 return false
             }
-            val alreadyRouted =
-                audioManager.mode == AudioManager.MODE_IN_COMMUNICATION &&
-                    hasCommunicationRoute &&
-                    activeCommunicationDeviceId == btDevice.id &&
-                    Api31Impl.currentCommunicationDeviceId(audioManager) == btDevice.id
-            if (!alreadyRouted && !Api31Impl.setCommunicationDeviceSafely(audioManager, btDevice)) {
-                return false
-            }
-            // Only enter MODE_IN_COMMUNICATION after setCommunicationDevice succeeds.
-            if (!setModeSafely(audioManager, AudioManager.MODE_IN_COMMUNICATION)) {
-                Api31Impl.clearCommunicationDeviceSafely(audioManager)
-                activeCommunicationDeviceId = null
-                return false
-            }
-            activeCommunicationDeviceId = btDevice.id
-            hasCommunicationRoute = true
-            scoRequested = false
-            return true
+            return applyApi31CommunicationDeviceLocked(audioManager, btDevice, request)
         }
 
         val wasInCommMode = audioManager.mode == AudioManager.MODE_IN_COMMUNICATION
         if (!setModeSafely(audioManager, AudioManager.MODE_IN_COMMUNICATION)) {
+            markRouteRequestFailed(request)
             return false
+        }
+        val scoActive = LegacyAudioRouteImpl.isBluetoothScoActiveWithoutSpeakerphone(audioManager)
+        if (scoActive) {
+            clearScoPending()
         }
         val alreadyRouted =
             wasInCommMode &&
                 hasCommunicationRoute &&
                 scoRequested &&
-                LegacyAudioRouteImpl.isBluetoothScoActiveWithoutSpeakerphone(audioManager)
+                (scoActive || isScoPending())
         if (!alreadyRouted && !LegacyAudioRouteImpl.routeToBluetoothSco(audioManager)) {
+            clearScoPending()
+            markRouteRequestFailed(request)
             return false
+        }
+        if (!scoActive && !alreadyRouted) {
+            markScoPending()
         }
         activeCommunicationDeviceId = null
         hasCommunicationRoute = true
         scoRequested = true
+        clearPendingCommunicationRoute()
+        clearFailedRouteRequest()
         return true
     }
 
@@ -432,24 +509,69 @@ class AndroidAudioRouteController(
         clearTrackedRoutingState()
     }
 
+    private fun isPendingCommunicationDevice(deviceId: Int): Boolean =
+        pendingCommunicationDeviceId == deviceId &&
+            SystemClock.elapsedRealtime() - pendingCommunicationSinceMs <
+            ROUTE_TRANSITION_TIMEOUT_MS
+
+    private fun markPendingCommunicationDevice(deviceId: Int) {
+        pendingCommunicationDeviceId = deviceId
+        pendingCommunicationSinceMs = SystemClock.elapsedRealtime()
+    }
+
+    private fun clearPendingCommunicationRoute() {
+        pendingCommunicationDeviceId = null
+        pendingCommunicationSinceMs = 0L
+    }
+
+    private fun isRouteRequestFailed(request: RouteRequest): Boolean =
+        failedRouteRequest == request &&
+            SystemClock.elapsedRealtime() - failedRouteSinceMs < FAILED_ROUTE_COOLDOWN_MS
+
+    private fun markRouteRequestFailed(request: RouteRequest) {
+        failedRouteRequest = request
+        failedRouteSinceMs = SystemClock.elapsedRealtime()
+    }
+
+    private fun clearFailedRouteRequest() {
+        failedRouteRequest = null
+        failedRouteSinceMs = 0L
+    }
+
+    private fun isScoPending(): Boolean =
+        scoPending &&
+            SystemClock.elapsedRealtime() - scoPendingSinceMs < ROUTE_TRANSITION_TIMEOUT_MS
+
+    private fun markScoPending() {
+        scoPending = true
+        scoPendingSinceMs = SystemClock.elapsedRealtime()
+    }
+
+    private fun clearScoPending() {
+        scoPending = false
+        scoPendingSinceMs = 0L
+    }
+
     private fun clearTrackedRoutingState() {
         hasCommunicationRoute = false
         activeCommunicationDeviceId = null
+        clearPendingCommunicationRoute()
         scoRequested = false
+        clearScoPending()
     }
 
     private fun ensureDeviceCallbackRegistered(audioManager: AudioManager) {
         if (deviceCallbackRegistered) {
             return
         }
-        ignoreNextInitialAddedCallback = true
+        lastDeviceTopology = captureDeviceTopology(audioManager)
         audioManager.registerAudioDeviceCallback(audioDeviceCallback, mainHandler)
         deviceCallbackRegistered = true
         Log.i(TAG, "Registered AudioDeviceCallback")
     }
 
     private fun unregisterDeviceCallback(audioManager: AudioManager) {
-        ignoreNextInitialAddedCallback = false
+        lastDeviceTopology = null
         if (!deviceCallbackRegistered) {
             return
         }

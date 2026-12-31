@@ -641,7 +641,15 @@ class SessionController extends _SessionControllerBase
         (_) => _handleAndroidAudioDevicesChanged(),
       );
       ref.onDispose(devicesChangedSub.cancel);
-      listenSelf((_, next) {
+      listenSelf((previous, next) {
+        if (previous != null &&
+            previous.connected == next.connected &&
+            previous.reconnecting == next.reconnecting &&
+            previous.testingMic == next.testingMic &&
+            previous.muted == next.muted &&
+            previous.deafened == next.deafened) {
+          return;
+        }
         _syncAndroidAudioRouting(androidAudioRouting, view: next);
       });
       ref.onDispose(() {

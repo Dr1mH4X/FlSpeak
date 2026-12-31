@@ -577,6 +577,7 @@ impl Actor {
                 let _ = self.voice.set_ptt_active(false);
             }
         }
+        self.sync_voice_gate();
         self.voice_report
             .mark_dirty(dirty_mask, ReportInstant::now());
         self.emit_voice_state();
@@ -761,6 +762,7 @@ impl Actor {
         if !enabled {
             self.voice_state.ptt_active = false;
         }
+        self.sync_voice_gate();
         self.emit_voice_state();
         Ok(())
     }

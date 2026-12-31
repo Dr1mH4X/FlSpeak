@@ -11,6 +11,9 @@ pub const RECOVERY_BACKOFF: [Duration; 4] = [
     Duration::from_millis(2_000),
 ];
 
+/// Minimum uptime after a stream opens before a disconnect resets rebuild backoff.
+pub const STREAM_STABILITY_WINDOW: Duration = Duration::from_secs(2);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StreamErrorKind {
     /// 后端已自动重路由到新的默认设备，现有流仍有效，无需重建。
@@ -67,6 +70,10 @@ impl RecoveryState {
             Self::RetryPending { attempt, .. } => attempt,
             Self::Idle | Self::Active | Self::Failed => 0,
         };
+        self.schedule_backoff(now, attempt)
+    }
+
+    pub fn schedule_backoff(&mut self, now: Instant, attempt: u32) -> RecoveryFailure {
         let Some(&delay) = RECOVERY_BACKOFF.get(attempt as usize) else {
             *self = Self::Failed;
             return RecoveryFailure::Exhausted;
@@ -114,6 +121,47 @@ impl RecoveryState {
             }
             Self::Idle | Self::Active | Self::RetryPending { .. } => false,
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RebuildDecision {
+    Immediate,
+    Deferred(RecoveryFailure),
+}
+
+/// Tracks stream uptime so flapping streams back off instead of rebuilding in a tight loop.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RebuildTracker {
+    opened_at: Option<Instant>,
+    attempt: u32,
+}
+
+impl RebuildTracker {
+    pub fn reset(&mut self) {
+        self.opened_at = None;
+        self.attempt = 0;
+    }
+
+    pub fn on_opened(&mut self, now: Instant) {
+        self.opened_at = Some(now);
+    }
+
+    pub fn on_disconnect(&mut self, now: Instant, recovery: &mut RecoveryState) -> RebuildDecision {
+        if let Some(opened_at) = self.opened_at.take()
+            && now.saturating_duration_since(opened_at) < STREAM_STABILITY_WINDOW
+        {
+            let outcome = recovery.schedule_backoff(now, self.attempt);
+            if let RecoveryFailure::Scheduled { attempt, .. } = outcome {
+                self.attempt = attempt;
+            } else {
+                self.attempt = 0;
+            }
+            return RebuildDecision::Deferred(outcome);
+        }
+        self.attempt = 0;
+        recovery.reset();
+        RebuildDecision::Immediate
     }
 }
 
@@ -623,5 +671,47 @@ mod tests {
             select_android_device_indices(false, &candidates),
             vec![0, 1, 5]
         );
+    }
+
+    #[test]
+    fn rebuild_tracker_backs_off_on_rapid_disconnects_and_resets_after_stability_window() {
+        let mut recovery = RecoveryState::default();
+        let mut tracker = RebuildTracker::default();
+        let mut now = Instant::now();
+
+        for (idx, expected_delay) in RECOVERY_BACKOFF.iter().enumerate() {
+            tracker.on_opened(now);
+            recovery.on_open_succeeded();
+            now += Duration::from_millis(50);
+            assert_eq!(
+                tracker.on_disconnect(now, &mut recovery),
+                RebuildDecision::Deferred(RecoveryFailure::Scheduled {
+                    next_at: now + *expected_delay,
+                    attempt: (idx + 1) as u32,
+                })
+            );
+            assert_eq!(recovery.next_deadline(), Some(now + *expected_delay));
+            now += *expected_delay;
+        }
+
+        // Fifth rapid flap exhausts backoff and marks recovery Failed.
+        tracker.on_opened(now);
+        recovery.on_open_succeeded();
+        now += Duration::from_millis(50);
+        assert_eq!(
+            tracker.on_disconnect(now, &mut recovery),
+            RebuildDecision::Deferred(RecoveryFailure::Exhausted)
+        );
+        assert_eq!(recovery, RecoveryState::Failed);
+
+        // Once a stream stays open past STREAM_STABILITY_WINDOW, disconnect resets and reopens immediately.
+        tracker.on_opened(now);
+        recovery.on_open_succeeded();
+        now += STREAM_STABILITY_WINDOW;
+        assert_eq!(
+            tracker.on_disconnect(now, &mut recovery),
+            RebuildDecision::Immediate
+        );
+        assert_eq!(recovery, RecoveryState::Idle);
     }
 }
