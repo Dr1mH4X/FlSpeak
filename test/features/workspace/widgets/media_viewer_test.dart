@@ -196,19 +196,27 @@ void main() {
       );
 
       await tester.tap(find.byKey(const ValueKey('media-viewer-save')));
-      for (var i = 0; i < 50 && exportedBytes == null; i++) {
+      List<FileSystemEntity>? leftovers;
+      for (var i = 0; i < 50; i++) {
         await tester.pump();
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 10)),
-        );
+        leftovers = await tester.runAsync(() async {
+          final entries = await tempRoot.list().toList();
+          if (exportedBytes == null || entries.isNotEmpty) {
+            await Future<void>.delayed(const Duration(milliseconds: 10));
+          }
+          return entries;
+        });
+        if (exportedBytes != null &&
+            container.read(noticeCenterProvider).isNotEmpty &&
+            (leftovers?.isEmpty ?? false)) {
+          break;
+        }
       }
-      await tester.pump();
       await tester.pump();
 
       expect(exportedName, 'shot.png');
       expect(exportedBytes, _png);
       expect(container.read(noticeCenterProvider), isNotEmpty);
-      final leftovers = await tester.runAsync(() => tempRoot.list().toList());
       expect(leftovers, isEmpty);
     },
   );
