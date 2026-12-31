@@ -329,10 +329,6 @@ impl ActiveStreamSession {
         self.streams.get(id)
     }
 
-    fn refresh_client(&self, clid: u16) {
-        self.streams.refresh_client(clid);
-    }
-
     fn record_watch_cleanup(&mut self, stream_id: &str, rx: watch::Receiver<bool>) {
         self.pending_watch_cleanups
             .retain(|_, done| !*done.borrow());
@@ -518,7 +514,7 @@ impl Actor {
             .or_else(|| {
                 self.client
                     .as_ref()
-                    .and_then(|client| client.client(clid))
+                    .and_then(|client| client.view().client(clid))
                     .map(|info| info.channel_id)
                     .filter(|channel| *channel != 0)
             })
@@ -589,19 +585,6 @@ impl Actor {
             self.streams
                 .end_active_watch_best_effort(StreamEndReason::SourceMoved, &self.events);
             self.play_cue(SoundCueKind::StreamStop, false, false);
-        }
-        if self.self_channel_id != 0
-            && channel_id == self.self_channel_id
-            && Some(peer_clid) != self.self_client_id
-            && let Ok(clid) = u16::try_from(peer_clid)
-            && clid != 0
-            && let Some(session) = self.streams.session.as_ref()
-            && !session
-                .infos()
-                .iter()
-                .any(|info| info.client_id == peer_clid)
-        {
-            session.refresh_client(clid);
         }
         self.sync_streams_view();
     }
@@ -793,7 +776,7 @@ impl Actor {
                         });
                     }
                 }
-                StreamError::Aborted => {}
+                StreamError::Aborted(_) => {}
                 other => {
                     tracing::warn!(
                         target: "session",

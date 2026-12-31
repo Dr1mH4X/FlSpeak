@@ -226,6 +226,8 @@ pub struct ClientView {
     pub icon_id: Option<u32>,
     /// 当前所在频道的频道组 ID（`client_channel_group_id`）。
     pub channel_group_id: Option<u64>,
+    /// 频道组继承来源频道 ID（`client_channel_group_inherited_channel_id`）；未继承或为 0 时为空。
+    pub channel_group_inherited_channel_id: Option<u64>,
     /// 客户端所属服务器组 ID 列表（`client_servergroups`）。
     pub server_groups: Vec<u64>,
     /// 客户端国家/地区代码（`client_country`）。
@@ -1046,6 +1048,21 @@ pub enum SessionError {
 
     #[error("not connected to a server")]
     NotConnected,
+
+    #[error("insufficient permission (permission={permission:?}, permid={permission_id:?})")]
+    PermissionDenied {
+        permission: Option<String>,
+        permission_id: Option<u32>,
+    },
+
+    #[error("member is unavailable or changed channel")]
+    MemberUnavailable,
+
+    #[error("cannot kick yourself")]
+    CannotKickSelf,
+
+    #[error("group is unavailable")]
+    GroupUnavailable,
 
     #[error("incorrect server password or password required")]
     ServerPasswordRequired,

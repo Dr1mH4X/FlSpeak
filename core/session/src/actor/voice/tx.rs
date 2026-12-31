@@ -636,7 +636,7 @@ fn send_voice_packet(client: &Client, data: Vec<u8>, codec: i32) {
 
 pub(in crate::actor) fn handle_send_voice_error(err: tsclient_rs::Error) {
     match err {
-        tsclient_rs::Error::NotConnected => {}
+        tsclient_rs::Error::NotConnected(_) => {}
         tsclient_rs::Error::VoiceFrameTooLarge { size, max_size } => {
             tracing::warn!(
                 target: "session",

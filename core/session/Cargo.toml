@@ -44,5 +44,12 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Securit
 [target.'cfg(target_os = "android")'.dependencies]
 tracing-android = "0.2"
 
+[dev-dependencies]
+aes = "0.8"
+cipher = "0.4"
+ctr = "0.9"
+p256 = { version = "0.13", features = ["ecdh"] }
+sha2 = "0.10"
+
 [lints]
 workspace = true

@@ -30,7 +30,6 @@ async fn active_download_is_cancelled_promptly_on_disconnect() {
                 port: 30033,
                 size: 100,
                 seek_position: 0,
-                ip: None,
             };
             actor.finish_server_image(
                 Ok(NegotiatedImage::Tcp {
@@ -57,11 +56,12 @@ async fn active_download_is_cancelled_promptly_on_disconnect() {
 async fn image_queue_is_bounded_and_invalidated_with_the_connection() {
     let mut actor = audio_actor();
     let client = Client::new(
-        tsclient_rs::generateIdentity(0),
+        tsclient_rs::generate_identity_sync(0).unwrap(),
         "127.0.0.1:9987".into(),
         "test".into(),
         Default::default(),
-    );
+    )
+    .unwrap();
     actor.client = Some(Arc::new(client));
     actor.transfer_target = Some(ServerTarget {
         host: "127.0.0.1".into(),
@@ -295,7 +295,7 @@ impl tsclient_rs::LineMiddleware for StallFirstFtInit {
                         tokio::time::sleep(Duration::from_millis(300)).await;
                     }
                     Err(tsclient_rs::Error::ServerError {
-                        id: "2568".into(),
+                        code: 2568,
                         server_message: "denied".into(),
                         extra_message: None,
                         failed_permission_id: None,
@@ -313,10 +313,8 @@ async fn icon_negotiation_requeues_when_preempted_by_control_command() {
         .run_until(async {
             let started = Arc::new(tokio::sync::Notify::new());
             let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-            let client = Client::new(
-                tsclient_rs::generateIdentity(0),
-                "127.0.0.1:9987".into(),
-                "test".into(),
+            let client = connected_test_client(
+                "test",
                 tsclient_rs::ClientOptions {
                     line_middleware: vec![Box::new(StallFirstFtInit {
                         started: Arc::clone(&started),
@@ -324,8 +322,8 @@ async fn icon_negotiation_requeues_when_preempted_by_control_command() {
                     })],
                     ..Default::default()
                 },
-            );
-            client.mark_connected();
+            )
+            .await;
             let temp = std::env::temp_dir().join(format!(
                 "flspeak-actor-icon-requeue-{:x}",
                 rand::random::<u64>()
@@ -549,15 +547,11 @@ async fn avatar_hash_changes_invalidate_disk_cache_and_emit_events() {
                     event: Box::new(tsclient_rs::ClientUpdatedEvent {
                         id: 2,
                         changes: tsclient_rs::ClientChanges {
+                            uid: tsclient_rs::Patch::Set(uid.clone()),
                             nickname: Some("Alice2".into()),
                             avatar_hash: tsclient_rs::Patch::Unchanged,
                             ..Default::default()
                         },
-                        current: Some(ClientInfo {
-                            uid: Some(uid.clone()),
-                            avatar_hash: Some("h1".into()),
-                            ..client_info(2, 5, "Alice2")
-                        }),
                         invoker_id: 0,
                         invoker_name: String::new(),
                         invoker_uid: String::new(),
@@ -570,14 +564,10 @@ async fn avatar_hash_changes_invalidate_disk_cache_and_emit_events() {
                     event: Box::new(tsclient_rs::ClientUpdatedEvent {
                         id: 2,
                         changes: tsclient_rs::ClientChanges {
+                            uid: tsclient_rs::Patch::Set(uid.clone()),
                             avatar_hash: tsclient_rs::Patch::Set("h1".into()),
                             ..Default::default()
                         },
-                        current: Some(ClientInfo {
-                            uid: Some(uid.clone()),
-                            avatar_hash: Some("h1".into()),
-                            ..client_info(2, 5, "Alice2")
-                        }),
                         invoker_id: 0,
                         invoker_name: String::new(),
                         invoker_uid: String::new(),
@@ -602,14 +592,10 @@ async fn avatar_hash_changes_invalidate_disk_cache_and_emit_events() {
                     event: Box::new(tsclient_rs::ClientUpdatedEvent {
                         id: 2,
                         changes: tsclient_rs::ClientChanges {
+                            uid: tsclient_rs::Patch::Set(uid.clone()),
                             avatar_hash: tsclient_rs::Patch::Set("h2".into()),
                             ..Default::default()
                         },
-                        current: Some(ClientInfo {
-                            uid: Some(uid.clone()),
-                            avatar_hash: Some("h2".into()),
-                            ..client_info(2, 5, "Alice2")
-                        }),
                         invoker_id: 0,
                         invoker_name: String::new(),
                         invoker_uid: String::new(),
@@ -637,14 +623,10 @@ async fn avatar_hash_changes_invalidate_disk_cache_and_emit_events() {
                     event: Box::new(tsclient_rs::ClientUpdatedEvent {
                         id: 2,
                         changes: tsclient_rs::ClientChanges {
+                            uid: tsclient_rs::Patch::Set(uid.clone()),
                             avatar_hash: tsclient_rs::Patch::Clear,
                             ..Default::default()
                         },
-                        current: Some(ClientInfo {
-                            uid: Some(uid.clone()),
-                            avatar_hash: None,
-                            ..client_info(2, 5, "Alice2")
-                        }),
                         invoker_id: 0,
                         invoker_name: String::new(),
                         invoker_uid: String::new(),
@@ -667,11 +649,11 @@ async fn avatar_hash_changes_invalidate_disk_cache_and_emit_events() {
             actor
                 .handle_signal(SessionSignal::ClientJoined {
                     epoch: actor.connection_epoch,
-                    client: ClientView::from(ClientInfo {
+                    client: Box::new(ClientView::from(ClientInfo {
                         uid: Some(uid.clone()),
                         avatar_hash: Some("h3".into()),
                         ..client_info(9, 5, "Alice")
-                    }),
+                    })),
                     avatar_hash: Some("h3".into()),
                 })
                 .await;
@@ -1129,8 +1111,8 @@ async fn non_default_connected_identity_self_avatar_is_isolated_from_default_slo
 
 #[test]
 fn avatar_error_codes_map_to_typed_session_errors() {
-    let server_error = |id: &str| tsclient_rs::Error::ServerError {
-        id: id.to_string(),
+    let server_error = |code: u32| tsclient_rs::Error::ServerError {
+        code,
         server_message: "refused".to_string(),
         extra_message: None,
         failed_permission_id: None,
@@ -1138,29 +1120,29 @@ fn avatar_error_codes_map_to_typed_session_errors() {
     };
 
     assert!(matches!(
-        classify_avatar_error(server_error("2565"), Some(200_000)),
+        classify_avatar_error(server_error(2565), Some(200_000)),
         SessionError::AvatarTooLarge {
             max_bytes: Some(200_000)
         }
     ));
     assert!(matches!(
-        classify_avatar_error(server_error("2565"), None),
+        classify_avatar_error(server_error(2565), None),
         SessionError::AvatarTooLarge { max_bytes: None }
     ));
-    for id in ["2568", "2049", "2572"] {
+    for code in [2568, 2049, 2572] {
         assert!(matches!(
-            classify_avatar_error(server_error(id), None),
+            classify_avatar_error(server_error(code), None),
             SessionError::AvatarPermissionDenied
         ));
     }
     assert!(matches!(
-        classify_avatar_error(server_error("524"), None),
+        classify_avatar_error(server_error(524), None),
         SessionError::AvatarUnavailable
     ));
 }
 
 struct AvatarErrorMiddleware {
-    code: Arc<std::sync::Mutex<Option<String>>>,
+    code: Arc<std::sync::Mutex<Option<u32>>>,
     calls: Arc<std::sync::atomic::AtomicUsize>,
 }
 
@@ -1175,10 +1157,10 @@ impl tsclient_rs::LineMiddleware for AvatarErrorMiddleware {
                 Box::pin(async move {
                     if line.text.starts_with("ftinitdownload ") {
                         calls.fetch_add(1, Ordering::SeqCst);
-                        let error_id = code.lock().unwrap().clone();
-                        return match error_id {
-                            Some(id) => Err(tsclient_rs::Error::ServerError {
-                                id,
+                        let error_code = *code.lock().unwrap();
+                        return match error_code {
+                            Some(code) => Err(tsclient_rs::Error::ServerError {
+                                code,
                                 server_message: "server failure".into(),
                                 extra_message: None,
                                 failed_permission_id: None,
@@ -1205,12 +1187,10 @@ async fn avatar_negative_cache_classifies_errors_and_clears_on_update_or_reconne
                 rand::random::<u64>()
             ));
             let _ = std::fs::create_dir_all(&temp);
-            let code = Arc::new(std::sync::Mutex::new(Some("2051".to_string())));
+            let code = Arc::new(std::sync::Mutex::new(Some(2051u32)));
             let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-            let client = Client::new(
-                tsclient_rs::generateIdentity(0),
-                "127.0.0.1:9987".into(),
-                "test".into(),
+            let client = connected_test_client(
+                "test",
                 tsclient_rs::ClientOptions {
                     line_middleware: vec![Box::new(AvatarErrorMiddleware {
                         code: Arc::clone(&code),
@@ -1218,8 +1198,8 @@ async fn avatar_negative_cache_classifies_errors_and_clears_on_update_or_reconne
                     })],
                     ..Default::default()
                 },
-            );
-            client.mark_connected();
+            )
+            .await;
 
             let mut actor = audio_actor();
             actor.store_path = temp.join("preferences.json");
@@ -1265,7 +1245,7 @@ async fn avatar_negative_cache_classifies_errors_and_clears_on_update_or_reconne
             assert_eq!(calls.load(Ordering::SeqCst), 1);
 
             // 2054 (FileInvalidPath) 与 2568 (PermissionsClientInsufficient) 同样进入负缓存
-            *code.lock().unwrap() = Some("2054".into());
+            *code.lock().unwrap() = Some(2054);
             let (reply, res) = oneshot::channel();
             commands
                 .send(SessionCommand::FetchAvatar {
@@ -1276,7 +1256,7 @@ async fn avatar_negative_cache_classifies_errors_and_clears_on_update_or_reconne
             assert_eq!(res.await.unwrap().unwrap(), None);
             assert_eq!(calls.load(Ordering::SeqCst), 2);
 
-            *code.lock().unwrap() = Some("2568".into());
+            *code.lock().unwrap() = Some(2568);
             let (reply, res) = oneshot::channel();
             commands
                 .send(SessionCommand::FetchAvatar {
@@ -1287,7 +1267,7 @@ async fn avatar_negative_cache_classifies_errors_and_clears_on_update_or_reconne
             assert_eq!(res.await.unwrap().unwrap(), None);
             assert_eq!(calls.load(Ordering::SeqCst), 3);
 
-            *code.lock().unwrap() = Some("2049".into());
+            *code.lock().unwrap() = Some(2049);
             let (reply, res) = oneshot::channel();
             commands
                 .send(SessionCommand::FetchAvatar {
@@ -1298,7 +1278,7 @@ async fn avatar_negative_cache_classifies_errors_and_clears_on_update_or_reconne
             assert_eq!(res.await.unwrap().unwrap(), None);
             assert_eq!(calls.load(Ordering::SeqCst), 4);
 
-            *code.lock().unwrap() = Some("2572".into());
+            *code.lock().unwrap() = Some(2572);
             let (reply, res) = oneshot::channel();
             commands
                 .send(SessionCommand::FetchAvatar {
@@ -1354,14 +1334,10 @@ async fn avatar_negative_cache_classifies_errors_and_clears_on_update_or_reconne
                     event: Box::new(tsclient_rs::ClientUpdatedEvent {
                         id: 4,
                         changes: tsclient_rs::ClientChanges {
+                            uid: tsclient_rs::Patch::Set(uid_not_found.clone()),
                             avatar_hash: tsclient_rs::Patch::Set("fresh_hash".into()),
                             ..Default::default()
                         },
-                        current: Some(ClientInfo {
-                            uid: Some(uid_not_found.clone()),
-                            avatar_hash: Some("fresh_hash".into()),
-                            ..client_info(4, 5, "Peer4")
-                        }),
                         invoker_id: 0,
                         invoker_name: String::new(),
                         invoker_uid: String::new(),
@@ -1639,14 +1615,10 @@ async fn avatar_retries_transient_queue_errors_and_enforces_30s_three_attempt_co
                     event: Box::new(tsclient_rs::ClientUpdatedEvent {
                         id: 4,
                         changes: tsclient_rs::ClientChanges {
+                            uid: tsclient_rs::Patch::Set(uid_cooldown.clone()),
                             avatar_hash: tsclient_rs::Patch::Set("fresh_after_cooldown".into()),
                             ..Default::default()
                         },
-                        current: Some(ClientInfo {
-                            uid: Some(uid_cooldown.clone()),
-                            avatar_hash: Some("fresh_after_cooldown".into()),
-                            ..client_info(4, 5, "Peer4")
-                        }),
                         invoker_id: 0,
                         invoker_name: String::new(),
                         invoker_uid: String::new(),
@@ -1956,31 +1928,38 @@ fn media_state_avatar_hash_transitions_and_cooldown_progression() {
 
 #[test]
 fn transfer_transport_routes_s3_vs_tcp_from_server_capabilities() {
-    let ts3 = tsclient_rs::parse_server_capabilities(&HashMap::from([(
-        "virtualserver_version".into(),
-        "3.13.7 [Build: 1655727713]".into(),
-    )]));
+    let ts3 = tsclient_rs::ServerCapabilities {
+        version: "3.13.7 [Build: 1655727713]".into(),
+        major: 3,
+        family: tsclient_rs::ServerFamily::Ts3,
+        ..Default::default()
+    };
     assert_eq!(
         TransferTransport::for_capabilities(&ts3),
         TransferTransport::Tcp
     );
 
-    let ts6_no_s3 = tsclient_rs::parse_server_capabilities(&HashMap::from([(
-        "virtualserver_version".into(),
-        "6.0.0-beta3".into(),
-    )]));
+    let ts6_no_s3 = tsclient_rs::ServerCapabilities {
+        version: "6.0.0-beta3".into(),
+        major: 6,
+        family: tsclient_rs::ServerFamily::Ts6,
+        ..Default::default()
+    };
     assert_eq!(
         TransferTransport::for_capabilities(&ts6_no_s3),
         TransferTransport::Tcp
     );
 
-    let ts6_s3 = tsclient_rs::parse_server_capabilities(&HashMap::from([
-        ("virtualserver_version".into(), "6.0.0-beta3".into()),
-        (
-            "virtualserver_capability_extensions".into(),
-            format!("{},other", tsclient_rs::S3_EXTENSION),
-        ),
-    ]));
+    let ts6_s3 = tsclient_rs::ServerCapabilities {
+        version: "6.0.0-beta3".into(),
+        major: 6,
+        family: tsclient_rs::ServerFamily::Ts6,
+        extensions: vec![
+            tsclient_rs::ServerExtension::S3.as_str().into(),
+            "other".into(),
+        ],
+        ..Default::default()
+    };
     assert_eq!(
         TransferTransport::for_capabilities(&ts6_s3),
         TransferTransport::S3
@@ -1996,7 +1975,6 @@ fn s3_presigned_url_validation_and_error_classification() {
     assert!(validate_s3_presigned_url("https://./bucket/object").is_err());
 
     let s3_404 = tsclient_rs::Error::S3Transfer(tsclient_rs::S3TransferError::new(
-        tsclient_rs::S3TransferStage::Download,
         "not found",
         Some(404),
         Some("NoSuchKey".into()),
@@ -2008,7 +1986,6 @@ fn s3_presigned_url_validation_and_error_classification() {
     ));
 
     let s3_403 = tsclient_rs::Error::S3Transfer(tsclient_rs::S3TransferError::new(
-        tsclient_rs::S3TransferStage::Download,
         "forbidden",
         Some(403),
         None,
@@ -2020,7 +1997,6 @@ fn s3_presigned_url_validation_and_error_classification() {
     ));
 
     let s3_503 = tsclient_rs::Error::S3Transfer(tsclient_rs::S3TransferError::new(
-        tsclient_rs::S3TransferStage::Download,
         "busy",
         Some(503),
         None,
@@ -2397,8 +2373,7 @@ async fn tcp_upload_cancels_immediately_on_disconnect_or_server_switch() {
         seek_position: 0,
         client_file_transfer_id: 1,
         server_file_transfer_id: 2,
-        port: i32::from(port),
-        ip: None,
+        port,
     };
     let (events, _) = broadcast::channel(32);
     let (disconnect_tx, disconnect_rx) = watch::channel(10u64);
@@ -2593,7 +2568,7 @@ async fn channel_image_524_pauses_shared_pacer_and_requeues_until_retry_cap() {
                 move |_line: tsclient_rs::CommandLine, _opts: tsclient_rs::LineOptions| {
                     Box::pin(async move {
                         Err(tsclient_rs::Error::ServerError {
-                            id: "524".into(),
+                            code: 524,
                             server_message: "flooding".into(),
                             extra_message: None,
                             failed_permission_id: None,
@@ -2607,16 +2582,14 @@ async fn channel_image_524_pauses_shared_pacer_and_requeues_until_retry_cap() {
 
     tokio::task::LocalSet::new()
         .run_until(async {
-            let client = tsclient_rs::Client::new(
-                tsclient_rs::generateIdentity(0),
-                "127.0.0.1:9987".into(),
-                "test".into(),
+            let client = connected_test_client(
+                "test",
                 tsclient_rs::ClientOptions {
                     line_middleware: vec![Box::new(FloodMiddleware)],
                     ..Default::default()
                 },
-            );
-            client.mark_connected();
+            )
+            .await;
             let mut actor = audio_actor();
             actor.client = Some(Arc::new(client));
             actor.active_server_id = Some("srv".into());

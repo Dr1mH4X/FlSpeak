@@ -513,7 +513,7 @@ mod tests {
         actor
             .handle_signal(SessionSignal::ClientJoined {
                 epoch: 0,
-                client: peer_row(42, "alice-uid", 5),
+                client: Box::new(peer_row(42, "alice-uid", 5)),
                 avatar_hash: None,
             })
             .await;
@@ -568,7 +568,7 @@ mod tests {
         actor
             .handle_signal(SessionSignal::ClientJoined {
                 epoch: 0,
-                client: peer_row(10, "u10", 9),
+                client: Box::new(peer_row(10, "u10", 9)),
                 avatar_hash: None,
             })
             .await;
@@ -578,7 +578,7 @@ mod tests {
         actor
             .handle_signal(SessionSignal::ClientJoined {
                 epoch: 0,
-                client: peer_row(11, "u11", 5),
+                client: Box::new(peer_row(11, "u11", 5)),
                 avatar_hash: None,
             })
             .await;
@@ -753,12 +753,15 @@ mod tests {
         assert!(actor.played_cues.is_empty());
 
         // 9. Active connection fires Disconnect once on loss/removal, and headless toggles reuse cues.
-        let fake_client = Arc::new(tsclient_rs::Client::new(
-            tsclient_rs::generateIdentity(0),
-            "127.0.0.1:9987".into(),
-            "Self".into(),
-            tsclient_rs::ClientOptions::default(),
-        ));
+        let fake_client = Arc::new(
+            tsclient_rs::Client::new(
+                tsclient_rs::generate_identity_sync(0).unwrap(),
+                "127.0.0.1:9987".into(),
+                "Self".into(),
+                tsclient_rs::ClientOptions::default(),
+            )
+            .unwrap(),
+        );
         actor.client = Some(fake_client);
         actor.state = SessionState::Connected {
             client_id: 1,

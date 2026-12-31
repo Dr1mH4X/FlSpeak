@@ -384,6 +384,7 @@ impl Actor {
                             &tsclient_rs::S3FileOptions {
                                 password: None,
                                 timeout_ms: Some(5_000),
+                                ..Default::default()
                             },
                         ),
                     )
@@ -398,13 +399,14 @@ impl Actor {
                 let info = tokio::time::timeout(
                     Duration::from_secs(5),
                     tsclient_rs::init_file_download(
-                        &client,
+                        &*client,
                         0,
                         &path,
                         &tsclient_rs::FileDownloadOptions {
                             password: None,
                             seek_position: 0,
                             timeout_ms: Some(5_000),
+                            ..Default::default()
                         },
                     ),
                 )
@@ -453,7 +455,11 @@ impl Actor {
                 match negotiated {
                     NegotiatedImage::Tcp { host, info } => {
                         let mut bytes = Vec::with_capacity(info.size as usize);
-                        tsclient_rs::download_file_data(&host, &info, &mut bytes)
+                        let options = tsclient_rs::FileTransferOptions {
+                            signal: Some(abort.clone()),
+                            ..Default::default()
+                        };
+                        tsclient_rs::download_file_data(&host, &info, &mut bytes, &options)
                             .await
                             .map_err(classify_image_protocol_error)?;
                         Ok(bytes)
@@ -467,7 +473,6 @@ impl Actor {
                                 // URL 已由 validate_s3_presigned_url 校验协议与非空主机，允许局域网或自建 HTTP S3。
                                 allow_insecure_http: Some(true),
                                 signal: Some(abort.clone()),
-                                on_progress: None,
                             },
                         };
                         tsclient_rs::download_s3_file_data(&info, &mut writer, &options)

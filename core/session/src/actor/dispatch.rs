@@ -287,14 +287,21 @@ impl Actor {
                 } else {
                     match self.connected() {
                         Ok(client) => {
+                            let directory_row = self.directory.known_client_row(client_id);
                             crate::channel_tools::kick(
                                 &client,
                                 self.directory.channel_tools_mut(),
-                                &uid,
-                                client_id,
-                                channel_id,
-                                target,
-                                &reason,
+                                crate::channel_tools::KickRequest {
+                                    member: crate::channel_tools::MemberLookup {
+                                        uid: &uid,
+                                        client_id,
+                                        directory_row: directory_row.as_ref(),
+                                        channel_group_cleared: false,
+                                    },
+                                    channel_id,
+                                    target,
+                                    reason: &reason,
+                                },
                             )
                             .await
                         }
@@ -313,10 +320,19 @@ impl Actor {
             } => {
                 let result = match self.connected() {
                     Ok(client) => {
+                        let directory_row = self.directory.known_client_row(client_id);
+                        let channel_group_cleared = directory_row.as_ref().is_some_and(|row| {
+                            self.directory
+                                .is_channel_group_cleared(client_id, row.channel_id)
+                        });
                         crate::channel_tools::member_groups(
                             &client,
-                            &uid,
-                            client_id,
+                            crate::channel_tools::MemberLookup {
+                                uid: &uid,
+                                client_id,
+                                directory_row: directory_row.as_ref(),
+                                channel_group_cleared,
+                            },
                             self.directory.channel_tools_mut(),
                         )
                         .await
@@ -339,13 +355,25 @@ impl Actor {
             } => {
                 let result = match self.connected() {
                     Ok(client) => {
+                        let directory_row = self.directory.known_client_row(client_id);
+                        let channel_group_cleared = directory_row.as_ref().is_some_and(|row| {
+                            self.directory
+                                .is_channel_group_cleared(client_id, row.channel_id)
+                        });
                         crate::channel_tools::set_member_group(
                             &client,
-                            (&uid, client_id),
-                            group_id,
-                            channel_id,
-                            kind,
-                            enabled,
+                            crate::channel_tools::MemberGroupChange {
+                                member: crate::channel_tools::MemberLookup {
+                                    uid: &uid,
+                                    client_id,
+                                    directory_row: directory_row.as_ref(),
+                                    channel_group_cleared,
+                                },
+                                group_id,
+                                channel_id,
+                                kind,
+                                enabled,
+                            },
                             self.directory.channel_tools_mut(),
                         )
                         .await
@@ -666,10 +694,20 @@ impl Actor {
             SessionCommand::ChannelFileAccess { channel_id, reply } => {
                 let result = match self.connected() {
                     Ok(client) => {
+                        let self_row = self
+                            .self_client_id
+                            .and_then(|id| self.directory.known_client_row(id));
+                        let self_channel_id = self.self_channel_id;
+                        let self_channel_group_cleared = self.self_client_id.is_some_and(|id| {
+                            self.directory.is_channel_group_cleared(id, self_channel_id)
+                        });
                         crate::channel_tools::channel_file_access(
                             &client,
                             self.directory.channel_tools_mut(),
                             channel_id,
+                            self_channel_id,
+                            self_row.as_ref(),
+                            self_channel_group_cleared,
                         )
                         .await
                     }

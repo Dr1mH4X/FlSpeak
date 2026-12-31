@@ -719,9 +719,6 @@ pub fn client_options(
         default_channel_password: profile.default_channel_password.clone(),
         privilege_key: profile.privilege_key.clone(),
         meta_data: profile.meta_data.clone(),
-        version: profile.version.clone(),
-        platform: profile.platform.clone(),
-        version_sign: None,
         ..ClientOptions::default()
     })
 }
@@ -749,12 +746,8 @@ pub fn client_with_trace(
     let target = profile.target()?;
     let mut options = client_options(profile, logger, http_client)?;
     options.trace = trace;
-    Ok(Client::new(
-        identity,
-        target.authority(),
-        nickname.to_string(),
-        options,
-    ))
+    Client::new(identity, target.authority(), nickname.to_string(), options)
+        .map_err(|err| ConnectError::Protocol(err.to_string()))
 }
 
 /// 文件传输主机必须与会话主机一致，端口由服务器下发。
@@ -1003,14 +996,12 @@ mod tests {
         );
         assert_eq!(options.privilege_key.as_deref(), Some("priv-key"));
         assert_eq!(options.meta_data.as_deref(), Some("meta=1"));
-        assert_eq!(options.version.as_deref(), Some("FlSpeak-Custom"));
-        assert_eq!(options.platform.as_deref(), Some("macOS"));
-        assert!(options.version_sign.is_none());
+        assert!(options.client_version.is_none());
     }
 
     #[test]
     fn client_accepts_bare_nickname_official_domain_and_ipv6_profiles() {
-        let identity = tsclient_rs::generate_identity(0);
+        let identity = tsclient_rs::generate_identity_sync(0).unwrap();
         for addr in [
             "myclan",
             "voice.teamspeak.com",
@@ -1097,7 +1088,10 @@ mod tests {
                 .unwrap();
             assert_eq!(resolved.len(), 1);
             assert_eq!(resolved[0].addr, addr);
-            assert_eq!(resolved[0].source, ResolveSource::Direct.as_str());
+            assert_eq!(
+                resolved[0].source.as_deref(),
+                Some(ResolveSource::Direct.as_str())
+            );
         }
     }
 
@@ -1400,18 +1394,18 @@ mod tests {
             vec![
                 ResolvedAddr {
                     addr: "_dc-srv.abc._ts3._udp.ts.example.test:10005".into(),
-                    source: ResolveSource::SRV.as_str().into(),
-                    expiry: now,
+                    source: Some(ResolveSource::SRV.as_str().into()),
+                    expiry: Some(now),
                 },
                 ResolvedAddr {
                     addr: "voice.example.test:9987".into(),
-                    source: ResolveSource::Direct.as_str().into(),
-                    expiry: now,
+                    source: Some(ResolveSource::Direct.as_str().into()),
+                    expiry: Some(now),
                 },
                 ResolvedAddr {
                     addr: "[2001:db8::1]:9987".into(),
-                    source: ResolveSource::Direct.as_str().into(),
-                    expiry: now,
+                    source: Some(ResolveSource::Direct.as_str().into()),
+                    expiry: Some(now),
                 },
             ],
             false,
@@ -1428,8 +1422,8 @@ mod tests {
             &v6_resolver,
             vec![ResolvedAddr {
                 addr: "_v6.example.test:10006".into(),
-                source: ResolveSource::TSDNSSRV.as_str().into(),
-                expiry: now,
+                source: Some(ResolveSource::TSDNSSRV.as_str().into()),
+                expiry: Some(now),
             }],
             false,
             None,
@@ -1543,18 +1537,18 @@ mod tests {
             vec![
                 ResolvedAddr {
                     addr: "_drop-1._ts3._udp.ts.example.test:9987".into(),
-                    source: ResolveSource::SRV.as_str().into(),
-                    expiry: now,
+                    source: Some(ResolveSource::SRV.as_str().into()),
+                    expiry: Some(now),
                 },
                 ResolvedAddr {
                     addr: "_drop-2._ts3._udp.ts.example.test:9988".into(),
-                    source: ResolveSource::SRV.as_str().into(),
-                    expiry: now,
+                    source: Some(ResolveSource::SRV.as_str().into()),
+                    expiry: Some(now),
                 },
                 ResolvedAddr {
                     addr: "_drop-3._ts3._udp.ts.example.test:9989".into(),
-                    source: ResolveSource::SRV.as_str().into(),
-                    expiry: now,
+                    source: Some(ResolveSource::SRV.as_str().into()),
+                    expiry: Some(now),
                 },
             ],
             false,
@@ -1581,13 +1575,13 @@ mod tests {
             vec![
                 ResolvedAddr {
                     addr: "_missing._ts3._udp.ts.example.test:9987".into(),
-                    source: ResolveSource::SRV.as_str().into(),
-                    expiry: now,
+                    source: Some(ResolveSource::SRV.as_str().into()),
+                    expiry: Some(now),
                 },
                 ResolvedAddr {
                     addr: "voice.example.test:9988".into(),
-                    source: ResolveSource::SRV.as_str().into(),
-                    expiry: now,
+                    source: Some(ResolveSource::SRV.as_str().into()),
+                    expiry: Some(now),
                 },
             ],
             false,

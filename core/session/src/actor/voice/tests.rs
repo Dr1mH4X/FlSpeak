@@ -313,10 +313,8 @@ async fn rapid_mute_toggles_coalesce_client_update_calls_and_keep_local_voice_in
     tokio::task::LocalSet::new()
         .run_until(async {
             let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
-            let client = Client::new(
-                tsclient_rs::generateIdentity(0),
-                "127.0.0.1:9987".into(),
-                "test".into(),
+            let client = connected_test_client(
+                "test",
                 tsclient_rs::ClientOptions {
                     line_middleware: vec![Box::new(RecordingClientUpdateMiddleware {
                         calls: Arc::clone(&calls),
@@ -324,8 +322,8 @@ async fn rapid_mute_toggles_coalesce_client_update_calls_and_keep_local_voice_in
                     })],
                     ..Default::default()
                 },
-            );
-            client.mark_connected();
+            )
+            .await;
 
             let mut actor = audio_actor();
             actor.self_client_id = Some(1);
@@ -370,31 +368,29 @@ async fn flood_524_triggers_backoff_without_warn_and_non_524_notifies_once() {
             let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
             let results = Arc::new(std::sync::Mutex::new(VecDeque::from([
                 Err(tsclient_rs::Error::ServerError {
-                    id: "524".into(),
+                    code: 524,
                     server_message: "client is flooding".into(),
                     extra_message: None,
                     failed_permission_id: None,
                     failed_permission: None,
                 }),
                 Err(tsclient_rs::Error::ServerError {
-                    id: "0".into(),
+                    code: 0,
                     server_message: "ok".into(),
                     extra_message: None,
                     failed_permission_id: None,
                     failed_permission: None,
                 }),
                 Err(tsclient_rs::Error::ServerError {
-                    id: "2568".into(),
+                    code: 2568,
                     server_message: "insufficient client permissions".into(),
                     extra_message: None,
                     failed_permission_id: None,
                     failed_permission: None,
                 }),
             ])));
-            let client = Client::new(
-                tsclient_rs::generateIdentity(0),
-                "127.0.0.1:9987".into(),
-                "test".into(),
+            let client = connected_test_client(
+                "test",
                 tsclient_rs::ClientOptions {
                     line_middleware: vec![Box::new(RecordingClientUpdateMiddleware {
                         calls: Arc::clone(&calls),
@@ -402,8 +398,8 @@ async fn flood_524_triggers_backoff_without_warn_and_non_524_notifies_once() {
                     })],
                     ..Default::default()
                 },
-            );
-            client.mark_connected();
+            )
+            .await;
 
             let mut actor = audio_actor();
             actor.self_client_id = Some(1);
@@ -819,7 +815,7 @@ async fn resolve_self_flags_and_client_events_maintain_authoritative_state() {
     actor
         .handle_signal(SessionSignal::ClientJoined {
             epoch: 4,
-            client: streamer,
+            client: Box::new(streamer),
             avatar_hash: None,
         })
         .await;
@@ -832,7 +828,7 @@ async fn resolve_self_flags_and_client_events_maintain_authoritative_state() {
     actor
         .handle_signal(SessionSignal::ClientJoined {
             epoch: 4,
-            client: stale_join,
+            client: Box::new(stale_join),
             avatar_hash: None,
         })
         .await;
@@ -856,7 +852,7 @@ async fn resolve_self_flags_and_client_events_maintain_authoritative_state() {
     actor
         .handle_signal(SessionSignal::ClientJoined {
             epoch: 4,
-            client: rejoin,
+            client: Box::new(rejoin),
             avatar_hash: None,
         })
         .await;
@@ -866,11 +862,9 @@ async fn resolve_self_flags_and_client_events_maintain_authoritative_state() {
     ));
 }
 
-fn recording_client(calls: &Arc<std::sync::Mutex<Vec<String>>>) -> Client {
-    let client = Client::new(
-        tsclient_rs::generateIdentity(0),
-        "127.0.0.1:9987".into(),
-        "test".into(),
+async fn recording_client(calls: &Arc<std::sync::Mutex<Vec<String>>>) -> Client {
+    connected_test_client(
+        "test",
         tsclient_rs::ClientOptions {
             line_middleware: vec![Box::new(RecordingClientUpdateMiddleware {
                 calls: Arc::clone(calls),
@@ -878,9 +872,8 @@ fn recording_client(calls: &Arc<std::sync::Mutex<Vec<String>>>) -> Client {
             })],
             ..Default::default()
         },
-    );
-    client.mark_connected();
-    client
+    )
+    .await
 }
 
 async fn send_mic_test(actor: &mut Actor, enabled: bool, away_message: &str) {
@@ -971,7 +964,7 @@ async fn offline_mic_test_publishes_levels_and_follows_connection_without_auto_s
 
     // 测试中连上服务器：对外声明离开并带测试文案；断开后测试继续，离开恢复为手动意图。
     let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
-    actor.client = Some(Arc::new(recording_client(&calls)));
+    actor.client = Some(Arc::new(recording_client(&calls).await));
     actor.self_client_id = Some(1);
     actor.set_state(SessionState::Connected {
         client_id: 1,
@@ -1036,7 +1029,7 @@ async fn connected_mic_test_closes_uplink_reports_away_message_and_restores() {
             let mut actor = audio_actor();
             actor.audio_enabled = true;
             actor.self_client_id = Some(1);
-            actor.client = Some(Arc::new(recording_client(&calls)));
+            actor.client = Some(Arc::new(recording_client(&calls).await));
             actor
                 .directory
                 .upsert_client(sample_client(1, "self-uid", 5));
@@ -1139,11 +1132,6 @@ async fn connected_mic_test_closes_uplink_reports_away_message_and_restores() {
                             away: tsclient_rs::Patch::Set(false),
                             ..Default::default()
                         },
-                        current: Some(ClientInfo {
-                            uid: Some("self-uid".into()),
-                            away: Some(false),
-                            ..client_info(1, 5, "User-1")
-                        }),
                         invoker_id: 0,
                         invoker_name: String::new(),
                         invoker_uid: String::new(),
@@ -1175,12 +1163,15 @@ async fn connected_mic_test_closes_uplink_reports_away_message_and_restores() {
 #[test]
 fn mic_test_keeps_manual_away_and_restores_it_on_stop() {
     let mut actor = audio_actor();
-    actor.client = Some(Arc::new(Client::new(
-        tsclient_rs::generateIdentity(0),
-        "127.0.0.1:9987".into(),
-        "test".into(),
-        tsclient_rs::ClientOptions::default(),
-    )));
+    actor.client = Some(Arc::new(
+        Client::new(
+            tsclient_rs::generate_identity_sync(0).unwrap(),
+            "127.0.0.1:9987".into(),
+            "test".into(),
+            tsclient_rs::ClientOptions::default(),
+        )
+        .unwrap(),
+    ));
     actor.apply_away(true);
     assert!(
         actor
@@ -1436,10 +1427,8 @@ fn per_device_mic_gain_tracks_default_device_android_renumbering_and_persists_cl
 #[tokio::test]
 async fn update_client_reports_local_mute_and_hardware_flags() {
     let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let client = Client::new(
-        tsclient_rs::generateIdentity(0),
-        "127.0.0.1:9987".into(),
-        "Self".into(),
+    let client = connected_test_client(
+        "Self",
         tsclient_rs::ClientOptions {
             line_middleware: vec![Box::new(RecordingClientUpdateMiddleware {
                 calls: Arc::clone(&calls),
@@ -1447,8 +1436,8 @@ async fn update_client_reports_local_mute_and_hardware_flags() {
             })],
             ..Default::default()
         },
-    );
-    client.mark_connected();
+    )
+    .await;
 
     let mut actor = audio_actor();
     actor.client = Some(Arc::new(client));
@@ -1474,11 +1463,12 @@ async fn update_client_reports_local_mute_and_hardware_flags() {
 fn send_voice_errors_do_not_set_voice_state_message() {
     let mut actor = audio_actor();
     let client = Client::new(
-        tsclient_rs::generateIdentity(0),
+        tsclient_rs::generate_identity_sync(0).unwrap(),
         "127.0.0.1:9987".into(),
         "Self".into(),
         tsclient_rs::ClientOptions::default(),
-    );
+    )
+    .unwrap();
     // Client is disconnected: send_voice returns Err(Error::NotConnected) and must be ignored.
     actor.client = Some(Arc::new(client));
     actor.voice_state.message = None;

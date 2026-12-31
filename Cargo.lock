@@ -190,6 +190,7 @@ dependencies = [
  "df3-weights",
  "flate2",
  "num-complex",
+ "objc2-core-audio",
  "parking_lot",
  "realfft",
  "rusty-opus",
@@ -199,6 +200,8 @@ dependencies = [
  "tracing",
  "tract-onnx",
  "tract-pulse",
+ "windows",
+ "windows-core",
 ]
 
 [[package]]
@@ -3153,11 +3156,15 @@ dependencies = [
 name = "session"
 version = "0.2.15"
 dependencies = [
+ "aes",
  "async-trait",
  "audio",
  "base64 0.22.1",
+ "cipher",
+ "ctr",
  "futures-core",
  "image",
+ "p256",
  "parking_lot",
  "proto",
  "pulldown-cmark",
@@ -3170,6 +3177,7 @@ dependencies = [
  "serde_json",
  "server",
  "sha1",
+ "sha2",
  "sysproxy",
  "thiserror 2.0.21",
  "tokio",
@@ -4086,9 +4094,7 @@ checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
 
 [[package]]
 name = "tsclient-rs"
-version = "0.5.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b7bf125c5940bc4b6ccaeaf750d98c93c3b4aec1ef1f4bade4f76d4a749d1027"
+version = "0.0.0"
 dependencies = [
  "aes",
  "async-trait",

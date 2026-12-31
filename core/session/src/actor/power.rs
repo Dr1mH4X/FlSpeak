@@ -832,7 +832,7 @@ mod tests {
                         calls.lock().unwrap().push(line.text);
                         Box::pin(async {
                             Err(tsclient_rs::Error::ServerError {
-                                id: "2568".into(),
+                                code: 2568,
                                 server_message: "insufficient client permissions".into(),
                                 extra_message: None,
                                 failed_permission_id: None,
@@ -847,18 +847,16 @@ mod tests {
         tokio::task::LocalSet::new()
             .run_until(async {
                 let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
-                let client = Client::new(
-                    tsclient_rs::generateIdentity(0),
-                    "127.0.0.1:9987".into(),
-                    "Self".into(),
+                let client = super::test_support::connected_test_client(
+                    "Self",
                     tsclient_rs::ClientOptions {
                         line_middleware: vec![Box::new(DenyDirectoryMiddleware {
                             calls: Arc::clone(&calls),
                         })],
                         ..Default::default()
                     },
-                );
-                client.mark_connected();
+                )
+                .await;
 
                 let (mut actor, mut events_rx, _) = power_test_actor();
                 actor.client = Some(Arc::new(client));
@@ -1014,7 +1012,7 @@ mod tests {
                         }
                         Box::pin(async {
                             Err(tsclient_rs::Error::ServerError {
-                                id: "1281".into(),
+                                code: 1281,
                                 server_message: "database empty result set".into(),
                                 extra_message: None,
                                 failed_permission_id: None,
@@ -1036,18 +1034,16 @@ mod tests {
         tokio::task::LocalSet::new()
             .run_until(async {
                 let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
-                let client = Client::new(
-                    tsclient_rs::generateIdentity(0),
-                    "127.0.0.1:9987".into(),
-                    "Self".into(),
+                let client = super::test_support::connected_test_client(
+                    "Self",
                     tsclient_rs::ClientOptions {
                         line_middleware: vec![Box::new(RecordingDirectoryMiddleware {
                             calls: Arc::clone(&calls),
                         })],
                         ..Default::default()
                     },
-                );
-                client.mark_connected();
+                )
+                .await;
 
                 let (mut actor, _events_rx, _) = power_test_actor();
                 actor.client = Some(Arc::new(client));

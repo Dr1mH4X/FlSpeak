@@ -118,6 +118,7 @@ impl Actor {
             .or_else(|| {
                 self.client
                     .as_ref()?
+                    .view()
                     .client(invoker_id)?
                     .uid
                     .filter(|uid| !uid.is_empty())
@@ -213,17 +214,17 @@ impl Actor {
                     .on_send_outcome(cmd.receipt, SendOutcome::Failed { flood: false });
                 continue;
             };
+            let target_id = match cmd.target {
+                tsclient_rs::PluginCommandTarget::Client(id) => Some(id),
+                _ => None,
+            };
             #[cfg(test)]
             self.open_protocol_outbound_log
-                .push((cmd.plugin, cmd.target_id, cmd.data.clone()));
+                .push((cmd.plugin, target_id, cmd.data.clone()));
             let signals = self.signals.clone();
             tokio::task::spawn_local(async move {
                 let result = tsclient_rs::send_plugin_command(
-                    &client,
-                    cmd.plugin,
-                    &cmd.data,
-                    cmd.target,
-                    cmd.target_id,
+                    &*client, cmd.plugin, &cmd.data, cmd.target, None,
                 )
                 .await;
                 let outcome = SendOutcome::from_result(&result);
@@ -231,7 +232,7 @@ impl Actor {
                 let _ = signals.send(SessionSignal::OpenProtocolSendResult {
                     epoch,
                     plugin: cmd.plugin,
-                    target_id: cmd.target_id,
+                    target_id,
                     receipt: cmd.receipt,
                     outcome,
                     error,
@@ -688,13 +689,15 @@ mod tests {
         tokio::task::LocalSet::new()
             .run_until(async {
                 let mut actor = audio_actor();
-                let client = Arc::new(Client::new(
-                    tsclient_rs::generateIdentity(0),
-                    "127.0.0.1:9987".into(),
-                    "Self".into(),
-                    ClientOptions::default(),
-                ));
-                client.mark_connected();
+                let client = Arc::new(
+                    Client::new(
+                        tsclient_rs::generate_identity_sync(0).unwrap(),
+                        "127.0.0.1:9987".into(),
+                        "Self".into(),
+                        ClientOptions::default(),
+                    )
+                    .unwrap(),
+                );
                 actor.client = Some(client);
                 actor.self_client_id = Some(7);
                 actor.open_protocol.on_connected(7, 5, Instant::now());
@@ -914,13 +917,15 @@ mod tests {
                 ));
 
                 // Connect client and perform on-demand fetch_web_panel.
-                let client = Arc::new(Client::new(
-                    tsclient_rs::generateIdentity(0),
-                    "127.0.0.1:9987".into(),
-                    "Self".into(),
-                    ClientOptions::default(),
-                ));
-                client.mark_connected();
+                let client = Arc::new(
+                    Client::new(
+                        tsclient_rs::generate_identity_sync(0).unwrap(),
+                        "127.0.0.1:9987".into(),
+                        "Self".into(),
+                        ClientOptions::default(),
+                    )
+                    .unwrap(),
+                );
                 actor.client = Some(client);
 
                 assert!(actor.fetch_web_panel(12, "bot-uid").is_ok());

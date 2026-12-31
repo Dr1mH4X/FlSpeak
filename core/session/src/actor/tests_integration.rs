@@ -21,7 +21,7 @@ impl tsclient_rs::LineMiddleware for SlowImage {
                         tokio::time::sleep(Duration::from_millis(300)).await;
                     }
                     Err(tsclient_rs::Error::ServerError {
-                        id: "2568".into(),
+                        code: 2568,
                         server_message: "denied".into(),
                         extra_message: None,
                         failed_permission_id: None,
@@ -80,10 +80,8 @@ async fn avatar_negotiation_keeps_audio_and_controls_responsive() {
         .run_until(async {
             let started = Arc::new(tokio::sync::Notify::new());
             let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-            let client = Client::new(
-                tsclient_rs::generateIdentity(0),
-                "127.0.0.1:9987".into(),
-                "test".into(),
+            let client = connected_test_client(
+                "test",
                 tsclient_rs::ClientOptions {
                     line_middleware: vec![Box::new(SlowImage {
                         started: Arc::clone(&started),
@@ -91,8 +89,8 @@ async fn avatar_negotiation_keeps_audio_and_controls_responsive() {
                     })],
                     ..Default::default()
                 },
-            );
-            client.mark_connected();
+            )
+            .await;
             let mut actor = audio_actor();
             actor.active_server_id = Some("127.0.0.1:9987".into());
             actor.client = Some(Arc::new(client));
@@ -244,7 +242,6 @@ async fn dynamic_reset_triggers_clear_permission_flags() {
                     server_groups: tsclient_rs::Patch::Set(vec![8, 6]),
                     ..Default::default()
                 },
-                current: None,
                 invoker_id: 0,
                 invoker_name: String::new(),
                 invoker_uid: String::new(),
@@ -262,7 +259,6 @@ async fn dynamic_reset_triggers_clear_permission_flags() {
                     server_groups: tsclient_rs::Patch::Set(vec![6, 7, 8]),
                     ..Default::default()
                 },
-                current: None,
                 invoker_id: 0,
                 invoker_name: String::new(),
                 invoker_uid: String::new(),
@@ -303,13 +299,15 @@ async fn dynamic_reset_triggers_clear_permission_flags() {
 async fn channel_kick_keeps_connection_alive_while_server_kick_and_ban_stop_reconnect() {
     tokio::task::LocalSet::new()
         .run_until(async {
-            let client = Arc::new(Client::new(
-                tsclient_rs::generateIdentity(0),
-                "127.0.0.1:9987".into(),
-                "Self".into(),
-                tsclient_rs::ClientOptions::default(),
-            ));
-            client.mark_connected();
+            let client = Arc::new(
+                Client::new(
+                    tsclient_rs::generate_identity_sync(0).unwrap(),
+                    "127.0.0.1:9987".into(),
+                    "Self".into(),
+                    tsclient_rs::ClientOptions::default(),
+                )
+                .unwrap(),
+            );
             let mut actor = audio_actor();
             actor.client = Some(Arc::clone(&client));
             actor.self_client_id = Some(1);
@@ -414,13 +412,15 @@ async fn channel_kick_keeps_connection_alive_while_server_kick_and_ban_stop_reco
             );
 
             // 3. 若 Disconnected(RemovedError reason_id=5) 先到达，同样拆断连接、停用自动重连并发 KickKind::Server。
-            let client2 = Arc::new(Client::new(
-                tsclient_rs::generateIdentity(0),
-                "127.0.0.1:9987".into(),
-                "Self".into(),
-                tsclient_rs::ClientOptions::default(),
-            ));
-            client2.mark_connected();
+            let client2 = Arc::new(
+                Client::new(
+                    tsclient_rs::generate_identity_sync(0).unwrap(),
+                    "127.0.0.1:9987".into(),
+                    "Self".into(),
+                    tsclient_rs::ClientOptions::default(),
+                )
+                .unwrap(),
+            );
             actor.client = Some(client2);
             actor.reconnect.begin_manual_connect("127.0.0.1:9987");
             actor.reconnect.on_connected("127.0.0.1:9987", "Self");
@@ -469,13 +469,15 @@ async fn channel_kick_keeps_connection_alive_while_server_kick_and_ban_stop_reco
             );
 
             // 4. 永久协议错误（should_retry=false）立即停用自动重连并上报 Denied 提示，不进入 Reconnecting。
-            let client3 = Arc::new(Client::new(
-                tsclient_rs::generateIdentity(0),
-                "127.0.0.1:9987".into(),
-                "Self".into(),
-                tsclient_rs::ClientOptions::default(),
-            ));
-            client3.mark_connected();
+            let client3 = Arc::new(
+                Client::new(
+                    tsclient_rs::generate_identity_sync(0).unwrap(),
+                    "127.0.0.1:9987".into(),
+                    "Self".into(),
+                    tsclient_rs::ClientOptions::default(),
+                )
+                .unwrap(),
+            );
             actor.client = Some(client3);
             actor.reconnect.begin_manual_connect("127.0.0.1:9987");
             actor.reconnect.on_connected("127.0.0.1:9987", "Self");
@@ -526,7 +528,7 @@ impl tsclient_rs::LineMiddleware for SlowDirectory {
                         tokio::time::sleep(Duration::from_millis(250)).await;
                     }
                     Err(tsclient_rs::Error::ServerError {
-                        id: "2568".into(),
+                        code: 2568,
                         server_message: "denied".into(),
                         extra_message: None,
                         failed_permission_id: None,
@@ -543,16 +545,14 @@ async fn outbound_voice_is_not_blocked_by_slow_actor_commands() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let started = Arc::new(tokio::sync::Notify::new());
-            let client = Client::new(
-                tsclient_rs::generateIdentity(0),
-                "127.0.0.1:9987".into(),
-                "test".into(),
+            let client = connected_test_client(
+                "test",
                 tsclient_rs::ClientOptions {
                     line_middleware: vec![Box::new(SlowDirectory(Arc::clone(&started)))],
                     ..Default::default()
                 },
-            );
-            client.mark_connected();
+            )
+            .await;
             let mut actor = audio_actor();
             actor.active_server_id = Some("127.0.0.1:9987".into());
             actor.client = Some(Arc::new(client));
@@ -708,13 +708,15 @@ async fn recent_messages_ring_buffer_assigns_seq_and_preserves_live_history_acro
     assert!(snap.network.is_some());
 
     // 模拟允许自动重连的断线：保留 active_server_id 与 recent_messages，同时清空 network_monitor。
-    let client = Arc::new(Client::new(
-        tsclient_rs::generateIdentity(0),
-        "127.0.0.1:9987".into(),
-        "Self".into(),
-        tsclient_rs::ClientOptions::default(),
-    ));
-    client.mark_connected();
+    let client = Arc::new(
+        Client::new(
+            tsclient_rs::generate_identity_sync(0).unwrap(),
+            "127.0.0.1:9987".into(),
+            "Self".into(),
+            tsclient_rs::ClientOptions::default(),
+        )
+        .unwrap(),
+    );
     actor.client = Some(client);
     actor.reconnect.begin_manual_connect("srv.example.com:9987");
     actor.reconnect.on_connected("srv.example.com:9987", "Self");
@@ -798,13 +800,15 @@ async fn recent_messages_ring_buffer_assigns_seq_and_preserves_live_history_acro
 async fn connection_loss_without_reconnect_and_server_removal_clear_active_server_and_monitor() {
     let mut actor = audio_actor();
     for allow_reconnect in [false, true] {
-        let client = Arc::new(Client::new(
-            tsclient_rs::generateIdentity(0),
-            "127.0.0.1:9987".into(),
-            "Self".into(),
-            tsclient_rs::ClientOptions::default(),
-        ));
-        client.mark_connected();
+        let client = Arc::new(
+            Client::new(
+                tsclient_rs::generate_identity_sync(0).unwrap(),
+                "127.0.0.1:9987".into(),
+                "Self".into(),
+                tsclient_rs::ClientOptions::default(),
+            )
+            .unwrap(),
+        );
         actor.client = Some(client);
         actor.state = SessionState::Connected {
             client_id: 1,
@@ -1033,13 +1037,15 @@ async fn server_query_clients_hidden_by_default_hot_toggle_and_active_events_pre
     let mut actor = audio_actor();
     actor.self_client_id = Some(1);
     actor.self_channel_id = 5;
-    let fake_client = Arc::new(Client::new(
-        tsclient_rs::generateIdentity(0),
-        "127.0.0.1:9987".into(),
-        "Self".into(),
-        tsclient_rs::ClientOptions::default(),
-    ));
-    fake_client.mark_connected();
+    let fake_client = Arc::new(
+        Client::new(
+            tsclient_rs::generate_identity_sync(0).unwrap(),
+            "127.0.0.1:9987".into(),
+            "Self".into(),
+            tsclient_rs::ClientOptions::default(),
+        )
+        .unwrap(),
+    );
     actor.client = Some(fake_client);
     actor.open_protocol.on_connected(1, 5, Instant::now());
     actor
@@ -1102,7 +1108,7 @@ async fn server_query_clients_hidden_by_default_hot_toggle_and_active_events_pre
     actor
         .handle_signal(SessionSignal::ClientJoined {
             epoch: 0,
-            client: query_client(21, "query-2", 5, "Probe"),
+            client: Box::new(query_client(21, "query-2", 5, "Probe")),
             avatar_hash: None,
         })
         .await;
@@ -1133,14 +1139,6 @@ async fn server_query_clients_hidden_by_default_hot_toggle_and_active_events_pre
                 invoker_id: 0,
                 invoker_name: String::new(),
                 invoker_uid: String::new(),
-                current: Some(tsclient_rs::ClientInfo {
-                    id: 21,
-                    nickname: "ProbeRenamed".into(),
-                    r#type: 0,
-                    channel_id: 5,
-                    uid: Some("query-2".into()),
-                    ..Default::default()
-                }),
             }),
         })
         .await;
@@ -1174,12 +1172,10 @@ async fn server_query_clients_hidden_by_default_hot_toggle_and_active_events_pre
         TimerToken::ProbeNext,
         Instant::now() + Duration::from_secs(10),
     );
-    assert!(
-        probe_eff
-            .outbound
-            .iter()
-            .all(|cmd| cmd.target_id != Some(20) && cmd.target_id != Some(21))
-    );
+    assert!(probe_eff.outbound.iter().all(|cmd| !matches!(
+        cmd.target,
+        tsclient_rs::PluginCommandTarget::Client(20 | 21)
+    )));
     actor.handle_open_protocol_command(tsclient_rs::PluginCommandEvent {
         name: IDENTITY_PLUGIN.into(),
         data: r#"{"v":1,"action":"announce","client_type":"bot","app_name":"QueryBot","app_version":"1.0","noreply":true}"#.into(),
@@ -1195,7 +1191,7 @@ async fn server_query_clients_hidden_by_default_hot_toggle_and_active_events_pre
     actor
         .handle_signal(SessionSignal::ClientJoined {
             epoch: 0,
-            client: voice_client(20, "bob-uid", 5, "Bob"),
+            client: Box::new(voice_client(20, "bob-uid", 5, "Bob")),
             avatar_hash: None,
         })
         .await;
@@ -1211,7 +1207,7 @@ async fn server_query_clients_hidden_by_default_hot_toggle_and_active_events_pre
     actor
         .handle_signal(SessionSignal::ClientJoined {
             epoch: 0,
-            client: query_client(30, "query-dm-uid", 5, "AdminQuery"),
+            client: Box::new(query_client(30, "query-dm-uid", 5, "AdminQuery")),
             avatar_hash: None,
         })
         .await;
@@ -1298,7 +1294,7 @@ async fn server_query_clients_hidden_by_default_hot_toggle_and_active_events_pre
     actor
         .handle_signal(SessionSignal::ClientJoined {
             epoch: 0,
-            client: query_client(31, "query-31", 5, "Monitor"),
+            client: Box::new(query_client(31, "query-31", 5, "Monitor")),
             avatar_hash: None,
         })
         .await;
@@ -1358,7 +1354,7 @@ async fn server_query_clients_hidden_by_default_hot_toggle_and_active_events_pre
     actor
         .handle_signal(SessionSignal::ClientJoined {
             epoch: 0,
-            client: voice_client(40, "carol-uid", 5, "Carol"),
+            client: Box::new(voice_client(40, "carol-uid", 5, "Carol")),
             avatar_hash: None,
         })
         .await;
@@ -1463,14 +1459,14 @@ async fn client_joined_reusing_visible_voice_clid_as_hidden_query_emits_left_and
     actor
         .handle_signal(SessionSignal::ClientJoined {
             epoch: 0,
-            client: ClientView {
+            client: Box::new(ClientView {
                 id: 50,
                 uid: "serveradmin".into(),
                 nickname: "serveradmin".into(),
                 channel_id: 5,
                 is_server_query: true,
                 ..ClientView::default()
-            },
+            }),
             avatar_hash: None,
         })
         .await;
@@ -1636,7 +1632,6 @@ async fn client_updated_visibility_flip_syncs_ui_hydration_and_roster_without_sp
                 invoker_id: 0,
                 invoker_name: String::new(),
                 invoker_uid: String::new(),
-                current: None,
             }),
         })
         .await;
@@ -1669,7 +1664,6 @@ async fn client_updated_visibility_flip_syncs_ui_hydration_and_roster_without_sp
                 invoker_id: 0,
                 invoker_name: String::new(),
                 invoker_uid: String::new(),
-                current: None,
             }),
         })
         .await;

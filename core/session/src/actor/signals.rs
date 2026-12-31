@@ -51,17 +51,24 @@ impl Actor {
             }
             SessionSignal::ClientJoined {
                 epoch,
-                mut client,
+                client,
                 avatar_hash,
             } => {
                 if epoch != self.connection_epoch {
                     return;
                 }
+                let mut client = *client;
+                self.directory.clear_client_group_overrides(client.id);
                 let prev = self.directory.known_client_row(client.id);
                 let was_visible = prev.as_ref().map(|p| self.is_client_visible(p));
                 if let Some(prev) = prev
                     && prev.is_server_query == client.is_server_query
                 {
+                    let same_identity = (!client.uid.is_empty() && client.uid == prev.uid)
+                        || (client.uid.is_empty() && prev.uid.is_empty());
+                    let channel_changed = client.channel_id != 0
+                        && prev.channel_id != 0
+                        && client.channel_id != prev.channel_id;
                     if client.nickname.is_empty() && !prev.nickname.is_empty() {
                         client.nickname = prev.nickname;
                     }
@@ -89,9 +96,10 @@ impl Actor {
                         client.is_priority_speaker.or(prev.is_priority_speaker);
                     client.is_recording = client.is_recording.or(prev.is_recording);
                     client.icon_id = client.icon_id.or(prev.icon_id);
-                    client.channel_group_id = client.channel_group_id.or(prev.channel_group_id);
-                    if client.server_groups.is_empty() && !prev.server_groups.is_empty() {
-                        client.server_groups = prev.server_groups;
+                    if same_identity && !channel_changed && client.channel_group_id.is_none() {
+                        client.channel_group_id = prev.channel_group_id;
+                        client.channel_group_inherited_channel_id =
+                            prev.channel_group_inherited_channel_id;
                     }
                     client.country = client.country.or(prev.country);
                     client.is_streaming = client.is_streaming || prev.is_streaming;
@@ -166,6 +174,7 @@ impl Actor {
                                 || !previous_is_server_query.unwrap_or(false)
                         }
                     };
+                    self.directory.clear_client_group_overrides(id);
                     self.directory.remove_client(id);
                     self.clear_dm_typing_peer(id);
                     self.open_protocol_peer_left(id);
@@ -299,12 +308,16 @@ impl Actor {
             SessionSignal::ViewUpdated { epoch, revision } => {
                 if epoch == self.connection_epoch
                     && let Some(client) = self.client.clone()
-                    && client.view_status() == tsclient_rs::ViewStatus::Live
-                    && self
-                        .directory
-                        .advance_view_revision(revision.max(client.view_revision()))
                 {
-                    self.handle_view_snapshot(client.channels(), client.clients());
+                    let view = client.view();
+                    if view.status() == tsclient_rs::ViewStatus::Live
+                        && self
+                            .directory
+                            .advance_view_revision(revision.max(view.revision()))
+                    {
+                        self.directory.reset_group_definitions();
+                        self.handle_view_snapshot(view.channels(), view.clients());
+                    }
                 }
             }
             SessionSignal::ChannelUnsubscribed { epoch, channel_id } => {
@@ -362,8 +375,8 @@ impl Actor {
                 }
                 let id = event.id;
                 let is_self = self.self_client_id == Some(id);
-                let resolved_uid = event
-                    .current
+                let current = self.client.as_ref().and_then(|c| c.view().client(id));
+                let resolved_uid = current
                     .as_ref()
                     .and_then(|c| c.uid.as_deref())
                     .filter(|uid| !uid.is_empty())
@@ -387,31 +400,66 @@ impl Actor {
                         self.sync_avatar_hash_from_update(&resolved_uid, Some(hash.clone()));
                     }
                 }
+                if !event.changes.server_groups.is_unchanged() {
+                    self.directory.clear_server_group_override(id);
+                }
+                if !event.changes.channel_group_id.is_unchanged() {
+                    self.directory.clear_moved_channel_group(id);
+                }
+                let mut self_access_changed = false;
                 if is_self {
                     if !resolved_uid.is_empty() {
                         self.self_uid = Some(resolved_uid.clone());
                     }
                     match &event.changes.server_groups {
                         tsclient_rs::Patch::Set(groups) => {
-                            self.directory.sync_self_server_groups(groups);
+                            self_access_changed |= self.directory.sync_self_server_groups(groups);
                         }
                         tsclient_rs::Patch::Clear => {
-                            self.directory.sync_self_server_groups(&[]);
+                            self_access_changed |= self.directory.sync_self_server_groups(&[]);
                         }
                         tsclient_rs::Patch::Unchanged => {
-                            if let Some(groups) = event
-                                .current
-                                .as_ref()
-                                .and_then(|c| c.server_groups.as_ref())
+                            if self
+                                .directory
+                                .server_group_override(id, &resolved_uid)
+                                .is_none()
+                                && let Some(groups) =
+                                    current.as_ref().and_then(|c| c.server_groups.as_ref())
                             {
-                                self.directory.sync_self_server_groups(groups);
+                                self_access_changed |=
+                                    self.directory.sync_self_server_groups(groups);
+                            }
+                        }
+                    }
+                    match &event.changes.channel_group_id {
+                        tsclient_rs::Patch::Set(cgid) => {
+                            self_access_changed |=
+                                self.directory.sync_self_channel_group(Some(*cgid));
+                        }
+                        tsclient_rs::Patch::Clear => {
+                            self_access_changed |= self.directory.sync_self_channel_group(None);
+                        }
+                        tsclient_rs::Patch::Unchanged => {
+                            let effective_channel = current
+                                .as_ref()
+                                .map(|c| c.channel_id)
+                                .filter(|&cid| cid != 0)
+                                .unwrap_or(self.self_channel_id);
+                            if !self
+                                .directory
+                                .is_channel_group_cleared(id, effective_channel)
+                                && let Some(cgid) =
+                                    current.as_ref().and_then(|c| c.channel_group_id)
+                            {
+                                self_access_changed |=
+                                    self.directory.sync_self_channel_group(Some(cgid));
                             }
                         }
                     }
                 }
                 let existing = self.directory.known_client_row(id);
                 let was_visible = existing.as_ref().map(|prev| self.is_client_visible(prev));
-                let mut row = match (event.current, existing) {
+                let mut row = match (current, existing) {
                     (Some(current), Some(prev)) => snapshot::merge_client_from_current(
                         ClientView::from(current),
                         &prev,
@@ -438,8 +486,25 @@ impl Actor {
                         snapshot::apply_changes_to_client_view(&mut row, &event.changes);
                         row
                     }
-                    (None, None) => return,
+                    (None, None) => {
+                        if self_access_changed {
+                            self.emit_ui_access_changed();
+                        }
+                        return;
+                    }
                 };
+                if event.changes.server_groups.is_unchanged()
+                    && let Some(override_groups) =
+                        self.directory.server_group_override(id, &row.uid)
+                {
+                    row.server_groups = override_groups.to_vec();
+                }
+                if event.changes.channel_group_id.is_unchanged()
+                    && self.directory.is_channel_group_cleared(id, row.channel_id)
+                {
+                    row.channel_group_id = None;
+                    row.channel_group_inherited_channel_id = None;
+                }
                 if is_self {
                     let local = self.local_voice_flags();
                     let patch_input_muted = event.changes.input_muted.value().copied();
@@ -509,6 +574,116 @@ impl Actor {
                         self.emit_ui_directory_event(SessionEvent::ClientJoined(row));
                     }
                     (Some(false), false) | (None, false) => {}
+                }
+                if self_access_changed {
+                    self.emit_ui_access_changed();
+                }
+            }
+            SessionSignal::ClientServerGroupChanged {
+                epoch,
+                client_id,
+                uid,
+                group_id,
+                added,
+            } => {
+                if epoch != self.connection_epoch || group_id == 0 {
+                    return;
+                }
+                let view_info = self
+                    .client
+                    .as_ref()
+                    .and_then(|client| client.view().client(client_id));
+                let resolved_uid = if !uid.is_empty() {
+                    Some(uid)
+                } else {
+                    view_info
+                        .as_ref()
+                        .and_then(|info| info.uid.clone())
+                        .filter(|value| !value.is_empty())
+                        .or_else(|| {
+                            (self.self_client_id == Some(client_id))
+                                .then(|| self.self_uid.clone())
+                                .flatten()
+                        })
+                };
+                let fallback_groups = view_info.and_then(|info| info.server_groups).or_else(|| {
+                    (self.self_client_id == Some(client_id))
+                        .then(|| self.directory.self_server_groups_owned())
+                });
+                if let Some(updated_row) = self.directory.apply_client_server_group_change(
+                    client_id,
+                    resolved_uid.as_deref(),
+                    group_id,
+                    added,
+                    fallback_groups.as_deref(),
+                ) {
+                    if self.is_client_visible(&updated_row) {
+                        self.emit_ui_directory_event(SessionEvent::ClientUpdated(
+                            updated_row.clone(),
+                        ));
+                    }
+                    if self.self_client_id == Some(client_id) {
+                        self.directory
+                            .sync_self_server_groups(&updated_row.server_groups);
+                        self.directory.reset_permissions();
+                        self.emit_ui_access_changed();
+                    }
+                } else if self.self_client_id == Some(client_id) {
+                    let mut groups = self.directory.self_server_groups_owned();
+                    if added {
+                        if !groups.contains(&group_id) {
+                            groups.push(group_id);
+                        }
+                    } else {
+                        groups.retain(|&g| g != group_id);
+                    }
+                    self.directory.sync_self_server_groups(&groups);
+                    self.directory.reset_permissions();
+                    self.emit_ui_access_changed();
+                }
+            }
+            SessionSignal::ClientChannelGroupChanged {
+                epoch,
+                client_id,
+                channel_id,
+                channel_group_id,
+                inherited_channel_id,
+            } => {
+                if epoch != self.connection_epoch {
+                    return;
+                }
+                let inherited = channel_group_id != 0
+                    && channel_id != 0
+                    && inherited_channel_id != 0
+                    && inherited_channel_id != channel_id;
+                tracing::debug!(
+                    target: "session",
+                    client_id,
+                    channel_id,
+                    channel_group_id,
+                    inherited_channel_id,
+                    inherited,
+                    "client channel group changed"
+                );
+                if let Some(updated_row) = self.directory.apply_client_channel_group_change(
+                    client_id,
+                    channel_id,
+                    channel_group_id,
+                    inherited_channel_id,
+                ) && self.is_client_visible(&updated_row)
+                {
+                    self.emit_ui_directory_event(SessionEvent::ClientUpdated(updated_row));
+                }
+                if self.self_client_id == Some(client_id) {
+                    let affects_current_channel = channel_id == 0
+                        || self.self_channel_id == 0
+                        || channel_id == self.self_channel_id;
+                    if affects_current_channel {
+                        let next = (channel_group_id != 0).then_some(channel_group_id);
+                        self.directory.sync_self_channel_group(next);
+                        self.directory.reset_permissions();
+                        self.emit_ui_access_changed();
+                    }
                 }
             }
             SessionSignal::Disconnected {
@@ -784,8 +959,18 @@ impl Actor {
                 self.report_voice_flags_step(VoiceReportMode::Timer { seq })
                     .await;
             }
+            #[cfg(test)]
             SessionSignal::AccessChanged { epoch } => {
                 if epoch == self.connection_epoch {
+                    self.directory.reset_permissions();
+                    self.emit_ui_access_changed();
+                }
+            }
+            SessionSignal::OwnPermissionUpdated { epoch, params } => {
+                if epoch == self.connection_epoch
+                    && self.directory.apply_own_permission_notification(&params)
+                {
+                    self.directory.reset_permissions();
                     self.emit_ui_access_changed();
                 }
             }

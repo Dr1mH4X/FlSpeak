@@ -255,63 +255,63 @@ fn reconnect_state_reuses_default_should_retry_for_permanent_vs_transient_errors
             ban_duration_ms: Some(60_000),
         }),
         tsclient_rs::Error::ServerError {
-            id: "1028".into(),
+            code: 1028,
             server_message: "invalid server password".into(),
             extra_message: None,
             failed_permission_id: None,
             failed_permission: None,
         },
         tsclient_rs::Error::ServerError {
-            id: "781".into(),
+            code: 781,
             server_message: "invalid channel password".into(),
             extra_message: None,
             failed_permission_id: None,
             failed_permission: None,
         },
         tsclient_rs::Error::ServerError {
-            id: "2568".into(),
+            code: 2568,
             server_message: "insufficient client permissions".into(),
             extra_message: None,
             failed_permission_id: None,
             failed_permission: None,
         },
         tsclient_rs::Error::ServerError {
-            id: "3329".into(),
+            code: 3329,
             server_message: "connection failed, you are banned".into(),
             extra_message: None,
             failed_permission_id: None,
             failed_permission: None,
         },
         tsclient_rs::Error::ServerError {
-            id: "3331".into(),
+            code: 3331,
             server_message: "flood ban".into(),
             extra_message: None,
             failed_permission_id: None,
             failed_permission: None,
         },
         tsclient_rs::Error::ServerError {
-            id: "1036".into(),
+            code: 1036,
             server_message: "server modal quit".into(),
             extra_message: None,
             failed_permission_id: None,
             failed_permission: None,
         },
         tsclient_rs::Error::ServerError {
-            id: "519".into(),
+            code: 519,
             server_message: "could not validate client identity".into(),
             extra_message: None,
             failed_permission_id: None,
             failed_permission: None,
         },
         tsclient_rs::Error::ServerError {
-            id: "1541".into(),
+            code: 1541,
             server_message: "invalid parameter size".into(),
             extra_message: None,
             failed_permission_id: None,
             failed_permission: None,
         },
         tsclient_rs::Error::ServerError {
-            id: "3840".into(),
+            code: 3840,
             server_message: "invalid privilege key".into(),
             extra_message: None,
             failed_permission_id: None,
@@ -341,7 +341,7 @@ fn reconnect_state_reuses_default_should_retry_for_permanent_vs_transient_errors
             ban_duration_ms: None,
         }),
         tsclient_rs::Error::ServerError {
-            id: "521".into(),
+            code: 521,
             server_message: "too many slots hosted".into(),
             extra_message: None,
             failed_permission_id: None,
@@ -513,7 +513,7 @@ fn effective_connect_profile_preserves_sequential_overrides_and_drops_token_on_r
     let mut rstate = ReconnectState::default();
     rstate.on_connected("srv", "Alice");
     assert!(!rstate.on_connect_failed(&tsclient_rs::Error::ServerError {
-        id: "3840".into(),
+        code: 3840,
         server_message: "invalid privilege key".into(),
         extra_message: None,
         failed_permission_id: None,
@@ -594,7 +594,7 @@ async fn use_privilege_key_sends_command_maps_errors_and_emits_access_changed() 
                         seen.lock().unwrap().push(line.text);
                         if let Some(id) = *error_id.lock().unwrap() {
                             return Err(tsclient_rs::Error::ServerError {
-                                id: id.into(),
+                                code: id.parse().unwrap(),
                                 server_message: "mock error".into(),
                                 extra_message: None,
                                 failed_permission_id: None,
@@ -614,16 +614,16 @@ async fn use_privilege_key_sends_command_maps_errors_and_emits_access_changed() 
         seen: Arc::clone(&seen),
         error_id: Arc::clone(&error_id),
     };
-    let identity = tsclient_rs::generateIdentity(8);
-    let client = tsclient_rs::Client::new(
+    let identity = tsclient_rs::generate_identity_sync(8).unwrap();
+    let client = connected_test_client_with_identity(
         identity,
-        "127.0.0.1:9987".into(),
-        "Alice".into(),
+        "Alice",
         tsclient_rs::ClientOptions {
             line_middleware: vec![Box::new(mw)],
             ..Default::default()
         },
-    );
+    )
+    .await;
 
     let mut actor = audio_actor();
     actor.client = Some(Arc::new(client));
@@ -689,7 +689,7 @@ async fn update_nickname_validates_sends_clientupdate_and_syncs_state() {
                             return Ok(Vec::new());
                         }
                         Err(tsclient_rs::Error::ServerError {
-                            id: id.into(),
+                            code: id.parse().unwrap(),
                             server_message: "denied".into(),
                             extra_message: None,
                             failed_permission_id: None,
@@ -708,10 +708,8 @@ async fn update_nickname_validates_sends_clientupdate_and_syncs_state() {
         Err(SessionError::NotConnected)
     ));
 
-    let client = tsclient_rs::Client::new(
-        tsclient_rs::generateIdentity(0),
-        "127.0.0.1:9987".into(),
-        "OldName".into(),
+    let client = connected_test_client(
+        "OldName",
         tsclient_rs::ClientOptions {
             line_middleware: vec![Box::new(NickMiddleware {
                 seen: Arc::clone(&seen),
@@ -719,7 +717,8 @@ async fn update_nickname_validates_sends_clientupdate_and_syncs_state() {
             })],
             ..Default::default()
         },
-    );
+    )
+    .await;
     let mut actor = audio_actor();
     actor.client = Some(Arc::new(client));
     actor.self_client_id = Some(1);
@@ -794,11 +793,11 @@ async fn update_nickname_validates_sends_clientupdate_and_syncs_state() {
     ));
     assert_eq!(actor.reconnect.last_nickname(), Some("NewName"));
 
-    // Server rejection returns Protocol error and preserves previous nickname everywhere.
+    // Server 2568 rejection returns PermissionDenied and preserves previous nickname everywhere.
     *error_id.lock().unwrap() = "2568";
     assert!(matches!(
         actor.update_nickname("BlockedName".into()).await,
-        Err(SessionError::Protocol(_))
+        Err(SessionError::PermissionDenied { .. })
     ));
     assert_eq!(actor.reconnect.last_nickname(), Some("NewName"));
     assert_eq!(
@@ -1033,7 +1032,7 @@ async fn code_519_starts_upgrade_and_silent_cancel_or_denies_at_max_level() {
     // 1. Identity below cap receiving 519 triggers automatic upgrade and returns IdentityUpgradeStarted.
     let identities = crate::identity::IdentityStore::open(&store_path, "Alice");
     let id_low = identities.get_identity("default").unwrap();
-    let initial_level = id_low.security_level();
+    let initial_level = id_low.security_level() as i32;
     let expected_target = (initial_level + IDENTITY_STEP).min(IDENTITY_MAX_LEVEL);
 
     let mut actor = audio_actor();
@@ -1061,7 +1060,7 @@ async fn code_519_starts_upgrade_and_silent_cancel_or_denies_at_max_level() {
                 remote_host: Some("203.0.113.5".into()),
             },
             tsclient_rs::Error::ServerError {
-                id: "519".into(),
+                code: 519,
                 server_message: "could not validate client identity".into(),
                 extra_message: None,
                 failed_permission_id: None,
@@ -1159,7 +1158,7 @@ async fn code_519_starts_upgrade_and_silent_cancel_or_denies_at_max_level() {
                 remote_host: Some("203.0.113.5".into()),
             },
             tsclient_rs::Error::ServerError {
-                id: "519".into(),
+                code: 519,
                 server_message: "could not validate client identity".into(),
                 extra_message: None,
                 failed_permission_id: None,
@@ -1194,7 +1193,7 @@ async fn reconnect_code_519_invalidates_pending_retries_and_stops_loop_on_upgrad
 
     let initial_store = crate::identity::IdentityStore::open(&store_path, "Alice");
     let id_low = initial_store.get_identity("default").unwrap();
-    let initial_level = id_low.security_level();
+    let initial_level = id_low.security_level() as i32;
     let expected_target = (initial_level + IDENTITY_STEP).min(IDENTITY_MAX_LEVEL);
 
     // 1. Reconnect-phase 519 invalidates earlier RetryConnect generation, blocks concurrent retries,
@@ -1237,7 +1236,7 @@ async fn reconnect_code_519_invalidates_pending_retries_and_stops_loop_on_upgrad
                 remote_host: Some("203.0.113.9".into()),
             },
             tsclient_rs::Error::ServerError {
-                id: "519".into(),
+                code: 519,
                 server_message: "could not validate client identity".into(),
                 extra_message: None,
                 failed_permission_id: None,
@@ -1311,12 +1310,12 @@ async fn reconnect_code_519_invalidates_pending_retries_and_stops_loop_on_upgrad
     let mut actor_ok = audio_actor();
     actor_ok.store_path = store_path.clone();
     actor_ok.identities = crate::identity::IdentityStore::open(&store_path, "Alice");
-    let mut upgraded_id = actor_ok.identities.get_identity("default").unwrap();
-    upgraded_id
-        .upgrade_to_level(expected_target, None)
+    let base_id = actor_ok.identities.get_identity("default").unwrap();
+    let upgraded_id = base_id
+        .upgrade_to_level(expected_target as u32, None)
         .await
         .unwrap();
-    let upgraded_level = upgraded_id.security_level();
+    let upgraded_level = upgraded_id.security_level() as i32;
 
     let prof_ok = actor_ok
         .registry
@@ -1340,7 +1339,7 @@ async fn reconnect_code_519_invalidates_pending_retries_and_stops_loop_on_upgrad
                 remote_host: Some("203.0.113.10".into()),
             },
             tsclient_rs::Error::ServerError {
-                id: "519".into(),
+                code: 519,
                 server_message: "could not validate client identity".into(),
                 extra_message: None,
                 failed_permission_id: None,
@@ -1474,7 +1473,7 @@ async fn cold_connect_removed_banned_modal_quit_cancel_and_timeout_contracts() {
                 remote_host: Some("198.51.100.21".into()),
             },
             tsclient_rs::Error::ServerError {
-                id: "3329".into(),
+                code: 3329,
                 server_message: "banned".into(),
                 extra_message: None,
                 failed_permission_id: None,
@@ -1511,7 +1510,7 @@ async fn cold_connect_removed_banned_modal_quit_cancel_and_timeout_contracts() {
                 remote_host: Some("198.51.100.22".into()),
             },
             tsclient_rs::Error::ServerError {
-                id: "1036".into(),
+                code: 1036,
                 server_message: "modal quit".into(),
                 extra_message: None,
                 failed_permission_id: None,
@@ -1630,7 +1629,7 @@ async fn code_1541_and_3329_flood_vs_manual_ban_contracts() {
                 remote_host: Some("203.0.113.30".into()),
             },
             tsclient_rs::Error::ServerError {
-                id: "1541".into(),
+                code: 1541,
                 server_message: "invalid parameter size".into(),
                 extra_message: None,
                 failed_permission_id: None,
@@ -1665,7 +1664,7 @@ async fn code_1541_and_3329_flood_vs_manual_ban_contracts() {
                 remote_host: Some("203.0.113.31".into()),
             },
             tsclient_rs::Error::ServerError {
-                id: "3329".into(),
+                code: 3329,
                 server_message: "connection failed, you are banned".into(),
                 extra_message: Some(secret_flood_extra.into()),
                 failed_permission_id: None,
@@ -1709,7 +1708,7 @@ async fn code_1541_and_3329_flood_vs_manual_ban_contracts() {
                 remote_host: Some("203.0.113.32".into()),
             },
             tsclient_rs::Error::ServerError {
-                id: "3329".into(),
+                code: 3329,
                 server_message: "connection failed, you are banned".into(),
                 extra_message: Some(secret_manual_extra.into()),
                 failed_permission_id: None,
@@ -1751,7 +1750,7 @@ async fn code_1541_and_3329_flood_vs_manual_ban_contracts() {
                 remote_host: Some("203.0.113.33".into()),
             },
             tsclient_rs::Error::ServerError {
-                id: "3331".into(),
+                code: 3331,
                 server_message: "ban flooding".into(),
                 extra_message: Some("retry in 120 seconds".into()),
                 failed_permission_id: None,
@@ -1938,7 +1937,7 @@ async fn actor_online_and_offline_rename_and_active_switch_mirror_preferences() 
                             return Ok(Vec::new());
                         }
                         Err(tsclient_rs::Error::ServerError {
-                            id: id.into(),
+                            code: id.parse().unwrap(),
                             server_message: "rejected".into(),
                             extra_message: None,
                             failed_permission_id: None,
@@ -1956,10 +1955,9 @@ async fn actor_online_and_offline_rename_and_active_switch_mirror_preferences() 
     let alt = actor.create_identity("AltNick".into(), false).unwrap();
 
     // Connect using "default" identity.
-    let client = tsclient_rs::Client::new(
+    let client = connected_test_client_with_identity(
         actor.identities.get_identity("default").unwrap(),
-        "127.0.0.1:9987".into(),
-        "MainNick".into(),
+        "MainNick",
         tsclient_rs::ClientOptions {
             line_middleware: vec![Box::new(RenameMiddleware {
                 seen: Arc::clone(&seen),
@@ -1967,7 +1965,8 @@ async fn actor_online_and_offline_rename_and_active_switch_mirror_preferences() 
             })],
             ..Default::default()
         },
-    );
+    )
+    .await;
     actor.client = Some(Arc::new(client));
     actor.self_client_id = Some(1);
     actor.active_connection_identity_id = Some("default".into());
@@ -1979,7 +1978,7 @@ async fn actor_online_and_offline_rename_and_active_switch_mirror_preferences() 
         actor
             .rename_identity("default".into(), "BlockedNick".into())
             .await,
-        Err(SessionError::Protocol(_))
+        Err(SessionError::PermissionDenied { .. })
     ));
     assert_eq!(actor.identities.active_nickname(), Some("MainNick"));
 
@@ -2048,7 +2047,7 @@ async fn actor_connect_resolves_bound_identity_rejects_corrupted_and_imports_ts3
     actor.identities = crate::identity::IdentityStore::open(&store_path, "MainNick");
 
     // Preview & import a TS3 .ini file through Actor commands.
-    let external = tsclient_rs::generate_identity(0);
+    let external = tsclient_rs::generate_identity_sync(0).unwrap();
     let ini_path = dir.join("export.ini");
     let ini_content = crate::identity::ts3_ini::encode_ts3_ini(&external, Some("ClanOfficer"), 0);
     std::fs::write(&ini_path, ini_content).unwrap();
@@ -2332,7 +2331,7 @@ async fn actor_real_upgrade_blocks_delete_with_upgrading_and_updates_only_target
                 remote_host: Some("203.0.113.55".into()),
             },
             tsclient_rs::Error::ServerError {
-                id: "519".into(),
+                code: 519,
                 server_message: "could not validate client identity".into(),
                 extra_message: None,
                 failed_permission_id: None,
@@ -2354,13 +2353,13 @@ async fn actor_real_upgrade_blocks_delete_with_upgrading_and_updates_only_target
         sig.abort();
     }
     let upgrade_gen = actor.reconnect.generation;
-    let mut upgraded_work = actor.identities.get_identity(&work.id).unwrap();
-    let target_level = (upgraded_work.security_level() + 2).min(12);
-    upgraded_work
+    let base_work = actor.identities.get_identity(&work.id).unwrap();
+    let target_level = (base_work.security_level() + 2).min(12);
+    let upgraded_work = base_work
         .upgrade_to_level(target_level, None)
         .await
         .unwrap();
-    let new_level = upgraded_work.security_level();
+    let new_level = upgraded_work.security_level() as i32;
 
     let mut events = actor.events.subscribe();
     actor
@@ -2542,7 +2541,7 @@ async fn actor_create_import_atomic_set_active_and_blank_nickname_contracts() {
 
     // 2. import_ts3_identity(..., Some(""), true) respects explicit clear to FlSpeakUser
     //    instead of falling back to suggested_nickname, and atomically activates + mirrors.
-    let external = tsclient_rs::generate_identity(0);
+    let external = tsclient_rs::generate_identity_sync(0).unwrap();
     let ini_path = dir.join("cleared.ini");
     let ini_content = crate::identity::ts3_ini::encode_ts3_ini(&external, Some("IniSuggested"), 0);
     std::fs::write(&ini_path, ini_content).unwrap();
@@ -2572,15 +2571,15 @@ async fn actor_create_import_atomic_set_active_and_blank_nickname_contracts() {
         crate::UiSettings::DEFAULT_NICKNAME
     );
 
-    let client = tsclient_rs::Client::new(
+    let client = connected_test_client_with_identity(
         actor.identities.get_identity(&imported.id).unwrap(),
-        "127.0.0.1:9987".into(),
-        "OnlineOld".into(),
+        "OnlineOld",
         tsclient_rs::ClientOptions {
             line_middleware: vec![Box::new(CaptureNickMiddleware(Arc::clone(&seen)))],
             ..Default::default()
         },
-    );
+    )
+    .await;
     actor.client = Some(Arc::new(client));
     actor.self_client_id = Some(1);
     actor.active_connection_identity_id = Some(imported.id.clone());

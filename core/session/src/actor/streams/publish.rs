@@ -433,7 +433,7 @@ impl Actor {
             let result = match outcome {
                 Ok(Some(peer)) => {
                     tokio::task::spawn_local(async move {
-                        let _ = peer.kick(1).await;
+                        let _ = peer.close().await;
                     });
                     Err(SessionError::Stream("watch request was cancelled".into()))
                 }
@@ -720,7 +720,7 @@ impl Actor {
                 viewer_clid,
             });
             tokio::task::spawn_local(async move {
-                let outcome = accepted.peer.kick(1).await;
+                let outcome = accepted.peer.close().await;
                 let _ = signals.send(SessionSignal::StreamCommandFinished(StreamCommandFinish {
                     op: "kick_stream_viewer",
                     stream_id,

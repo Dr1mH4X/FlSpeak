@@ -247,15 +247,59 @@ fn decode_ts3_identity_field(field: &str) -> Result<Identity, Ts3IniError> {
     let exported = Zeroizing::new(format!("{}:{offset}", d_b64.as_str()));
     let identity = identity_from_string(&exported).map_err(|_| Ts3IniError::InvalidKey)?;
 
-    let mut expected_public_key = [0u8; 65];
-    expected_public_key[0] = 0x04;
-    expected_public_key[1..33].copy_from_slice(&x);
-    expected_public_key[33..65].copy_from_slice(&y);
-    if identity.public_key_bytes() != &expected_public_key {
+    let (derived_x, derived_y) = parse_ts_public_key_xy(identity.public_key())?;
+    if derived_x != x || derived_y != y {
         return Err(Ts3IniError::InvalidKey);
     }
 
     Ok(identity)
+}
+
+const TS_PUBLIC_KEY_BIT_STRING: [u8; 2] = [0x07, 0x00];
+
+/// 严格解析 TeamSpeak 规范 DER 公钥（`Identity::public_key()`）：
+/// `SEQUENCE { BIT_STRING([0x07, 0x00]), INTEGER(32), INTEGER(x), INTEGER(y) }`。
+fn parse_ts_public_key_xy(
+    public_key_b64: &str,
+) -> Result<([u8; P256_KEY_SIZE], [u8; P256_KEY_SIZE]), Ts3IniError> {
+    let der = STANDARD
+        .decode(public_key_b64)
+        .map_err(|_| Ts3IniError::InvalidKey)?;
+    let (seq_body, consumed) =
+        parse_der_tlv_strict(&der, 0x30).map_err(|_| Ts3IniError::InvalidKey)?;
+    if consumed != der.len() {
+        return Err(Ts3IniError::InvalidKey);
+    }
+
+    let mut cursor = 0usize;
+    let (bit_string, step) =
+        parse_der_tlv_strict(&seq_body[cursor..], 0x03).map_err(|_| Ts3IniError::InvalidKey)?;
+    cursor += step;
+    if bit_string != TS_PUBLIC_KEY_BIT_STRING {
+        return Err(Ts3IniError::InvalidKey);
+    }
+
+    let (key_size, step) =
+        parse_der_tlv_strict(&seq_body[cursor..], 0x02).map_err(|_| Ts3IniError::InvalidKey)?;
+    cursor += step;
+    if key_size != [P256_KEY_SIZE as u8] {
+        return Err(Ts3IniError::InvalidKey);
+    }
+
+    let (x_raw, step) =
+        parse_der_tlv_strict(&seq_body[cursor..], 0x02).map_err(|_| Ts3IniError::InvalidKey)?;
+    cursor += step;
+    let x = parse_der_p256_uint(x_raw).map_err(|_| Ts3IniError::InvalidKey)?;
+
+    let (y_raw, step) =
+        parse_der_tlv_strict(&seq_body[cursor..], 0x02).map_err(|_| Ts3IniError::InvalidKey)?;
+    cursor += step;
+    let y = parse_der_p256_uint(y_raw).map_err(|_| Ts3IniError::InvalidKey)?;
+
+    if cursor != seq_body.len() {
+        return Err(Ts3IniError::InvalidKey);
+    }
+    Ok((x, y))
 }
 
 type LtcPrivateKeyParts = (
@@ -428,14 +472,13 @@ fn build_ltc_private_der(identity: &Identity) -> Vec<u8> {
         .rsplit_once(':')
         .expect("exported identity contains ':'");
     let d_bytes = STANDARD.decode(d_b64).expect("valid exported d base64");
-    let pub_bytes = identity.public_key_bytes();
-    let x = &pub_bytes[1..33];
-    let y = &pub_bytes[33..65];
+    let (x, y) =
+        parse_ts_public_key_xy(identity.public_key()).expect("valid derived public key DER");
     build_ltc_der_parts(
         &LTC_ECC_PRIVATE_BIT_STRING,
         &[P256_KEY_SIZE as u8],
-        x,
-        y,
+        &x,
+        &y,
         &d_bytes,
     )
 }
@@ -493,11 +536,11 @@ fn push_der_tlv(out: &mut Vec<u8>, tag: u8, body: &[u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tsclient_rs::{UidAlgorithm, generate_identity};
+    use tsclient_rs::{UidAlgorithm, generate_identity_sync};
 
     #[test]
     fn roundtrip_preserves_identity_uids_level_and_nickname() {
-        let original = generate_identity(8);
+        let original = generate_identity_sync(8).unwrap();
         let ini = encode_ts3_ini(&original, Some("RaidLeader"), 0);
         let parsed = parse_ts3_ini_bytes(ini.as_bytes()).expect("valid ini should parse");
 
@@ -521,7 +564,7 @@ mod tests {
         // Specifically: append trailing zeros so that after XOR (positions >= 100 are untouched
         // because xor_len == 100), buf[20..] contains 0x00 bytes AND verify decoding depends on
         // stopping SHA-1 at the FIRST 0x00 (strict C strlen semantics).
-        let original = generate_identity(0);
+        let original = generate_identity_sync(0).unwrap();
         let der = build_ltc_private_der(&original);
         let b64_der = STANDARD.encode(&der);
         assert!(
@@ -572,7 +615,7 @@ mod tests {
         // at some index in 20..100.
         let mut found_interior_zero = false;
         for _ in 0..512 {
-            let candidate = generate_identity(0);
+            let candidate = generate_identity_sync(0).unwrap();
             let c_der = build_ltc_private_der(&candidate);
             let c_b64 = STANDARD.encode(&c_der);
             let has_match = c_b64
@@ -599,7 +642,7 @@ mod tests {
 
     #[test]
     fn supports_bom_crlf_comments_case_insensitive_sections_and_quote_variants() {
-        let original = generate_identity(0);
+        let original = generate_identity_sync(0).unwrap();
         let field = encode_ts3_identity_field(&original, 0);
 
         let ini = format!(
@@ -683,13 +726,13 @@ mod tests {
 
     #[test]
     fn rejects_malformed_der_and_mismatched_public_key_without_leaking_secrets() {
-        let id_a = generate_identity(0);
-        let id_b = generate_identity(0);
+        let id_a = generate_identity_sync(0).unwrap();
+        let id_b = generate_identity_sync(0).unwrap();
         let exported_a = id_a.export();
         let (d_a_b64, _) = exported_a.rsplit_once(':').unwrap();
         let d_a = STANDARD.decode(d_a_b64).unwrap();
-        let pub_a = id_a.public_key_bytes();
-        let pub_b = id_b.public_key_bytes();
+        let (pub_a_x, pub_a_y) = parse_ts_public_key_xy(id_a.public_key()).unwrap();
+        let (pub_b_x, pub_b_y) = parse_ts_public_key_xy(id_b.public_key()).unwrap();
 
         let wrap_der = |der: &[u8]| -> String {
             let mut buf = STANDARD.encode(der).into_bytes();
@@ -698,13 +741,8 @@ mod tests {
         };
 
         // 1. Mismatched (x, y) from id_b with private scalar d from id_a -> InvalidKey.
-        let mismatch_der = build_ltc_der_parts(
-            &LTC_ECC_PRIVATE_BIT_STRING,
-            &[32],
-            &pub_b[1..33],
-            &pub_b[33..65],
-            &d_a,
-        );
+        let mismatch_der =
+            build_ltc_der_parts(&LTC_ECC_PRIVATE_BIT_STRING, &[32], &pub_b_x, &pub_b_y, &d_a);
         let mismatch_ini = wrap_der(&mismatch_der);
         let err = parse_ts3_ini_bytes(mismatch_ini.as_bytes()).unwrap_err();
         assert_eq!(err, Ts3IniError::InvalidKey);
@@ -735,8 +773,7 @@ mod tests {
         );
 
         // 5. Public-key BIT STRING ([0x07, 0x00]) instead of private ([0x07, 0x80]) -> InvalidFormat.
-        let pub_flag_der =
-            build_ltc_der_parts(&[0x07, 0x00], &[32], &pub_a[1..33], &pub_a[33..65], &d_a);
+        let pub_flag_der = build_ltc_der_parts(&[0x07, 0x00], &[32], &pub_a_x, &pub_a_y, &d_a);
         assert_eq!(
             parse_ts3_ini_bytes(wrap_der(&pub_flag_der).as_bytes()).unwrap_err(),
             Ts3IniError::InvalidFormat
@@ -749,7 +786,7 @@ mod tests {
         let mut bad_x = vec![0x00, 0x01];
         bad_x.extend_from_slice(&[0x11; 30]);
         push_der_tlv(&mut redundant_zero_body, 0x02, &bad_x);
-        push_der_uint(&mut redundant_zero_body, &pub_a[33..65]);
+        push_der_uint(&mut redundant_zero_body, &pub_a_y);
         push_der_uint(&mut redundant_zero_body, &d_a);
         let mut redundant_der = Vec::new();
         push_der_tlv(&mut redundant_der, 0x30, &redundant_zero_body);

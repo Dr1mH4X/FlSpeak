@@ -108,7 +108,7 @@ impl Actor {
                     stream_epoch,
                     watch_id,
                     stream_id: target_stream_id,
-                    outcome: Err(StreamError::Aborted),
+                    outcome: Err(StreamError::Aborted(None)),
                 });
                 return;
             }
@@ -133,7 +133,7 @@ impl Actor {
                     stream_epoch,
                     watch_id,
                     stream_id: target_stream_id,
-                    outcome: Err(StreamError::Aborted),
+                    outcome: Err(StreamError::Aborted(None)),
                 });
                 return;
             }
@@ -553,7 +553,7 @@ impl Actor {
                     session.watch = None;
                 }
                 self.sync_streams_view();
-                if !matches!(err, StreamError::Aborted) {
+                if !matches!(err, StreamError::Aborted(_)) {
                     tracing::warn!(
                         target: "session",
                         op = "join_stream",

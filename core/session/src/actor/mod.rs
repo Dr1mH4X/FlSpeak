@@ -12,7 +12,7 @@ mod sound_cues;
 mod streams;
 mod telemetry;
 #[cfg(test)]
-pub(super) mod test_support;
+pub(crate) mod test_support;
 #[cfg(test)]
 mod tests_integration;
 mod transfers;
@@ -398,7 +398,7 @@ pub(crate) enum SessionSignal {
     },
     ClientJoined {
         epoch: u64,
-        client: ClientView,
+        client: Box<ClientView>,
         avatar_hash: Option<String>,
     },
     ClientMoved {
@@ -446,6 +446,22 @@ pub(crate) enum SessionSignal {
     ClientUpdated {
         epoch: u64,
         event: Box<tsclient_rs::ClientUpdatedEvent>,
+    },
+    /// 成员服务器组增删通知（`notifyservergroupclientadded` / `notifyservergroupclientdeleted`）。
+    ClientServerGroupChanged {
+        epoch: u64,
+        client_id: i32,
+        uid: String,
+        group_id: u64,
+        added: bool,
+    },
+    /// 成员频道组变更通知（`notifyclientchannelgroupchanged`）。
+    ClientChannelGroupChanged {
+        epoch: u64,
+        client_id: i32,
+        channel_id: u64,
+        channel_group_id: u64,
+        inherited_channel_id: u64,
     },
     Disconnected {
         epoch: u64,
@@ -637,7 +653,13 @@ pub(crate) enum SessionSignal {
     /// 节流/退避延迟后的自身语音状态上报。
     ReportVoiceFlags { epoch: u64, seq: u64 },
     /// 权限变更通知，经 actor 串行化以支持低占用休眠合并。
+    #[cfg(test)]
     AccessChanged { epoch: u64 },
+    /// `notifyclientneededpermissions` 推送的单条自身权限更新。
+    OwnPermissionUpdated {
+        epoch: u64,
+        params: HashMap<String, String>,
+    },
     /// 休眠期间跳过了周期目录轮询，唤醒前台后执行一次确定性权威快照同步。
     WakeupDirectorySync { epoch: u64 },
     /// 来自音频线程的非上行控制事件（状态/说话人/错误）。
@@ -1089,7 +1111,7 @@ impl Actor {
         let view_live = self
             .client
             .as_ref()
-            .is_some_and(|client| client.view_status() == tsclient_rs::ViewStatus::Live);
+            .is_some_and(|client| client.view().status() == tsclient_rs::ViewStatus::Live);
         if view_live {
             let now = Instant::now();
             if let Some(last) = self.last_directory_sync
@@ -1550,7 +1572,7 @@ impl Actor {
             .or_else(|| {
                 self.client
                     .as_ref()
-                    .and_then(|client| client.client(id))
+                    .and_then(|client| client.view().client(id))
                     .map(ClientView::from)
             })
             .unwrap_or_else(|| ClientView {
@@ -1571,6 +1593,12 @@ impl Actor {
                 channel_id,
                 ..ClientView::default()
             });
+        if client.channel_id != channel_id {
+            client.channel_group_id = None;
+            client.channel_group_inherited_channel_id = None;
+            self.directory
+                .note_client_moved_channel_cleared(id, channel_id);
+        }
         client.channel_id = channel_id;
         if Some(id) == self.self_client_id {
             self.apply_self_voice_flags_to_row(&mut client);
@@ -1583,12 +1611,12 @@ pub(super) fn protocol_error(err: tsclient_rs::Error) -> SessionError {
     crate::channel_tools::protocol_error(err)
 }
 
-/// 协议库错误的稳定日志错误码：服务器错误取其数字 id，其余按类别归并。
+/// 协议库错误的稳定日志错误码：服务器错误取其数字 code，其余按类别归并。
 pub(super) fn tsclient_error_code(err: &tsclient_rs::Error) -> String {
     match err {
-        tsclient_rs::Error::ServerError { id, .. } => id.clone(),
+        tsclient_rs::Error::ServerError { code, .. } => code.to_string(),
         tsclient_rs::Error::CommandTimeout { .. } => "timeout".into(),
-        tsclient_rs::Error::NotConnected => "not_connected".into(),
+        tsclient_rs::Error::NotConnected(_) => "not_connected".into(),
         _ => "protocol".into(),
     }
 }
@@ -1601,6 +1629,10 @@ pub(crate) fn command_error_code(err: &SessionError) -> String {
         SessionError::ServerPasswordRequired => "1028".into(),
         SessionError::PrivilegeKeyInvalid => "3840".into(),
         SessionError::PrivilegeKeyPermissionDenied => "2568".into(),
+        SessionError::PermissionDenied { .. } => "2568".into(),
+        SessionError::MemberUnavailable => "member_unavailable".into(),
+        SessionError::CannotKickSelf => "cannot_kick_self".into(),
+        SessionError::GroupUnavailable => "group_unavailable".into(),
         SessionError::Timeout => "timeout".into(),
         SessionError::ConnectCancelled => "cancelled".into(),
         SessionError::ConnectRejected => "rejected".into(),

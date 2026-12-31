@@ -413,7 +413,6 @@ impl Actor {
         let max_size = known_avatar_limit(limit).map(|value| value as usize);
         let md5 = if client.server_capabilities().supports_s3() {
             let options = tsclient_rs::S3AvatarOptions {
-                uid: Some(uid.clone()),
                 timeout_ms: None,
                 transfer: tsclient_rs::S3TransferOptions {
                     http_client: Some(crate::downloads::s3_http_client()),
@@ -421,6 +420,7 @@ impl Actor {
                     allow_insecure_http: Some(true),
                     ..Default::default()
                 },
+                ..Default::default()
             };
             match tsclient_rs::upload_s3_avatar(&client, &bytes, &options).await {
                 Ok(md5) => md5,
@@ -457,10 +457,9 @@ impl Actor {
             let options = tsclient_rs::AvatarTransferOptions {
                 host: Some(host),
                 max_size,
-                uid: Some(uid.clone()),
                 ..Default::default()
             };
-            match tsclient_rs::upload_avatar(&client, &bytes, &options).await {
+            match tsclient_rs::upload_avatar(&*client, &bytes, &options).await {
                 Ok(md5) => md5,
                 Err(error) => {
                     self.emit(SessionEvent::Log {
@@ -498,18 +497,14 @@ impl Actor {
         let client = self.connected()?;
         let uid = self.self_uid(&client).await?;
         if client.server_capabilities().supports_s3() {
-            let options = tsclient_rs::S3AvatarOptions {
-                uid: Some(uid.clone()),
-                ..Default::default()
-            };
-            if let Err(error) = tsclient_rs::remove_s3_avatar(&client, &options).await {
+            if let Err(error) = tsclient_rs::remove_s3_avatar(&client, None).await {
                 self.emit(SessionEvent::Log {
                     level: "warn".into(),
                     message: format!("S3 avatar delete failed: {error}"),
                 });
                 return Err(classify_avatar_error(error, None));
             }
-        } else if let Err(error) = tsclient_rs::remove_avatar(&client).await {
+        } else if let Err(error) = tsclient_rs::remove_avatar(&*client, None).await {
             self.emit(SessionEvent::Log {
                 level: "warn".into(),
                 message: format!("avatar delete failed: {error}"),
@@ -543,7 +538,7 @@ impl Actor {
         {
             return Ok(uid);
         }
-        let info = match tsclient_rs::get_client_info(client, self_id).await {
+        let info = match tsclient_rs::get_client_properties(client, self_id, None).await {
             Ok(info) => info,
             Err(error) => {
                 self.emit(SessionEvent::Log {

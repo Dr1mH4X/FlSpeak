@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
-use tsclient_rs::{Identity, UidAlgorithm, generate_identity, identity_from_string};
+use tsclient_rs::{Identity, UidAlgorithm, generate_identity_sync, identity_from_string};
 use zeroize::Zeroizing;
 
 use crate::SessionError;
@@ -124,7 +124,7 @@ impl IdentitySlot {
                 nickname: self.nickname.clone(),
                 sha1_uid: identity.uid(UidAlgorithm::Sha1),
                 sha256_uid: identity.uid(UidAlgorithm::Sha256),
-                security_level: identity.security_level(),
+                security_level: identity.security_level() as i32,
                 created_at: self.created_at,
                 corrupted: false,
             },
@@ -156,9 +156,9 @@ impl IdentityStore {
         let level = if cfg!(test) {
             0
         } else {
-            DEFAULT_IDENTITY_SECURITY_LEVEL
+            DEFAULT_IDENTITY_SECURITY_LEVEL as u32
         };
-        let identity = generate_identity(level);
+        let identity = generate_identity_sync(level).expect("ephemeral identity generation");
         Self {
             store_path: PathBuf::new(),
             active_identity_id: DEFAULT_IDENTITY_ID.to_string(),
@@ -258,7 +258,7 @@ impl IdentityStore {
             if let Some(default_slot) = store.slots.iter().find(|s| s.id == DEFAULT_IDENTITY_ID)
                 && let Ok(migrated) = &default_slot.key
                 && let Ok(legacy_id) = read_key_file(legacy_path)
-                && legacy_id.public_key_base64() == migrated.public_key_base64()
+                && legacy_id.public_key() == migrated.public_key()
                 && legacy_id.offset() == migrated.offset()
             {
                 crate::media::migrate_legacy_self_avatar(store_path, DEFAULT_IDENTITY_ID);
@@ -322,7 +322,7 @@ impl IdentityStore {
         // 幂等检查：若 default.key 已存在且内容与旧文件公钥和 offset 一致，无需重写；否则原子写并读回校验。
         let already_matches = default_key_path.exists()
             && read_key_file(&default_key_path).is_ok_and(|existing| {
-                existing.public_key_base64() == legacy_identity.public_key_base64()
+                existing.public_key() == legacy_identity.public_key()
                     && existing.offset() == legacy_identity.offset()
             });
         if !already_matches
@@ -356,7 +356,7 @@ impl IdentityStore {
         // 再次读回 default.key 确认公钥与 offset 与旧文件一致后才删除旧文件。
         match read_key_file(&default_key_path) {
             Ok(verified)
-                if verified.public_key_base64() == legacy_identity.public_key_base64()
+                if verified.public_key() == legacy_identity.public_key()
                     && verified.offset() == legacy_identity.offset() => {}
             _ => {
                 return Self::locked_store(
@@ -399,7 +399,15 @@ impl IdentityStore {
     }
 
     fn init_fresh(store_path: &Path, idx_path: &Path, legacy_nickname: &str) -> Self {
-        let identity = generate_identity(DEFAULT_IDENTITY_SECURITY_LEVEL);
+        let identity = match generate_identity_sync(DEFAULT_IDENTITY_SECURITY_LEVEL as u32) {
+            Ok(identity) => identity,
+            Err(err) => {
+                return Self::locked_store(
+                    store_path.to_path_buf(),
+                    format!("failed to generate initial default identity: {err}"),
+                );
+            }
+        };
         let Some(default_key_path) = key_path(store_path, DEFAULT_IDENTITY_ID) else {
             return Self::locked_store(
                 store_path.to_path_buf(),
@@ -491,7 +499,7 @@ impl IdentityStore {
             slot.key
                 .as_ref()
                 .ok()
-                .filter(|id| id.public_key_base64() == public_key_base64)
+                .filter(|id| id.public_key() == public_key_base64)
                 .map(|_| slot.id.as_str())
         })
     }
@@ -506,12 +514,12 @@ impl IdentityStore {
 
     pub(crate) fn preview_ts3_import(&self, parsed: &ParsedTs3Ini) -> Ts3IdentityImportPreview {
         let duplicate_identity_id = self
-            .find_by_public_key(parsed.identity.public_key_base64())
+            .find_by_public_key(parsed.identity.public_key())
             .map(str::to_string);
         Ts3IdentityImportPreview {
             sha1_uid: parsed.identity.uid(UidAlgorithm::Sha1),
             sha256_uid: parsed.identity.uid(UidAlgorithm::Sha256),
-            security_level: parsed.identity.security_level(),
+            security_level: parsed.identity.security_level() as i32,
             suggested_nickname: parsed.suggested_nickname.clone(),
             duplicate_identity_id,
         }
@@ -524,7 +532,8 @@ impl IdentityStore {
     ) -> Result<IdentityView, SessionError> {
         self.ensure_unlocked()?;
         let normalized_nickname = resolve_identity_nickname(&nickname)?;
-        let identity = generate_identity(DEFAULT_IDENTITY_SECURITY_LEVEL);
+        let identity = generate_identity_sync(DEFAULT_IDENTITY_SECURITY_LEVEL as u32)
+            .map_err(|err| SessionError::Storage(err.to_string()))?;
         self.insert_new_identity(identity, normalized_nickname, set_active)
     }
 
@@ -535,7 +544,7 @@ impl IdentityStore {
         set_active: bool,
     ) -> Result<IdentityView, SessionError> {
         self.ensure_unlocked()?;
-        if let Some(existing_id) = self.find_by_public_key(parsed.identity.public_key_base64()) {
+        if let Some(existing_id) = self.find_by_public_key(parsed.identity.public_key()) {
             return Err(SessionError::IdentityAlreadyExists {
                 existing_id: existing_id.to_string(),
             });
@@ -718,7 +727,7 @@ impl IdentityStore {
         let Ok(current) = &self.slots[pos].key else {
             return Err(SessionError::IdentityCorrupted(id.to_string()));
         };
-        if current.public_key_base64() != upgraded.public_key_base64() {
+        if current.public_key() != upgraded.public_key() {
             return Err(SessionError::Storage(
                 "upgraded identity public key does not match target slot".into(),
             ));
@@ -730,7 +739,7 @@ impl IdentityStore {
             save_key_atomic_and_verify(&k_path, &upgraded).map_err(SessionError::Storage)?;
         }
 
-        let level = upgraded.security_level();
+        let level = upgraded.security_level() as i32;
         self.slots[pos].key = Ok(upgraded);
         Ok(level)
     }
@@ -851,9 +860,7 @@ fn save_key_atomic_and_verify(path: &Path, identity: &Identity) -> Result<(), St
     write_atomic(path, exported.as_bytes(), AtomicWriteOptions::SENSITIVE)
         .map_err(|err| err.to_string())?;
     let verified = read_key_file(path)?;
-    if verified.public_key_base64() != identity.public_key_base64()
-        || verified.offset() != identity.offset()
-    {
+    if verified.public_key() != identity.public_key() || verified.offset() != identity.offset() {
         return Err("identity key read-back verification failed".to_string());
     }
     Ok(())
@@ -969,7 +976,7 @@ mod tests {
     #[test]
     fn migrates_legacy_identity_and_avatar_and_recovers_idempotently_after_crash() {
         let (dir, store_path) = temp_store("migrate");
-        let legacy_id = generate_identity(8);
+        let legacy_id = generate_identity_sync(8).unwrap();
         let legacy_file = legacy_identity_path(&store_path);
         std::fs::write(&legacy_file, legacy_id.export()).unwrap();
         let legacy_avatar = dir.join("identity-avatar.bin");
@@ -1101,7 +1108,7 @@ mod tests {
         store.set_active_identity(DEFAULT_IDENTITY_ID).unwrap();
 
         // Import from TS3 ini works, respects explicit blank clearing, and detects duplicate public key.
-        let external = generate_identity(0);
+        let external = generate_identity_sync(0).unwrap();
         let ini_text = ts3_ini::encode_ts3_ini(&external, Some("ImportedNick"), 0);
         let parsed1 = ts3_ini::parse_ts3_ini_bytes(ini_text.as_bytes()).unwrap();
         let preview1 = store.preview_ts3_import(&parsed1);
@@ -1113,7 +1120,7 @@ mod tests {
         assert_eq!(imported.sha1_uid, external.uid(UidAlgorithm::Sha1));
         assert_eq!(store.active_identity_id(), DEFAULT_IDENTITY_ID);
 
-        let external_blank = generate_identity(0);
+        let external_blank = generate_identity_sync(0).unwrap();
         let ini_blank = ts3_ini::encode_ts3_ini(&external_blank, Some("SuggestedIgnored"), 0);
         let parsed_blank = ts3_ini::parse_ts3_ini_bytes(ini_blank.as_bytes()).unwrap();
         let imported_blank = store
@@ -1153,7 +1160,7 @@ mod tests {
         assert_eq!(store.active_identity_id(), imported.id);
 
         // Commit upgraded identity updates key file and level while rejecting mismatched key.
-        let wrong_key = generate_identity(0);
+        let wrong_key = generate_identity_sync(0).unwrap();
         assert!(matches!(
             store.commit_upgraded_identity(&imported.id, wrong_key),
             Err(SessionError::Storage(_))
@@ -1161,17 +1168,18 @@ mod tests {
         let rt = tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap();
-        let mut target_id = store.get_identity(&imported.id).unwrap();
+        let target_id = store.get_identity(&imported.id).unwrap();
         let new_level = (target_id.security_level() + 2).min(12);
-        rt.block_on(target_id.upgrade_to_level(new_level, None))
+        let upgraded = rt
+            .block_on(target_id.upgrade_to_level(new_level, None))
             .unwrap();
         let committed = store
-            .commit_upgraded_identity(&imported.id, target_id.clone())
+            .commit_upgraded_identity(&imported.id, upgraded.clone())
             .unwrap();
-        assert!(committed >= new_level);
+        assert!(committed >= new_level as i32);
         assert_eq!(
             store.get_identity(&imported.id).unwrap().offset(),
-            target_id.offset()
+            upgraded.offset()
         );
 
         // Delete active identity switches active to remaining healthy slot; deleting last fails.

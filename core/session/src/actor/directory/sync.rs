@@ -29,14 +29,16 @@ impl Actor {
         &mut self,
         client: &Arc<Client>,
     ) -> Result<(Vec<ClientView>, bool), SessionError> {
-        let view_live = client.view_status() == tsclient_rs::ViewStatus::Live;
-        let view_clients = client.clients();
+        let view = client.view();
+        let view_live = view.status() == tsclient_rs::ViewStatus::Live;
+        let view_clients = view.clients();
         if !view_clients.is_empty() {
             self.sync_avatar_hashes_from_clients(&view_clients);
         }
         if self.directory.subscribed_all_channels() && view_live {
             let mut rows: Vec<ClientView> =
                 view_clients.into_iter().map(ClientView::from).collect();
+            self.directory.overlay_view_store_overrides(&mut rows);
             self.ensure_self_row(client, &mut rows).await;
             return Ok((rows, true));
         }
@@ -48,12 +50,13 @@ impl Actor {
             }
             let mut rows: Vec<ClientView> =
                 view_clients.into_iter().map(ClientView::from).collect();
+            self.directory.overlay_view_store_overrides(&mut rows);
             self.ensure_self_row(client, &mut rows).await;
             return Ok((rows, true));
         }
 
         let listed = tsclient_rs::list_clients(
-            client,
+            &**client,
             tsclient_rs::ClientListOptions {
                 uid: true,
                 away: true,
@@ -65,6 +68,7 @@ impl Actor {
                 info: true,
                 ..Default::default()
             },
+            None,
         )
         .await;
         let (mut rows, from_directory_only) = match listed {
@@ -80,7 +84,24 @@ impl Actor {
                         self.record_avatar_hash(uid, Some(hash.clone()), false);
                     }
                 }
-                (merged_clients(listed, view_clients), false)
+                // Fresh authoritative clientlist supersedes incremental overrides only for fields
+                // actually supplied by `listed`; merge first so `moved_channel_group_cleared`
+                // still suppresses stale ViewStore channel groups when `listed` omitted `cgid`.
+                let cleared_sg_ids: Vec<i32> = listed
+                    .iter()
+                    .filter(|info| info.server_groups.is_some())
+                    .map(|info| info.id)
+                    .collect();
+                let cleared_cg_ids: Vec<i32> = listed
+                    .iter()
+                    .filter(|info| info.channel_group_id.is_some_and(|id| id != 0))
+                    .map(|info| info.id)
+                    .collect();
+                let mut rows = merged_clients(listed, view_clients);
+                self.directory.clear_server_group_overrides(cleared_sg_ids);
+                self.directory.clear_moved_channel_groups(cleared_cg_ids);
+                self.directory.overlay_view_store_overrides(&mut rows);
+                (rows, false)
             }
             Err(err) => {
                 if is_permission_denied(&err) {
@@ -94,19 +115,19 @@ impl Actor {
                     if !view_live && view_clients.is_empty() {
                         return Err(protocol_error(err));
                     }
-                    (
-                        view_clients.into_iter().map(ClientView::from).collect(),
-                        true,
-                    )
+                    let mut rows: Vec<ClientView> =
+                        view_clients.into_iter().map(ClientView::from).collect();
+                    self.directory.overlay_view_store_overrides(&mut rows);
+                    (rows, true)
                 } else {
                     // 视图还没同步完且无成员时回退到原错误。
                     if view_clients.is_empty() {
                         return Err(protocol_error(err));
                     }
-                    (
-                        view_clients.into_iter().map(ClientView::from).collect(),
-                        true,
-                    )
+                    let mut rows: Vec<ClientView> =
+                        view_clients.into_iter().map(ClientView::from).collect();
+                    self.directory.overlay_view_store_overrides(&mut rows);
+                    (rows, true)
                 }
             }
         };
@@ -124,7 +145,7 @@ impl Actor {
             self.patch_self_row(rows);
             return;
         }
-        if let Some(me) = client.self_client() {
+        if let Some(me) = client.view().self_client() {
             if let Some(uid) = me.uid.as_deref()
                 && !uid.is_empty()
                 && let Some(ref hash) = me.avatar_hash
@@ -146,7 +167,7 @@ impl Actor {
             self.patch_self_row(rows);
             return;
         }
-        if let Ok(me) = tsclient_rs::who_am_i(client).await
+        if let Ok(me) = tsclient_rs::who_am_i(&**client, None).await
             && me.channel_id != 0
         {
             let uid = if !me.uid.is_empty() {
@@ -173,7 +194,7 @@ impl Actor {
             return;
         }
         // 部分服务器禁 whoami 或返回 channel_id=0 时，回退 clientinfo。
-        let info = match tsclient_rs::get_client_info(client, self_id).await {
+        let info = match tsclient_rs::get_client_properties(&**client, self_id, None).await {
             Ok(info) => info,
             Err(err) => {
                 self.emit(SessionEvent::Log {
@@ -243,7 +264,12 @@ impl Actor {
                 .filter(|&id| id != 0),
             channel_group_id: info
                 .get("client_channel_group_id")
-                .and_then(|value| value.parse::<u64>().ok()),
+                .and_then(|value| value.parse::<u64>().ok())
+                .filter(|&id| id != 0),
+            channel_group_inherited_channel_id: info
+                .get("client_channel_group_inherited_channel_id")
+                .and_then(|value| value.parse::<u64>().ok())
+                .filter(|&cid| cid != 0),
             server_groups: info
                 .get("client_servergroups")
                 .map(|raw| {
@@ -379,7 +405,7 @@ impl Actor {
             .as_ref()
             .map(|list| {
                 list.iter()
-                    .map(|ch| (ch.id, ch.codec, ch.codec_quality))
+                    .map(|ch| (ch.id, Some(ch.codec), Some(ch.codec_quality)))
                     .collect()
             })
             .unwrap_or_default();
@@ -401,8 +427,9 @@ impl Actor {
             };
             if target_channel_id != 0 {
                 let (mut self_codec, mut self_codec_quality) = client
+                    .view()
                     .channel(target_channel_id)
-                    .map(|c| (c.codec, c.codec_quality))
+                    .map(|c| (Some(c.codec), Some(c.codec_quality)))
                     .unwrap_or((None, None));
                 if (self_codec.is_none() || self_codec_quality.is_none())
                     && let Some(&(_, codec, codec_quality)) = raw_channel_codecs
@@ -452,7 +479,7 @@ impl Actor {
         let Ok(client) = self.connected() else {
             return;
         };
-        match tsclient_rs::subscribe_all_channels(&client).await {
+        match tsclient_rs::subscribe_all_channels(&*client, None).await {
             Ok(()) => {
                 self.directory.set_subscribed_all_channels(true);
             }
@@ -559,7 +586,7 @@ impl Actor {
         if let Some(hook) = self.directory.test_subscribe_hook.as_mut() {
             return hook(SubscribeTestOp::Subscribe, channel_id);
         }
-        tsclient_rs::subscribe_channel(client, channel_id).await
+        tsclient_rs::subscribe_channel(client, channel_id, None).await
     }
 
     async fn call_unsubscribe_channel(
@@ -571,7 +598,7 @@ impl Actor {
         if let Some(hook) = self.directory.test_subscribe_hook.as_mut() {
             return hook(SubscribeTestOp::Unsubscribe, channel_id);
         }
-        tsclient_rs::unsubscribe_channel(client, channel_id).await
+        tsclient_rs::unsubscribe_channel(client, channel_id, None).await
     }
 
     async fn probe_whoami_rtt(&mut self, client: &Client) {
@@ -579,7 +606,7 @@ impl Actor {
             return;
         }
         let started = Instant::now();
-        let probe = tsclient_rs::who_am_i(client).await;
+        let probe = tsclient_rs::who_am_i(client, None).await;
         let reached = matches!(&probe, Ok(_) | Err(tsclient_rs::Error::ServerError { .. }));
         self.record_network_probe(started, reached);
     }
@@ -590,8 +617,9 @@ impl Actor {
         probe_whoami_on_skip: bool,
         bypass_live_view: bool,
     ) -> Result<Vec<ChannelInfo>, SessionError> {
-        if !bypass_live_view && client.view_status() == tsclient_rs::ViewStatus::Live {
-            let view_channels = client.channels();
+        let view = client.view();
+        if !bypass_live_view && view.status() == tsclient_rs::ViewStatus::Live {
+            let view_channels = view.channels();
             if !view_channels.is_empty() {
                 if probe_whoami_on_skip {
                     self.probe_whoami_rtt(client).await;
@@ -604,7 +632,7 @@ impl Actor {
             if probe_whoami_on_skip {
                 self.probe_whoami_rtt(client).await;
             }
-            let view_channels = client.channels();
+            let view_channels = view.channels();
             if view_channels.is_empty() {
                 return Err(SessionError::Protocol(
                     "channel directory is not ready".into(),
@@ -615,8 +643,7 @@ impl Actor {
 
         // 复用已有目录请求采样，避免额外探测占用语音发送所在的 actor。
         let started = Instant::now();
-        let result =
-            tsclient_rs::list_channels(client, tsclient_rs::ChannelListOptions::default()).await;
+        let result = tsclient_rs::list_channels(client, None).await;
         // 权限拒绝也是服务器的有效回复，不能当作网络丢失。
         let reached = matches!(&result, Ok(_) | Err(tsclient_rs::Error::ServerError { .. }));
         self.record_network_probe(started, reached);
@@ -635,7 +662,7 @@ impl Actor {
                         "server refused channellist; channel directory degrades to the restricted view"
                     );
                 }
-                let view_channels = client.channels();
+                let view_channels = view.channels();
                 if view_channels.is_empty() {
                     return Err(protocol_error(err));
                 }
@@ -669,11 +696,11 @@ impl Actor {
     }
 
     fn live_view_channels(&self) -> Option<Vec<ChannelView>> {
-        let client = self.client.as_ref()?;
-        if client.view_status() != tsclient_rs::ViewStatus::Live {
+        let view = self.client.as_ref()?.view();
+        if view.status() != tsclient_rs::ViewStatus::Live {
             return None;
         }
-        let raw = client.channels();
+        let raw = view.channels();
         if raw.is_empty() {
             return None;
         }
@@ -693,7 +720,23 @@ impl Actor {
             channels
         } else {
             let mut channels = self.directory.snapshot_slices().0.to_vec();
-            let row = channel_view(event.channel);
+            let row = if let Some(info) = self
+                .client
+                .as_ref()
+                .and_then(|c| c.view().channel(event.channel_id))
+            {
+                channel_view(info)
+            } else {
+                let base = ChannelInfo {
+                    id: event.channel_id,
+                    parent_id: event.parent_id,
+                    max_clients: -1,
+                    max_family_clients: -1,
+                    ..ChannelInfo::default()
+                };
+                let info = tsclient_rs::apply_channel_changes(&base, &event.changes);
+                channel_view(info)
+            };
             upsert_channel_relinked(&mut channels, row);
             order_channels(channels)
         };
@@ -706,11 +749,15 @@ impl Actor {
         &mut self,
         event: tsclient_rs::ChannelEditedEvent,
     ) {
+        let current = self
+            .client
+            .as_ref()
+            .and_then(|c| c.view().channel(event.channel_id));
         if event.channel_id == self.self_channel_id {
-            let codec_changed = event.changes.codec.value().copied();
-            let quality_changed = event.changes.codec_quality.value().copied();
-            let current_codec = event.current.as_ref().and_then(|c| c.codec);
-            let current_quality = event.current.as_ref().and_then(|c| c.codec_quality);
+            let codec_changed = event.changes.codec;
+            let quality_changed = event.changes.codec_quality;
+            let current_codec = current.as_ref().map(|c| c.codec);
+            let current_quality = current.as_ref().map(|c| c.codec_quality);
             if codec_changed.is_some()
                 || quality_changed.is_some()
                 || current_codec.is_some()
@@ -735,17 +782,17 @@ impl Actor {
             channels
         } else {
             let mut channels = self.directory.snapshot_slices().0.to_vec();
-            match event.current {
+            match current {
                 Some(current) => {
                     let mut row = channel_view(current);
                     if let Some(existing) = channels.iter_mut().find(|ch| ch.id == event.channel_id)
                     {
-                        if event.changes.password_protected.is_unchanged() {
+                        if event.changes.has_password.is_none() {
                             row.password_protected =
                                 row.password_protected.or(existing.password_protected);
                         }
                         if event.changes.description.is_unchanged()
-                            && event.changes.topic.is_unchanged()
+                            && event.changes.topic.is_none()
                             && row.description.is_empty()
                             && !existing.description.is_empty()
                         {
@@ -853,13 +900,14 @@ impl Actor {
             return self.ensure_self_channel_known_to_ui(channel_id, None).await;
         }
         let epoch = self.connection_epoch;
+        self.directory.set_self_channel_group(None);
         self.directory.reset_on_channel_change();
         self.power.reset_on_channel_change();
         let (mut codec, mut codec_quality) = self
             .client
             .as_ref()
-            .and_then(|client| client.channel(channel_id))
-            .map(|channel| (channel.codec, channel.codec_quality))
+            .and_then(|client| client.view().channel(channel_id))
+            .map(|channel| (Some(channel.codec), Some(channel.codec_quality)))
             .unwrap_or((None, None));
         let mut fetched_channel = None;
         if codec.is_none()
@@ -908,11 +956,30 @@ impl Actor {
     ) {
         self.sync_avatar_hashes_from_clients(&clients);
         let mut snapshot_self_channel = None;
+        let mut self_access_changed = false;
         if let Some(self_id) = self.self_client_id
             && let Some(me) = clients.iter().find(|c| c.id == self_id)
         {
-            if let Some(ref server_groups) = me.server_groups {
-                self.directory.sync_self_server_groups(server_groups);
+            let me_uid = me.uid.as_deref().unwrap_or("");
+            if self
+                .directory
+                .server_group_override(self_id, me_uid)
+                .is_none()
+                && let Some(ref server_groups) = me.server_groups
+            {
+                self_access_changed |= self.directory.sync_self_server_groups(server_groups);
+            }
+            let effective_channel = if me.channel_id != 0 {
+                me.channel_id
+            } else {
+                self.self_channel_id
+            };
+            if !self
+                .directory
+                .is_channel_group_cleared(self_id, effective_channel)
+                && let Some(cgid) = me.channel_group_id
+            {
+                self_access_changed |= self.directory.sync_self_channel_group(Some(cgid));
             }
             if me.channel_id != 0 {
                 snapshot_self_channel = Some(me.channel_id);
@@ -922,7 +989,7 @@ impl Actor {
             channels
                 .iter()
                 .find(|channel| channel.id == cid)
-                .map(|channel| (channel.codec, channel.codec_quality))
+                .map(|channel| (Some(channel.codec), Some(channel.codec_quality)))
                 .unwrap_or((None, None))
         };
         let (pending_self_codec, pending_self_quality) = if self.self_channel_id == 0 {
@@ -933,7 +1000,10 @@ impl Actor {
             audio_for(self.self_channel_id)
         };
         let incoming_channels: Vec<ChannelView> = channels.into_iter().map(channel_view).collect();
-        let incoming_clients: Vec<ClientView> = clients.into_iter().map(ClientView::from).collect();
+        let mut incoming_clients: Vec<ClientView> =
+            clients.into_iter().map(ClientView::from).collect();
+        self.directory
+            .overlay_view_store_overrides(&mut incoming_clients);
         let (channels, clients) =
             self.prepare_merged_snapshot(Some(incoming_channels), Some((incoming_clients, true)));
         if self.self_channel_id == 0
@@ -955,6 +1025,9 @@ impl Actor {
             );
         }
         self.commit_snapshot(channels, clients, false);
+        if self_access_changed {
+            self.emit_ui_access_changed();
+        }
     }
 
     fn prepare_merged_snapshot(
@@ -1089,15 +1162,17 @@ fn move_channel_relinked(
 }
 
 fn is_permission_denied(err: &tsclient_rs::Error) -> bool {
-    matches!(err, tsclient_rs::Error::ServerError { id, .. } if id == "2568")
+    matches!(err, tsclient_rs::Error::ServerError { code: 2568, .. })
 }
 
 fn is_subscribe_limit_exceeded(err: &tsclient_rs::Error) -> bool {
     match err {
         tsclient_rs::Error::ServerError {
-            id, server_message, ..
+            code,
+            server_message,
+            ..
         } => {
-            matches!(id.as_str(), "3331" | "3332" | "786") || {
+            matches!(code, 3331 | 3332 | 786) || {
                 let lower = server_message.to_ascii_lowercase();
                 lower.contains("max") && lower.contains("subscrib")
             }

@@ -24,8 +24,8 @@ use tsclient_rs::open_protocol::{
 };
 use tsclient_rs::{
     AttemptFailedInfo, ChannelInfo, ClientInfo, ClientTrace, Error as TsError, HandshakeDoneInfo,
-    ResolveDoneInfo, ServerCapabilities, ServerInfo, SessionStartInfo, WelcomeDoneInfo,
-    generate_identity_sync, noopLogger, redact_init_server_params,
+    ResolveDoneInfo, ServerCapabilities, SessionStartInfo, ViewServer, WelcomeDoneInfo,
+    generate_identity_sync, get_server_info, get_server_variables, noopLogger,
 };
 
 const DEFAULT_NICKNAME: &str = "flspeak-probe";
@@ -335,7 +335,7 @@ struct ResolveTraceReport {
 #[derive(Debug, Clone, Serialize)]
 struct ResolvedCandidateReport {
     addr: String,
-    source: String,
+    source: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -405,7 +405,7 @@ struct SessionReport {
 struct CapabilitiesReport {
     family: String,
     version: String,
-    major: u32,
+    major: i64,
     server_id: u64,
     server_uid: String,
     extensions: Vec<String>,
@@ -488,7 +488,7 @@ struct ChannelSummary {
     order: u64,
     name: String,
     icon_id: Option<u32>,
-    password_protected: Option<bool>,
+    password_protected: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -500,27 +500,131 @@ struct ClientSummary {
     talk_power: Option<i32>,
 }
 
+const SECRET_SERVER_PARAMS: &[&str] = &[
+    "client_server_password",
+    "client_default_channel_password",
+    "client_default_token",
+    "client_key_offset",
+];
+
 fn redacted_sorted_map(raw: &HashMap<String, String>) -> BTreeMap<String, String> {
-    redact_init_server_params(raw).into_iter().collect()
+    raw.iter()
+        .filter(|(k, _)| !SECRET_SERVER_PARAMS.contains(&k.as_str()))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect()
 }
 
-fn summarize_server_info(info: &ServerInfo, include_raw: bool) -> ServerInfoReport {
+fn summarize_view_server(info: &ViewServer, include_raw: bool) -> ServerInfoReport {
     let sanitized = redacted_sorted_map(&info.raw);
+    let extensions = info
+        .raw
+        .get("virtualserver_capability_extensions")
+        .map(|raw| {
+            raw.split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
     ServerInfoReport {
         name: info.name.clone(),
         phonetic_name: info.phonetic_name.clone(),
-        unique_identifier: info.unique_identifier.clone(),
-        version: info.version.clone(),
-        platform: info.platform.clone(),
+        unique_identifier: info
+            .raw
+            .get("virtualserver_unique_identifier")
+            .cloned()
+            .unwrap_or_default(),
+        version: info
+            .raw
+            .get("virtualserver_version")
+            .cloned()
+            .unwrap_or_default(),
+        platform: info
+            .raw
+            .get("virtualserver_platform")
+            .cloned()
+            .unwrap_or_default(),
         icon_id: info.icon_id,
         welcome_message: info.welcome_message.clone(),
-        max_clients: info.max_clients,
-        reserved_slots: info.reserved_slots,
-        extensions: info.extensions.clone(),
+        max_clients: info.max_clients.and_then(|v| u32::try_from(v).ok()),
+        reserved_slots: info.reserved_slots.and_then(|v| u32::try_from(v).ok()),
+        extensions,
         banner_url: info.banner_url.clone(),
         banner_image_url: info.banner_image_url.clone(),
         host_message: info.host_message.clone(),
-        host_message_mode: info.host_message_mode,
+        host_message_mode: info.host_message_mode.and_then(|v| i32::try_from(v).ok()),
+        raw_key_count: sanitized.len(),
+        raw: include_raw.then_some(sanitized),
+    }
+}
+
+fn summarize_server_raw(raw: &HashMap<String, String>, include_raw: bool) -> ServerInfoReport {
+    let sanitized = redacted_sorted_map(raw);
+    let non_empty = |key: &str| {
+        raw.get(key)
+            .map(|v| v.trim())
+            .filter(|v| !v.is_empty())
+            .map(str::to_string)
+    };
+    let icon_id = raw.get("virtualserver_icon_id").and_then(|v| {
+        let parsed = v.parse::<i64>().ok()?;
+        let id = if parsed < 0 {
+            u32::try_from(parsed + (1i64 << 32)).ok()?
+        } else {
+            u32::try_from(parsed).ok()?
+        };
+        (id != 0).then_some(id)
+    });
+    let extensions = raw
+        .get("virtualserver_capability_extensions")
+        .map(|s| {
+            s.split(',')
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    ServerInfoReport {
+        name: raw.get("virtualserver_name").cloned().unwrap_or_default(),
+        phonetic_name: raw
+            .get("virtualserver_name_phonetic")
+            .cloned()
+            .unwrap_or_default(),
+        unique_identifier: raw
+            .get("virtualserver_unique_identifier")
+            .cloned()
+            .unwrap_or_default(),
+        version: raw
+            .get("virtualserver_version")
+            .cloned()
+            .unwrap_or_default(),
+        platform: raw
+            .get("virtualserver_platform")
+            .cloned()
+            .unwrap_or_default(),
+        icon_id,
+        welcome_message: raw
+            .get("virtualserver_welcomemessage")
+            .cloned()
+            .unwrap_or_default(),
+        max_clients: raw
+            .get("virtualserver_maxclients")
+            .and_then(|v| v.parse::<u32>().ok()),
+        reserved_slots: raw
+            .get("virtualserver_reserved_slots")
+            .and_then(|v| v.parse::<u32>().ok()),
+        extensions,
+        banner_url: non_empty("virtualserver_hostbanner_url"),
+        banner_image_url: non_empty("virtualserver_hostbanner_gfx_url"),
+        host_message: raw
+            .get("virtualserver_hostmessage")
+            .cloned()
+            .unwrap_or_default(),
+        host_message_mode: raw
+            .get("virtualserver_hostmessage_mode")
+            .and_then(|v| v.parse::<i32>().ok()),
         raw_key_count: sanitized.len(),
         raw: include_raw.then_some(sanitized),
     }
@@ -543,13 +647,13 @@ fn summarize_capabilities(caps: &ServerCapabilities) -> CapabilitiesReport {
 fn summarize_rpc_error(err: &TsError, elapsed_ms: u64) -> RpcOutcome<ServerInfoReport> {
     match err {
         TsError::ServerError {
-            id,
+            code,
             failed_permission_id,
             failed_permission,
             ..
         } => RpcOutcome::Error {
             elapsed_ms,
-            code: Some(id.clone()),
+            code: Some(code.to_string()),
             message: err.to_string(),
             failed_permission_id: *failed_permission_id,
             failed_permission: failed_permission.clone(),
@@ -571,7 +675,7 @@ fn summarize_channel(channel: ChannelInfo) -> ChannelSummary {
         order: channel.order,
         name: channel.name,
         icon_id: channel.icon_id,
-        password_protected: channel.password_protected,
+        password_protected: channel.has_password,
     }
 }
 
@@ -668,8 +772,11 @@ fn build_trace(capture: Arc<Mutex<TraceCapture>>) -> ClientTrace {
 
 async fn run_probe(config: &ProbeConfig) -> Result<ProbeReport, String> {
     let profile = build_profile(config)?;
-    let identity = generate_identity_sync(config.identity_level)
-        .map_err(|err| format!("failed to generate ephemeral identity: {err}"))?;
+    let identity = generate_identity_sync(
+        u32::try_from(config.identity_level)
+            .map_err(|_| format!("invalid identity level {}", config.identity_level))?,
+    )
+    .map_err(|err| format!("failed to generate ephemeral identity: {err}"))?;
 
     let http_client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(NICKNAME_HTTP_TIMEOUT_SECS))
@@ -732,51 +839,56 @@ async fn run_probe(config: &ProbeConfig) -> Result<ProbeReport, String> {
         }
     }
 
-    match tokio::time::timeout(config.view_timeout, client.wait_view_ready(None)).await {
+    let view = client.view();
+    match tokio::time::timeout(config.view_timeout, view.when_ready(None)).await {
         Ok(Ok(())) => {}
-        Ok(Err(err)) => eprintln!("warning: wait_view_ready failed: {err}"),
+        Ok(Err(err)) => eprintln!("warning: view.when_ready failed: {err}"),
         Err(_) => eprintln!(
-            "warning: wait_view_ready timed out after {}s",
+            "warning: view.when_ready timed out after {}s",
             config.view_timeout.as_secs()
         ),
     }
 
     // 在主动发出任何 RPC 前先读取 `initserver` 产生的本地缓存快照，验证零额外请求能否拿到字段。
-    let initserver_cache = client
-        .server_info()
-        .map(|info| summarize_server_info(&info, config.include_raw));
+    let server_snapshot = view.server();
+    let initserver_cache = (!server_snapshot.raw.is_empty())
+        .then(|| summarize_view_server(&server_snapshot, config.include_raw));
 
     let (serverinfo_rpc, servergetvariables_rpc) = if config.skip_rpc {
         (None, None)
     } else {
         let serverinfo = probe_rpc(
             config.rpc_timeout,
-            client.get_server_info(),
+            get_server_info(&client, None),
             config.include_raw,
         )
         .await;
         let servervars = probe_rpc(
             config.rpc_timeout,
-            client.get_server_variables(),
+            get_server_variables(&client, None),
             config.include_raw,
         )
         .await;
         (Some(serverinfo), Some(servervars))
     };
 
-    let channels = client.channels();
-    let clients = client.clients();
-    let server_groups = client.server_groups();
-    let channel_groups = client.channel_groups();
-    let groups_loaded = client.groups_loaded();
+    let channels = view.channels();
+    let clients = view.clients();
+    let server_groups = view.server_groups();
+    let channel_groups = view.channel_groups();
+    let groups_loaded = view.groups_loaded();
     let capabilities = summarize_capabilities(&client.server_capabilities());
+    let nickname = view
+        .self_client()
+        .map(|me| me.nickname)
+        .unwrap_or_else(|| config.nickname.clone());
     let session = SessionReport {
         client_id: client.client_id(),
         channel_id: client.channel_id(),
         uid: client.uid(),
-        nickname: client.current_nickname(),
+        nickname,
         identity_level: config.identity_level,
-        view_status: format!("{:?}", client.view_status()),
+        view_status: format!("{:?}", view.status()),
         capabilities,
     };
     let remote_host = client.remote_host();
@@ -857,13 +969,13 @@ async fn run_probe(config: &ProbeConfig) -> Result<ProbeReport, String> {
 
 async fn probe_rpc<F>(timeout: Duration, fut: F, include_raw: bool) -> RpcOutcome<ServerInfoReport>
 where
-    F: std::future::Future<Output = Result<ServerInfo, TsError>>,
+    F: std::future::Future<Output = Result<HashMap<String, String>, TsError>>,
 {
     let started = Instant::now();
     match tokio::time::timeout(timeout, fut).await {
-        Ok(Ok(info)) => RpcOutcome::Ok {
+        Ok(Ok(raw)) => RpcOutcome::Ok {
             elapsed_ms: started.elapsed().as_millis() as u64,
-            data: summarize_server_info(&info, include_raw),
+            data: summarize_server_raw(&raw, include_raw),
         },
         Ok(Err(err)) => summarize_rpc_error(&err, started.elapsed().as_millis() as u64),
         Err(_) => RpcOutcome::Error {
@@ -1293,7 +1405,7 @@ mod tests {
     #[test]
     fn summarize_rpc_error_preserves_server_error_code_and_permission() {
         let err = TsError::ServerError {
-            id: "2568".into(),
+            code: 2568,
             server_message: "insufficient client permissions".into(),
             extra_message: None,
             failed_permission_id: Some(12),

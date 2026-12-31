@@ -26,7 +26,7 @@ impl Actor {
         let client_id = self.self_client_id.ok_or(SessionError::NotConnected)?;
         self.last_connection_info_query = Some(Instant::now());
         let result = client
-            .send_command_no_wait(&format!("getconnectioninfo clid={client_id}"))
+            .exec_no_wait(&format!("getconnectioninfo clid={client_id}"), None)
             .await
             .map_err(protocol_error);
         match &result {
@@ -74,9 +74,9 @@ impl Actor {
         if !self.connection_info_denied && !recently_queried {
             self.last_connection_info_query = Some(Instant::now());
             if let Err(err) = client
-                .send_command_no_wait(&format!("getconnectioninfo clid={client_id}"))
+                .exec_no_wait(&format!("getconnectioninfo clid={client_id}"), None)
                 .await
-                && matches!(err, tsclient_rs::Error::ServerError { ref id, .. } if id == "2568")
+                && matches!(err, tsclient_rs::Error::ServerError { code: 2568, .. })
             {
                 // 熔断后不再轮询，只在首次触发时记一次。
                 if !self.connection_info_denied {
@@ -110,7 +110,7 @@ mod tests {
                     calls.lock().unwrap().push(line.text);
                     Box::pin(async {
                         Err(tsclient_rs::Error::ServerError {
-                            id: "2568".into(),
+                            code: 2568,
                             server_message: "insufficient client permissions".into(),
                             extra_message: None,
                             failed_permission_id: None,
@@ -127,18 +127,16 @@ mod tests {
         tokio::task::LocalSet::new()
             .run_until(async {
                 let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
-                let client = Client::new(
-                    tsclient_rs::generateIdentity(0),
-                    "127.0.0.1:9987".into(),
-                    "test".into(),
+                let client = connected_test_client(
+                    "test",
                     tsclient_rs::ClientOptions {
                         line_middleware: vec![Box::new(RefusedDirectory {
                             calls: Arc::clone(&calls),
                         })],
                         ..Default::default()
                     },
-                );
-                client.mark_connected();
+                )
+                .await;
                 let mut actor = audio_actor();
                 actor.client = Some(Arc::new(client));
                 actor.state = SessionState::Connected {
@@ -182,18 +180,16 @@ mod tests {
         tokio::task::LocalSet::new()
             .run_until(async {
                 let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
-                let client = Client::new(
-                    tsclient_rs::generateIdentity(0),
-                    "127.0.0.1:9987".into(),
-                    "test".into(),
+                let client = connected_test_client(
+                    "test",
                     tsclient_rs::ClientOptions {
                         line_middleware: vec![Box::new(RefusedDirectory {
                             calls: Arc::clone(&calls),
                         })],
                         ..Default::default()
                     },
-                );
-                client.mark_connected();
+                )
+                .await;
                 let mut actor = audio_actor();
                 actor.client = Some(Arc::new(client));
                 actor.self_client_id = Some(7);
@@ -223,18 +219,16 @@ mod tests {
         tokio::task::LocalSet::new()
             .run_until(async {
                 let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
-                let client = Client::new(
-                    tsclient_rs::generateIdentity(0),
-                    "127.0.0.1:9987".into(),
-                    "test".into(),
+                let client = connected_test_client(
+                    "test",
                     tsclient_rs::ClientOptions {
                         line_middleware: vec![Box::new(RefusedDirectory {
                             calls: Arc::clone(&calls),
                         })],
                         ..Default::default()
                     },
-                );
-                client.mark_connected();
+                )
+                .await;
                 let mut actor = audio_actor();
                 actor.client = Some(Arc::new(client));
                 actor.self_client_id = Some(9);

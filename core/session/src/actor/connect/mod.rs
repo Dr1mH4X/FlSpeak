@@ -1,6 +1,6 @@
 //! 连接生命周期、重连状态机与身份等级自动升级。
 
-mod handlers;
+pub(in crate::actor) mod handlers;
 mod identities;
 mod profiles;
 #[cfg(test)]
@@ -244,6 +244,20 @@ pub(super) fn should_retry_connect_error(err: &tsclient_rs::Error) -> bool {
         && tsclient_rs::default_client_should_retry(err)
 }
 
+fn parse_wire_server_icon_id(raw: &str) -> Option<u32> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let parsed = trimmed.parse::<i64>().ok()?;
+    let id = if parsed < 0 {
+        u32::try_from(parsed + (1i64 << 32)).ok()?
+    } else {
+        u32::try_from(parsed).ok()?
+    };
+    (id != 0).then_some(id)
+}
+
 /// 剥离踢出/封禁理由原文的日志格式化器，仅保留结构化元信息以遵守敏感信息日志红线。
 pub(in crate::actor) fn format_removed_for_log(
     reason_id: i32,
@@ -268,7 +282,7 @@ pub(in crate::actor) fn format_protocol_error_for_log(err: &tsclient_rs::Error) 
             removed.ban_duration_ms,
         ),
         tsclient_rs::Error::ServerError {
-            id,
+            code,
             server_message,
             extra_message,
             ..
@@ -278,10 +292,10 @@ pub(in crate::actor) fn format_protocol_error_for_log(err: &tsclient_rs::Error) 
                 let flood = ban.kind == crate::KickKind::FloodBan;
                 match ban.ban_duration_ms {
                     Some(ms) => format!(
-                        "server error (id={id}, msg={server_message}, extra_len={extra_len}, flood={flood}, ban_duration_ms={ms})"
+                        "server error (id={code}, msg={server_message}, extra_len={extra_len}, flood={flood}, ban_duration_ms={ms})"
                     ),
                     None => format!(
-                        "server error (id={id}, msg={server_message}, extra_len={extra_len}, flood={flood})"
+                        "server error (id={code}, msg={server_message}, extra_len={extra_len}, flood={flood})"
                     ),
                 }
             } else {
@@ -857,7 +871,12 @@ impl Actor {
             });
             self.schedule_reconnect();
         }
-        protocol_error(err)
+        match protocol_error(err) {
+            SessionError::Protocol(message) => {
+                SessionError::Connect(ConnectError::Protocol(message))
+            }
+            other => other,
+        }
     }
 
     pub(super) async fn handle_connect_timeout(
@@ -1208,9 +1227,10 @@ impl Actor {
                     "handshake completed"
                 );
                 if let Some(client) = self.client.clone() {
+                    let view = client.view();
                     match tokio::time::timeout(
                         WELCOME_VIEW_TIMEOUT,
-                        client.wait_view_ready(Some(connect_guard.signal())),
+                        view.when_ready(Some(connect_guard.signal())),
                     )
                     .await
                     {
@@ -1244,9 +1264,12 @@ impl Actor {
                     if connect_guard.is_aborted() {
                         return Err(self.finish_aborted_connect(id, reconnecting, None).await);
                     }
-                    if let Some(me) = client.self_client() {
+                    if let Some(me) = view.self_client() {
                         if let Some(ref groups) = me.server_groups {
                             self.directory.set_self_server_groups(groups);
+                        }
+                        if let Some(cgid) = me.channel_group_id {
+                            self.directory.set_self_channel_group(Some(cgid));
                         }
                         if let Some(ref uid) = me.uid
                             && !uid.is_empty()
@@ -1266,26 +1289,40 @@ impl Actor {
                 }
                 let mut welcome_message = None;
                 if let Some(client) = self.client.clone() {
-                    let mut info = client.server_info();
-                    let need_fetch = info.as_ref().is_none_or(|i| {
-                        i.name.trim().is_empty()
-                            || i.icon_id.is_none()
-                            || i.welcome_message.is_empty()
-                    });
+                    let server = client.view().server();
+                    let mut server_name = server.name;
+                    let mut server_icon_id = server.icon_id;
+                    let mut server_welcome = server.welcome_message;
+                    let mut has_server_info = !server.raw.is_empty();
+                    let need_fetch = server_name.trim().is_empty()
+                        || server_icon_id.is_none()
+                        || server_welcome.is_empty();
                     if need_fetch {
-                        if let Ok(fetched) = client.get_server_info().await {
-                            info = Some(fetched);
-                        } else if info.as_ref().is_none_or(|i| i.name.trim().is_empty())
-                            && let Ok(fetched) = client.get_server_variables().await
-                        {
-                            info = Some(fetched);
+                        let fetched = match tsclient_rs::get_server_info(&*client, None).await {
+                            Ok(raw) => Some(raw),
+                            Err(_) if server_name.trim().is_empty() => {
+                                tsclient_rs::get_server_variables(&*client, None).await.ok()
+                            }
+                            Err(_) => None,
+                        };
+                        if let Some(raw) = fetched {
+                            has_server_info = true;
+                            if let Some(name) = raw.get("virtualserver_name") {
+                                server_name = name.clone();
+                            }
+                            if let Some(welcome) = raw.get("virtualserver_welcomemessage") {
+                                server_welcome = welcome.clone();
+                            }
+                            if let Some(raw_icon) = raw.get("virtualserver_icon_id") {
+                                server_icon_id = parse_wire_server_icon_id(raw_icon);
+                            }
                         }
                     }
                     if connect_guard.is_aborted() {
                         return Err(self.finish_aborted_connect(id, reconnecting, None).await);
                     }
-                    if let Some(info) = info.as_ref() {
-                        if self.fill_empty_server_label(&profile.id, &info.name)
+                    if has_server_info {
+                        if self.fill_empty_server_label(&profile.id, &server_name)
                             && let Ok(updated) = self.registry.require(&profile.id)
                         {
                             profile = updated.clone();
@@ -1293,11 +1330,11 @@ impl Actor {
                         if !reconnecting {
                             welcome_message = Self::build_welcome_message(
                                 &profile,
-                                &info.welcome_message,
+                                &server_welcome,
                                 now_millis(),
                             );
                         }
-                        self.sync_server_icon(profile.id.clone(), info.icon_id);
+                        self.sync_server_icon(profile.id.clone(), server_icon_id);
                     }
                 }
                 if connect_guard.is_aborted() {
@@ -1554,7 +1591,7 @@ impl Actor {
                 return IdentityUpgradeStart::FailedToStart;
             }
         };
-        let from = identity.security_level();
+        let from = identity.security_level() as i32;
         #[cfg(test)]
         let max_level = self
             .reconnect
@@ -1607,13 +1644,12 @@ impl Actor {
                         .enable_all()
                         .build()
                         .map_err(|err| err.to_string())?;
+                    let target = u32::try_from(to).map_err(|err| err.to_string())?;
                     runtime.block_on(async move {
-                        let mut identity = identity;
                         identity
-                            .upgrade_to_level(to, Some(&signal))
+                            .upgrade_to_level(target, Some(&signal))
                             .await
-                            .map_err(|err| err.to_string())?;
-                        Ok(identity)
+                            .map_err(|err| err.to_string())
                     })
                 })();
                 let (upgraded, error) = match result {
@@ -1782,9 +1818,9 @@ impl Actor {
             nickname: Some(trimmed.to_owned()),
             ..Default::default()
         };
-        let result = match tsclient_rs::update_client(&client, &props).await {
+        let result = match tsclient_rs::update_client(&*client, &props, None).await {
             Ok(()) => Ok(()),
-            Err(tsclient_rs::Error::ServerError { ref id, .. }) if id == "0" => Ok(()),
+            Err(tsclient_rs::Error::ServerError { code: 0, .. }) => Ok(()),
             Err(err) => Err(err),
         };
         if let Err(err) = result {
@@ -1797,7 +1833,7 @@ impl Actor {
             if err.is_server_error_code(tsclient_rs::ErrorCode::ParameterInvalidSize) {
                 return Err(SessionError::InvalidParameterSize);
             }
-            return Err(SessionError::Protocol(err.to_string()));
+            return Err(protocol_error(err));
         }
         Ok(())
     }
@@ -1882,8 +1918,8 @@ pub(super) fn reconnect_delay(attempt: u32) -> Duration {
         _ => Duration::from_secs(300),
     }
 }
-pub(super) fn validate_port(port: i32) -> Result<(), SessionError> {
-    if (1..=u16::MAX as i32).contains(&port) {
+pub(super) fn validate_port(port: u16) -> Result<(), SessionError> {
+    if port >= 1 {
         Ok(())
     } else {
         Err(SessionError::Transfer(format!(
