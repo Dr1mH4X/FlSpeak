@@ -1,5 +1,35 @@
 part of '../providers.dart';
 
+/// 内存中同时保留分页历史缓存的会话数量上限；超出后按 LRU 淘汰，再次上滑时从磁盘分片按需重读。
+const int maxCachedHistoryConversations = 8;
+
+/// 将 `key -> value` 写入会话历史缓存并刷新到尾部（最近使用），超过 [maxEntries] 时从头部淘汰最久未活跃的非加载中会话；
+/// 若其余会话均在加载中，则暂允许超出上限，待加载完成后自然收敛。
+Map<ChatConversationKey, ConversationHistoryState> updateConversationHistoryLru(
+  Map<ChatConversationKey, ConversationHistoryState> current, {
+  required ChatConversationKey key,
+  required ConversationHistoryState value,
+  int maxEntries = maxCachedHistoryConversations,
+}) {
+  if (maxEntries < 1) {
+    throw ArgumentError.value(maxEntries, 'maxEntries', 'must be positive');
+  }
+  final next = Map<ChatConversationKey, ConversationHistoryState>.of(current)
+    ..remove(key);
+  next[key] = value;
+  if (next.length > maxEntries) {
+    final evictable = <ChatConversationKey>[
+      for (final entry in next.entries)
+        if (!entry.value.loading && entry.key != key) entry.key,
+    ];
+    final overflow = next.length - maxEntries;
+    for (var i = 0; i < evictable.length && i < overflow; i++) {
+      next.remove(evictable[i]);
+    }
+  }
+  return Map<ChatConversationKey, ConversationHistoryState>.unmodifiable(next);
+}
+
 mixin _SessionConnectionChatMixin on _SessionControllerBase {
   Future<void> _loadServers(CoreSession session) async {
     final revision = _serversRevision;
@@ -367,11 +397,12 @@ mixin _SessionConnectionChatMixin on _SessionControllerBase {
     final originEpoch = state.connectionEpoch;
     final beforeCursor = current.oldestCursor;
 
-    final nextMap = Map<ChatConversationKey, ConversationHistoryState>.of(
+    final nextMap = updateConversationHistoryLru(
       state.conversationHistory,
+      key: key,
+      value: current.copyWith(loading: true),
     );
-    nextMap[key] = current.copyWith(loading: true);
-    state = state.copyWith(conversationHistory: Map.unmodifiable(nextMap));
+    state = state.copyWith(conversationHistory: nextMap);
 
     try {
       final page = await session.loadHistoryPage(
@@ -403,31 +434,35 @@ mixin _SessionConnectionChatMixin on _SessionControllerBase {
       final trimmed = combined.length > _maxOlderMessagesPerConversation
           ? combined.sublist(combined.length - _maxOlderMessagesPerConversation)
           : combined;
-      final updatedMap = Map<ChatConversationKey, ConversationHistoryState>.of(
+      final updatedMap = updateConversationHistoryLru(
         state.conversationHistory,
+        key: key,
+        value: ConversationHistoryState(
+          olderMessages: List<ChatMessage>.unmodifiable(trimmed),
+          hasMore:
+              page.hasMore && trimmed.length < _maxOlderMessagesPerConversation,
+          oldestCursor: page.oldestCursor ?? existing.oldestCursor,
+          loading: false,
+          initialProbeDone: true,
+        ),
       );
-      updatedMap[key] = ConversationHistoryState(
-        olderMessages: List<ChatMessage>.unmodifiable(trimmed),
-        hasMore:
-            page.hasMore && trimmed.length < _maxOlderMessagesPerConversation,
-        oldestCursor: page.oldestCursor ?? existing.oldestCursor,
-        loading: false,
-        initialProbeDone: true,
-      );
-      state = state.copyWith(conversationHistory: Map.unmodifiable(updatedMap));
+      state = state.copyWith(conversationHistory: updatedMap);
     } on CoreError {
       if (!ref.mounted ||
           state.activeServerId != originServerId ||
           state.connectionEpoch != originEpoch) {
         return;
       }
-      final failedMap = Map<ChatConversationKey, ConversationHistoryState>.of(
+      final existing = state.conversationHistory[key];
+      if (existing == null) {
+        return;
+      }
+      final failedMap = updateConversationHistoryLru(
         state.conversationHistory,
+        key: key,
+        value: existing.copyWith(loading: false, initialProbeDone: true),
       );
-      failedMap[key] = state
-          .historyPagingState(channelId: channelId)
-          .copyWith(loading: false, initialProbeDone: true);
-      state = state.copyWith(conversationHistory: Map.unmodifiable(failedMap));
+      state = state.copyWith(conversationHistory: failedMap);
     }
   }
 

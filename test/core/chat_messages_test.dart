@@ -655,4 +655,323 @@ void main() {
       );
     });
   });
+
+  group('conversationHistory LRU budget', () {
+    ChatConversationKey channelKey(int channelId) =>
+        (scope: ChatScope.channel, channelId: channelId, peerUid: '');
+
+    CoreMessage coreMsg({required int cursor, required int channelId}) =>
+        CoreMessage(
+          seq: cursor,
+          historyCursor: cursor,
+          from: 'Alice',
+          fromUid: 'alice',
+          fromId: 2,
+          message: 'msg-$cursor',
+          targetMode: 2,
+          targetId: channelId,
+          peerUid: '',
+          fromSelf: false,
+          at: 1700000000 + cursor,
+        );
+
+    test('updateConversationHistoryLru rejects non-positive maxEntries', () {
+      expect(
+        () => updateConversationHistoryLru(
+          const {},
+          key: channelKey(1),
+          value: const ConversationHistoryState(),
+          maxEntries: 0,
+        ),
+        throwsArgumentError,
+      );
+    });
+
+    test('updateConversationHistoryLru refreshes accessed keys and evicts oldest idle entry', () {
+      var cache = <ChatConversationKey, ConversationHistoryState>{};
+      for (var id = 1; id <= maxCachedHistoryConversations; id++) {
+        cache = updateConversationHistoryLru(
+          cache,
+          key: channelKey(id),
+          value: ConversationHistoryState(oldestCursor: id),
+        );
+      }
+      expect(cache.length, maxCachedHistoryConversations);
+
+      // Refresh key 1 so key 2 becomes the least recently used entry.
+      cache = updateConversationHistoryLru(
+        cache,
+        key: channelKey(1),
+        value: const ConversationHistoryState(oldestCursor: 101),
+      );
+      cache = updateConversationHistoryLru(
+        cache,
+        key: channelKey(maxCachedHistoryConversations + 1),
+        value: const ConversationHistoryState(oldestCursor: 999),
+      );
+
+      expect(cache.length, maxCachedHistoryConversations);
+      expect(cache.containsKey(channelKey(1)), isTrue);
+      expect(cache.containsKey(channelKey(2)), isFalse);
+      expect(
+        cache.containsKey(channelKey(maxCachedHistoryConversations + 1)),
+        isTrue,
+      );
+    });
+
+    test('updateConversationHistoryLru skips loading entries when idle entries exist', () {
+      var cache = <ChatConversationKey, ConversationHistoryState>{};
+      for (var id = 1; id <= maxCachedHistoryConversations; id++) {
+        cache = updateConversationHistoryLru(
+          cache,
+          key: channelKey(id),
+          value: ConversationHistoryState(oldestCursor: id, loading: id == 1),
+        );
+      }
+
+      cache = updateConversationHistoryLru(
+        cache,
+        key: channelKey(maxCachedHistoryConversations + 1),
+        value: const ConversationHistoryState(oldestCursor: 999),
+      );
+
+      expect(cache.length, maxCachedHistoryConversations);
+      expect(cache.containsKey(channelKey(1)), isTrue);
+      expect(cache.containsKey(channelKey(2)), isFalse);
+    });
+
+    test('updateConversationHistoryLru keeps all loading entries over cap and converges once idle', () {
+      var cache = <ChatConversationKey, ConversationHistoryState>{};
+      for (var id = 1; id <= maxCachedHistoryConversations; id++) {
+        cache = updateConversationHistoryLru(
+          cache,
+          key: channelKey(id),
+          value: ConversationHistoryState(oldestCursor: id, loading: true),
+        );
+      }
+
+      final newest = channelKey(maxCachedHistoryConversations + 1);
+      cache = updateConversationHistoryLru(
+        cache,
+        key: newest,
+        value: const ConversationHistoryState(loading: true),
+      );
+
+      expect(cache.length, maxCachedHistoryConversations + 1);
+      expect(cache.containsKey(channelKey(1)), isTrue);
+      expect(cache.containsKey(newest), isTrue);
+
+      // Finishing entry 1 marks it idle but leaves no other evictable entry yet.
+      cache = updateConversationHistoryLru(
+        cache,
+        key: channelKey(1),
+        value: const ConversationHistoryState(oldestCursor: 1, loading: false),
+      );
+      expect(cache.length, maxCachedHistoryConversations + 1);
+
+      // Finishing entry 2 evicts idle entry 1 and converges back to maxEntries.
+      cache = updateConversationHistoryLru(
+        cache,
+        key: channelKey(2),
+        value: const ConversationHistoryState(oldestCursor: 2, loading: false),
+      );
+      expect(cache.length, maxCachedHistoryConversations);
+      expect(cache.containsKey(channelKey(1)), isFalse);
+      expect(cache.containsKey(channelKey(2)), isTrue);
+      expect(cache.containsKey(newest), isTrue);
+    });
+
+    test('loadOlderHistory enforces LRU cap, protects in-flight requests, and reloads evicted channels from initial cursor', () async {
+      final stalledCompleter = Completer<CoreHistoryPage>();
+      final fake = _FakeHistorySession()
+        ..onLoadHistoryPage =
+            ({targetMode, targetId, peerUid, beforeCursor, required limit}) {
+              if (targetId == 3) {
+                return stalledCompleter.future;
+              }
+              final channelId = targetId ?? 0;
+              return Future<CoreHistoryPage>.value(
+                CoreHistoryPage(
+                  messages: [
+                    coreMsg(
+                      cursor: beforeCursor == 1000
+                          ? channelId * 10
+                          : channelId * 10 - 1,
+                      channelId: channelId,
+                    ),
+                  ],
+                  hasMore: true,
+                  oldestCursor: beforeCursor == 1000
+                      ? channelId * 10
+                      : channelId * 10 - 1,
+                ),
+              );
+            };
+      final controller = _SeededSessionController(
+        const SessionView(
+          state: CoreSessionState.connected(clientId: 1, channelId: 1),
+          activeServerId: 'srv-1',
+          connectionEpoch: 1,
+          chatScope: ChatScope.channel,
+          hasMoreServerHistory: true,
+          oldestServerHistoryCursor: 1000,
+        ),
+      );
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(fake),
+          appLocalizationsProvider.overrideWithValue(
+            lookupAppLocalizations(const Locale('en')),
+          ),
+          sessionViewProvider.overrideWith(() => controller),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      final notifier = container.read(sessionViewProvider.notifier);
+
+      await notifier.loadOlderHistory(channelId: 1);
+      await notifier.loadOlderHistory(channelId: 2);
+      final stalledRequest = notifier.loadOlderHistory(channelId: 3);
+      for (
+        var channelId = 4;
+        channelId <= maxCachedHistoryConversations + 2;
+        channelId++
+      ) {
+        await notifier.loadOlderHistory(channelId: channelId);
+      }
+
+      var history = container.read(sessionViewProvider).conversationHistory;
+      expect(history.length, maxCachedHistoryConversations);
+      expect(history.containsKey(channelKey(1)), isFalse);
+      expect(history.containsKey(channelKey(2)), isFalse);
+      expect(history.containsKey(channelKey(3)), isTrue);
+      expect(history[channelKey(3)]?.loading, isTrue);
+
+      // Refresh channel 4 (oldest idle entry), then load channel 11 -> channel 5 is evicted.
+      await notifier.loadOlderHistory(channelId: 4);
+      await notifier.loadOlderHistory(
+        channelId: maxCachedHistoryConversations + 3,
+      );
+
+      history = container.read(sessionViewProvider).conversationHistory;
+      expect(history.length, maxCachedHistoryConversations);
+      expect(history.containsKey(channelKey(3)), isTrue);
+      expect(history.containsKey(channelKey(4)), isTrue);
+      expect(history.containsKey(channelKey(5)), isFalse);
+
+      // Reloading evicted channel 1 starts again from oldestServerHistoryCursor (1000).
+      await notifier.loadOlderHistory(channelId: 1);
+      expect(fake.loadCalls.last.targetId, 1);
+      expect(fake.loadCalls.last.beforeCursor, 1000);
+      history = container.read(sessionViewProvider).conversationHistory;
+      expect(history.length, maxCachedHistoryConversations);
+      expect(history.containsKey(channelKey(1)), isTrue);
+      expect(history[channelKey(1)]?.oldestCursor, 10);
+      expect(history[channelKey(1)]?.olderMessages.single.text, 'msg-10');
+      expect(history.containsKey(channelKey(3)), isTrue);
+
+      // Finish the in-flight request for channel 3 and verify cap still holds.
+      stalledCompleter.complete(
+        CoreHistoryPage(
+          messages: [coreMsg(cursor: 30, channelId: 3)],
+          hasMore: false,
+          oldestCursor: 30,
+        ),
+      );
+      await stalledRequest;
+
+      history = container.read(sessionViewProvider).conversationHistory;
+      expect(history.length, maxCachedHistoryConversations);
+      expect(history[channelKey(3)]?.loading, isFalse);
+      expect(history[channelKey(3)]?.hasMore, isFalse);
+    });
+
+    test('loadOlderHistory never evicts concurrent loading entries and converges on completion and error', () async {
+      const totalConcurrent = maxCachedHistoryConversations + 1;
+      final completers = <int, Completer<CoreHistoryPage>>{
+        for (var id = 1; id <= totalConcurrent; id++)
+          id: Completer<CoreHistoryPage>(),
+      };
+      final fake = _FakeHistorySession()
+        ..onLoadHistoryPage = ({
+          targetMode,
+          targetId,
+          peerUid,
+          beforeCursor,
+          required limit,
+        }) => completers[targetId!]!.future;
+      final controller = _SeededSessionController(
+        const SessionView(
+          state: CoreSessionState.connected(clientId: 1, channelId: 1),
+          activeServerId: 'srv-1',
+          connectionEpoch: 1,
+          chatScope: ChatScope.channel,
+          hasMoreServerHistory: true,
+          oldestServerHistoryCursor: 1000,
+        ),
+      );
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(fake),
+          appLocalizationsProvider.overrideWithValue(
+            lookupAppLocalizations(const Locale('en')),
+          ),
+          sessionViewProvider.overrideWith(() => controller),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      final notifier = container.read(sessionViewProvider.notifier);
+      final futures = <int, Future<void>>{
+        for (var id = 1; id <= totalConcurrent; id++)
+          id: notifier.loadOlderHistory(channelId: id),
+      };
+
+      var history = container.read(sessionViewProvider).conversationHistory;
+      expect(history.length, totalConcurrent);
+      for (var id = 1; id <= totalConcurrent; id++) {
+        expect(history[channelKey(id)]?.loading, isTrue);
+      }
+
+      // First completion transitions channel 1 to idle; no other idle entry exists yet.
+      completers[1]!.complete(
+        CoreHistoryPage(
+          messages: [coreMsg(cursor: 10, channelId: 1)],
+          hasMore: true,
+          oldestCursor: 10,
+        ),
+      );
+      await futures[1];
+      expect(
+        container.read(sessionViewProvider).conversationHistory.length,
+        totalConcurrent,
+      );
+
+      // Second completion (with CoreError) marks channel 2 idle+probed and evicts idle channel 1.
+      completers[2]!.completeError(const CoreError.connection(message: 'boom'));
+      await futures[2];
+      history = container.read(sessionViewProvider).conversationHistory;
+      expect(history.length, maxCachedHistoryConversations);
+      expect(history.containsKey(channelKey(1)), isFalse);
+      expect(history[channelKey(2)]?.loading, isFalse);
+      expect(history[channelKey(2)]?.initialProbeDone, isTrue);
+
+      for (var id = 3; id <= totalConcurrent; id++) {
+        completers[id]!.complete(
+          CoreHistoryPage(
+            messages: [coreMsg(cursor: id * 10, channelId: id)],
+            hasMore: true,
+            oldestCursor: id * 10,
+          ),
+        );
+        await futures[id];
+      }
+      history = container.read(sessionViewProvider).conversationHistory;
+      expect(history.length, maxCachedHistoryConversations);
+      expect(history.containsKey(channelKey(1)), isFalse);
+      expect(history.containsKey(channelKey(2)), isTrue);
+      expect(history.containsKey(channelKey(totalConcurrent)), isTrue);
+    });
+  });
 }

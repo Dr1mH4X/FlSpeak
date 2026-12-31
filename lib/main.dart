@@ -18,8 +18,25 @@ import 'core/providers.dart';
 import 'core/session_bootstrap.dart';
 import 'core/stream_viewer.dart';
 
+/// 桌面端解码图像内存缓存字节上限（32 MiB）。
+const int desktopImageCacheMaxBytes = 32 * 1024 * 1024;
+
+/// 桌面端解码图像内存缓存条目上限。
+const int desktopImageCacheMaxEntries = 200;
+
+/// 收紧桌面端 `PaintingBinding.instance.imageCache` 上限，移动端保留框架默认值。
+void configureDesktopImageCache({ImageCache? imageCache, bool? isDesktop}) {
+  if (!(isDesktop ?? isDesktopWindowPlatform())) {
+    return;
+  }
+  final cache = imageCache ?? PaintingBinding.instance.imageCache;
+  cache.maximumSizeBytes = desktopImageCacheMaxBytes;
+  cache.maximumSize = desktopImageCacheMaxEntries;
+}
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  configureDesktopImageCache();
   WindowChrome.attach();
   if (isDesktopWindowPlatform()) {
     unawaited(WindowChrome.setMinimumSize(desktopMinWindowSize));
