@@ -316,6 +316,43 @@ impl DenoiserSlot {
         self.last_output_sample = 0.0;
     }
 
+    /// 仅重置活跃后端内部状态并重新进入 30 ms 预热，保留当前退化阶段与过载/恢复计数；
+    /// 非活跃态（`Disabled` / `Loading` / `DegradedPassthrough`）不触发重载。
+    pub(crate) fn reset_active_state(&mut self) {
+        self.poll_loader();
+        self.discard_pending_transition_backend();
+        enum ResetOutcome {
+            None,
+            ResetOk { warmup: usize },
+            ResetErr(DenoiseError),
+        }
+        let outcome = match &mut self.state {
+            SlotState::Active { backend, .. } => match backend.reset_all() {
+                Ok(()) => ResetOutcome::ResetOk {
+                    warmup: backend.warmup_subframes(),
+                },
+                Err(err) => ResetOutcome::ResetErr(err),
+            },
+            SlotState::Disabled | SlotState::Loading | SlotState::DegradedPassthrough => {
+                ResetOutcome::None
+            }
+        };
+        match outcome {
+            ResetOutcome::ResetOk { warmup } => {
+                self.transition = Some(TransitionKind::WarmingUpToActive { remaining: warmup });
+            }
+            ResetOutcome::ResetErr(err) => {
+                crate::log_warn!(
+                    error = err.to_string();
+                    "failed to reset DF3 state; degrading to passthrough"
+                );
+                self.transition_active_to_passthrough(true);
+            }
+            ResetOutcome::None => {}
+        }
+        self.last_output_sample = 0.0;
+    }
+
     /// 从高频 ERB 粗降噪恢复至完整 DF3：重置 `df_dec` 循环状态并安排 10 ms 双流交叉淡化。
     pub(crate) fn recover_full_stage(&mut self) -> bool {
         self.poll_loader();

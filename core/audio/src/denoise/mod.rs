@@ -12,6 +12,8 @@ use std::time::Duration;
 #[cfg(test)]
 use engine::Df3Engine;
 pub(crate) use slot::DenoiserSlot;
+#[cfg(test)]
+pub(crate) use slot::{BackendFactory, DenoiseBackend};
 
 /// DF3 原生采样率（Hz）。
 pub const DF3_SAMPLE_RATE_HZ: usize = 48_000;
@@ -732,5 +734,84 @@ mod tests {
             drop_rx2.recv_timeout(Duration::from_secs(2)).is_ok(),
             "discard_retiring_backend must release retired backend promptly"
         );
+    }
+
+    fn build_test_tar_gz(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        use flate2::Compression;
+        use flate2::write::GzEncoder;
+
+        let encoder = GzEncoder::new(Vec::new(), Compression::fast());
+        let mut builder = tar::Builder::new(encoder);
+        for &(name, data) in entries {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(data.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            builder.append_data(&mut header, name, data).unwrap();
+        }
+        builder.into_inner().unwrap().finish().unwrap()
+    }
+
+    #[test]
+    fn tar_gz_archive_rejects_missing_entries_and_invalid_config() {
+        let valid_config = "\
+[train]
+model = deepfilternet3
+[df]
+sr = 48000
+fft_size = 960
+hop_size = 480
+nb_erb = 32
+min_nb_erb_freqs = 2
+nb_df = 96
+norm_alpha = 0.99
+[deepfilternet]
+df_order = 5
+df_lookahead = 2
+conv_lookahead = 2
+conv_ch = 64
+";
+
+        let missing_df = build_test_tar_gz(&[
+            ("config.ini", valid_config.as_bytes()),
+            ("enc.onnx", b"enc"),
+            ("erb_dec.onnx", b"erb"),
+        ]);
+        assert!(matches!(
+            engine::Df3Plans::from_tar_gz(&missing_df),
+            Err(DenoiseError::MissingArchiveEntries)
+        ));
+
+        let empty_df = build_test_tar_gz(&[
+            ("config.ini", valid_config.as_bytes()),
+            ("enc.onnx", b"enc"),
+            ("erb_dec.onnx", b"erb"),
+            ("df_dec.onnx", b""),
+        ]);
+        assert!(matches!(
+            engine::Df3Plans::from_tar_gz(&empty_df),
+            Err(DenoiseError::MissingArchiveEntries)
+        ));
+
+        let missing_config = build_test_tar_gz(&[
+            ("enc.onnx", b"enc"),
+            ("erb_dec.onnx", b"erb"),
+            ("df_dec.onnx", b"df"),
+        ]);
+        assert!(matches!(
+            engine::Df3Plans::from_tar_gz(&missing_config),
+            Err(DenoiseError::MissingArchiveEntries)
+        ));
+
+        let invalid_config = build_test_tar_gz(&[
+            ("config.ini", b"[train]\nmodel = unknown\n"),
+            ("enc.onnx", b"enc"),
+            ("erb_dec.onnx", b"erb"),
+            ("df_dec.onnx", b"df"),
+        ]);
+        assert!(matches!(
+            engine::Df3Plans::from_tar_gz(&invalid_config),
+            Err(DenoiseError::InvalidConfig(_))
+        ));
     }
 }

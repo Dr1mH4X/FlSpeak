@@ -248,7 +248,7 @@ impl CapturePipeline {
     }
 
     fn should_run_denoiser(&self) -> bool {
-        self.enabled && self.codec == VOICE_CODEC && self.noise_suppression
+        self.is_capturing() && self.codec == VOICE_CODEC && self.noise_suppression
     }
 
     fn sync_denoiser_lifecycle(&mut self, reset_if_active: bool, drop_immediately: bool) {
@@ -429,6 +429,7 @@ impl CapturePipeline {
             self.pcm.clear();
             self.preroll.clear();
         }
+        self.sync_denoiser_lifecycle(false, true);
     }
 
     pub fn set_muted(&mut self, muted: bool) {
@@ -440,6 +441,14 @@ impl CapturePipeline {
             self.pcm.clear();
             self.preroll.clear();
         }
+        self.sync_denoiser_lifecycle(false, true);
+    }
+
+    fn reset_active_frontend_for_ptt_idle(&mut self) {
+        self.hpf.reset();
+        self.soft_gate.reset();
+        self.conditioner.reset();
+        self.denoiser.reset_active_state();
     }
 
     pub fn set_ptt_mode(&mut self, enabled: bool) {
@@ -459,11 +468,15 @@ impl CapturePipeline {
         self.pcm.clear();
         self.preroll.clear();
         self.speaking = false;
+        if enabled && !self.muted && !self.deafened {
+            self.reset_active_frontend_for_ptt_idle();
+        }
     }
 
     pub fn set_ptt_active(&mut self, active: bool) {
         self.ptt_active = active;
         if !active {
+            let had_speaking = self.speaking;
             if self.speaking {
                 if self.muted || self.deafened {
                     self.discard_queued_audio_for_mute();
@@ -474,6 +487,10 @@ impl CapturePipeline {
             self.speaking = false;
             self.pcm.clear();
             self.preroll.clear();
+            // 必须在 finish_speaking_with_tail 完成 30 ms lookahead 冲刷后再重置 DF3。
+            if self.ptt_mode && had_speaking && !self.muted && !self.deafened {
+                self.reset_active_frontend_for_ptt_idle();
+            }
         }
     }
 
@@ -785,6 +802,15 @@ impl CapturePipeline {
 
         let needed = frame_samples(self.target.channels);
         if self.pcm.len() < needed {
+            return Ok(None);
+        }
+
+        // PTT 未按下且不在发言收尾段时，跳过前端推理并释放待退出后端，避免 100 Hz 后台空转。
+        if self.ptt_mode && !self.ptt_active && !self.speaking {
+            self.denoiser.poll_loader();
+            self.denoiser.discard_retiring_backend();
+            self.pcm.drain(..needed);
+            self.silent_frames = self.silent_frames.saturating_add(1);
             return Ok(None);
         }
 

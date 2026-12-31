@@ -23,6 +23,7 @@ pub(crate) const DF3_WARMUP_SUBFRAMES: usize = 3;
 
 type TractPlan = Arc<TypedSimplePlan>;
 type TractState = TypedSimpleState;
+type PlanBuilder = fn(Vec<u8>, &Df3Config) -> Result<TractPlan, DenoiseError>;
 
 #[derive(Debug, Clone)]
 pub(crate) struct Df3Config {
@@ -40,13 +41,6 @@ pub(crate) struct Df3Config {
     alpha: f32,
 }
 
-struct Df3Archive {
-    config: Df3Config,
-    enc: Vec<u8>,
-    erb_dec: Vec<u8>,
-    df_dec: Vec<u8>,
-}
-
 /// 不可变已优化 ONNX 执行计划；多个状态重置复用同一计划，卸载时随 `Arc` 释放全部权重内存。
 #[derive(Clone)]
 pub(crate) struct Df3Plans {
@@ -61,33 +55,37 @@ impl Df3Plans {
         Self::from_tar_gz(df3_weights::DF3_MODEL_TAR_GZ)
     }
 
-    fn from_tar_gz(bytes: &[u8]) -> Result<Self, DenoiseError> {
-        let archive = extract_archive(bytes)?;
-        let enc_model = build_encoder(&archive.enc, &archive.config)?;
-        let erb_dec_model = build_erb_decoder(&archive.erb_dec, &archive.config)?;
-        let df_dec_model = build_df_decoder(&archive.df_dec, &archive.config)?;
+    pub(super) fn from_tar_gz(bytes: &[u8]) -> Result<Self, DenoiseError> {
+        // 先流式读取并校验 config.ini 与必需条目，不分配任何 ONNX 缓冲。
+        let config = extract_config(bytes)?;
+        let mut enc_plan = None;
+        let mut erb_dec_plan = None;
+        let mut df_dec_plan = None;
 
-        let enc_plan = enc_model
-            .into_runnable()
-            .map_err(|source| DenoiseError::Model {
-                stage: "enc runnable",
-                source,
-            })?;
-        let erb_dec_plan = erb_dec_model
-            .into_runnable()
-            .map_err(|source| DenoiseError::Model {
-                stage: "erb_dec runnable",
-                source,
-            })?;
-        let df_dec_plan = df_dec_model
-            .into_runnable()
-            .map_err(|source| DenoiseError::Model {
-                stage: "df_dec runnable",
-                source,
-            })?;
+        // 第二遍按条目顺序逐个解压、编译、转为 runnable 并立即释放原始字节与中间图。
+        let decoder = GzDecoder::new(Cursor::new(bytes));
+        let mut archive = Archive::new(decoder);
+        for entry_res in archive.entries()? {
+            let mut entry = entry_res?;
+            let name = entry_file_name(&entry)?;
+            let (slot, builder): (&mut Option<TractPlan>, PlanBuilder) = match name.as_str() {
+                "enc.onnx" => (&mut enc_plan, build_encoder),
+                "erb_dec.onnx" => (&mut erb_dec_plan, build_erb_decoder),
+                "df_dec.onnx" => (&mut df_dec_plan, build_df_decoder),
+                _ => continue,
+            };
+            let raw = read_entry_bytes(&mut entry)?;
+            *slot = Some(builder(raw, &config)?);
+        }
+
+        let (Some(enc_plan), Some(erb_dec_plan), Some(df_dec_plan)) =
+            (enc_plan, erb_dec_plan, df_dec_plan)
+        else {
+            return Err(DenoiseError::MissingArchiveEntries);
+        };
 
         Ok(Self {
-            config: archive.config,
+            config,
             enc_plan,
             erb_dec_plan,
             df_dec_plan,
@@ -473,31 +471,46 @@ impl Df3Engine {
     }
 }
 
-fn extract_archive(bytes: &[u8]) -> Result<Df3Archive, DenoiseError> {
+fn entry_file_name<R: Read>(entry: &tar::Entry<'_, R>) -> Result<String, DenoiseError> {
+    Ok(entry
+        .path()?
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default()
+        .to_string())
+}
+
+fn read_entry_bytes(
+    entry: &mut tar::Entry<'_, GzDecoder<Cursor<&[u8]>>>,
+) -> Result<Vec<u8>, DenoiseError> {
+    let mut buf = Vec::new();
+    entry.read_to_end(&mut buf)?;
+    if buf.is_empty() {
+        return Err(DenoiseError::MissingArchiveEntries);
+    }
+    Ok(buf)
+}
+
+fn extract_config(bytes: &[u8]) -> Result<Df3Config, DenoiseError> {
     let decoder = GzDecoder::new(Cursor::new(bytes));
     let mut archive = Archive::new(decoder);
-    let mut enc = Vec::new();
-    let mut erb_dec = Vec::new();
-    let mut df_dec = Vec::new();
+    let mut has_enc = false;
+    let mut has_erb_dec = false;
+    let mut has_df_dec = false;
     let mut config_ini = String::new();
 
     for entry_res in archive.entries()? {
         let mut entry = entry_res?;
-        let path = entry.path()?;
-        let name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or_default()
-            .to_string();
+        let name = entry_file_name(&entry)?;
         match name.as_str() {
             "enc.onnx" => {
-                entry.read_to_end(&mut enc)?;
+                has_enc |= entry.size() > 0;
             }
             "erb_dec.onnx" => {
-                entry.read_to_end(&mut erb_dec)?;
+                has_erb_dec |= entry.size() > 0;
             }
             "df_dec.onnx" => {
-                entry.read_to_end(&mut df_dec)?;
+                has_df_dec |= entry.size() > 0;
             }
             "config.ini" => {
                 entry.read_to_string(&mut config_ini)?;
@@ -506,16 +519,10 @@ fn extract_archive(bytes: &[u8]) -> Result<Df3Archive, DenoiseError> {
         }
     }
 
-    if enc.is_empty() || erb_dec.is_empty() || df_dec.is_empty() || config_ini.is_empty() {
+    if !has_enc || !has_erb_dec || !has_df_dec || config_ini.is_empty() {
         return Err(DenoiseError::MissingArchiveEntries);
     }
-    let config = parse_config_ini(&config_ini)?;
-    Ok(Df3Archive {
-        config,
-        enc,
-        erb_dec,
-        df_dec,
-    })
+    parse_config_ini(&config_ini)
 }
 
 fn parse_config_ini(raw: &str) -> Result<Df3Config, DenoiseError> {
@@ -619,16 +626,19 @@ fn parse_config_ini(raw: &str) -> Result<Df3Config, DenoiseError> {
 
 fn finalize_pulsed_onnx(
     stage: &'static str,
-    bytes: &[u8],
+    bytes: Vec<u8>,
     input_names: &[&str],
     output_names: Option<&[&str]>,
     build_facts: impl FnOnce(Symbol) -> Vec<InferenceFact>,
-) -> Result<TypedModel, DenoiseError> {
-    let mut cursor = Cursor::new(bytes);
-    let mut model = tract_onnx::onnx()
-        .with_ignore_output_shapes(true)
-        .model_for_read(&mut cursor)
-        .map_err(|source| DenoiseError::Model { stage, source })?;
+) -> Result<TractPlan, DenoiseError> {
+    // 解析完成后立即释放原始 ONNX 字节，避免与后续 analyse/declutter/优化峰值叠加。
+    let mut model = {
+        let mut cursor = Cursor::new(bytes);
+        tract_onnx::onnx()
+            .with_ignore_output_shapes(true)
+            .model_for_read(&mut cursor)
+            .map_err(|source| DenoiseError::Model { stage, source })?
+    };
     let s = model.symbols.sym("S");
     for (idx, fact) in build_facts(s.clone()).into_iter().enumerate() {
         model = model
@@ -658,10 +668,12 @@ fn finalize_pulsed_onnx(
         .into_typed()
         .map_err(|source| DenoiseError::Model { stage, source })?
         .into_optimized()
+        .map_err(|source| DenoiseError::Model { stage, source })?
+        .into_runnable()
         .map_err(|source| DenoiseError::Model { stage, source })
 }
 
-fn build_encoder(bytes: &[u8], cfg: &Df3Config) -> Result<TypedModel, DenoiseError> {
+fn build_encoder(bytes: Vec<u8>, cfg: &Df3Config) -> Result<TractPlan, DenoiseError> {
     let nb_erb = cfg.nb_erb;
     let nb_df = cfg.nb_df;
     finalize_pulsed_onnx(
@@ -678,7 +690,7 @@ fn build_encoder(bytes: &[u8], cfg: &Df3Config) -> Result<TypedModel, DenoiseErr
     )
 }
 
-fn build_erb_decoder(bytes: &[u8], cfg: &Df3Config) -> Result<TypedModel, DenoiseError> {
+fn build_erb_decoder(bytes: Vec<u8>, cfg: &Df3Config) -> Result<TractPlan, DenoiseError> {
     let ch = cfg.conv_ch;
     let nb_erb = cfg.nb_erb;
     let n_hidden = ch * nb_erb / 4;
@@ -701,7 +713,7 @@ fn build_erb_decoder(bytes: &[u8], cfg: &Df3Config) -> Result<TypedModel, Denois
     )
 }
 
-fn build_df_decoder(bytes: &[u8], cfg: &Df3Config) -> Result<TypedModel, DenoiseError> {
+fn build_df_decoder(bytes: Vec<u8>, cfg: &Df3Config) -> Result<TractPlan, DenoiseError> {
     let ch = cfg.conv_ch;
     let n_hidden = ch * cfg.nb_erb / 4;
     let nb_df = cfg.nb_df;

@@ -416,10 +416,10 @@ impl CaptureLoopState {
         }
         self.pipeline
             .set_packet_loss_perc(controls.packet_loss_perc);
-        self.pipeline.set_ptt_mode(controls.ptt_mode);
-        self.pipeline.set_ptt_active(controls.ptt_active);
         self.pipeline.set_deafened(controls.deafened);
         self.pipeline.set_muted(controls.muted);
+        self.pipeline.set_ptt_mode(controls.ptt_mode);
+        self.pipeline.set_ptt_active(controls.ptt_active);
         self.mic_meter.silence();
         self.pacer.reset();
         self.sync_self_speaking();
