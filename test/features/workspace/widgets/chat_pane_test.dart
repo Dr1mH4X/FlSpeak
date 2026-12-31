@@ -2087,6 +2087,10 @@ void main() {
       // 鼠标在单条消息内拖选（从头部附近拉到正文末尾）：不选中昵称/时间，不加前缀。
       final firstHeaderRect = tester.getRect(find.text('Alice'));
       final firstBodyRect = tester.getRect(find.text('hello world'));
+      // Focus the SelectableRegion before starting the drag; wait past the
+      // double-tap window so the drag begins with consecutiveTapCount == 1.
+      await tester.tapAt(firstHeaderRect.centerLeft);
+      await tester.pump(const Duration(milliseconds: 500));
       await _dragSelectMouse(
         tester,
         firstHeaderRect.centerLeft,
