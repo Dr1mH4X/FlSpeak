@@ -501,11 +501,30 @@ List<RuleViolation> scanDartFile(String rawRel, String source) {
 
   checkPattern(
     RegExp(
-      r'\bFuture\.delayed\s*\(|\bscheduleMicrotask\s*\(|\bFuture\.microtask\s*\(|\bPriority\.idle\b',
+      r'\bFuture(?:<[^>]*>)?\.delayed\s*\(|\bscheduleMicrotask\s*\(|\bFuture(?:<[^>]*>)?\.microtask\s*\(|\bPriority\.idle\b',
     ),
     'dart-no-timing-hacks',
     'do not rely on Future.delayed, microtasks, or Priority.idle for ordering',
   );
+
+  if (rel != 'lib/core/platform/android_app_lifecycle.dart') {
+    checkPattern(
+      RegExp(
+        r'\bdefaultTargetPlatform\s*(?:==|!=)\s*TargetPlatform\.android\b',
+      ),
+      'dart-no-raw-android-platform-check',
+      'use isAndroidPlatform() from lib/core/platform/android_app_lifecycle.dart instead of raw defaultTargetPlatform checks',
+    );
+  }
+
+  if (rel != 'lib/core/platform/android_app_lifecycle.dart' &&
+      rel != 'lib/main.dart') {
+    checkPattern(
+      RegExp(r'\bSystemChrome\.setEnabledSystemUIMode\s*\('),
+      'dart-no-direct-system-ui-mode',
+      'route SystemChrome.setEnabledSystemUIMode through AndroidAppLifecycleGateway.setImmersiveSystemUi',
+    );
+  }
 
   if (rel == 'lib/core/providers.dart' ||
       rel.startsWith('lib/core/providers/')) {
