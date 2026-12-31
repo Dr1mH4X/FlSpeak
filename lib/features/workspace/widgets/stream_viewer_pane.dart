@@ -445,21 +445,41 @@ class _RemoteStreamBanner extends ConsumerStatefulWidget {
 
 class _RemoteStreamBannerState extends ConsumerState<_RemoteStreamBanner> {
   final OverlayPortalController _overlayController = OverlayPortalController();
+  late final StreamViewerController _viewerController;
 
   @override
   void initState() {
     super.initState();
+    _viewerController = ref.read(streamViewerProvider.notifier);
+    if (widget.isWatching) {
+      _viewerController.attachVideoSurface();
+    }
     _syncOverlay(widget.isWatching && widget.viewer.isFullScreen);
   }
 
   @override
   void didUpdateWidget(covariant _RemoteStreamBanner oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.isWatching != oldWidget.isWatching) {
+      if (widget.isWatching) {
+        _viewerController.attachVideoSurface();
+      } else {
+        _viewerController.detachVideoSurface();
+      }
+    }
     final fullScreen = widget.isWatching && widget.viewer.isFullScreen;
     final oldFullScreen = oldWidget.isWatching && oldWidget.viewer.isFullScreen;
     if (fullScreen != oldFullScreen) {
       _syncOverlay(fullScreen);
     }
+  }
+
+  @override
+  void dispose() {
+    if (widget.isWatching) {
+      _viewerController.detachVideoSurface();
+    }
+    super.dispose();
   }
 
   void _syncOverlay(bool fullScreen) {

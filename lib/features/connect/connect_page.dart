@@ -4,8 +4,6 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' show lerpDouble;
 
-import 'package:flutter/foundation.dart'
-    show TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:material_ui/material_ui.dart'
     hide
         ButtonStyle,
@@ -25,6 +23,7 @@ import 'package:go_router/go_router.dart';
 
 import '../../core/identity/identity.dart';
 import '../../core/notices.dart';
+import '../../core/platform/android_app_lifecycle.dart';
 import '../../core/preferences.dart';
 import '../../core/providers.dart';
 import '../../l10n/app_localizations.dart';
@@ -483,8 +482,7 @@ class _ConnectPageState extends ConsumerState<ConnectPage> {
     if (!isActiveTab) {
       _lastBackPressedAt = null;
     }
-    final isAndroid =
-        !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+    final isAndroid = isAndroidPlatform();
     final hasRouteBack =
         (GoRouter.maybeOf(context)?.canPop() ?? false) ||
         Navigator.of(context).canPop();

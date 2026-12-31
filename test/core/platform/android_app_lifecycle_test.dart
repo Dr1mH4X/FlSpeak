@@ -52,4 +52,64 @@ void main() {
     expect(await lifecycle.moveToBackground(), isFalse);
     expect(called, isFalse);
   });
+
+  test('forwards setKeepScreenOn on Android and skips outside Android', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final calls = <MethodCall>[];
+    messenger.setMockMethodCallHandler(lifecycleChannel, (call) async {
+      calls.add(call);
+      return null;
+    });
+
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    await lifecycle.setKeepScreenOn(true);
+    await lifecycle.setKeepScreenOn(false);
+
+    expect(calls, hasLength(2));
+    expect(calls[0].method, 'setKeepScreenOn');
+    expect(calls[0].arguments, <String, Object>{'enabled': true});
+    expect(calls[1].method, 'setKeepScreenOn');
+    expect(calls[1].arguments, <String, Object>{'enabled': false});
+
+    calls.clear();
+    debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+    await lifecycle.setKeepScreenOn(true);
+    await lifecycle.setKeepScreenOn(false);
+    expect(calls, isEmpty);
+  });
+
+  test('forwards setImmersiveSystemUi on Android, skips outside Android, and rethrows PlatformException', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final modes = <String>[];
+    var failNext = false;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'SystemChrome.setEnabledSystemUIMode') {
+        if (failNext) {
+          failNext = false;
+          throw PlatformException(code: 'unavailable', message: 'boom');
+        }
+        modes.add(call.arguments as String);
+      }
+      return null;
+    });
+
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    await lifecycle.setImmersiveSystemUi(true);
+    await lifecycle.setImmersiveSystemUi(false);
+    expect(modes, ['SystemUiMode.immersiveSticky', 'SystemUiMode.edgeToEdge']);
+
+    failNext = true;
+    await expectLater(
+      lifecycle.setImmersiveSystemUi(true),
+      throwsA(isA<PlatformException>()),
+    );
+
+    modes.clear();
+    debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+    await lifecycle.setImmersiveSystemUi(true);
+    await lifecycle.setImmersiveSystemUi(false);
+    expect(modes, isEmpty);
+  });
 }

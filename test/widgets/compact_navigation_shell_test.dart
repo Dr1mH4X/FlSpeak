@@ -28,6 +28,8 @@ import 'package:flspeak/features/settings/settings_page.dart';
 import 'package:flspeak/features/workspace/widgets/channel_pane.dart';
 import 'package:flspeak/features/workspace/widgets/chat_pane.dart';
 import 'package:flspeak/features/workspace/workspace_page.dart';
+
+import '../support/fake_android_app_lifecycle.dart';
 import 'package:flspeak/l10n/app_localizations.dart';
 import 'package:flspeak/router.dart';
 import 'package:flspeak/widgets/app_navigation_sidebar.dart';
@@ -130,22 +132,6 @@ class _Session extends SessionController {
 class _Update extends UpdateController {
   @override
   UpdateStateView build() => const UpdateStateView(available: false);
-}
-
-class _FakeLifecycle implements AndroidAppLifecycleGateway {
-  int moveToBackgroundCalls = 0;
-  int exitAppCalls = 0;
-
-  @override
-  Future<bool> moveToBackground() async {
-    moveToBackgroundCalls++;
-    return true;
-  }
-
-  @override
-  Future<void> exitApp() async {
-    exitAppCalls++;
-  }
 }
 
 class _Viewer extends StreamViewerController {
@@ -560,7 +546,7 @@ void main() {
       debugDefaultTargetPlatformOverride = TargetPlatform.android;
       addTearDown(() => debugDefaultTargetPlatformOverride = null);
 
-      final lifecycle = _FakeLifecycle();
+      final lifecycle = FakeAndroidAppLifecycle();
       final viewer = _Viewer();
       final container = await _mountCompactApp(
         tester,
@@ -617,7 +603,7 @@ void main() {
       debugDefaultTargetPlatformOverride = TargetPlatform.android;
       addTearDown(() => debugDefaultTargetPlatformOverride = null);
 
-      final lifecycle = _FakeLifecycle();
+      final lifecycle = FakeAndroidAppLifecycle();
       final container = await _mountCompactApp(
         tester,
         lifecycle: lifecycle,
@@ -685,7 +671,7 @@ void main() {
       addTearDown(() => debugDefaultTargetPlatformOverride = null);
 
       var now = DateTime(2026, 1, 1, 12, 0, 0);
-      final lifecycle = _FakeLifecycle();
+      final lifecycle = FakeAndroidAppLifecycle();
       final container = await _mountCompactApp(
         tester,
         lifecycle: lifecycle,
@@ -735,7 +721,7 @@ void main() {
       debugDefaultTargetPlatformOverride = TargetPlatform.android;
       addTearDown(() => debugDefaultTargetPlatformOverride = null);
 
-      final lifecycle = _FakeLifecycle();
+      final lifecycle = FakeAndroidAppLifecycle();
       final container = await _mountCompactApp(
         tester,
         size: const Size(1000, 800),

@@ -38,6 +38,7 @@ mixin _StreamViewerWebRtcMixin on _StreamViewerControllerBase {
       volume: state.volume,
       isFullScreen: state.isFullScreen,
     );
+    _syncKeepScreenOn();
 
     try {
       await bindings.ensureInitialized();

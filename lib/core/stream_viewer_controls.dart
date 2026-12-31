@@ -120,6 +120,7 @@ mixin _StreamViewerControlsMixin on _StreamViewerControllerBase {
     if (fullScreen) {
       _windowWasFullScreenBeforeStream = WindowChrome.fullScreen.value;
       state = state.copyWith(isFullScreen: true);
+      await _syncAndroidSystemUi();
       if (!_windowWasFullScreenBeforeStream) {
         _changingWindowFullScreen = true;
         try {
@@ -134,6 +135,7 @@ mixin _StreamViewerControlsMixin on _StreamViewerControllerBase {
     final shouldExitNativeWindow = !_windowWasFullScreenBeforeStream;
     _windowWasFullScreenBeforeStream = false;
     state = state.copyWith(isFullScreen: false);
+    await _syncAndroidSystemUi();
     if (shouldExitNativeWindow && WindowChrome.fullScreen.value) {
       _changingWindowFullScreen = true;
       try {

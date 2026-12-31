@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -10,6 +9,7 @@ import 'app.dart';
 import 'core/identity/identity.dart';
 import 'core/logging/logger.dart';
 import 'core/models.dart';
+import 'core/platform/android_app_lifecycle.dart';
 import 'core/platform/android_dns_sync.dart';
 import 'core/platform/desktop_tray.dart';
 import 'core/platform/desktop_window.dart';
@@ -24,7 +24,7 @@ Future<void> main() async {
   if (isDesktopWindowPlatform()) {
     unawaited(WindowChrome.setMinimumSize(desktopMinWindowSize));
   }
-  if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+  if (isAndroidPlatform()) {
     unawaited(ensureWebRtcInitialized().catchError((Object _) {}));
     // Android 15 起系统强制 edge-to-edge；旧版本也统一成同一套 inset 行为，
     // 页面里的 SafeArea 才能在所有版本上对齐。

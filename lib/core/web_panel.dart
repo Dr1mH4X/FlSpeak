@@ -1,10 +1,10 @@
 import 'package:flspeak_ffi/flspeak_ffi.dart';
-import 'package:flutter/foundation.dart'
-    show TargetPlatform, defaultTargetPlatform, kIsWeb;
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'logging/logger.dart';
+import 'platform/android_app_lifecycle.dart';
 
 /// OpenProtocol Bot 外部 Web 面板能力标识。
 const String kWebPanelCapability = 'ui:web_panel';
@@ -56,7 +56,7 @@ Future<bool> openWebPanelUrl(
   final checkSupportsMode = supportsMode ?? supportsLaunchMode;
   final runLaunch = launcher ?? launchUrl;
 
-  if (defaultTargetPlatform == TargetPlatform.android) {
+  if (isAndroidPlatform()) {
     var supportsCustomTabs = false;
     try {
       supportsCustomTabs = await checkSupportsMode(LaunchMode.inAppBrowserView);
