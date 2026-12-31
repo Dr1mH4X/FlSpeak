@@ -69,11 +69,32 @@ void main() {
           find.byKey(const ValueKey('settings-log-level')),
           findsOneWidget,
         );
-        expect(
-          find.byKey(const ValueKey('settings-auto-update')),
-          findsOneWidget,
+        final otherHeader = find.widgetWithText(
+          ListHeader,
+          e2eL10nZh.settingsSectionOther,
         );
-        expect(find.byKey(const ValueKey('settings-about')), findsOneWidget);
+        final showServerQueryTile = find.byKey(
+          const ValueKey('settings-show-server-query-clients'),
+        );
+        final autoUpdateTile = find.byKey(
+          const ValueKey('settings-auto-update'),
+        );
+        final aboutTile = find.byKey(const ValueKey('settings-about'));
+        expect(showServerQueryTile, findsOneWidget);
+        expect(autoUpdateTile, findsOneWidget);
+        expect(aboutTile, findsOneWidget);
+        expect(
+          tester.getTopLeft(showServerQueryTile).dy,
+          greaterThan(tester.getTopLeft(otherHeader).dy),
+        );
+        expect(
+          tester.getTopLeft(showServerQueryTile).dy,
+          lessThan(tester.getTopLeft(autoUpdateTile).dy),
+        );
+        expect(
+          tester.getTopLeft(autoUpdateTile).dy,
+          lessThan(tester.getTopLeft(aboutTile).dy),
+        );
       },
     );
 
