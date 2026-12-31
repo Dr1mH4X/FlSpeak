@@ -264,6 +264,24 @@ class _LateServersCore extends _Core {
 }
 
 void main() {
+  test('resolveDisplayVersion prefers non-empty override and falls back to baseVersion', () {
+    expect(
+      resolveDisplayVersion(
+        overrideVersion: ' 0.2.15-nightly.20261231.abc1234 ',
+        baseVersion: '0.2.15',
+      ),
+      '0.2.15-nightly.20261231.abc1234',
+    );
+    expect(
+      resolveDisplayVersion(overrideVersion: '', baseVersion: '0.2.15'),
+      '0.2.15',
+    );
+    expect(
+      resolveDisplayVersion(overrideVersion: '   ', baseVersion: '0.2.15'),
+      '0.2.15',
+    );
+  });
+
   test('network telemetry clears on reconnect and ignores samples while disconnected', () async {
     final events = StreamController<CoreEvent>.broadcast(sync: true);
     final container = ProviderContainer(

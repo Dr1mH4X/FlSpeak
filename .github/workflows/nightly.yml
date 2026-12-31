@@ -258,27 +258,25 @@ jobs:
       - name: Install dependencies
         run: flutter pub get
 
-      # 仅注入 APP_DISPLAY_VERSION 控制应用内展示，底层 CARGO_PKG_VERSION 保持 base_version 以免干扰更新检查。
+      # 仅通过 --display-version 经 Dart --dart-define 注入展示版本，底层 CARGO_PKG_VERSION 保持 base_version 以免干扰更新检查。
       - name: Package
         if: matrix.platform != 'android'
         env:
           ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
-          APP_DISPLAY_VERSION: ${{ needs.meta.outputs.display_version }}
-        run: dart tool/setup.dart ${{ matrix.platform }} ${{ matrix.arch }} --version "${{ needs.meta.outputs.base_version }}"
+        run: dart tool/setup.dart ${{ matrix.platform }} ${{ matrix.arch }} --version "${{ needs.meta.outputs.base_version }}" --display-version "${{ needs.meta.outputs.display_version }}"
 
       # 签名 secret 只进 Android 作业的环境，不带给其他平台的 runner。
       - name: Package Android
         if: matrix.platform == 'android'
         env:
           ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
-          APP_DISPLAY_VERSION: ${{ needs.meta.outputs.display_version }}
           # 相对 android/app/ 解析，与本地 key.properties 的 releaseStoreFile 一致。
           ANDROID_RELEASE_KEYSTORE_PATH: release.jks
           ANDROID_RELEASE_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEYSTORE_PASSWORD }}
-          ANDROID_RELEASE_KEY_ALIAS: ${{ secrets.ANDROID_RELEASE_KEY_ALIAS }}
+          ANDROID_RELEASE_KEYSTORE_ALIAS: ${{ secrets.ANDROID_RELEASE_KEYSTORE_ALIAS }}
           ANDROID_RELEASE_KEY_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEY_PASSWORD }}
           REQUIRE_RELEASE_SIGNING: 'true'
-        run: dart tool/setup.dart android ${{ matrix.arch }} --version "${{ needs.meta.outputs.android_version }}"
+        run: dart tool/setup.dart android ${{ matrix.arch }} --version "${{ needs.meta.outputs.android_version }}" --display-version "${{ needs.meta.outputs.display_version }}"
 
       - name: Upload
         uses: actions/upload-artifact@v7

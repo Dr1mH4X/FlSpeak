@@ -143,9 +143,18 @@ final startupUpdateCheckEnabledProvider = Provider<bool>(
   (ref) => isRustLibInitialized,
 );
 
-/// 当前构建的版本号。Cargo workspace 与 Flutter 包版本由
-/// `tool/bump_version.dart` 同步，这里以 Rust 侧为唯一来源。
-final appVersionProvider = Provider<String>((ref) => appVersion());
+const _displayVersionOverride = String.fromEnvironment('APP_DISPLAY_VERSION');
+
+/// 解析当前构建的展示版本号：构建期通过 `--dart-define=APP_DISPLAY_VERSION=...`
+/// 注入覆盖值（如 nightly），未注入时回退到 `baseVersion`（默认 Rust 侧 `CARGO_PKG_VERSION`）。
+String resolveDisplayVersion({String? overrideVersion, String? baseVersion}) {
+  final override = (overrideVersion ?? _displayVersionOverride).trim();
+  if (override.isNotEmpty) return override;
+  return baseVersion ?? appVersion();
+}
+
+/// 当前构建的展示版本号。未注入 `APP_DISPLAY_VERSION` 时以 Rust 侧 `CARGO_PKG_VERSION` 为准。
+final appVersionProvider = Provider<String>((ref) => resolveDisplayVersion());
 
 /// `CoreEvent` 流收敛成的界面状态。
 final sessionViewProvider = NotifierProvider<SessionController, SessionView>(

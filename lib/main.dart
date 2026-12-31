@@ -39,7 +39,7 @@ Future<void> main() async {
   final logDir = logDirectoryFor(storePath);
   final logging = await initLoggingPipeline(overrideLogDir: logDir);
   await AndroidDnsSync.initialize();
-  final version = appVersion();
+  final version = resolveDisplayVersion();
   final versionLabel = version.startsWith('v') ? version : 'v$version';
   logInfo(
     'FlSpeak $versionLabel started',
