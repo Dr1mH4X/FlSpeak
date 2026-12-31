@@ -273,7 +273,7 @@ jobs:
           # 相对 android/app/ 解析，与本地 key.properties 的 releaseStoreFile 一致。
           ANDROID_RELEASE_KEYSTORE_PATH: release.jks
           ANDROID_RELEASE_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEYSTORE_PASSWORD }}
-          ANDROID_RELEASE_KEYSTORE_ALIAS: ${{ secrets.ANDROID_RELEASE_KEYSTORE_ALIAS }}
+          ANDROID_RELEASE_KEY_ALIAS: ${{ secrets.ANDROID_RELEASE_KEY_ALIAS }}
           ANDROID_RELEASE_KEY_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEY_PASSWORD }}
           REQUIRE_RELEASE_SIGNING: 'true'
         run: dart tool/setup.dart android ${{ matrix.arch }} --version "${{ needs.meta.outputs.android_version }}" --display-version "${{ needs.meta.outputs.display_version }}"
