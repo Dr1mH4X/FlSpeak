@@ -2534,7 +2534,7 @@ abstract class AppLocalizations {
   /// No description provided for @memberClientSoftware.
   ///
   /// In en, this message translates to:
-  /// **'Client software'**
+  /// **'Client'**
   String get memberClientSoftware;
 
   /// No description provided for @settingsLiquidGlass.

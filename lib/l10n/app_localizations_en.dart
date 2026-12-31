@@ -1352,7 +1352,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get clientTypeServerQuery => 'ServerQuery client';
 
   @override
-  String get memberClientSoftware => 'Client software';
+  String get memberClientSoftware => 'Client';
 
   @override
   String get settingsLiquidGlass => 'Liquid Glass';

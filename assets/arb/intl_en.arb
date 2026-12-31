@@ -665,7 +665,7 @@
   "clientTypeAiAssistant": "AI assistant",
   "clientTypeFlSpeak": "FlSpeak client",
   "clientTypeServerQuery": "ServerQuery client",
-  "memberClientSoftware": "Client software",
+  "memberClientSoftware": "Client",
   "settingsLiquidGlass": "Liquid Glass",
   "settingsLiquidGlassNone": "None",
   "settingsLiquidGlassStandard": "Standard",
