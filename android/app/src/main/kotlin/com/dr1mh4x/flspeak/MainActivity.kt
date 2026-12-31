@@ -37,12 +37,24 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private class PendingSessionSync(
+        val result: MethodChannel.Result,
+        var requestId: Long? = null,
+    )
+
     private var dnsCallback: ConnectivityManager.NetworkCallback? = null
     private var audioRouteController: AndroidAudioRouteController? = null
+    private var filesChannel: MethodChannel? = null
+    private var networkDnsChannel: MethodChannel? = null
+    private var networkDnsEventsChannel: EventChannel? = null
+    private var audioPermissionsChannel: MethodChannel? = null
     private var audioRoutingChannel: MethodChannel? = null
+    private var appLifecycleChannel: MethodChannel? = null
+    private var sessionServiceChannel: MethodChannel? = null
+    private var sessionServiceActionsChannel: EventChannel? = null
     private var pendingMicPermissionResult: MethodChannel.Result? = null
     private var pendingNotificationPermissionResult: MethodChannel.Result? = null
-    private val pendingSessionSyncResults = mutableSetOf<MethodChannel.Result>()
+    private val pendingSessionSyncs = mutableSetOf<PendingSessionSync>()
     private var sessionActionSink: EventChannel.EventSink? = null
     private var sessionActionListener: ((String) -> Unit)? = null
 
@@ -83,16 +95,16 @@ class MainActivity : FlutterActivity() {
     override fun onDestroy() {
         audioRouteController?.release()
         audioRouteController = null
-        audioRoutingChannel?.setMethodCallHandler(null)
-        audioRoutingChannel = null
+        clearPlatformChannels()
         pendingMicPermissionResult?.success("denied")
         pendingMicPermissionResult = null
         pendingNotificationPermissionResult?.success(false)
         pendingNotificationPermissionResult = null
-        val pendingSyncs = pendingSessionSyncResults.toList()
-        pendingSessionSyncResults.clear()
-        for (result in pendingSyncs) {
-            result.success(false)
+        val pendingSyncs = pendingSessionSyncs.toList()
+        pendingSessionSyncs.clear()
+        for (pending in pendingSyncs) {
+            pending.requestId?.let { FlSpeakSessionService.cancelSync(it) }
+            pending.result.success(false)
         }
         sessionActionSink = null
         sessionActionListener?.let { FlSpeakSessionService.clearActionListener(it) }
@@ -100,6 +112,25 @@ class MainActivity : FlutterActivity() {
         unregisterDnsCallback()
         window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         super.onDestroy()
+    }
+
+    private fun clearPlatformChannels() {
+        filesChannel?.setMethodCallHandler(null)
+        filesChannel = null
+        networkDnsChannel?.setMethodCallHandler(null)
+        networkDnsChannel = null
+        networkDnsEventsChannel?.setStreamHandler(null)
+        networkDnsEventsChannel = null
+        audioPermissionsChannel?.setMethodCallHandler(null)
+        audioPermissionsChannel = null
+        audioRoutingChannel?.setMethodCallHandler(null)
+        audioRoutingChannel = null
+        appLifecycleChannel?.setMethodCallHandler(null)
+        appLifecycleChannel = null
+        sessionServiceChannel?.setMethodCallHandler(null)
+        sessionServiceChannel = null
+        sessionServiceActionsChannel?.setStreamHandler(null)
+        sessionServiceActionsChannel = null
     }
 
     override fun onRequestPermissionsResult(
@@ -137,8 +168,10 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun registerAudioPermissionChannel(flutterEngine: FlutterEngine) {
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "flspeak/audio_permissions")
-            .setMethodCallHandler { call, result ->
+        val channel =
+            MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "flspeak/audio_permissions")
+        audioPermissionsChannel = channel
+        channel.setMethodCallHandler { call, result ->
                 when (call.method) {
                     "requestMicrophonePermission" -> {
                         if (
@@ -211,8 +244,10 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun registerAppLifecycleChannel(flutterEngine: FlutterEngine) {
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "flspeak/app_lifecycle")
-            .setMethodCallHandler { call, result ->
+        val channel =
+            MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "flspeak/app_lifecycle")
+        appLifecycleChannel = channel
+        channel.setMethodCallHandler { call, result ->
                 when (call.method) {
                     "moveToBackground" -> result.success(moveTaskToBack(true))
                     "setKeepScreenOn" -> {
@@ -254,8 +289,9 @@ class MainActivity : FlutterActivity() {
 
     private fun registerSessionServiceChannels(flutterEngine: FlutterEngine) {
         val messenger = flutterEngine.dartExecutor.binaryMessenger
-        MethodChannel(messenger, "flspeak/session_service")
-            .setMethodCallHandler { call, result ->
+        val methodChannel = MethodChannel(messenger, "flspeak/session_service")
+        sessionServiceChannel = methodChannel
+        methodChannel.setMethodCallHandler { call, result ->
                 when (call.method) {
                     "requestNotificationPermission" -> {
                         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
@@ -303,12 +339,21 @@ class MainActivity : FlutterActivity() {
                                 sessionEpoch =
                                     call.argument<Number>("sessionEpoch")?.toInt() ?: 0,
                             )
-                        pendingSessionSyncResults.add(result)
-                        FlSpeakSessionService.sync(applicationContext, payload) { ok ->
-                            runOnUiThread {
-                                if (pendingSessionSyncResults.remove(result)) {
-                                    result.success(ok)
+                        val pending = PendingSessionSync(result)
+                        pendingSessionSyncs.add(pending)
+                        val requestId =
+                            FlSpeakSessionService.sync(applicationContext, payload) { ok ->
+                                runOnUiThread {
+                                    if (pendingSessionSyncs.remove(pending)) {
+                                        pending.result.success(ok)
+                                    }
                                 }
+                            }
+                        if (requestId != null) {
+                            if (pendingSessionSyncs.contains(pending)) {
+                                pending.requestId = requestId
+                            } else {
+                                FlSpeakSessionService.cancelSync(requestId)
                             }
                         }
                     }
@@ -320,8 +365,9 @@ class MainActivity : FlutterActivity() {
                 }
             }
 
-        EventChannel(messenger, "flspeak/session_service_actions")
-            .setStreamHandler(object : EventChannel.StreamHandler {
+        val eventChannel = EventChannel(messenger, "flspeak/session_service_actions")
+        sessionServiceActionsChannel = eventChannel
+        eventChannel.setStreamHandler(object : EventChannel.StreamHandler {
                 override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
                     sessionActionListener?.let { FlSpeakSessionService.clearActionListener(it) }
                     sessionActionListener = null
@@ -347,8 +393,10 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun registerFilesChannel(flutterEngine: FlutterEngine) {
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "flspeak/files")
-            .setMethodCallHandler { call, result ->
+        val channel =
+            MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "flspeak/files")
+        filesChannel = channel
+        channel.setMethodCallHandler { call, result ->
                 if (call.method != "saveDownload") {
                     result.notImplemented()
                     return@setMethodCallHandler
@@ -409,8 +457,9 @@ class MainActivity : FlutterActivity() {
 
     private fun registerNetworkDnsChannels(flutterEngine: FlutterEngine) {
         val messenger = flutterEngine.dartExecutor.binaryMessenger
-        MethodChannel(messenger, "flspeak/network_dns")
-            .setMethodCallHandler { call, result ->
+        val methodChannel = MethodChannel(messenger, "flspeak/network_dns")
+        networkDnsChannel = methodChannel
+        methodChannel.setMethodCallHandler { call, result ->
                 if (call.method == "getDnsServers") {
                     result.success(currentDnsServers())
                 } else {
@@ -418,8 +467,9 @@ class MainActivity : FlutterActivity() {
                 }
             }
 
-        EventChannel(messenger, "flspeak/network_dns_events")
-            .setStreamHandler(object : EventChannel.StreamHandler {
+        val eventChannel = EventChannel(messenger, "flspeak/network_dns_events")
+        networkDnsEventsChannel = eventChannel
+        eventChannel.setStreamHandler(object : EventChannel.StreamHandler {
                 override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
                     unregisterDnsCallback()
                     val sink = events ?: return

@@ -73,12 +73,19 @@ class FlSpeakSessionService : Service() {
         private const val EXTRA_SESSION_EPOCH = "session_epoch"
 
         private val mainHandler = Handler(Looper.getMainLooper())
+        private val stateLock = Any()
+
+        @Volatile
         private var activeInstance: FlSpeakSessionService? = null
+
+        @Volatile
         private var actionListener: ((String) -> Unit)? = null
         private var nextRequestId: Long = 1L
         private var minValidRequestId: Long = 0L
-        private var pendingForegroundStart: Boolean = false
-        private val pendingSyncCallbacks = LinkedHashMap<Long, (Boolean) -> Unit>()
+        private val pendingForegroundStartIds = HashSet<Long>()
+        // Retains a null value on cancel so the in-flight ID keeps guarding stale stop() checks
+        // until onStartCommand(), stop(), or onDestroy() removes the key.
+        private val pendingSyncCallbacks = LinkedHashMap<Long, ((Boolean) -> Unit)?>()
 
         fun setActionListener(listener: ((String) -> Unit)?) {
             actionListener = listener
@@ -94,9 +101,13 @@ class FlSpeakSessionService : Service() {
             context: Context,
             payload: SessionNotificationPayload,
             onComplete: (Boolean) -> Unit,
-        ) {
-            val requestId = nextRequestId++
-            pendingSyncCallbacks[requestId] = onComplete
+        ): Long? {
+            val requestId =
+                synchronized(stateLock) {
+                    val id = nextRequestId++
+                    pendingSyncCallbacks[id] = onComplete
+                    id
+                }
             val intent =
                 Intent(context, FlSpeakSessionService::class.java).apply {
                     action = ACTION_SYNC
@@ -112,49 +123,98 @@ class FlSpeakSessionService : Service() {
                     putExtra(EXTRA_INCLUDE_MEDIA_PROJECTION, payload.includeMediaProjection)
                     putExtra(EXTRA_SESSION_EPOCH, payload.sessionEpoch)
                 }
-            try {
+            fun clearFailedSync(): ((Boolean) -> Unit)? =
+                synchronized(stateLock) {
+                    pendingForegroundStartIds.remove(requestId)
+                    pendingSyncCallbacks.remove(requestId)
+                }
+
+            return try {
                 if (activeInstance?.isForegroundActive == true) {
                     try {
                         context.startService(intent)
                     } catch (_: IllegalStateException) {
-                        pendingForegroundStart = true
+                        synchronized(stateLock) {
+                            pendingForegroundStartIds.add(requestId)
+                        }
                         ContextCompat.startForegroundService(context, intent)
                     }
                 } else {
-                    pendingForegroundStart = true
+                    synchronized(stateLock) {
+                        pendingForegroundStartIds.add(requestId)
+                    }
                     ContextCompat.startForegroundService(context, intent)
                 }
+                requestId
             } catch (error: SecurityException) {
-                pendingForegroundStart = false
-                pendingSyncCallbacks.remove(requestId)
+                val callback = clearFailedSync()
                 Log.w(TAG, "Failed to start foreground service due to security policy", error)
-                onComplete(false)
+                callback?.invoke(false)
+                null
             } catch (error: IllegalStateException) {
-                pendingForegroundStart = false
-                pendingSyncCallbacks.remove(requestId)
+                val callback = clearFailedSync()
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && Api31Impl.isStartNotAllowed(error)) {
                     Log.w(TAG, "Foreground service start not allowed in current app state", error)
                 } else {
                     Log.w(TAG, "Failed to start foreground service due to illegal state", error)
                 }
-                onComplete(false)
+                callback?.invoke(false)
+                null
+            } catch (error: RuntimeException) {
+                clearFailedSync()
+                throw error
             }
         }
 
+        fun cancelSync(requestId: Long): Boolean =
+            synchronized(stateLock) {
+                if (!pendingSyncCallbacks.containsKey(requestId)) {
+                    false
+                } else {
+                    val hadCallback = pendingSyncCallbacks[requestId] != null
+                    pendingSyncCallbacks[requestId] = null
+                    hadCallback
+                }
+            }
+
         fun stop(context: Context) {
-            minValidRequestId = nextRequestId
-            val staleIds = pendingSyncCallbacks.keys.filter { it < minValidRequestId }
-            for (id in staleIds) {
-                pendingSyncCallbacks.remove(id)?.invoke(false)
+            val staleCallbacks = mutableListOf<(Boolean) -> Unit>()
+            val hasPendingForegroundStart: Boolean
+            synchronized(stateLock) {
+                minValidRequestId = nextRequestId
+                val iterator = pendingSyncCallbacks.entries.iterator()
+                while (iterator.hasNext()) {
+                    val entry = iterator.next()
+                    if (entry.key < minValidRequestId) {
+                        entry.value?.let(staleCallbacks::add)
+                        iterator.remove()
+                    }
+                }
+                hasPendingForegroundStart = pendingForegroundStartIds.isNotEmpty()
+            }
+            for (callback in staleCallbacks) {
+                callback(false)
             }
             val instance = activeInstance
             if (instance != null) {
-                instance.stopForegroundAndSelf()
+                if (Looper.myLooper() == Looper.getMainLooper()) {
+                    instance.stopForegroundAndSelf()
+                } else {
+                    mainHandler.post {
+                        val noValidSyncPending =
+                            synchronized(stateLock) {
+                                pendingSyncCallbacks.keys.none { it >= minValidRequestId }
+                            }
+                        if (noValidSyncPending && activeInstance === instance) {
+                            instance.stopForegroundAndSelf()
+                        }
+                    }
+                }
                 return
             }
             // 若 startForegroundService 仍在派发途中，等待 onStartCommand 补齐 startForeground 后再退出，
             // 避免系统抛出 ForegroundServiceDidNotStartInTimeException。
-            if (!pendingForegroundStart) {
+            if (!hasPendingForegroundStart) {
                 context.stopService(Intent(context, FlSpeakSessionService::class.java))
             }
         }
@@ -170,6 +230,7 @@ class FlSpeakSessionService : Service() {
         }
     }
 
+    @Volatile
     private var isForegroundActive = false
     private var activeSessionEpoch: Int? = null
     private var sessionStartedAtMs: Long = 0L
@@ -191,16 +252,24 @@ class FlSpeakSessionService : Service() {
 
         when (intent.action) {
             ACTION_SYNC -> {
-                val startedViaForegroundService = pendingForegroundStart
-                pendingForegroundStart = false
                 val requestId = intent.getLongExtra(EXTRA_REQUEST_ID, 0L)
+                val (startedViaForegroundService, isStale) =
+                    synchronized(stateLock) {
+                        val started = pendingForegroundStartIds.remove(requestId)
+                        started to (requestId < minValidRequestId)
+                    }
                 val payload = extractPayload(intent)
-                if (requestId < minValidRequestId) {
+                if (isStale) {
                     if (!isForegroundActive) {
                         startForegroundSafely(payload, mediaPlaybackOnly = true)
                     }
-                    pendingSyncCallbacks.remove(requestId)?.invoke(false)
-                    if (pendingSyncCallbacks.keys.none { it >= minValidRequestId }) {
+                    val (callback, noValidSyncPending) =
+                        synchronized(stateLock) {
+                            pendingSyncCallbacks.remove(requestId) to
+                                pendingSyncCallbacks.keys.none { it >= minValidRequestId }
+                        }
+                    callback?.invoke(false)
+                    if (noValidSyncPending) {
                         stopForegroundAndSelf(startId)
                     }
                     return START_NOT_STICKY
@@ -219,7 +288,8 @@ class FlSpeakSessionService : Service() {
                         stopSelf(startId)
                     }
                 }
-                pendingSyncCallbacks.remove(requestId)?.invoke(ok)
+                val callback = synchronized(stateLock) { pendingSyncCallbacks.remove(requestId) }
+                callback?.invoke(ok)
             }
             ACTION_TOGGLE_MUTE -> dispatchAction(EVENT_TOGGLE_MUTE)
             ACTION_STOP_SCREEN_SHARE -> dispatchAction(EVENT_STOP_SCREEN_SHARE)
@@ -246,9 +316,13 @@ class FlSpeakSessionService : Service() {
         isForegroundActive = false
         activeSessionEpoch = null
         sessionStartedAtMs = 0L
-        pendingForegroundStart = false
-        val remaining = pendingSyncCallbacks.values.toList()
-        pendingSyncCallbacks.clear()
+        val remaining =
+            synchronized(stateLock) {
+                pendingForegroundStartIds.clear()
+                val callbacks = pendingSyncCallbacks.values.filterNotNull()
+                pendingSyncCallbacks.clear()
+                callbacks
+            }
         for (callback in remaining) {
             callback(false)
         }
@@ -391,10 +465,12 @@ class FlSpeakSessionService : Service() {
     private fun contentPendingIntent(): PendingIntent {
         val launchIntent =
             Intent(this, MainActivity::class.java).apply {
+                action = Intent.ACTION_MAIN
+                addCategory(Intent.CATEGORY_LAUNCHER)
                 flags =
-                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
                         Intent.FLAG_ACTIVITY_CLEAR_TOP or
-                        Intent.FLAG_ACTIVITY_NEW_TASK
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP
             }
         return PendingIntent.getActivity(
             this,
