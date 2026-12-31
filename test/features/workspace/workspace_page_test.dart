@@ -42,6 +42,8 @@ import 'package:flspeak/widgets/prism.dart';
 import 'package:flspeak/widgets/remote_image.dart';
 import 'package:flspeak/widgets/scaffold/scaffold.dart' as app_scaffold;
 
+import '../../support/fake_android_app_lifecycle.dart';
+
 final _zh = lookupAppLocalizations(const Locale('zh'));
 
 class _Core extends Fake implements CoreSession {
@@ -421,6 +423,7 @@ Future<ProviderContainer> _mount(
   final container = ProviderContainer(
     overrides: [
       coreSessionProvider.overrideWithValue(core ?? _Core()),
+      androidAppLifecycleProvider.overrideWithValue(FakeAndroidAppLifecycle()),
       if (bindings != null) webRtcBindingsProvider.overrideWithValue(bindings),
       sessionViewProvider.overrideWith(
         () => _Session(screenShareSupported: screenShareSupported),
