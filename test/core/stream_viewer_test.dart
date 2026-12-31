@@ -2610,10 +2610,10 @@ void main() {
     });
 
     test('parseInboundVideoStats computes resolution, fps, bitrate, loss, and codec', () {
-      final codecReport = StatsReport('codec-1', 'codec', 1000.0, {
+      final codecReport = StatsReport('codec-1', 'codec', 1000000.0, {
         'mimeType': 'video/VP8',
       });
-      final sample1 = StatsReport('inbound-1', 'inbound-rtp', 1000.0, {
+      final sample1 = StatsReport('inbound-1', 'inbound-rtp', 1000000.0, {
         'kind': 'video',
         'frameWidth': 1920,
         'frameHeight': 1080,
@@ -2632,7 +2632,7 @@ void main() {
       expect(first.stats.bitrateKbps, isNull);
       expect(first.stats.packetLossPercent, closeTo(0.99, 0.05));
 
-      final sample2 = StatsReport('inbound-1', 'inbound-rtp', 2000.0, {
+      final sample2 = StatsReport('inbound-1', 'inbound-rtp', 2000000.0, {
         'kind': 'video',
         'frameWidth': 1920,
         'frameHeight': 1080,

@@ -12,6 +12,7 @@ import 'notices.dart';
 import 'power_mode.dart';
 import 'preferences.dart';
 import 'providers.dart';
+import 'stream_quality_stats.dart';
 import 'webrtc_bindings.dart';
 import 'webrtc_sdp.dart';
 
@@ -810,6 +811,7 @@ class StreamPublisherController extends _StreamPublisherControllerBase
     _viewerSessions.clear();
     for (final session in sessions) {
       _clearViewerNegotiationTimer(session);
+      _clearViewerDiagnosticsTimer(session);
       session.pendingLocalCandidates.clear();
       session.pendingRemoteCandidates.clear();
     }

@@ -27,6 +27,9 @@ class _ViewerPeerSession {
   /// Answer that established the remote description.
   Future<void> signalingTail = Future<void>.value();
   Timer? negotiationTimer;
+  Timer? diagnosticsTimer;
+  Stopwatch? diagnosticsClock;
+  WebRtcDiagnosticsSample? diagnosticsSample;
 }
 
 /// Records a benign, intentionally ignored publisher failure at debug level.
@@ -248,6 +251,10 @@ mixin _StreamPublisherPeersMixin on _StreamPublisherControllerBase {
         if (iceState == RTCIceConnectionState.RTCIceConnectionStateConnected ||
             iceState == RTCIceConnectionState.RTCIceConnectionStateCompleted) {
           _clearViewerNegotiationTimer(viewerSession);
+          _schedulePublisherDiagnostics(
+            currentGeneration: currentGeneration,
+            viewerSession: viewerSession,
+          );
         } else if (iceState ==
                 RTCIceConnectionState.RTCIceConnectionStateFailed ||
             iceState == RTCIceConnectionState.RTCIceConnectionStateClosed) {
@@ -853,6 +860,100 @@ mixin _StreamPublisherPeersMixin on _StreamPublisherControllerBase {
     viewerSession.negotiationTimer = null;
   }
 
+  void _clearViewerDiagnosticsTimer(_ViewerPeerSession viewerSession) {
+    viewerSession.diagnosticsTimer?.cancel();
+    viewerSession.diagnosticsTimer = null;
+    viewerSession.diagnosticsClock = null;
+    viewerSession.diagnosticsSample = null;
+  }
+
+  void _schedulePublisherDiagnostics({
+    required int currentGeneration,
+    required _ViewerPeerSession viewerSession,
+  }) {
+    if (!kDebugMode || viewerSession.diagnosticsClock != null) {
+      return;
+    }
+    viewerSession.diagnosticsClock = Stopwatch()..start();
+    _schedulePublisherDiagnosticsCheckpoint(
+      currentGeneration: currentGeneration,
+      viewerSession: viewerSession,
+      index: 0,
+    );
+  }
+
+  void _schedulePublisherDiagnosticsCheckpoint({
+    required int currentGeneration,
+    required _ViewerPeerSession viewerSession,
+    required int index,
+  }) {
+    final clock = viewerSession.diagnosticsClock;
+    if (clock == null || index >= webRtcDiagnosticsCheckpoints.length) return;
+    final wait = webRtcDiagnosticsCheckpoints[index] - clock.elapsed;
+    viewerSession.diagnosticsTimer = Timer(
+      wait.isNegative ? Duration.zero : wait,
+      () {
+        unawaited(
+          _logPublisherDiagnostics(
+            currentGeneration: currentGeneration,
+            viewerSession: viewerSession,
+            index: index,
+          ),
+        );
+      },
+    );
+  }
+
+  Future<void> _logPublisherDiagnostics({
+    required int currentGeneration,
+    required _ViewerPeerSession viewerSession,
+    required int index,
+  }) async {
+    if (!_isViewerSessionValid(
+      currentGeneration,
+      viewerSession.viewerClid,
+      viewerSession.peerGeneration,
+    )) {
+      return;
+    }
+    final peer = viewerSession.peer;
+    final clock = viewerSession.diagnosticsClock;
+    if (peer == null || clock == null) return;
+    try {
+      final reports = await peer.getStats();
+      if (!_isViewerSessionValid(
+        currentGeneration,
+        viewerSession.viewerClid,
+        viewerSession.peerGeneration,
+      )) {
+        return;
+      }
+      final diagnostics = parsePublisherDiagnostics(
+        reports,
+        previous: viewerSession.diagnosticsSample,
+      );
+      viewerSession.diagnosticsSample = diagnostics.sample;
+      final fields = diagnostics.fields;
+      fields['elapsed_ms'] = clock.elapsedMilliseconds;
+      fields['viewer_clid'] = viewerSession.viewerClid;
+      if (state.streamId != null) {
+        fields['stream_id'] = state.streamId;
+      }
+      logDebug(
+        'Publisher WebRTC diagnostics',
+        target: 'stream',
+        fields: fields,
+      );
+    } catch (e) {
+      _logIgnoredPublisherError('publisher_diagnostics_stats', e);
+    }
+    _schedulePublisherDiagnosticsCheckpoint(
+      currentGeneration: currentGeneration,
+      viewerSession: viewerSession,
+      index: index + 1,
+    );
+  }
+
   void _syncViewerIds() {
     if (!ref.mounted) return;
     final activeIds = Set<int>.unmodifiable(_viewerSessions.keys);
@@ -909,6 +1010,7 @@ mixin _StreamPublisherPeersMixin on _StreamPublisherControllerBase {
     final session = _viewerSessions.remove(viewerClid);
     if (session == null) return;
     _clearViewerNegotiationTimer(session);
+    _clearViewerDiagnosticsTimer(session);
     session.pendingLocalCandidates.clear();
     session.pendingRemoteCandidates.clear();
     _syncViewerIds();

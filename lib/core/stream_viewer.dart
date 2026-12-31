@@ -109,6 +109,9 @@ abstract class _StreamViewerControllerBase extends Notifier<StreamViewerState> {
   final List<RTCIceCandidate> _pendingRemoteCandidates = [];
   final List<MediaStreamTrack> _remoteAudioTracks = [];
   Timer? _negotiationTimer;
+  Timer? _diagnosticsTimer;
+  Stopwatch? _diagnosticsClock;
+  WebRtcDiagnosticsSample? _diagnosticsSample;
   Timer? _qualityStatsTimer;
   InboundVideoSample? _lastVideoStatsSample;
   bool _qualityStatsSampling = false;
