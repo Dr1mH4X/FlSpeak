@@ -11,7 +11,7 @@ import type {
 import type { PrismSeedId } from '../types/theme';
 import {
   findRecommendedAsset,
-  getExpectedAssetFilename,
+  getPrimaryDownloadUrl,
 } from '../utils/detectDevice';
 import {
   getPlatformLabelKey,
@@ -25,7 +25,6 @@ interface HeroProps {
   selectedArch: ArchId;
   detectedOs: DetectedOs;
   onSelectPlatform: (platform: PlatformId) => void;
-  releaseTag: string | null;
   classifiedAssets: ClassifiedAsset[];
   repoSlug?: string;
   theme: ThemeMode;
@@ -41,7 +40,6 @@ export const Hero: React.FC<HeroProps> = ({
   selectedArch,
   detectedOs,
   onSelectPlatform,
-  releaseTag,
   classifiedAssets,
   repoSlug = 'Dr1mH4X/FlSpeak',
   theme,
@@ -60,17 +58,16 @@ export const Hero: React.FC<HeroProps> = ({
 
   const platformLabel = t(getPlatformLabelKey(selectedPlatform));
 
-  const directDownloadUrl = useMemo(() => {
-    if (recommendedAsset) {
-      return recommendedAsset.downloadUrl;
-    }
-    const filename = getExpectedAssetFilename(
-      selectedPlatform,
-      selectedArch,
-      releaseTag
-    );
-    return `https://github.com/${repoSlug}/releases/latest/download/${filename}`;
-  }, [recommendedAsset, selectedPlatform, selectedArch, releaseTag, repoSlug]);
+  const directDownloadUrl = useMemo(
+    () =>
+      getPrimaryDownloadUrl(
+        classifiedAssets,
+        selectedPlatform,
+        selectedArch,
+        repoSlug
+      ),
+    [classifiedAssets, selectedPlatform, selectedArch, repoSlug]
+  );
 
   const ctaSubtitle = useMemo(() => {
     if (recommendedAsset) {

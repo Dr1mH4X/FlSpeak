@@ -364,21 +364,13 @@ export function findRecommendedAsset(
   return pool.find((a) => a.recommended) || pool[0] || null;
 }
 
-export function getExpectedAssetFilename(
+export function getPrimaryDownloadUrl(
+  assets: ClassifiedAsset[],
   platform: PlatformId,
   arch: ArchId,
-  versionTag: string | null
+  repoSlug = 'Dr1mH4X/FlSpeak'
 ): string {
-  const ver = versionTag ? versionTag.replace(/^v/, '') : '0.1.0';
-  const archTag = arch === 'arm64' ? 'arm64' : 'amd64';
-  switch (platform) {
-    case 'windows':
-      return `flspeak-${ver}-windows-${archTag}.zip`;
-    case 'macos':
-      return `flspeak-${ver}-macos-${archTag}.dmg`;
-    case 'linux':
-      return `flspeak-${ver}-linux-${archTag}.tar.gz`;
-    case 'android':
-      return `flspeak-${ver}-android-arm64-v8a.apk`;
-  }
+  const asset = findRecommendedAsset(assets, platform, arch);
+  if (asset) return asset.downloadUrl;
+  return `https://github.com/${repoSlug}/releases/latest`;
 }
