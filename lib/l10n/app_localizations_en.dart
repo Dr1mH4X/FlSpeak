@@ -692,8 +692,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get channelIconRetry => 'Retry channel icon';
 
   @override
-  String get chatRecipientUnavailable =>
-      'Recipient is offline; choose another recipient';
+  String get chatRecipientUnavailable => 'Recipient is offline';
 
   @override
   String get chatChannelUnavailable =>
