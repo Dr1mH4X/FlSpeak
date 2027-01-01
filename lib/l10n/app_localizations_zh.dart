@@ -684,7 +684,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get channelIconRetry => '重新加载频道图标';
 
   @override
-  String get chatRecipientUnavailable => '私聊对象已离线，请重新选择';
+  String get chatRecipientUnavailable => '私聊对象已离线';
 
   @override
   String get chatChannelUnavailable => '请先进入此频道再发送消息';

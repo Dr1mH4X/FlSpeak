@@ -10,7 +10,7 @@ import {
   classifyReleaseAsset,
   findRecommendedAsset,
   formatBytesToMb,
-  getExpectedAssetFilename,
+  getPrimaryDownloadUrl,
   parseArchFromStrings,
   parseOsFromUserAgent,
 } from './detectDevice.ts';
@@ -174,17 +174,36 @@ test('classifyReleaseAsset and findRecommendedAsset classify setup.dart artifact
     'macos'
   );
   assert.equal(parseArchFromStrings('Linux aarch64'), 'arm64');
+});
+
+test('getPrimaryDownloadUrl links to exact asset when loaded and release page while assets are unavailable', () => {
   assert.equal(
-    getExpectedAssetFilename('macos', 'arm64', 'v0.1.20'),
-    'flspeak-0.1.20-macos-arm64.dmg'
+    getPrimaryDownloadUrl([], 'windows', 'x64'),
+    'https://github.com/Dr1mH4X/FlSpeak/releases/latest'
+  );
+
+  const classified = classifyAllAssets([
+    {
+      name: 'flspeak-0.2.37-windows-amd64-setup.exe',
+      size: 35832315,
+      browser_download_url:
+        'https://github.com/Dr1mH4X/FlSpeak/releases/download/v0.2.37/flspeak-0.2.37-windows-amd64-setup.exe',
+    },
+    {
+      name: 'flspeak-0.2.37-windows-amd64.zip',
+      size: 45123986,
+      browser_download_url:
+        'https://github.com/Dr1mH4X/FlSpeak/releases/download/v0.2.37/flspeak-0.2.37-windows-amd64.zip',
+    },
+  ]);
+
+  assert.equal(
+    getPrimaryDownloadUrl(classified, 'windows', 'x64'),
+    'https://github.com/Dr1mH4X/FlSpeak/releases/download/v0.2.37/flspeak-0.2.37-windows-amd64-setup.exe'
   );
   assert.equal(
-    getExpectedAssetFilename('macos', 'x64', 'v0.1.20'),
-    'flspeak-0.1.20-macos-amd64.dmg'
-  );
-  assert.equal(
-    getExpectedAssetFilename('android', 'arm64', 'v0.1.20'),
-    'flspeak-0.1.20-android-arm64-v8a.apk'
+    getPrimaryDownloadUrl(classified, 'macos', 'arm64'),
+    'https://github.com/Dr1mH4X/FlSpeak/releases/latest'
   );
 });
 

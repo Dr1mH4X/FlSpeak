@@ -16,7 +16,6 @@ import 'core/platform/desktop_window.dart';
 import 'core/preferences.dart';
 import 'core/providers.dart';
 import 'core/session_bootstrap.dart';
-import 'core/stream_viewer.dart';
 
 /// 桌面端解码图像内存缓存字节上限（32 MiB）。
 const int desktopImageCacheMaxBytes = 32 * 1024 * 1024;
@@ -42,7 +41,6 @@ Future<void> main() async {
     unawaited(WindowChrome.setMinimumSize(desktopMinWindowSize));
   }
   if (isAndroidPlatform()) {
-    unawaited(ensureWebRtcInitialized().catchError((Object _) {}));
     // Android 15 起系统强制 edge-to-edge；旧版本也统一成同一套 inset 行为，
     // 页面里的 SafeArea 才能在所有版本上对齐。
     await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);

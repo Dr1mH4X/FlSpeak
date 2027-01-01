@@ -1382,7 +1382,7 @@ abstract class AppLocalizations {
   /// No description provided for @chatRecipientUnavailable.
   ///
   /// In en, this message translates to:
-  /// **'Recipient is offline; choose another recipient'**
+  /// **'Recipient is offline'**
   String get chatRecipientUnavailable;
 
   /// No description provided for @chatChannelUnavailable.

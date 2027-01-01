@@ -316,7 +316,7 @@
   "serverIconRocket": "火箭",
   "serverIconScience": "探索",
   "channelIconRetry": "重新加载频道图标",
-  "chatRecipientUnavailable": "私聊对象已离线，请重新选择",
+  "chatRecipientUnavailable": "私聊对象已离线",
   "chatChannelUnavailable": "请先进入此频道再发送消息",
   "chatDirectAction": "私信",
   "pokeAction": "戳一戳",

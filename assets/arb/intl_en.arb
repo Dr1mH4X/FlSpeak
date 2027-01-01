@@ -316,7 +316,7 @@
   "serverIconRocket": "Rocket",
   "serverIconScience": "Explore",
   "channelIconRetry": "Retry channel icon",
-  "chatRecipientUnavailable": "Recipient is offline; choose another recipient",
+  "chatRecipientUnavailable": "Recipient is offline",
   "chatChannelUnavailable": "Join this channel before sending a message",
   "chatDirectAction": "Direct message",
   "pokeAction": "Poke",

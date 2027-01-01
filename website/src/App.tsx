@@ -135,7 +135,6 @@ export const App: React.FC = () => {
               selectedArch={selectedArch}
               detectedOs={detectedOs}
               onSelectPlatform={handleSelectPlatform}
-              releaseTag={manifest.tag}
               classifiedAssets={classifiedAssets}
               repoSlug={repoSlug}
               theme={theme}

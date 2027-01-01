@@ -72,6 +72,7 @@ if(TARGET flutter_webrtc_plugin)
   target_link_libraries(flutter_webrtc_plugin PRIVATE
     avrt.lib
     d3d11.lib
+    delayimp.lib
     dxgi.lib
     ksuser.lib
     mmdevapi.lib
@@ -80,6 +81,10 @@ if(TARGET flutter_webrtc_plugin)
     user32.lib
     uuid.lib
     winmm.lib
+  )
+  # 仅延迟加载 libwebrtc.dll，不启用 /DELAY:UNLOAD 以禁止显式卸载：libwebrtc 在 teardown 后仍有残留线程与观察者回调。
+  target_link_options(flutter_webrtc_plugin PRIVATE
+    "/DELAYLOAD:libwebrtc.dll"
   )
   target_compile_options(flutter_webrtc_plugin PRIVATE
     "/FI${CMAKE_CURRENT_SOURCE_DIR}/runner/webrtc_desktop_capture_override.h"
