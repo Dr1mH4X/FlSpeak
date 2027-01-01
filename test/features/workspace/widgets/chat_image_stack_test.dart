@@ -543,12 +543,27 @@ void main() {
           await secondary.up();
           await tester.pump();
           await tester.tap(find.text(l10n.commonSave));
-          for (var i = 0; i < 20 && exported.length == beforeCount; i++) {
+          var completed = false;
+          for (var i = 0; i < 50; i++) {
             await tester.pump();
+            if (exported.length > beforeCount) {
+              final entries = await tester.runAsync(
+                () => tempRoot.list().toList(),
+              );
+              if (entries!.isEmpty) {
+                completed = true;
+                break;
+              }
+            }
             await tester.runAsync(
               () => Future<void>.delayed(const Duration(milliseconds: 10)),
             );
           }
+          expect(
+            completed,
+            isTrue,
+            reason: 'timed out waiting for export and temp dir cleanup',
+          );
           await tester.pump();
         }
 
