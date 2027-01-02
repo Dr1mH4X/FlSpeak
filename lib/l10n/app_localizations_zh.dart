@@ -1161,6 +1161,12 @@ class AppLocalizationsZh extends AppLocalizations {
   String get streamExitFullscreen => '退出全屏';
 
   @override
+  String get streamWindowFullscreen => '窗口全屏';
+
+  @override
+  String get streamExitWindowFullscreen => '退出窗口全屏';
+
+  @override
   String get streamEndedStopped => '对方已结束屏幕共享';
 
   @override

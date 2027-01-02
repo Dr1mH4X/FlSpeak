@@ -40,7 +40,10 @@ mixin _StreamViewerAndroidMixin on _StreamViewerControllerBase {
       return Future<void>.value();
     }
     final desiredImmersive =
-        !forceRestore && ref.mounted && state.isActive && state.isFullScreen;
+        !forceRestore &&
+        ref.mounted &&
+        state.isActive &&
+        state.isSystemFullScreen;
     if (!forceRestore &&
         !_syncingAndroidSystemUi &&
         desiredImmersive == _androidImmersiveActive) {

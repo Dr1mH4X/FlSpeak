@@ -14,6 +14,7 @@ import 'package:flutter/foundation.dart'
     show TargetPlatform, debugDefaultTargetPlatformOverride;
 import 'package:flutter/gestures.dart'
     show PointerDeviceKind, kSecondaryMouseButton;
+import 'package:flutter/services.dart' show LogicalKeyboardKey, MethodChannel;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
@@ -21,6 +22,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:flspeak/core/models.dart';
 import 'package:flspeak/core/notices.dart';
 import 'package:flspeak/core/platform/android_app_lifecycle.dart';
+import 'package:flspeak/core/platform/desktop_window.dart';
 import 'package:flspeak/core/power_mode.dart';
 import 'package:flspeak/core/providers.dart';
 import 'package:flspeak/core/stream_publisher.dart';
@@ -359,6 +361,7 @@ Future<ProviderContainer> _mountViewerPane(
   Locale locale = const Locale('zh'),
   Size size = const Size(900, 700),
   bool disableAnimations = false,
+  Size windowControls = Size.zero,
 }) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
@@ -387,7 +390,15 @@ Future<ProviderContainer> _mountViewerPane(
         builder: (context, child) => MediaQuery(
           data: MediaQuery.of(context)
               .copyWith(disableAnimations: disableAnimations),
-          child: PrismRootScope(brightness: brightness, child: child!),
+          child: PrismRootScope(
+            brightness: brightness,
+            child: ViewScope(
+              size: size,
+              isMobile: size.width < Breakpoints.compact,
+              windowControls: windowControls,
+              child: child!,
+            ),
+          ),
         ),
         home: const _StreamViewerHost(),
       ),
@@ -1307,6 +1318,210 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();
       expect(lifecycle.keepScreenOnCalls, [true, false, true, false]);
+    },
+  );
+
+  testWidgets(
+    'desktop viewer separates window and system fullscreen toggles, preserves video stage across switches, exits on Escape, and clears macOS traffic lights for stats HUD',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      WindowChrome.resetStateForTest();
+      final setFullScreenCalls = <bool>[];
+      const windowChannel = MethodChannel('flspeak/window');
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(windowChannel, (call) async {
+            if (call.method == 'setFullScreen') {
+              setFullScreenCalls.add(call.arguments == true);
+            }
+            return null;
+          });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(windowChannel, null);
+        WindowChrome.resetStateForTest();
+      });
+
+      final bindings = _FakeBindings();
+      final container = await _mountViewerPane(
+        tester,
+        bindings: bindings,
+        locale: const Locale('en'),
+        windowControls: macOSTrafficLightsArea,
+      );
+
+      const stream = StreamView(
+        id: 'stream-desktop-modes',
+        clientId: 2,
+        name: 'Alice Desktop',
+        hasAudio: false,
+      );
+      (container.read(sessionViewProvider.notifier) as _ViewerSession)
+          .publishStreams([stream]);
+      await tester.pump();
+
+      await tester.tap(
+        find.byKey(const ValueKey('stream-watch-stream-desktop-modes')),
+      );
+      await tester.pump();
+      await container
+          .read(streamViewerProvider.notifier)
+          .handleOffer(
+            streamId: 'stream-desktop-modes',
+            sourceClientId: 2,
+            sdp: _sampleOfferSdp,
+          );
+      bindings.peers.single.onAddStream?.call(
+        _FakeMediaStream(withAudio: false),
+      );
+      await tester.pump();
+
+      expect(
+        find.byKey(const ValueKey('stream-window-fullscreen-toggle')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('stream-fullscreen-toggle')),
+        findsOneWidget,
+      );
+
+      // Enter window fullscreen -> does not invoke OS fullscreen.
+      await tester.tap(
+        find.byKey(const ValueKey('stream-window-fullscreen-toggle')),
+      );
+      await tester.pump();
+      await tester.pump();
+
+      expect(container.read(streamViewerProvider).isWindowFullScreen, isTrue);
+      expect(setFullScreenCalls, isEmpty);
+      expect(
+        find.byKey(const ValueKey('stream-fullscreen-stage')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('stream-fullscreen-mode-toggle')),
+        findsOneWidget,
+      );
+
+      // Stats HUD in macOS wide window fullscreen clears the traffic lights band.
+      container.read(streamViewerProvider.notifier).toggleQualityOverlay();
+      await tester.pump();
+      final hudTop = tester
+          .getTopLeft(find.byKey(const ValueKey('stream-quality-overlay')))
+          .dy;
+      expect(hudTop, greaterThanOrEqualTo(macOSTrafficLightsArea.height));
+
+      final videoView = find.byType(RTCVideoView);
+      final videoElement = tester.element(videoView);
+
+      // Switch window -> system fullscreen inside the stage capsule.
+      await tester.tap(
+        find.byKey(const ValueKey('stream-fullscreen-mode-toggle')),
+      );
+      await tester.pump();
+      await tester.pump();
+
+      expect(container.read(streamViewerProvider).isSystemFullScreen, isTrue);
+      expect(setFullScreenCalls, [true]);
+      expect(tester.element(videoView), same(videoElement));
+
+      // Switch system -> window fullscreen inside the stage capsule.
+      await tester.tap(
+        find.byKey(const ValueKey('stream-fullscreen-mode-toggle')),
+      );
+      await tester.pump();
+      await tester.pump();
+
+      expect(container.read(streamViewerProvider).isWindowFullScreen, isTrue);
+      expect(setFullScreenCalls, [true, false]);
+      expect(tester.element(videoView), same(videoElement));
+
+      // Escape exits window fullscreen back to inline banner.
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pump();
+      await tester.pump();
+
+      expect(
+        container.read(streamViewerProvider).fullScreenMode,
+        StreamFullScreenMode.none,
+      );
+      expect(
+        find.byKey(const ValueKey('stream-fullscreen-stage')),
+        findsNothing,
+      );
+      expect(setFullScreenCalls, [true, false]);
+    },
+  );
+
+  testWidgets(
+    'non-desktop viewer hides window fullscreen controls in inline banner and fullscreen stage',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+
+      final bindings = _FakeBindings();
+      final container = await _mountViewerPane(
+        tester,
+        bindings: bindings,
+        lifecycle: FakeAndroidAppLifecycle(),
+        locale: const Locale('en'),
+      );
+
+      const stream = StreamView(
+        id: 'stream-mobile-single-fs',
+        clientId: 2,
+        name: 'Alice Mobile',
+        hasAudio: false,
+      );
+      (container.read(sessionViewProvider.notifier) as _ViewerSession)
+          .publishStreams([stream]);
+      await tester.pump();
+
+      await tester.tap(
+        find.byKey(const ValueKey('stream-watch-stream-mobile-single-fs')),
+      );
+      await tester.pump();
+      await container
+          .read(streamViewerProvider.notifier)
+          .handleOffer(
+            streamId: 'stream-mobile-single-fs',
+            sourceClientId: 2,
+            sdp: _sampleOfferSdp,
+          );
+      bindings.peers.single.onAddStream?.call(
+        _FakeMediaStream(withAudio: false),
+      );
+      await tester.pump();
+
+      expect(
+        find.byKey(const ValueKey('stream-window-fullscreen-toggle')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('stream-fullscreen-toggle')),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.byKey(const ValueKey('stream-fullscreen-toggle')));
+      await tester.pump();
+      await tester.pump();
+
+      expect(container.read(streamViewerProvider).isSystemFullScreen, isTrue);
+      expect(
+        find.byKey(const ValueKey('stream-fullscreen-mode-toggle')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('stream-fullscreen-exit-button')),
+        findsOneWidget,
+      );
+      final exitIcon = tester.widget<Icon>(
+        find.descendant(
+          of: find.byKey(const ValueKey('stream-fullscreen-exit-button')),
+          matching: find.byType(Icon),
+        ),
+      );
+      expect(exitIcon.semanticLabel, en.streamExitFullscreen);
     },
   );
 }

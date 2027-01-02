@@ -28,6 +28,18 @@ part 'stream_viewer_webrtc.dart';
 /// Reason why a screen share viewing session ended or failed.
 enum StreamEndNotice { stopped, rejected, removed, negotiationFailed }
 
+/// Fullscreen presentation mode for the screen-share viewer.
+enum StreamFullScreenMode {
+  /// Embedded inside the channel stream banner.
+  none,
+
+  /// Fills the current application window without changing OS window state.
+  window,
+
+  /// Fills the application window and enters OS fullscreen or Android immersive mode.
+  screen,
+}
+
 /// Immutable state for the screen-share viewer.
 @immutable
 class StreamViewerState {
@@ -38,10 +50,15 @@ class StreamViewerState {
     this.isConnecting = false,
     this.hasVideo = false,
     this.volume = 1.0,
-    this.isFullScreen = false,
+    StreamFullScreenMode? fullScreenMode,
+    bool isFullScreen = false,
     this.showQualityOverlay = false,
     this.endNotice,
-  });
+  }) : fullScreenMode =
+           fullScreenMode ??
+           (isFullScreen
+               ? StreamFullScreenMode.screen
+               : StreamFullScreenMode.none);
 
   final String? streamId;
   final int? sourceClientId;
@@ -49,13 +66,19 @@ class StreamViewerState {
   final bool isConnecting;
   final bool hasVideo;
   final double volume;
-  final bool isFullScreen;
+  final StreamFullScreenMode fullScreenMode;
   final bool showQualityOverlay;
   final StreamEndNotice? endNotice;
 
   bool get isActive => streamId != null;
 
   bool get isMuted => volume <= 0.0;
+
+  bool get isFullScreen => fullScreenMode != StreamFullScreenMode.none;
+
+  bool get isWindowFullScreen => fullScreenMode == StreamFullScreenMode.window;
+
+  bool get isSystemFullScreen => fullScreenMode == StreamFullScreenMode.screen;
 
   StreamViewerState copyWith({
     String? streamId,
@@ -67,11 +90,19 @@ class StreamViewerState {
     bool? isConnecting,
     bool? hasVideo,
     double? volume,
+    StreamFullScreenMode? fullScreenMode,
     bool? isFullScreen,
     bool? showQualityOverlay,
     StreamEndNotice? endNotice,
     bool clearEndNotice = false,
   }) {
+    final nextFullScreenMode =
+        fullScreenMode ??
+        (isFullScreen == null
+            ? this.fullScreenMode
+            : (isFullScreen
+                  ? StreamFullScreenMode.screen
+                  : StreamFullScreenMode.none));
     return StreamViewerState(
       streamId: clearStreamId ? null : (streamId ?? this.streamId),
       sourceClientId: clearSourceClientId
@@ -81,7 +112,7 @@ class StreamViewerState {
       isConnecting: isConnecting ?? this.isConnecting,
       hasVideo: hasVideo ?? this.hasVideo,
       volume: volume ?? this.volume,
-      isFullScreen: isFullScreen ?? this.isFullScreen,
+      fullScreenMode: nextFullScreenMode,
       showQualityOverlay: showQualityOverlay ?? this.showQualityOverlay,
       endNotice: clearEndNotice ? null : (endNotice ?? this.endNotice),
     );
@@ -124,7 +155,9 @@ abstract class _StreamViewerControllerBase extends Notifier<StreamViewerState> {
   bool _remoteDescriptionSet = false;
   bool _answerSent = false;
   bool _windowWasFullScreenBeforeStream = false;
-  bool _changingWindowFullScreen = false;
+  int _windowFullScreenMutationDepth = 0;
+  int _fullScreenTransitionSeq = 0;
+  bool get _changingWindowFullScreen => _windowFullScreenMutationDepth > 0;
   int _videoSurfaceCount = 0;
   bool _isForeground = true;
   bool _keepScreenOn = false;
@@ -143,6 +176,15 @@ abstract class _StreamViewerControllerBase extends Notifier<StreamViewerState> {
   bool get isQualityStatsPollingActive => _qualityStatsTimer != null;
 
   bool _isCurrentGeneration(int generation) => _generation == generation;
+
+  Future<void> _setNativeWindowFullScreen(bool value) async {
+    _windowFullScreenMutationDepth++;
+    try {
+      await WindowChrome.setFullScreen(value);
+    } finally {
+      _windowFullScreenMutationDepth--;
+    }
+  }
 
   void _syncQualityStatsPolling();
   Future<void> _syncRemoteAudioVolume();
@@ -170,9 +212,11 @@ class StreamViewerController extends _StreamViewerControllerBase
 
     void handleWindowFullScreenChanged() {
       if (_changingWindowFullScreen || !ref.mounted) return;
-      if (!WindowChrome.fullScreen.value && state.isFullScreen) {
+      if (!WindowChrome.fullScreen.value &&
+          state.fullScreenMode == StreamFullScreenMode.screen) {
+        _fullScreenTransitionSeq++;
         _windowWasFullScreenBeforeStream = false;
-        state = state.copyWith(isFullScreen: false);
+        state = state.copyWith(fullScreenMode: StreamFullScreenMode.none);
         unawaited(_syncAndroidSystemUi());
       }
     }
@@ -210,7 +254,7 @@ class StreamViewerController extends _StreamViewerControllerBase
       sourceClientId: sourceClientId,
       isConnecting: true,
       volume: state.volume,
-      isFullScreen: state.isFullScreen,
+      fullScreenMode: state.fullScreenMode,
     );
     _syncKeepScreenOn();
   }
@@ -299,10 +343,12 @@ class StreamViewerController extends _StreamViewerControllerBase
       );
     }
     final closeGeneration = ++_generation;
+    final fullScreenSeq = ++_fullScreenTransitionSeq;
     final preserveVolume = state.volume;
-    final wasFullScreen = state.isFullScreen;
+    final wasSystemFullScreen =
+        state.fullScreenMode == StreamFullScreenMode.screen;
     final shouldExitNativeWindow =
-        wasFullScreen && !_windowWasFullScreenBeforeStream;
+        wasSystemFullScreen && !_windowWasFullScreenBeforeStream;
     _windowWasFullScreenBeforeStream = false;
     await _disposeResources(bumpGeneration: false);
     if (!_isCurrentGeneration(closeGeneration) || !ref.mounted) {
@@ -311,13 +357,11 @@ class StreamViewerController extends _StreamViewerControllerBase
     state = StreamViewerState(volume: preserveVolume, endNotice: endNotice);
     _syncKeepScreenOn();
     await _syncAndroidSystemUi();
+    if (_fullScreenTransitionSeq != fullScreenSeq || !ref.mounted) {
+      return;
+    }
     if (shouldExitNativeWindow && WindowChrome.fullScreen.value) {
-      _changingWindowFullScreen = true;
-      try {
-        await WindowChrome.setFullScreen(false);
-      } finally {
-        _changingWindowFullScreen = false;
-      }
+      await _setNativeWindowFullScreen(false);
     }
   }
 }

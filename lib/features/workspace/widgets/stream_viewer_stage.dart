@@ -6,12 +6,14 @@ class _StreamVideoCanvas extends StatelessWidget {
     required this.viewer,
     required this.connectingLabel,
     required this.onToggleQualityOverlay,
+    this.qualityOverlayTopInset = 10.0,
   });
 
   final RTCVideoRenderer? renderer;
   final StreamViewerState viewer;
   final String connectingLabel;
   final VoidCallback onToggleQualityOverlay;
+  final double qualityOverlayTopInset;
 
   @override
   Widget build(BuildContext context) {
@@ -61,7 +63,11 @@ class _StreamVideoCanvas extends StatelessWidget {
         children: [
           videoSurface,
           if (viewer.showQualityOverlay)
-            const Positioned(top: 10, left: 10, child: _StreamQualityOverlay()),
+            Positioned(
+              top: qualityOverlayTopInset,
+              left: 10,
+              child: const _StreamQualityOverlay(),
+            ),
         ],
       ),
     );
@@ -200,6 +206,7 @@ class _StreamFullscreenStage extends ConsumerStatefulWidget {
     required this.onToggleMute,
     required this.onVolumeChanged,
     required this.onToggleQualityOverlay,
+    this.onSetFullScreenMode,
     required this.onExitFullScreen,
     required this.onCloseStream,
   });
@@ -210,6 +217,7 @@ class _StreamFullscreenStage extends ConsumerStatefulWidget {
   final VoidCallback onToggleMute;
   final ValueChanged<double> onVolumeChanged;
   final VoidCallback onToggleQualityOverlay;
+  final ValueChanged<StreamFullScreenMode>? onSetFullScreenMode;
   final VoidCallback onExitFullScreen;
   final VoidCallback onCloseStream;
 
@@ -377,6 +385,12 @@ class _StreamFullscreenStageState
     final animationDuration = reducedMotion
         ? Duration.zero
         : Motion.effectsDefault;
+    final isWindowFullScreen = widget.viewer.isWindowFullScreen;
+    final onSetFullScreenMode = widget.onSetFullScreenMode;
+    final windowControls = ViewScope.windowControlsOf(context);
+    final qualityOverlayTopInset = windowControls.isEmpty
+        ? 10.0
+        : windowControls.height + 10.0;
 
     final controlsCapsule = MouseRegion(
       onEnter: (_) => _handleControlsPointerEnter(),
@@ -480,14 +494,37 @@ class _StreamFullscreenStageState
                         : l10n.streamQualityStatsShow,
                   ),
                 ),
+                if (onSetFullScreenMode != null)
+                  IconButton(
+                    key: const ValueKey('stream-fullscreen-mode-toggle'),
+                    onPressed: () => onSetFullScreenMode(
+                      isWindowFullScreen
+                          ? StreamFullScreenMode.screen
+                          : StreamFullScreenMode.window,
+                    ),
+                    icon: Icon(
+                      isWindowFullScreen
+                          ? Icons.fullscreen_rounded
+                          : Icons.fit_screen_rounded,
+                      size: IconSizes.medium,
+                      color: Colors.white70,
+                      semanticLabel: isWindowFullScreen
+                          ? l10n.streamFullscreen
+                          : l10n.streamWindowFullscreen,
+                    ),
+                  ),
                 IconButton(
                   key: const ValueKey('stream-fullscreen-exit-button'),
                   onPressed: widget.onExitFullScreen,
                   icon: Icon(
-                    Icons.fullscreen_exit_rounded,
+                    isWindowFullScreen
+                        ? Icons.close_fullscreen_rounded
+                        : Icons.fullscreen_exit_rounded,
                     size: IconSizes.medium,
                     color: Colors.white70,
-                    semanticLabel: l10n.streamExitFullscreen,
+                    semanticLabel: isWindowFullScreen
+                        ? l10n.streamExitWindowFullscreen
+                        : l10n.streamExitFullscreen,
                   ),
                 ),
                 IconButton(
@@ -540,6 +577,7 @@ class _StreamFullscreenStageState
                       viewer: widget.viewer,
                       connectingLabel: l10n.streamConnecting,
                       onToggleQualityOverlay: widget.onToggleQualityOverlay,
+                      qualityOverlayTopInset: qualityOverlayTopInset,
                     ),
                   ),
                   Positioned(

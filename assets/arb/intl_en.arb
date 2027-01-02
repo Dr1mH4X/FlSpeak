@@ -611,6 +611,8 @@
   "streamCollapse": "Collapse stream",
   "streamFullscreen": "Enter fullscreen",
   "streamExitFullscreen": "Exit fullscreen",
+  "streamWindowFullscreen": "Window fullscreen",
+  "streamExitWindowFullscreen": "Exit window fullscreen",
   "streamEndedStopped": "Screen share has ended",
   "streamEndedRejected": "Watch request was declined",
   "streamEndedRemoved": "Removed from screen share",

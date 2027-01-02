@@ -18,6 +18,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 import '../../../core/models.dart';
 import '../../../core/notices.dart';
+import '../../../core/platform/desktop_window.dart';
 import '../../../core/power_mode.dart';
 import '../../../core/preferences.dart';
 import '../../../core/providers.dart';
@@ -523,6 +524,7 @@ class _RemoteStreamBannerState extends ConsumerState<_RemoteStreamBanner> {
     final viewportSize = MediaQuery.sizeOf(context);
     final viewportHeight = viewportSize.height;
     final compact = viewportSize.width < Breakpoints.compact;
+    final isDesktop = isDesktopWindowPlatform();
     final stageHeight =
         widget.stageHeight ??
         math.min(216.0, math.max(100.0, (viewportHeight - 290.0) * 0.45));
@@ -544,15 +546,29 @@ class _RemoteStreamBannerState extends ConsumerState<_RemoteStreamBanner> {
             TonalButtonGroup(
               size: TonalButtonSize.compact,
               children: [
+                if (isDesktop)
+                  IconButton(
+                    key: const ValueKey('stream-window-fullscreen-toggle'),
+                    onPressed: viewerController.toggleWindowFullScreen,
+                    icon: Icon(
+                      viewer.isWindowFullScreen
+                          ? Icons.close_fullscreen_rounded
+                          : Icons.fit_screen_rounded,
+                      size: IconSizes.medium,
+                      semanticLabel: viewer.isWindowFullScreen
+                          ? l10n.streamExitWindowFullscreen
+                          : l10n.streamWindowFullscreen,
+                    ),
+                  ),
                 IconButton(
                   key: const ValueKey('stream-fullscreen-toggle'),
-                  onPressed: viewerController.toggleFullScreen,
+                  onPressed: viewerController.toggleSystemFullScreen,
                   icon: Icon(
-                    viewer.isFullScreen
+                    viewer.isSystemFullScreen
                         ? Icons.fullscreen_exit_rounded
                         : Icons.fullscreen_rounded,
                     size: IconSizes.medium,
-                    semanticLabel: viewer.isFullScreen
+                    semanticLabel: viewer.isSystemFullScreen
                         ? l10n.streamExitFullscreen
                         : l10n.streamFullscreen,
                   ),
@@ -616,8 +632,12 @@ class _RemoteStreamBannerState extends ConsumerState<_RemoteStreamBanner> {
         onVolumeChanged: (value) =>
             unawaited(viewerController.setVolume(value)),
         onToggleQualityOverlay: viewerController.toggleQualityOverlay,
-        onExitFullScreen: () =>
-            unawaited(viewerController.setFullScreen(false)),
+        onSetFullScreenMode: isDesktop
+            ? (mode) => unawaited(viewerController.setFullScreenMode(mode))
+            : null,
+        onExitFullScreen: () => unawaited(
+          viewerController.setFullScreenMode(StreamFullScreenMode.none),
+        ),
         onCloseStream: () => unawaited(
           sessionController.leaveStream(viewer.streamId ?? stream.id),
         ),

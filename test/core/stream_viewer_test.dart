@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flspeak/core/platform/desktop_window.dart';
 import 'package:flspeak/core/power_mode.dart';
 import 'package:flspeak/core/providers.dart';
 import 'package:flspeak/core/stream_viewer.dart';
@@ -2778,34 +2779,37 @@ void main() {
       expect(lifecycle.keepScreenOnCalls, [true, false]);
     });
 
-    test('non-Android keep-screen-on does not invoke lifecycle channel', () async {
-      usePlatform(TargetPlatform.macOS);
-      final events = StreamController<CoreEvent>.broadcast();
-      final core = _FakeCoreSession(events);
-      final bindings = _FakeWebRtcBindings();
-      final lifecycle = FakeAndroidAppLifecycle();
-      final container = ProviderContainer(
-        overrides: [
-          coreSessionProvider.overrideWithValue(core),
-          webRtcBindingsProvider.overrideWithValue(bindings),
-          androidAppLifecycleProvider.overrideWithValue(lifecycle),
-        ],
-      );
-      addTearDown(() async {
-        await events.close();
-        container.dispose();
-      });
+    test(
+      'non-Android keep-screen-on does not invoke lifecycle channel',
+      () async {
+        usePlatform(TargetPlatform.macOS);
+        final events = StreamController<CoreEvent>.broadcast();
+        final core = _FakeCoreSession(events);
+        final bindings = _FakeWebRtcBindings();
+        final lifecycle = FakeAndroidAppLifecycle();
+        final container = ProviderContainer(
+          overrides: [
+            coreSessionProvider.overrideWithValue(core),
+            webRtcBindingsProvider.overrideWithValue(bindings),
+            androidAppLifecycleProvider.overrideWithValue(lifecycle),
+          ],
+        );
+        addTearDown(() async {
+          await events.close();
+          container.dispose();
+        });
 
-      final viewer = container.read(streamViewerProvider.notifier);
-      await viewer.handleOffer(
-        streamId: 'stream-macos-keep-on',
-        sourceClientId: 7,
-        sdp: _sampleOfferSdp,
-      );
-      viewer.attachVideoSurface();
-      viewer.detachVideoSurface();
-      expect(lifecycle.keepScreenOnCalls, isEmpty);
-    });
+        final viewer = container.read(streamViewerProvider.notifier);
+        await viewer.handleOffer(
+          streamId: 'stream-macos-keep-on',
+          sourceClientId: 7,
+          sdp: _sampleOfferSdp,
+        );
+        viewer.attachVideoSurface();
+        viewer.detachVideoSurface();
+        expect(lifecycle.keepScreenOnCalls, isEmpty);
+      },
+    );
 
     test('disables keep-screen-on on background/sleep AppPowerMode and restores on foreground', () async {
       usePlatform(TargetPlatform.android);
@@ -2933,9 +2937,7 @@ void main() {
       );
       await _pumpEventQueue();
       expect(lifecycle.keepScreenOnCalls, [true]);
-      events.add(
-        const CoreEvent.state(state: CoreSessionState.disconnected()),
-      );
+      events.add(const CoreEvent.state(state: CoreSessionState.disconnected()));
       await _pumpEventQueue();
       expect(lifecycle.keepScreenOnCalls, [true, false]);
 
@@ -3094,6 +3096,320 @@ void main() {
       await viewer.setFullScreen(true);
       await viewer.setFullScreen(false);
       expect(lifecycle.immersiveSystemUiCalls, isEmpty);
+    });
+  });
+
+  group('StreamFullScreenMode & WindowChrome coordination', () {
+    List<bool> mockWindowChannel() {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      WindowChrome.resetStateForTest();
+      final setFullScreenCalls = <bool>[];
+      const channel = MethodChannel('flspeak/window');
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            if (call.method == 'setFullScreen') {
+              setFullScreenCalls.add(call.arguments == true);
+            }
+            return null;
+          });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, null);
+        WindowChrome.resetStateForTest();
+      });
+      return setFullScreenCalls;
+    }
+
+    test('window mode never calls WindowChrome.setFullScreen and ignores external false updates', () async {
+      final setFullScreenCalls = mockWindowChannel();
+      final events = StreamController<CoreEvent>.broadcast();
+      final core = _FakeCoreSession(events);
+      final bindings = _FakeWebRtcBindings();
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(core),
+          webRtcBindingsProvider.overrideWithValue(bindings),
+        ],
+      );
+      addTearDown(() async {
+        await events.close();
+        container.dispose();
+      });
+
+      final viewer = container.read(streamViewerProvider.notifier);
+      await viewer.handleOffer(
+        streamId: 'stream-win-fs',
+        sourceClientId: 7,
+        sdp: _sampleOfferSdp,
+      );
+
+      await viewer.setFullScreenMode(StreamFullScreenMode.window);
+      expect(
+        container.read(streamViewerProvider).fullScreenMode,
+        StreamFullScreenMode.window,
+      );
+      expect(container.read(streamViewerProvider).isFullScreen, isTrue);
+      expect(container.read(streamViewerProvider).isWindowFullScreen, isTrue);
+      expect(container.read(streamViewerProvider).isSystemFullScreen, isFalse);
+      expect(setFullScreenCalls, isEmpty);
+
+      // External OS fullscreen=false notifications must not kick out window mode.
+      WindowChrome.fullScreen.value = true;
+      WindowChrome.fullScreen.value = false;
+      expect(
+        container.read(streamViewerProvider).fullScreenMode,
+        StreamFullScreenMode.window,
+      );
+
+      // Exiting window mode or closing session leaves OS window untouched.
+      await viewer.setFullScreenMode(StreamFullScreenMode.none);
+      expect(
+        container.read(streamViewerProvider).fullScreenMode,
+        StreamFullScreenMode.none,
+      );
+      expect(setFullScreenCalls, isEmpty);
+
+      await viewer.toggleWindowFullScreen();
+      expect(container.read(streamViewerProvider).isWindowFullScreen, isTrue);
+      await viewer.closeSession();
+      expect(
+        container.read(streamViewerProvider).fullScreenMode,
+        StreamFullScreenMode.none,
+      );
+      expect(setFullScreenCalls, isEmpty);
+    });
+
+    test('transitions between window and screen update OS fullscreen only when owned', () async {
+      final setFullScreenCalls = mockWindowChannel();
+      final events = StreamController<CoreEvent>.broadcast();
+      final core = _FakeCoreSession(events);
+      final bindings = _FakeWebRtcBindings();
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(core),
+          webRtcBindingsProvider.overrideWithValue(bindings),
+        ],
+      );
+      addTearDown(() async {
+        await events.close();
+        container.dispose();
+      });
+
+      final viewer = container.read(streamViewerProvider.notifier);
+      await viewer.handleOffer(
+        streamId: 'stream-mode-switch',
+        sourceClientId: 7,
+        sdp: _sampleOfferSdp,
+      );
+
+      // window -> screen enters OS fullscreen.
+      await viewer.setFullScreenMode(StreamFullScreenMode.window);
+      await viewer.setFullScreenMode(StreamFullScreenMode.screen);
+      expect(container.read(streamViewerProvider).isSystemFullScreen, isTrue);
+      expect(WindowChrome.fullScreen.value, isTrue);
+      expect(setFullScreenCalls, [true]);
+
+      // screen -> window exits OS fullscreen we entered and stays in window mode.
+      await viewer.setFullScreenMode(StreamFullScreenMode.window);
+      expect(container.read(streamViewerProvider).isWindowFullScreen, isTrue);
+      expect(WindowChrome.fullScreen.value, isFalse);
+      expect(setFullScreenCalls, [true, false]);
+
+      // Pre-existing OS fullscreen is preserved across screen -> window, screen -> none, and closeSession.
+      setFullScreenCalls.clear();
+      WindowChrome.fullScreen.value = true;
+      await viewer.setFullScreenMode(StreamFullScreenMode.screen);
+      expect(setFullScreenCalls, isEmpty);
+      await viewer.setFullScreenMode(StreamFullScreenMode.window);
+      expect(container.read(streamViewerProvider).isWindowFullScreen, isTrue);
+      expect(WindowChrome.fullScreen.value, isTrue);
+      expect(setFullScreenCalls, isEmpty);
+
+      await viewer.setFullScreenMode(StreamFullScreenMode.screen);
+      await viewer.setFullScreenMode(StreamFullScreenMode.none);
+      expect(WindowChrome.fullScreen.value, isTrue);
+      expect(setFullScreenCalls, isEmpty);
+
+      await viewer.setFullScreenMode(StreamFullScreenMode.screen);
+      await viewer.closeSession();
+      expect(WindowChrome.fullScreen.value, isTrue);
+      expect(setFullScreenCalls, isEmpty);
+    });
+
+    test('external OS fullscreen exit leaves screen mode, and prepareWatch preserves window mode', () async {
+      final setFullScreenCalls = mockWindowChannel();
+      final events = StreamController<CoreEvent>.broadcast();
+      final core = _FakeCoreSession(events);
+      final bindings = _FakeWebRtcBindings();
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(core),
+          webRtcBindingsProvider.overrideWithValue(bindings),
+        ],
+      );
+      addTearDown(() async {
+        await events.close();
+        container.dispose();
+      });
+
+      final viewer = container.read(streamViewerProvider.notifier);
+      await viewer.handleOffer(
+        streamId: 'stream-ext-exit',
+        sourceClientId: 7,
+        sdp: _sampleOfferSdp,
+      );
+
+      await viewer.setFullScreenMode(StreamFullScreenMode.screen);
+      expect(WindowChrome.fullScreen.value, isTrue);
+      expect(setFullScreenCalls, [true]);
+
+      WindowChrome.fullScreen.value = false;
+      expect(
+        container.read(streamViewerProvider).fullScreenMode,
+        StreamFullScreenMode.none,
+      );
+
+      await viewer.setFullScreenMode(StreamFullScreenMode.window);
+      await viewer.prepareWatch(streamId: 'stream-next', sourceClientId: 8);
+      expect(
+        container.read(streamViewerProvider).fullScreenMode,
+        StreamFullScreenMode.window,
+      );
+
+      // handleOffer must keep window fullscreen instead of promoting to screen mode.
+      await viewer.handleOffer(
+        streamId: 'stream-next',
+        sourceClientId: 8,
+        sdp: _sampleOfferSdp,
+      );
+      expect(
+        container.read(streamViewerProvider).fullScreenMode,
+        StreamFullScreenMode.window,
+      );
+      expect(WindowChrome.fullScreen.value, isFalse);
+      expect(setFullScreenCalls, [true]);
+
+      await viewer.closeSession();
+      expect(setFullScreenCalls, [true]);
+
+      // Boolean compatibility on StreamViewerState.copyWith remains intact.
+      const base = StreamViewerState();
+      expect(
+        base.copyWith(isFullScreen: true).fullScreenMode,
+        StreamFullScreenMode.screen,
+      );
+      expect(
+        base
+            .copyWith(fullScreenMode: StreamFullScreenMode.window)
+            .copyWith(isFullScreen: false)
+            .fullScreenMode,
+        StreamFullScreenMode.none,
+      );
+    });
+
+    test('closeSession during Android immersive sync cancels pending OS fullscreen entry', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final setFullScreenCalls = mockWindowChannel();
+      final immersiveCompleter = Completer<void>();
+      final lifecycle = FakeAndroidAppLifecycle(
+        onSetImmersiveSystemUi: (enabled) =>
+            enabled ? immersiveCompleter.future : Future<void>.value(),
+      );
+      final events = StreamController<CoreEvent>.broadcast();
+      final core = _FakeCoreSession(events);
+      final bindings = _FakeWebRtcBindings();
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(core),
+          webRtcBindingsProvider.overrideWithValue(bindings),
+          androidAppLifecycleProvider.overrideWithValue(lifecycle),
+        ],
+      );
+      addTearDown(() async {
+        await events.close();
+        container.dispose();
+      });
+
+      final viewer = container.read(streamViewerProvider.notifier);
+      await viewer.handleOffer(
+        streamId: 'stream-race',
+        sourceClientId: 7,
+        sdp: _sampleOfferSdp,
+      );
+
+      // Window mode never turns on Android immersive system UI.
+      await viewer.setFullScreenMode(StreamFullScreenMode.window);
+      expect(lifecycle.immersiveSystemUiCalls, isEmpty);
+
+      final enterFuture = viewer.setFullScreenMode(StreamFullScreenMode.screen);
+      final closeFuture = viewer.closeSession();
+      immersiveCompleter.complete();
+      await Future.wait([enterFuture, closeFuture]);
+
+      expect(
+        container.read(streamViewerProvider).fullScreenMode,
+        StreamFullScreenMode.none,
+      );
+      expect(setFullScreenCalls, isEmpty);
+    });
+
+    test('switching screen -> window while OS setFullScreen(true) is in flight reverts OS fullscreen', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      WindowChrome.resetStateForTest();
+      final enterCompleter = Completer<void>();
+      final setFullScreenCalls = <bool>[];
+      const channel = MethodChannel('flspeak/window');
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            if (call.method == 'setFullScreen') {
+              final value = call.arguments == true;
+              setFullScreenCalls.add(value);
+              if (value) {
+                await enterCompleter.future;
+              }
+            }
+            return null;
+          });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, null);
+        WindowChrome.resetStateForTest();
+      });
+
+      final events = StreamController<CoreEvent>.broadcast();
+      final core = _FakeCoreSession(events);
+      final bindings = _FakeWebRtcBindings();
+      final container = ProviderContainer(
+        overrides: [
+          coreSessionProvider.overrideWithValue(core),
+          webRtcBindingsProvider.overrideWithValue(bindings),
+        ],
+      );
+      addTearDown(() async {
+        await events.close();
+        container.dispose();
+      });
+
+      final viewer = container.read(streamViewerProvider.notifier);
+      await viewer.handleOffer(
+        streamId: 'stream-flight',
+        sourceClientId: 7,
+        sdp: _sampleOfferSdp,
+      );
+
+      final enterFuture = viewer.setFullScreenMode(StreamFullScreenMode.screen);
+      await _pumpEventQueue();
+      await viewer.setFullScreenMode(StreamFullScreenMode.window);
+      enterCompleter.complete();
+      await enterFuture;
+
+      expect(
+        container.read(streamViewerProvider).fullScreenMode,
+        StreamFullScreenMode.window,
+      );
+      expect(WindowChrome.fullScreen.value, isFalse);
+      expect(setFullScreenCalls, [true, false]);
     });
   });
 }

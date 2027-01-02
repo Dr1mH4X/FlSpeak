@@ -36,7 +36,7 @@ mixin _StreamViewerWebRtcMixin on _StreamViewerControllerBase {
       isConnecting: true,
       hasVideo: false,
       volume: state.volume,
-      isFullScreen: state.isFullScreen,
+      fullScreenMode: state.fullScreenMode,
     );
     _syncKeepScreenOn();
 

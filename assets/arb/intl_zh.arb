@@ -611,6 +611,8 @@
   "streamCollapse": "收起画面",
   "streamFullscreen": "全屏观看",
   "streamExitFullscreen": "退出全屏",
+  "streamWindowFullscreen": "窗口全屏",
+  "streamExitWindowFullscreen": "退出窗口全屏",
   "streamEndedStopped": "对方已结束屏幕共享",
   "streamEndedRejected": "观看请求被拒绝",
   "streamEndedRemoved": "已从屏幕共享中移除",

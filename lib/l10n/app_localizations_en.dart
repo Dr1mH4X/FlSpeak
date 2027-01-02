@@ -1193,6 +1193,12 @@ class AppLocalizationsEn extends AppLocalizations {
   String get streamExitFullscreen => 'Exit fullscreen';
 
   @override
+  String get streamWindowFullscreen => 'Window fullscreen';
+
+  @override
+  String get streamExitWindowFullscreen => 'Exit window fullscreen';
+
+  @override
   String get streamEndedStopped => 'Screen share has ended';
 
   @override

@@ -107,42 +107,76 @@ mixin _StreamViewerControlsMixin on _StreamViewerControllerBase {
     }
   }
 
+  /// Toggles whether the viewer stage fills the current application window
+  /// without entering OS screen fullscreen.
+  Future<void> toggleWindowFullScreen() async {
+    await setFullScreenMode(
+      state.isWindowFullScreen
+          ? StreamFullScreenMode.none
+          : StreamFullScreenMode.window,
+    );
+  }
+
   /// Toggles whether the viewer stage occupies OS screen fullscreen.
+  Future<void> toggleSystemFullScreen() async {
+    await setFullScreenMode(
+      state.isSystemFullScreen
+          ? StreamFullScreenMode.none
+          : StreamFullScreenMode.screen,
+    );
+  }
+
+  /// Toggles whether the viewer stage occupies fullscreen presentation.
   Future<void> toggleFullScreen() async {
     await setFullScreen(!state.isFullScreen);
   }
 
   /// Enters or exits OS screen fullscreen for the active stream viewer.
   Future<void> setFullScreen(bool fullScreen) async {
-    if (state.isFullScreen == fullScreen) return;
-    if (fullScreen && !state.isActive) return;
+    await setFullScreenMode(
+      fullScreen ? StreamFullScreenMode.screen : StreamFullScreenMode.none,
+    );
+  }
 
-    if (fullScreen) {
-      _windowWasFullScreenBeforeStream = WindowChrome.fullScreen.value;
-      state = state.copyWith(isFullScreen: true);
+  /// Sets the fullscreen presentation mode for the active stream viewer.
+  Future<void> setFullScreenMode(StreamFullScreenMode mode) async {
+    final previous = state.fullScreenMode;
+    if (previous == mode) return;
+    if (mode != StreamFullScreenMode.none && !state.isActive) return;
+
+    final seq = ++_fullScreenTransitionSeq;
+    if (mode == StreamFullScreenMode.screen) {
+      final shouldEnterNativeWindow = !WindowChrome.fullScreen.value;
+      _windowWasFullScreenBeforeStream = !shouldEnterNativeWindow;
+      state = state.copyWith(fullScreenMode: StreamFullScreenMode.screen);
       await _syncAndroidSystemUi();
-      if (!_windowWasFullScreenBeforeStream) {
-        _changingWindowFullScreen = true;
-        try {
-          await WindowChrome.setFullScreen(true);
-        } finally {
-          _changingWindowFullScreen = false;
+      if (_fullScreenTransitionSeq != seq || !ref.mounted) {
+        return;
+      }
+      if (shouldEnterNativeWindow) {
+        await _setNativeWindowFullScreen(true);
+        if (_fullScreenTransitionSeq != seq &&
+            ref.mounted &&
+            state.fullScreenMode != StreamFullScreenMode.screen &&
+            !_windowWasFullScreenBeforeStream &&
+            WindowChrome.fullScreen.value) {
+          await _setNativeWindowFullScreen(false);
         }
       }
       return;
     }
 
-    final shouldExitNativeWindow = !_windowWasFullScreenBeforeStream;
+    final shouldExitNativeWindow =
+        previous == StreamFullScreenMode.screen &&
+        !_windowWasFullScreenBeforeStream;
     _windowWasFullScreenBeforeStream = false;
-    state = state.copyWith(isFullScreen: false);
+    state = state.copyWith(fullScreenMode: mode);
     await _syncAndroidSystemUi();
+    if (_fullScreenTransitionSeq != seq || !ref.mounted) {
+      return;
+    }
     if (shouldExitNativeWindow && WindowChrome.fullScreen.value) {
-      _changingWindowFullScreen = true;
-      try {
-        await WindowChrome.setFullScreen(false);
-      } finally {
-        _changingWindowFullScreen = false;
-      }
+      await _setNativeWindowFullScreen(false);
     }
   }
 

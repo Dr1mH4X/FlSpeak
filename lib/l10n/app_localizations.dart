@@ -2249,6 +2249,18 @@ abstract class AppLocalizations {
   /// **'Exit fullscreen'**
   String get streamExitFullscreen;
 
+  /// No description provided for @streamWindowFullscreen.
+  ///
+  /// In en, this message translates to:
+  /// **'Window fullscreen'**
+  String get streamWindowFullscreen;
+
+  /// No description provided for @streamExitWindowFullscreen.
+  ///
+  /// In en, this message translates to:
+  /// **'Exit window fullscreen'**
+  String get streamExitWindowFullscreen;
+
   /// No description provided for @streamEndedStopped.
   ///
   /// In en, this message translates to:
