@@ -1,3 +1,7 @@
+import 'dart:async';
+
+import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart'
     hide ButtonStyle, FilledButton, IconButton, PopupMenuItem, TextButton;
 
@@ -408,8 +412,12 @@ class ModalActionBar extends StatelessWidget {
 
 /// 全应用唯一的二级（弹出）菜单实现，所有弹出菜单都走这里，保证行为一致。
 ///
-/// - 右键与长按菜单：[openOnSecondaryTap] 为 true 时由 [ContextMenuRegion]
-///   在触发点呼出 [PopupMenu]；[enabled] 为 false 不响应。
+/// - 静态菜单：默认构造 [SecondaryMenu] 传入 [items]。
+/// - 实时菜单：[SecondaryMenu.live] 传入 [livePopupBuilder]，允许已打开浮层随外部订阅刷新；
+///   [enabled] 为 false 不响应并关闭已开菜单。
+/// - 右键与长按菜单：[openOnSecondaryTap] 为 true 时在触发点呼出菜单；
+///   传入 [openOnPrimaryTap]（仅 [SecondaryMenu.live] 且需同时开启 [openOnSecondaryTap]）
+///   可同时支持主点击在锚点展开。
 /// - 小屏「更多」按钮：传入 [moreSemanticLabel] 时，仅在窄屏（`< 768`）行尾
 ///   渲染竖向三点按钮，并经 [PopupAnchor] 锚定在按钮自身位置打开菜单；
 ///   桌面宽屏不渲染三点按钮，直接由整行右键呼出。
@@ -417,22 +425,42 @@ class ModalActionBar extends StatelessWidget {
 ///   由子组件决定打开时机。
 class SecondaryMenu extends StatelessWidget {
   const SecondaryMenu({
-    required this.items,
+    required List<PopupMenuItem> this.items,
     required this.builder,
     this.openOnSecondaryTap = false,
     this.enabled = true,
     this.moreSemanticLabel,
     this.morePadding = EdgeInsets.zero,
     super.key,
-  });
+  }) : livePopupBuilder = null,
+       openOnPrimaryTap = false;
 
-  /// 菜单项，使用 `prism_ui` [PopupMenuItem]。
-  final List<PopupMenuItem> items;
+  const SecondaryMenu.live({
+    required WidgetBuilder this.livePopupBuilder,
+    required this.builder,
+    this.openOnSecondaryTap = false,
+    this.openOnPrimaryTap = false,
+    this.enabled = true,
+    this.moreSemanticLabel,
+    this.morePadding = EdgeInsets.zero,
+    super.key,
+  }) : assert(
+         !openOnPrimaryTap || openOnSecondaryTap,
+         'openOnPrimaryTap requires openOnSecondaryTap',
+       ),
+       items = null;
 
-  /// 菜单锚定的内容；[openOnSecondaryTap] 为 false 时注入打开回调。
+  /// 静态菜单项，使用 `prism_ui` [PopupMenuItem]；仅默认构造可用。
+  final List<PopupMenuItem>? items;
+
+  /// 实时菜单构建器；仅 [SecondaryMenu.live] 可用。
+  final WidgetBuilder? livePopupBuilder;
+
+  /// 菜单锚定的内容；未启用纯右键模式时注入打开回调。
   final Widget Function(BuildContext context, PopupOpen? openMenu) builder;
 
   final bool openOnSecondaryTap;
+  final bool openOnPrimaryTap;
   final bool enabled;
 
   /// 非空时在窄屏（[AppSchemeOf.isCompact]）行尾追加竖向三点按钮。
@@ -443,12 +471,37 @@ class SecondaryMenu extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final liveBuilder = livePopupBuilder;
+    Widget buildPopup(BuildContext routeContext) => liveBuilder != null
+        ? liveBuilder(routeContext)
+        : PopupMenu(items: items!);
+
     if (!openOnSecondaryTap) {
       return PopupAnchor(
         bare: true,
         placement: PopupPlacement.overAnchorStart,
         targetBuilder: (open) => builder(context, enabled ? open : null),
-        popupBuilder: (_) => PopupMenu(items: items),
+        popupBuilder: buildPopup,
+      );
+    }
+
+    if (openOnPrimaryTap && liveBuilder != null) {
+      if (!enabled) {
+        return _LiveContextMenuRegion(
+          enabled: false,
+          popupBuilder: buildPopup,
+          child: builder(context, null),
+        );
+      }
+      return PopupAnchor(
+        bare: true,
+        placement: PopupPlacement.overAnchorStart,
+        targetBuilder: (open) => _LiveContextMenuRegion(
+          enabled: true,
+          popupBuilder: liveBuilder,
+          child: builder(context, open),
+        ),
+        popupBuilder: buildPopup,
       );
     }
 
@@ -475,12 +528,168 @@ class SecondaryMenu extends StatelessWidget {
                   child: const GlyphIcon(Glyphs.more, size: IconSizes.toolbar),
                 ),
               ),
-              popupBuilder: (_) => PopupMenu(items: items),
+              popupBuilder: buildPopup,
             ),
           ),
         ],
       );
     }
+    if (liveBuilder != null) {
+      return _LiveContextMenuRegion(
+        enabled: enabled,
+        popupBuilder: liveBuilder,
+        child: content,
+      );
+    }
     return ContextMenuRegion(menuItems: enabled ? items : null, child: content);
+  }
+}
+
+const _contextMenuTouchDevices = {
+  PointerDeviceKind.touch,
+  PointerDeviceKind.stylus,
+  PointerDeviceKind.invertedStylus,
+};
+
+/// 仅服务 [SecondaryMenu.live] 的右键/长按/菜单键实时上下文菜单区域。
+class _LiveContextMenuRegion extends StatefulWidget {
+  const _LiveContextMenuRegion({
+    required this.popupBuilder,
+    required this.child,
+    this.enabled = true,
+  });
+
+  final WidgetBuilder popupBuilder;
+  final Widget child;
+  final bool enabled;
+
+  @override
+  State<_LiveContextMenuRegion> createState() => _LiveContextMenuRegionState();
+}
+
+class _LiveContextMenuRegionState extends State<_LiveContextMenuRegion> {
+  AnchoredPopupRoute<void>? _menu;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _closeUnlessEnabled();
+  }
+
+  @override
+  void didUpdateWidget(_LiveContextMenuRegion oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _closeUnlessEnabled();
+  }
+
+  @override
+  void dispose() {
+    _closeMenu();
+    super.dispose();
+  }
+
+  void _closeUnlessEnabled() {
+    if (!widget.enabled) {
+      _closeMenu();
+    }
+  }
+
+  void _closeMenu() {
+    final menu = _menu;
+    if (menu == null) return;
+    _menu = null;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (menu.isCurrent && (menu.navigator?.mounted ?? false)) {
+        menu.navigator?.pop();
+      }
+    });
+  }
+
+  void _open(Offset globalPosition, {bool avoid = false}) {
+    if (!widget.enabled || _menu != null) return;
+    final navigator = Navigator.maybeOf(context);
+    final navigatorBox = navigator?.context.findRenderObject();
+    final box = context.findRenderObject();
+    if (navigator == null ||
+        navigatorBox is! RenderBox ||
+        box is! RenderBox ||
+        !box.hasSize) {
+      return;
+    }
+    final point = navigatorBox.globalToLocal(globalPosition);
+    final rowRect = MatrixUtils.transformRect(
+      box.getTransformTo(navigatorBox),
+      Offset.zero & box.size,
+    );
+    final menu = _menu = AnchoredPopupRoute<void>(
+      barrierLabel: UiLocalizations.of(context).close,
+      placement: PopupPlacement.belowPoint,
+      elevated: ElevatedSurfaceTheme.isIn(context),
+      anchorOf: () => point & Size.zero,
+      avoid: avoid ? rowRect : null,
+      builder: (routeContext) => widget.popupBuilder(routeContext),
+    );
+    unawaited(
+      navigator.push(menu).whenComplete(() {
+        if (identical(_menu, menu)) {
+          _menu = null;
+        }
+      }),
+    );
+  }
+
+  void _openAtRow() {
+    final box = context.findRenderObject();
+    if (box is! RenderBox || !box.hasSize) return;
+    _open(box.localToGlobal(box.size.bottomLeft(Offset.zero)), avoid: true);
+  }
+
+  KeyEventResult _handleKey(KeyEvent event) {
+    final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.contextMenu ||
+        (key == LogicalKeyboardKey.f10 &&
+            HardwareKeyboard.instance.isShiftPressed)) {
+      if (event is KeyDownEvent) {
+        _openAtRow();
+      }
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Focus(
+      canRequestFocus: false,
+      skipTraversal: true,
+      onKeyEvent: widget.enabled ? (_, event) => _handleKey(event) : null,
+      child: RawGestureDetector(
+        gestures: {
+          if (widget.enabled) ...{
+            TapGestureRecognizer:
+                GestureRecognizerFactoryWithHandlers<TapGestureRecognizer>(
+                  () => TapGestureRecognizer(debugOwner: this),
+                  (recognizer) =>
+                      recognizer.onSecondaryTapUp = (details) =>
+                          _open(details.globalPosition),
+                ),
+            LongPressGestureRecognizer:
+                GestureRecognizerFactoryWithHandlers<
+                  LongPressGestureRecognizer
+                >(
+                  () => LongPressGestureRecognizer(
+                    debugOwner: this,
+                    supportedDevices: _contextMenuTouchDevices,
+                  ),
+                  (recognizer) => recognizer.onLongPressStart = (details) {
+                    Feedback.forLongPress(context);
+                    _open(details.globalPosition, avoid: true);
+                  },
+                ),
+          },
+        },
+        child: widget.child,
+      ),
+    );
   }
 }

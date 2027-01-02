@@ -14,6 +14,7 @@ import 'package:material_ui/material_ui.dart'
         TextField;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/models.dart';
 import '../../../core/providers.dart';
 import '../../../core/web_panel.dart';
 import '../../../l10n/app_localizations.dart';
@@ -211,152 +212,499 @@ class ClientActionsButton extends ConsumerWidget {
         builder: (_, _) => details,
       );
     }
-    final access = ref.watch(
-      sessionAccessProvider.select((value) => value.asData?.value),
+    return _PeerClientActionsButton(
+      client: client,
+      activeServerId: activeServerId,
+      compactMenuOnTap: compactMenuOnTap,
+      onShowDetails: onShowDetails,
+      onDirectChat: onDirectChat,
+      onWatchStream: onWatchStream,
+      tileBuilder: buildTile,
     );
-    final canManage = access?.canManageMembers ?? false;
-    final (:connected, :busy, :stream, :isWatchingStream) = ref.watch(
+  }
+}
+
+class _HostLifecycle {
+  bool _alive = true;
+  final Set<VoidCallback> _listeners = <VoidCallback>{};
+
+  bool get isAlive => _alive;
+
+  void addListener(VoidCallback listener) {
+    if (_alive) {
+      _listeners.add(listener);
+    } else {
+      listener();
+    }
+  }
+
+  void removeListener(VoidCallback listener) {
+    _listeners.remove(listener);
+  }
+
+  void dispose() {
+    if (!_alive) return;
+    _alive = false;
+    final listeners = List<VoidCallback>.of(_listeners);
+    _listeners.clear();
+    for (final listener in listeners) {
+      listener();
+    }
+  }
+}
+
+class _PeerClientActionsButton extends ConsumerStatefulWidget {
+  const _PeerClientActionsButton({
+    required this.client,
+    required this.activeServerId,
+    required this.compactMenuOnTap,
+    required this.onShowDetails,
+    required this.onDirectChat,
+    required this.onWatchStream,
+    required this.tileBuilder,
+  });
+
+  final ClientView client;
+  final String? activeServerId;
+  final bool compactMenuOnTap;
+  final VoidCallback? onShowDetails;
+  final VoidCallback? onDirectChat;
+  final ValueChanged<StreamView>? onWatchStream;
+  final Widget Function(VoidCallback? onTap) tileBuilder;
+
+  @override
+  ConsumerState<_PeerClientActionsButton> createState() =>
+      _PeerClientActionsButtonState();
+}
+
+class _PeerClientActionsButtonState
+    extends ConsumerState<_PeerClientActionsButton> {
+  final _hostLifecycle = _HostLifecycle();
+
+  @override
+  void dispose() {
+    _hostLifecycle.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
+    final (:connected, :busy) = ref.watch(
+      sessionViewProvider.select(
+        (view) => (connected: view.connected, busy: view.busy),
+      ),
+    );
+    final menuEnabled = connected && !busy;
+    final host = (
+      context: context,
+      ref: ref,
+      compactMenuOnTap: widget.compactMenuOnTap,
+      onShowDetails: widget.onShowDetails,
+      onDirectChat: widget.onDirectChat,
+      onWatchStream: widget.onWatchStream,
+    );
+    Widget livePeerMenu(BuildContext _) => _ClientActionsPopupMenu(
+      host: host,
+      hostLifecycle: _hostLifecycle,
+      client: widget.client,
+    );
+
+    if (widget.compactMenuOnTap) {
+      return SecondaryMenu.live(
+        openOnSecondaryTap: true,
+        openOnPrimaryTap: true,
+        enabled: menuEnabled,
+        livePopupBuilder: livePeerMenu,
+        builder: (_, open) =>
+            widget.tileBuilder(open ?? (widget.onShowDetails ?? () {})),
+      );
+    }
+
+    final details = widget.tileBuilder(() {
+      ref
+          .read(selectedMemberProvider.notifier)
+          .select(widget.client, serverId: widget.activeServerId);
+      ref.read(routerProvider).go(AppRoutes.workspace);
+    });
+
+    return SecondaryMenu.live(
+      openOnSecondaryTap: true,
+      enabled: menuEnabled,
+      moreSemanticLabel: l10n.memberActions(widget.client.nickname),
+      livePopupBuilder: livePeerMenu,
+      builder: (_, _) => details,
+    );
+  }
+}
+
+typedef _ClientMenuHost = ({
+  BuildContext context,
+  WidgetRef ref,
+  bool compactMenuOnTap,
+  VoidCallback? onShowDetails,
+  VoidCallback? onDirectChat,
+  ValueChanged<StreamView>? onWatchStream,
+});
+
+typedef _PeerMenuGuardState = ({
+  bool connected,
+  bool busy,
+  int connectionEpoch,
+  String? activeServerId,
+  int? selfChannelId,
+  bool targetPresent,
+});
+
+List<PopupMenuItem> _buildPeerMenuItems({
+  required _ClientMenuHost host,
+  required AppLocalizations l10n,
+  required ClientView client,
+  required bool connected,
+  required bool busy,
+  required AccessView? access,
+  required StreamView? stream,
+  required bool isWatchingStream,
+}) {
+  final canManage = access?.canManageMembers ?? false;
+  return [
+    if (host.compactMenuOnTap)
+      if (host.onShowDetails case final onShowDetails?)
+        PopupMenuItem(
+          glyph: AppGlyphs.account,
+          label: l10n.memberDetails,
+          onPressed: () {
+            if (!host.context.mounted) return;
+            onShowDetails();
+          },
+        ),
+    if (!client.isServerQuery && stream != null)
+      PopupMenuItem(
+        glyph: isWatchingStream
+            ? AppGlyphs.stopScreenShare
+            : AppGlyphs.screenShare,
+        label: isWatchingStream
+            ? l10n.streamStopWatching
+            : l10n.streamWatchScreen,
+        onPressed: () {
+          if (!host.context.mounted) return;
+          final controller = host.ref.read(sessionViewProvider.notifier);
+          if (isWatchingStream) {
+            controller.leaveStream(stream.id);
+          } else {
+            controller.watchStream(stream);
+          }
+          if (host.onWatchStream case final onWatchStream?) {
+            onWatchStream(stream);
+          } else {
+            host.ref.read(routerProvider).go(AppRoutes.workspace);
+          }
+        },
+      ),
+    if (clientSupportsWebPanel(client))
+      PopupMenuItem(
+        glyph: AppGlyphs.globe,
+        label: l10n.webPanelOpenAction,
+        onPressed: connected && !busy
+            ? () {
+                if (!host.context.mounted) return;
+                unawaited(openMemberWebPanel(host.context, host.ref, client));
+              }
+            : null,
+      ),
+    PopupMenuItem(
+      glyph: AppGlyphs.chat,
+      label: l10n.chatDirectAction,
+      onPressed: () {
+        if (!host.context.mounted) return;
+        host.ref
+            .read(sessionViewProvider.notifier)
+            .selectDirectRecipient(client.uid, clientId: client.id);
+        if (host.onDirectChat case final onDirectChat?) {
+          onDirectChat();
+        } else {
+          host.ref.read(routerProvider).go(AppRoutes.workspace);
+        }
+      },
+    ),
+    PopupMenuItem(
+      glyph: AppGlyphs.poke,
+      label: l10n.pokeAction,
+      onPressed: () {
+        if (!host.context.mounted) return;
+        showAppModal<void>(
+          host.context,
+          title: l10n.pokeTitle(client.nickname),
+          builder: (_) => _PokeForm(client: client),
+        );
+      },
+    ),
+    if (!client.isServerQuery)
+      PopupMenuItem(
+        glyph: AppGlyphs.volumeUp,
+        label: l10n.memberLocalAudio,
+        onPressed: () {
+          if (!host.context.mounted) return;
+          showMemberLocalAudio(host.context, client);
+        },
+      ),
+    PopupMenuItem(
+      glyph: AppGlyphs.permissions,
+      label: l10n.memberPermissions,
+      onPressed: connected && !busy && canManage
+          ? () {
+              if (!host.context.mounted) return;
+              unawaited(showMemberPermissions(host.context, client));
+            }
+          : null,
+    ),
+    ...KickTarget.values.expand((target) {
+      if (!connected || busy || !(access?.canKick(target) ?? false)) {
+        return const <PopupMenuItem>[];
+      }
+      final epoch = access?.connectionEpoch;
+      if (epoch == null) return const <PopupMenuItem>[];
+      final (glyph, label) = switch (target) {
+        KickTarget.channel => (AppGlyphs.logout, l10n.kickChannel),
+        KickTarget.server => (AppGlyphs.personRemove, l10n.kickServer),
+      };
+      return [
+        PopupMenuItem(
+          glyph: glyph,
+          label: label,
+          danger: true,
+          onPressed: () {
+            if (!host.context.mounted) return;
+            showKickClient(host.context, client, target, epoch);
+          },
+        ),
+      ];
+    }),
+  ];
+}
+
+class _ClientActionsPopupMenu extends ConsumerStatefulWidget {
+  const _ClientActionsPopupMenu({
+    required this.host,
+    required this.hostLifecycle,
+    required this.client,
+  });
+
+  final _ClientMenuHost host;
+  final _HostLifecycle hostLifecycle;
+  final ClientView client;
+
+  @override
+  ConsumerState<_ClientActionsPopupMenu> createState() =>
+      _ClientActionsPopupMenuState();
+}
+
+class _ClientActionsPopupMenuState
+    extends ConsumerState<_ClientActionsPopupMenu> {
+  late final int _openedEpoch;
+  late final String? _openedServerId;
+  late final int _targetClientId;
+  late final String _targetClientUid;
+  int? _openedAccessEpoch;
+  int? _lastAccessChannelId;
+  AccessView? _lastAccess;
+  bool _accessEpochMismatch = false;
+  bool _closeScheduled = false;
+
+  ClientView? _findTargetClient(SessionView view) {
+    for (final peer in view.clients) {
+      if (peer.id == _targetClientId &&
+          peer.uid == _targetClientUid &&
+          peer.id != view.selfClientId) {
+        return peer;
+      }
+    }
+    return null;
+  }
+
+  bool _isSameConnection(SessionView view) =>
+      view.connected &&
+      !view.busy &&
+      view.connectionEpoch == _openedEpoch &&
+      view.activeServerId == _openedServerId;
+
+  bool _shouldStayOpen(SessionView view) =>
+      widget.hostLifecycle.isAlive &&
+      !_accessEpochMismatch &&
+      _isSameConnection(view) &&
+      _findTargetClient(view) != null;
+
+  void _onHostDisposed() {
+    _clearLastAccess();
+    _scheduleClose();
+  }
+
+  _PeerMenuGuardState _selectGuardState(SessionView view) => (
+    connected: view.connected,
+    busy: view.busy,
+    connectionEpoch: view.connectionEpoch,
+    activeServerId: view.activeServerId,
+    selfChannelId: view.selfChannelId,
+    targetPresent: _findTargetClient(view) != null,
+  );
+
+  void _clearLastAccess() {
+    _lastAccess = null;
+    _lastAccessChannelId = null;
+  }
+
+  void _onAccessChanged(
+    AsyncValue<AccessView>? previous,
+    AsyncValue<AccessView> next,
+  ) {
+    final view = ref.read(sessionViewProvider);
+    if (!widget.hostLifecycle.isAlive ||
+        _accessEpochMismatch ||
+        !_isSameConnection(view)) {
+      _clearLastAccess();
+      _scheduleClose();
+      return;
+    }
+    switch (next) {
+      case AsyncData(:final value):
+        if (_openedAccessEpoch != null &&
+            value.connectionEpoch != _openedAccessEpoch) {
+          _accessEpochMismatch = true;
+          _clearLastAccess();
+          _scheduleClose();
+          return;
+        }
+        _openedAccessEpoch ??= value.connectionEpoch;
+        _lastAccess = value;
+        _lastAccessChannelId = view.selfChannelId;
+      case AsyncError():
+        _clearLastAccess();
+      case AsyncLoading():
+        if (_lastAccessChannelId != view.selfChannelId) {
+          _clearLastAccess();
+        }
+    }
+  }
+
+  void _onSessionGuardChanged(_PeerMenuGuardState next) {
+    final sameConnection =
+        next.connected &&
+        !next.busy &&
+        next.connectionEpoch == _openedEpoch &&
+        next.activeServerId == _openedServerId;
+    if (!widget.hostLifecycle.isAlive ||
+        _accessEpochMismatch ||
+        !sameConnection ||
+        !next.targetPresent) {
+      _clearLastAccess();
+      _scheduleClose();
+      return;
+    }
+    if (next.selfChannelId != _lastAccessChannelId) {
+      _clearLastAccess();
+    }
+  }
+
+  void _scheduleClose() {
+    if (_closeScheduled) return;
+    _closeScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _closeScheduled = false;
+      if (!mounted) return;
+      if (_shouldStayOpen(ref.read(sessionViewProvider))) return;
+      final route = ModalRoute.of(context);
+      if ((route?.isCurrent ?? false) &&
+          (Navigator.maybeOf(context)?.mounted ?? false)) {
+        Navigator.of(context).pop();
+      }
+    });
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    final initialView = ref.read(sessionViewProvider);
+    _openedEpoch = initialView.connectionEpoch;
+    _openedServerId = initialView.activeServerId;
+    _targetClientId = widget.client.id;
+    _targetClientUid = widget.client.uid;
+
+    final initialAccess = ref.read(sessionAccessProvider);
+    if (initialAccess case AsyncData(:final value)
+        when _isSameConnection(initialView)) {
+      _openedAccessEpoch = value.connectionEpoch;
+      _lastAccess = value;
+      _lastAccessChannelId = initialView.selfChannelId;
+    }
+
+    widget.hostLifecycle.addListener(_onHostDisposed);
+    ref.listenManual<AsyncValue<AccessView>>(
+      sessionAccessProvider,
+      _onAccessChanged,
+    );
+    ref.listenManual<_PeerMenuGuardState>(
+      sessionViewProvider.select(_selectGuardState),
+      (_, next) => _onSessionGuardChanged(next),
+    );
+
+    if (!_shouldStayOpen(initialView)) {
+      _scheduleClose();
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.hostLifecycle.removeListener(_onHostDisposed);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
+    final accessAsync = ref.watch(sessionAccessProvider);
+    final viewState = ref.watch(
       sessionViewProvider.select((view) {
-        final stream = view.streamForClient(client.id);
+        final target = _findTargetClient(view);
+        final stream = target == null ? null : view.streamForClient(target.id);
         return (
-          connected: view.connected,
+          sameConnection: _isSameConnection(view),
           busy: view.busy,
+          selfChannelId: view.selfChannelId,
+          target: target,
           stream: stream,
           isWatchingStream:
               stream != null && view.watchingStreamId == stream.id,
         );
       }),
     );
-    final menuItems = [
-      if (compactMenuOnTap && onShowDetails != null)
-        PopupMenuItem(
-          glyph: AppGlyphs.account,
-          label: l10n.memberDetails,
-          onPressed: onShowDetails,
-        ),
-      if (!client.isServerQuery && stream != null)
-        PopupMenuItem(
-          glyph: isWatchingStream
-              ? AppGlyphs.stopScreenShare
-              : AppGlyphs.screenShare,
-          label: isWatchingStream
-              ? l10n.streamStopWatching
-              : l10n.streamWatchScreen,
-          onPressed: () {
-            if (!context.mounted) return;
-            final controller = ref.read(sessionViewProvider.notifier);
-            if (isWatchingStream) {
-              controller.leaveStream(stream.id);
-            } else {
-              controller.watchStream(stream);
-            }
-            if (onWatchStream != null) {
-              onWatchStream!(stream);
-            } else {
-              ref.read(routerProvider).go(AppRoutes.workspace);
-            }
-          },
-        ),
-      if (clientSupportsWebPanel(client))
-        PopupMenuItem(
-          glyph: AppGlyphs.globe,
-          label: l10n.webPanelOpenAction,
-          onPressed: connected && !busy
-              ? () => unawaited(openMemberWebPanel(context, ref, client))
-              : null,
-        ),
-      PopupMenuItem(
-        glyph: AppGlyphs.chat,
-        label: l10n.chatDirectAction,
-        onPressed: () {
-          ref
-              .read(sessionViewProvider.notifier)
-              .selectDirectRecipient(client.uid, clientId: client.id);
-          if (onDirectChat != null) {
-            onDirectChat!();
-          } else {
-            ref.read(routerProvider).go(AppRoutes.workspace);
-          }
-        },
-      ),
-      PopupMenuItem(
-        glyph: AppGlyphs.poke,
-        label: l10n.pokeAction,
-        onPressed: () => showAppModal<void>(
-          context,
-          title: l10n.pokeTitle(client.nickname),
-          builder: (_) => _PokeForm(client: client),
-        ),
-      ),
-      if (!client.isServerQuery)
-        PopupMenuItem(
-          glyph: AppGlyphs.volumeUp,
-          label: l10n.memberLocalAudio,
-          onPressed: () {
-            if (!context.mounted) return;
-            showMemberLocalAudio(context, client);
-          },
-        ),
-      PopupMenuItem(
-        glyph: AppGlyphs.permissions,
-        label: l10n.memberPermissions,
-        onPressed: connected && !busy && canManage
-            ? () {
-                if (!context.mounted) return;
-                unawaited(showMemberPermissions(context, client));
-              }
-            : null,
-      ),
-      for (final target in KickTarget.values)
-        PopupMenuItem(
-          glyph: target == KickTarget.channel
-              ? AppGlyphs.logout
-              : AppGlyphs.personRemove,
-          label: target == KickTarget.channel
-              ? l10n.kickChannel
-              : l10n.kickServer,
-          danger: true,
-          onPressed:
-              connected &&
-                  !busy &&
-                  access?.connectionEpoch != null &&
-                  (access?.canKick(target) ?? false)
-              ? () => showKickClient(
-                  context,
-                  client,
-                  target,
-                  access!.connectionEpoch!,
-                )
-              : null,
-        ),
-    ];
-
-    if (compactMenuOnTap) {
-      final menuEnabled = connected && !busy;
-      return PopupAnchor(
-        bare: true,
-        placement: PopupPlacement.overAnchorStart,
-        targetBuilder: (open) => ContextMenuRegion(
-          menuItems: menuEnabled ? menuItems : null,
-          child: buildTile(menuEnabled ? open : (onShowDetails ?? () {})),
-        ),
-        popupBuilder: (_) => PopupMenu(items: menuItems),
-      );
+    final target = viewState.target;
+    if (!widget.hostLifecycle.isAlive ||
+        _accessEpochMismatch ||
+        !viewState.sameConnection ||
+        target == null) {
+      return const SizedBox.shrink();
     }
-
-    final details = buildTile(() {
-      ref
-          .read(selectedMemberProvider.notifier)
-          .select(client, serverId: activeServerId);
-      ref.read(routerProvider).go(AppRoutes.workspace);
-    });
-
-    return SecondaryMenu(
-      openOnSecondaryTap: true,
-      enabled: connected && !busy,
-      moreSemanticLabel: l10n.memberActions(client.nickname),
-      items: menuItems,
-      builder: (_, _) => details,
+    final effectiveAccess = switch (accessAsync) {
+      AsyncError() => null,
+      AsyncData(:final value)
+          when _openedAccessEpoch == null ||
+              value.connectionEpoch == _openedAccessEpoch =>
+        value,
+      AsyncLoading() when _lastAccessChannelId == viewState.selfChannelId =>
+        _lastAccess,
+      _ => null,
+    };
+    return PopupMenu(
+      items: _buildPeerMenuItems(
+        host: widget.host,
+        l10n: l10n,
+        client: target,
+        connected: viewState.sameConnection,
+        busy: viewState.busy,
+        access: effectiveAccess,
+        stream: viewState.stream,
+        isWatchingStream: viewState.isWatchingStream,
+      ),
     );
   }
 }

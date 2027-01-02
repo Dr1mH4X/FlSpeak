@@ -36,13 +36,19 @@ class _FakeCore extends Fake implements CoreSession {
 }
 
 class _Controller extends SessionController {
+  _Controller({this.extraClients = const []});
+  final List<ClientView> extraClients;
   final calls = <({String uid, int? clientId, String message})>[];
   final renameCalls = <String>[];
   bool succeed = false;
   @override
-  SessionView build() => const SessionView(
-    state: CoreSessionState.connected(clientId: 1, channelId: 1),
-    clients: [ClientView(id: 1, nickname: 'Self', uid: 'self', channelId: 1)],
+  SessionView build() => SessionView(
+    state: const CoreSessionState.connected(clientId: 1, channelId: 1),
+    clients: [
+      const ClientView(id: 1, nickname: 'Self', uid: 'self', channelId: 1),
+      const ClientView(id: 2, nickname: 'Peer', uid: 'peer', channelId: 1),
+      ...extraClients,
+    ],
   );
   @override
   Future<bool> pokeClient(String uid, String message, {int? clientId}) async {
@@ -103,8 +109,6 @@ void main() {
         _zh.pokeAction,
         _zh.memberLocalAudio,
         _zh.memberPermissions,
-        _zh.kickChannel,
-        _zh.kickServer,
       ]);
       final chatIcon = tester.widget<GlyphIcon>(
         find.descendant(
@@ -549,7 +553,9 @@ void main() {
       final openedUrls = <String>[];
       final container = ProviderContainer(
         overrides: [
-          sessionViewProvider.overrideWith(_Controller.new),
+          sessionViewProvider.overrideWith(
+            () => _Controller(extraClients: const [bot]),
+          ),
           webPanelUrlOpenerProvider.overrideWithValue((url) async {
             openedUrls.add(url);
             return true;
@@ -598,7 +604,7 @@ void main() {
   );
 
   testWidgets(
-    'ServerQuery client actions hide local audio and screen watch while keeping direct chat, poke, permissions, and kick',
+    'ServerQuery client actions hide local audio and screen watch while keeping direct chat, poke, and permissions',
     (tester) async {
       const queryClient = ClientView(
         id: 30,
@@ -650,8 +656,6 @@ void main() {
         _zh.chatDirectAction,
         _zh.pokeAction,
         _zh.memberPermissions,
-        _zh.kickChannel,
-        _zh.kickServer,
       ]);
     },
   );

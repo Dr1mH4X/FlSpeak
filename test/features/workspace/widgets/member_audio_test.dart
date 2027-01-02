@@ -158,8 +158,6 @@ void main() {
         _zh.pokeAction,
         _zh.memberLocalAudio,
         _zh.memberPermissions,
-        _zh.kickChannel,
-        _zh.kickServer,
       ]);
       expect(popupMenu.items.every((item) => item.section == null), isTrue);
       expect(
