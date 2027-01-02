@@ -18,6 +18,7 @@ import 'core/hotkeys.dart';
 import 'core/identity/identity.dart';
 import 'core/logging/logger.dart';
 import 'core/notices.dart';
+import 'core/platform/android_app_lifecycle.dart';
 import 'core/platform/android_dns_sync.dart';
 import 'core/platform/desktop_tray.dart';
 import 'core/platform/desktop_window.dart';
@@ -31,6 +32,7 @@ import 'core/update_check.dart';
 import 'features/connect/widgets/connect_auth_dialog.dart';
 import 'features/settings/settings_page.dart';
 import 'features/workspace/widgets/screen_share_picker_dialog.dart';
+import 'features/workspace/widgets/stream_viewer_pip_overlay.dart';
 import 'l10n/app_localizations.dart';
 import 'localization.dart';
 import 'router.dart';
@@ -817,6 +819,9 @@ class _TsClientAppState extends ConsumerState<TsClientApp>
       themeAnimationDuration: Duration.zero,
       builder: (context, child) {
         final theme = Theme.of(context);
+        final windowFrame = _WindowFrame(
+          child: child ?? const SizedBox.shrink(),
+        );
         return _AppMediaQuery(
           child: PrismRootScope(
             brightness: theme.brightness,
@@ -833,9 +838,15 @@ class _TsClientAppState extends ConsumerState<TsClientApp>
               child: _WindowBackgroundSync(
                 child: _StartupLoggingNotice(
                   child: _AppTickerMode(
-                    child: _WindowFrame(
-                      child: child ?? const SizedBox.shrink(),
-                    ),
+                    child: isAndroidPlatform()
+                        ? Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              windowFrame,
+                              const StreamViewerPipOverlay(),
+                            ],
+                          )
+                        : windowFrame,
                   ),
                 ),
               ),

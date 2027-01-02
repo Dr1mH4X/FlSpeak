@@ -709,6 +709,43 @@ void main() {
       });
     });
 
+    test('inPictureInPictureMode keeps foreground while paused or hidden and resumes sleep when exited', () {
+      fakeAsync((async) {
+        final container = ProviderContainer();
+        addTearDown(container.dispose);
+
+        final controller = container.read(appPowerModeProvider.notifier);
+        controller.setPictureInPictureMode(true);
+        controller.updateLifecycleState(AppLifecycleState.paused);
+        expect(container.read(appPowerModeProvider), AppPowerMode.foreground);
+        expect(container.read(isAppForegroundProvider), isTrue);
+
+        async.elapse(const Duration(seconds: 30));
+        expect(container.read(appPowerModeProvider), AppPowerMode.foreground);
+        expect(container.read(isAppDeepSleepProvider), isFalse);
+
+        controller.updateLifecycleState(AppLifecycleState.hidden);
+        expect(container.read(appPowerModeProvider), AppPowerMode.foreground);
+
+        // Exiting PiP while still hidden transitions to shallowSleep -> deepSleep.
+        controller.setPictureInPictureMode(false);
+        expect(container.read(appPowerModeProvider), AppPowerMode.shallowSleep);
+
+        async.elapse(defaultDeepSleepDelay);
+        expect(container.read(appPowerModeProvider), AppPowerMode.deepSleep);
+
+        // Re-entering PiP wakes immediately back to foreground.
+        controller.setPictureInPictureMode(true);
+        expect(container.read(appPowerModeProvider), AppPowerMode.foreground);
+
+        // Detaching the activity always leaves foreground even if PiP flag is still set.
+        controller.updateLifecycleState(AppLifecycleState.detached);
+        expect(container.read(appPowerModeProvider), AppPowerMode.shallowSleep);
+        async.elapse(defaultDeepSleepDelay);
+        expect(container.read(appPowerModeProvider), AppPowerMode.shallowSleep);
+      });
+    });
+
     test('AppLifecycleState.detached cancels deepSleep timer and keeps existing deepSleep without remounting', () {
       fakeAsync((async) {
         final container = ProviderContainer();

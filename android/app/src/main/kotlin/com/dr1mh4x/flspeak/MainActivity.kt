@@ -1,10 +1,12 @@
 package com.dr1mh4x.flspeak
 
 import android.Manifest
+import android.app.PictureInPictureParams
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.LinkProperties
@@ -16,6 +18,7 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.provider.Settings
 import android.util.Log
+import android.util.Rational
 import android.view.WindowManager
 import android.webkit.MimeTypeMap
 import com.cloudwebrtc.webrtc.audio.AudioSwitchManager
@@ -31,6 +34,9 @@ class MainActivity : FlutterActivity() {
         private const val LOG_TAG = "FlSpeakMainActivity"
         private const val MIC_PERMISSION_REQUEST_CODE = 1001
         private const val NOTIFICATION_PERMISSION_REQUEST_CODE = 1002
+        private val DEFAULT_PIP_ASPECT_RATIO = Rational(16, 9)
+        private val MIN_PIP_RATIONAL = Rational(100, 239)
+        private val MAX_PIP_RATIONAL = Rational(239, 100)
 
         init {
             System.loadLibrary("flspeak_ffi")
@@ -57,6 +63,9 @@ class MainActivity : FlutterActivity() {
     private val pendingSessionSyncs = mutableSetOf<PendingSessionSync>()
     private var sessionActionSink: EventChannel.EventSink? = null
     private var sessionActionListener: ((String) -> Unit)? = null
+    private var pipEnabled = false
+    private var pipAspectWidth: Int? = null
+    private var pipAspectHeight: Int? = null
 
     private external fun nativeInitAndroidContext(context: Context)
     private external fun nativeInitAndroidKeyStore(keyStore: AndroidSecretKeyStore)
@@ -115,6 +124,9 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun clearPlatformChannels() {
+        pipEnabled = false
+        pipAspectWidth = null
+        pipAspectHeight = null
         filesChannel?.setMethodCallHandler(null)
         filesChannel = null
         networkDnsChannel?.setMethodCallHandler(null)
@@ -131,6 +143,91 @@ class MainActivity : FlutterActivity() {
         sessionServiceChannel = null
         sessionServiceActionsChannel?.setStreamHandler(null)
         sessionServiceActionsChannel = null
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            return
+        }
+        if (
+            !isPictureInPictureSupported() ||
+                !pipEnabled ||
+                isInPictureInPictureMode ||
+                isFinishing ||
+                isDestroyed
+        ) {
+            return
+        }
+        try {
+            if (!enterPictureInPictureMode(buildPipParams())) {
+                Log.w(LOG_TAG, "Picture-in-picture entry was declined")
+            }
+        } catch (error: IllegalArgumentException) {
+            Log.w(LOG_TAG, "Invalid picture-in-picture params", error)
+        } catch (error: IllegalStateException) {
+            Log.w(LOG_TAG, "Failed to enter picture-in-picture mode", error)
+        } catch (error: UnsupportedOperationException) {
+            Log.w(LOG_TAG, "Picture-in-picture mode is unsupported", error)
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration,
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        appLifecycleChannel?.invokeMethod(
+            "onPictureInPictureModeChanged",
+            isInPictureInPictureMode,
+        )
+    }
+
+    private fun isPictureInPictureSupported(): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+
+    private fun resolvePipAspectRatio(width: Int?, height: Int?): Rational {
+        if (width == null || height == null || width <= 0 || height <= 0) {
+            return DEFAULT_PIP_ASPECT_RATIO
+        }
+        val w = width.toLong()
+        val h = height.toLong()
+        return when {
+            w * 239L < h * 100L -> MIN_PIP_RATIONAL
+            w * 100L > h * 239L -> MAX_PIP_RATIONAL
+            else -> Rational(width, height)
+        }
+    }
+
+    private fun buildPipParams(): PictureInPictureParams {
+        val builder =
+            PictureInPictureParams.Builder()
+                .setAspectRatio(resolvePipAspectRatio(pipAspectWidth, pipAspectHeight))
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setAutoEnterEnabled(pipEnabled)
+        }
+        return builder.build()
+    }
+
+    private fun updatePictureInPictureParams() {
+        if (!isPictureInPictureSupported() || isFinishing || isDestroyed) {
+            return
+        }
+        // On API 26-30, entry passes params from onUserLeaveHint(); only update live
+        // params while already inside PiP to avoid unnecessary calls on older ROMs.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S && !isInPictureInPictureMode) {
+            return
+        }
+        try {
+            setPictureInPictureParams(buildPipParams())
+        } catch (error: IllegalArgumentException) {
+            Log.w(LOG_TAG, "Invalid picture-in-picture params", error)
+        } catch (error: IllegalStateException) {
+            Log.w(LOG_TAG, "Failed to update picture-in-picture params", error)
+        } catch (error: UnsupportedOperationException) {
+            Log.w(LOG_TAG, "Picture-in-picture params update is unsupported", error)
+        }
     }
 
     override fun onRequestPermissionsResult(
@@ -281,6 +378,35 @@ class MainActivity : FlutterActivity() {
                             }
                             result.success(null)
                         }
+                    }
+                    "setPictureInPictureConfig" -> {
+                        val enabled = call.argument<Boolean>("enabled")
+                        if (enabled == null) {
+                            result.error(
+                                "invalid_argument",
+                                "Missing boolean argument 'enabled'",
+                                null,
+                            )
+                            return@setMethodCallHandler
+                        }
+                        val width = call.argument<Number>("width")?.toInt()
+                        val height = call.argument<Number>("height")?.toInt()
+                        runOnUiThread {
+                            if (isFinishing || isDestroyed) {
+                                result.success(null)
+                                return@runOnUiThread
+                            }
+                            pipEnabled = enabled
+                            pipAspectWidth = width
+                            pipAspectHeight = height
+                            updatePictureInPictureParams()
+                            result.success(null)
+                        }
+                    }
+                    "isInPictureInPictureMode" -> {
+                        result.success(
+                            isPictureInPictureSupported() && isInPictureInPictureMode,
+                        )
                     }
                     else -> result.notImplemented()
                 }

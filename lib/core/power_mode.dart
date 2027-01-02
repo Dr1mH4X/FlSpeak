@@ -44,7 +44,7 @@ WidgetsBinding? _currentWidgetsBinding() {
 
 /// 驱动功耗状态机的表面可见性输入集合。
 ///
-/// 将平台生命周期、原生窗口最小化/隐藏状态与系统托盘隐藏状态解耦汇总，
+/// 将平台生命周期、原生窗口最小化/隐藏状态、系统托盘隐藏状态与画中画状态解耦汇总，
 /// 让窗口最小化与托盘隐藏共享同一套休眠策略。
 @immutable
 class SurfaceVisibilityInput {
@@ -53,19 +53,23 @@ class SurfaceVisibilityInput {
     this.windowMinimized = false,
     this.windowVisible = true,
     this.trayHidden = false,
+    this.inPictureInPictureMode = false,
   });
 
   final AppLifecycleState? lifecycleState;
   final bool windowMinimized;
   final bool windowVisible;
   final bool trayHidden;
+  final bool inPictureInPictureMode;
 
   /// 当前是否存在用户可见的渲染表面。
   bool get isSurfaceVisible =>
-      !windowMinimized &&
-      windowVisible &&
-      !trayHidden &&
-      isAppLifecycleVisible(lifecycleState);
+      lifecycleState != AppLifecycleState.detached &&
+      (inPictureInPictureMode ||
+          (!windowMinimized &&
+              windowVisible &&
+              !trayHidden &&
+              isAppLifecycleVisible(lifecycleState)));
 
   SurfaceVisibilityInput copyWith({
     AppLifecycleState? lifecycleState,
@@ -73,6 +77,7 @@ class SurfaceVisibilityInput {
     bool? windowMinimized,
     bool? windowVisible,
     bool? trayHidden,
+    bool? inPictureInPictureMode,
   }) {
     return SurfaceVisibilityInput(
       lifecycleState: clearLifecycleState
@@ -81,6 +86,8 @@ class SurfaceVisibilityInput {
       windowMinimized: windowMinimized ?? this.windowMinimized,
       windowVisible: windowVisible ?? this.windowVisible,
       trayHidden: trayHidden ?? this.trayHidden,
+      inPictureInPictureMode:
+          inPictureInPictureMode ?? this.inPictureInPictureMode,
     );
   }
 
@@ -91,11 +98,17 @@ class SurfaceVisibilityInput {
           lifecycleState == other.lifecycleState &&
           windowMinimized == other.windowMinimized &&
           windowVisible == other.windowVisible &&
-          trayHidden == other.trayHidden;
+          trayHidden == other.trayHidden &&
+          inPictureInPictureMode == other.inPictureInPictureMode;
 
   @override
-  int get hashCode =>
-      Object.hash(lifecycleState, windowMinimized, windowVisible, trayHidden);
+  int get hashCode => Object.hash(
+    lifecycleState,
+    windowMinimized,
+    windowVisible,
+    trayHidden,
+    inPictureInPictureMode,
+  );
 }
 
 /// 同步读取宿主初始生命周期状态的入口；无 Flutter binding 的纯 Dart 单测返回 `null`，测试可覆盖。
@@ -203,6 +216,12 @@ class AppPowerModeController extends Notifier<AppPowerMode> {
     _applyInput(_input.copyWith(trayHidden: hidden));
   }
 
+  /// 更新系统画中画（PiP）状态；PiP 小窗可见期间保持前台活跃态以免断开视频渲染。
+  void setPictureInPictureMode(bool enabled) {
+    if (!ref.mounted) return;
+    _applyInput(_input.copyWith(inPictureInPictureMode: enabled));
+  }
+
   void _handleWindowChromeChanged() {
     updateWindowState(
       minimized: WindowChrome.isMinimized.value,
@@ -279,7 +298,8 @@ class AppPowerModeController extends Notifier<AppPowerMode> {
       '(minimized=${_input.windowMinimized}, '
       'visible=${_input.windowVisible}, '
       'trayHidden=${_input.trayHidden}, '
-      'lifecycle=$lifecycle)',
+      'lifecycle=$lifecycle, '
+      'pip=${_input.inPictureInPictureMode})',
       target: 'power',
       fields: <String, dynamic>{
         if (from != null) 'from': from.name,
@@ -288,6 +308,7 @@ class AppPowerModeController extends Notifier<AppPowerMode> {
         'visible': _input.windowVisible,
         'trayHidden': _input.trayHidden,
         'lifecycle': lifecycle,
+        'pip': _input.inPictureInPictureMode,
       },
     );
   }
